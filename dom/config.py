@@ -985,15 +985,17 @@ class DesktopConfig(BaseModel):
     port: int = Field(18080, ge=1, le=65535, description="Loopback host port for the default local container. Further containers take the next free ports.")
     max_steps: int = Field(
         50, ge=MIN_DESKTOP_STEPS, le=MAX_DESKTOP_STEPS,
-        description="Step budget (tool calls and model turns) of a desktop task the owner asked for. A task that runs out of "
-        "steps or time is extended once without asking, then the owner is asked, up to three times this budget and 150 steps "
-        "in all. Guest tasks follow this budget too while [desktop.guest] max_steps is unset. Dom's own tasks keep their "
-        "planned budgets.",
+        description="Step budget (tool calls and model turns) of a desktop task the owner asked for. One automatic extension "
+        "on running out of steps or time, then the owner is asked. Owner builds stop at 100 steps for a decision unless "
+        "a new check passed in the last 20 steps. Continuing automatically there adds steps only. At most three times the "
+        "starting budget and 150 steps in all. Guest tasks use this starting budget unless [desktop.guest] max_steps is set. "
+        "Dom's own tasks keep their planned budgets.",
     )
     max_minutes: int = Field(
         20, ge=5, le=60,
         description="Working-time budget, in minutes, of a desktop task the owner asked for; waiting for the owner does not "
-        "count. The task is wrapped up shortly before it ends, and each extension adds a matching share.",
+        "count. Extensions add a matching share except when a build continues automatically at 100 steps. "
+        "The task wraps up shortly before time runs out.",
     )
     task_cost_cap_usd: float = Field(0.5, ge=0, allow_inf_nan=False, description="Per-desktop-task USD limit. Zero disables this limit.")
     lan_probes: list[str] = Field([], description="LAN targets local mode must prove it cannot reach, as IPv4:port or <name>.local:port (resolved on every check). Required in local mode.")

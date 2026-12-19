@@ -178,6 +178,21 @@ class Build:
     # The self-check's plugin trial, in its thread: it holds the plugin runner's one slot until it ends, even when
     # the check that started it was cut off, so no second one starts and the receipt's own trial waits for it.
     trialling: asyncio.Future | None = field(default=None, repr=False, compare=False)
+    # Attempt-local evidence from the check runners, independent of the model's
+    # output and of the inspector's bounded history. Zero retires a prior pass.
+    step: int = 0
+    first_pass: dict[str, int] = field(default_factory=dict)
+
+    def observe_check(self, check: str, passed: bool) -> None:
+        if passed:
+            self.first_pass.setdefault(check, self.step)
+        elif check in self.first_pass:
+            self.first_pass[check] = 0
+
+    def retire_progress(self) -> None:
+        # A revised brief invalidates old evidence. Repeating an old success
+        # cannot make it a new milestone for the same attempt.
+        self.first_pass = dict.fromkeys(self.first_pass, 0)
 
     @classmethod
     def from_row(cls, row: dict, mount: str = projects.MOUNT) -> Build:
@@ -385,6 +400,7 @@ async def run_tests(client: SandboxClient, build: Build) -> dict:
         "action": "test", "root": build.root, "command": command, "seconds": min(build.test_seconds, TEST_SECONDS),
         **({"lib": build.lib} if build.lib else {}),
     })
+    build.observe_check("project tests", inspection.test_result(answer)[0] == "ok")
     if answer.get("error"):
         log.warning("build %s tests could not run (%s)", build.ref, str(answer["error"])[:300])
         return {"command": command, "exit": None, "timed_out": False, "seconds": 0, "tail": "", "error": "start"}
@@ -542,6 +558,7 @@ async def _plugin_problems(build: Build, *, prior: tuple[str, str] | None = None
     await asyncio.shield(build.trialling)  # cut off, the thread still ends, and `verify` waits for it
     await _observe_plugin_trial(found)
     trial = found.get("trial") or {}
+    build.observe_check("plugin self-test", found["error"] is None and trial.get("label") == "self-test")
     if found["error"] == "trial":
         problems.append(f"The plugin's trial ({trial.get('label')}) in Dom's plugin sandbox failed: {trial.get('error')}")
     elif found["error"] == "no_self_test":
@@ -563,9 +580,11 @@ async def _plugin_problems(build: Build, *, prior: tuple[str, str] | None = None
                 await prepare()
             user = checks.owner(projects.projects_dir(build.home).joinpath(*build.parts))
             found_page, _ = await checks.run_page(build.checker, plugin, user, built.page_caller(build.plugins, plugin))
+            build.observe_check("browser checks", checks.page_passes(found_page))
             accepted = None
             if found_page.get("error") is None and decided is None:
                 accepted = await acceptance.run(build.checker, plugin, user, build.plugins, spec=build.page_spec)
+                build.observe_check("page acceptance", accepted is not None and accepted.get("result") == acceptance.PASSED)
         except (checks.CheckError, SandboxError, OSError, ValueError) as error:
             log.info("build %s: the page check could not run before finish (%s)", build.ref, type(error).__name__)
         else:

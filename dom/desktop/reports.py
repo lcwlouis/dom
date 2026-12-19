@@ -88,7 +88,7 @@ class DesktopReports:
         self, task_id: int, steps: int, chat_id: int, extra: int, token: str, container: str = DEFAULT,
         for_chat: str | None = None, why: str = "steps",
     ) -> bool:
-        """A desktop task used up its steps or time (`why`) again after extending itself once: ask the owner to keep
+        """A desktop task used up its steps or time (`why`) with no automatic grant. Ask the owner to keep
         going or wrap up now. The buttons carry the pause's single-use token. False when no card went out, so nobody
         can answer."""
         app = self.app
@@ -100,13 +100,14 @@ class DesktopReports:
         ref = await app.store.public_id("d", task_id)
         task_row = await app.store.get_desktop_task(chat_id, task_id)
         attempt = int(task_row.get("attempt") or 1) if task_row else 1
+        previous = ", extended itself once," if task_row and task_row.get("auto_extra_steps") else ""
         buttons = [
             InlineKeyboardButton(text=f"Keep going (+{extra} steps)", callback_data=f"desktop:more:{ref}:{token}"),
             InlineKeyboardButton(text="Wrap up now", callback_data=f"desktop:wrap:{ref}:{token}"),
         ]
         sent = await notice.send_notice(
             app, chat_id, f"Desktop task #{ref}{whose} is out of {why}",
-            [f"It used {steps} steps{where}, extended itself once, and isn't done.",
+            [f"It used {steps} steps{where}{previous} and isn't done.",
              "Keep going, or wrap up? No answer wraps up."],
             path=inspect_events.task_path(ref, attempt), buttons=buttons,
         )

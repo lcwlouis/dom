@@ -565,6 +565,9 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
     steps = [call("run_python", code=mkdir)]
     steps.extend(call("write_file", path=f"{root}/{path}", content=data) for path, data in files.items())
     if scenario == "choices":
+        # Reach the real progress gate with a measured result at step 100.
+        # Padding turns carry no check evidence of their own.
+        steps.extend({"content": "Working."} for _ in range(99 - len(steps)))
         steps.append(call("run_checks"))
     app.client = Engine(steps, call("finish", result="Built group records."))
     worker = adopt(app, DesktopWorker(app, box))
@@ -646,6 +649,7 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
     assert "two viewers" in " ".join(review["build"]["lines"])
     if scenario == "choices":
         # One explicit check and one independent check on the commit.
+        assert (row["steps"], row["extra_steps"], row["auto_extra_steps"]) == (101, 100, 100)
         assert browser.started == ["page", "accept", "page", "accept"]
         assert "single select" in build.note()
         assert "record_choice" in receipt["plugin"]["acceptance"]["ran"]

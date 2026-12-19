@@ -1,0 +1,1 @@
+- **Automatic build extensions.** At step 100, a build you requested can continue to 150 if a new check passed in the last 20 steps. This adds no time and keeps the spending and loop limits. Otherwise Dom asks whether to continue.

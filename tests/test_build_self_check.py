@@ -789,3 +789,35 @@ async def test_only_finish_can_reuse_the_last_successful_browser_check(tmp_path,
     if change == "none":
         assert not await building.self_check(None, build)
         assert len(pages) == 2
+
+
+async def test_plugin_milestones_come_from_measured_checks_and_do_not_refresh(tmp_path, monkeypatch):
+    a_plugin_with_a_page(monkeypatch, None, [])
+    plugin, _ = building._working(None)
+    plugin.manifest.storage = True
+    plugin.manifest.page = SimpleNamespace(uploads=False, scopes=["group"])
+    build = a_build(tmp_path, plugins=object())
+    build.page_spec = {"scope": "group", "shared_state": True, "buttons": [{"label": "Add", "change": 1}],
+                       "start": 0, "value_label": "Items"}
+
+    def trial(runner, plugin, found):
+        found["trial"] = {"label": "self-test", "error": None}
+
+    async def run_page(*args):
+        return {"error": None, "widths": [
+            dict(width=w, loaded=True, hung=False, errors=[], csp=[], requests=[], axe=[])
+            for w in checks.PAGE_WIDTHS
+        ]}, {}
+
+    async def accept(*args, **kwargs):
+        return acceptance.result("unverified" if build.step == 70 else "passed", None)
+
+    monkeypatch.setattr(built, "trial", trial)
+    monkeypatch.setattr(checks, "run_page", run_page)
+    monkeypatch.setattr(acceptance, "run", accept)
+    build.step = 70
+    await building.self_check(None, build)
+    assert build.first_pass == {"plugin self-test": 70, "browser checks": 70}
+    for build.step in (88, 97):
+        await building.self_check(None, build)
+        assert build.first_pass == {"plugin self-test": 70, "browser checks": 70, "page acceptance": 88}
