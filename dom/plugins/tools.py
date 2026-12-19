@@ -123,6 +123,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
                   *(str(button.get("label") or "") for button in page.get("buttons") or [] if isinstance(button, dict))]
         if records := page.get("records"):
             labels.extend(records["fields"])
+            for choice in records.get("choices", []):
+                labels.extend(choice["options"])
             for case in [records["create"], records["edit"], records["other"], *records["reject"]]:
                 labels.extend([*case["values"], *case.get("input", []), case.get("row") or case["message"]])
         check_local_private_text(app.config, app.home, [name, brief, why or "", *labels])
@@ -239,6 +241,9 @@ async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
     if state == "records":
         lines.append("Editable records require group scope." if scope != "group" else
                      "Editable group records supported. Give page.records with synthetic examples and shared_state true.")
+        if scope == "group" and image == "none":
+            lines.append("Use page.records.choices for fixed alternatives such as Read and Unread. "
+                         "Leave open-ended fields as text. Only set show_first if the owner asks for that order.")
     elif state == "other":
         lines.append(projects.page_unverifiable({"shared_state": True}))
     elif state == "counter":
@@ -296,6 +301,16 @@ RECORD_SCHEMA = {
                    "before approval. Never include uploaded data.",
     "properties": {
         "fields": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
+        "choices": {
+            "type": "array", "minItems": 1, "maxItems": 4,
+            "description": "For fixed alternatives on custom lists use a dropdown, e.g. field status with options "
+                           "Unread, Read. Use exact values in every example. Omit for upload or money templates.",
+            "items": {"type": "object", "properties": {
+                "field": {"type": "string"},
+                "options": {"type": "array", "minItems": 2, "maxItems": 8,
+                            "items": {"type": "string", "minLength": 1, "maxLength": 40}}},
+                "required": ["field", "options"], "additionalProperties": False},
+        },
         "show_first": {
             "type": "object",
             "description": "Only for an explicitly requested priority on a custom list, e.g. status = Unread first. "

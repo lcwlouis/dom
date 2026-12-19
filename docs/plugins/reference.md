@@ -224,6 +224,10 @@ scopes = ["owner_dm"]          # owner_dm, friend_dm, group; default ["owner_dm"
   1280 px wide. A console error, an attempted network request, a page that stops
   answering or a serious accessibility finding (axe-core) fails the build. Give
   the page an `html lang`, a title and a `main` landmark.
+- An explicit `run_checks` runs the browser checks afresh. When they pass, the next
+  `finish` on that attempt can reuse the result if the plugin files and requested page
+  are identical and there has been no revision. Dom still runs the project tests,
+  loads the plugin and runs its trial. The committed version gets a separate browser check.
 
 Pages are served only when [`[plugins.pages]`](../reference/configuration.md)
 is on, on a public hostname of their own that is not the dashboard's. The
@@ -360,9 +364,21 @@ For a trusted template with `list_total`, Dom fills in the form's exact wording 
 fields and malformed decimal amounts before you approve the draft. The approved check stays
 fixed. If an older draft expects an incompatible warning, ask for a fresh draft.
 
-For custom pages, the check fills visible inputs or textareas by `name`, presses **Save** and
+For custom pages, the check fills visible inputs, textareas or dropdowns by `name`, presses **Save** and
 **Edit**, and reads one visible `[data-record]` result per row with controls
 outside it. Show warnings in `[data-message]`. Dom supplies this markup for templates.
+
+For a custom list with fixed choices, declare them in `page.records.choices`.
+For example, a reading list can use `[{"field":"status","options":["Unread","Read"]}]`.
+Use a labeled single `<select name="status">` with those two values in that order.
+The visible option labels and values must match exactly. Restore the selection on **Edit**.
+In the save tool, reject any unlisted value on creation or edit. Return a JSON object
+with a nonempty `message` and leave storage unchanged. Dom checks both paths directly.
+
+A list can declare up to four such fields, each with two to eight distinct options
+of up to 40 characters. Use a listed value in every example, including examples
+that test validation of other fields. Only declare choices when the request defines
+a fixed set. Image intake and money templates keep their own controls.
 
 Custom lists display records in creation order by default. To show unread books first,
 for example, set `page.records.show_first` to `{"field":"status","value":"Unread"}`.

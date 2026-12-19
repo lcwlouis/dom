@@ -752,3 +752,40 @@ async def test_retry_does_not_repeat_an_impossible_money_warning(make_app):
     ok, message = await plugin_tools.try_again(app, row["id"])
     assert not ok and "fresh draft" in message
     assert message in plugin_tools.TRY_AGAIN_GONE
+
+
+@pytest.mark.parametrize("change", ["none", "files", "spec", "failed", "unverified", "explicit"])
+async def test_only_finish_can_reuse_the_last_successful_browser_check(tmp_path, monkeypatch, change):
+    trials, pages = [], []
+    a_plugin_with_a_page(monkeypatch, None, trials)
+    plugin, _ = building._working(None)
+    plugin.hash = "first"
+    plugin.manifest.storage = True
+    plugin.manifest.page = SimpleNamespace(uploads=False, scopes=["group"])
+    build = a_build(tmp_path, plugins=object())
+    build.page_spec = {"scope": "group", "shared_state": True, "buttons": [{"label": "Add", "change": 1}],
+                       "start": 0, "value_label": "Items"}
+
+    async def run_page(*args):
+        pages.append(plugin.hash)
+        return {"error": None}, {}
+
+    async def accept(*args, **kwargs):
+        if len(pages) == 1 and change in ("failed", "unverified"):
+            return acceptance.result(change, "record")
+        return acceptance.result("passed", None)
+
+    monkeypatch.setattr(checks, "run_page", run_page)
+    monkeypatch.setattr(acceptance, "run", accept)
+    first = await building.self_check(None, build, preview=True)
+    assert bool(first) == (change == "failed")
+    if change == "files":
+        plugin.hash = "other"
+    if change == "spec":
+        build.page_spec["start"] = 5
+    assert not await building.self_check(None, build, preview=change == "explicit")
+    assert len(trials) == 2
+    assert len(pages) == (1 if change == "none" else 2)
+    if change == "none":
+        assert not await building.self_check(None, build)
+        assert len(pages) == 2

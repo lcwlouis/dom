@@ -2044,6 +2044,8 @@ class DesktopWorker:
             run.sites.clear()
             run.screenshots.clear()
             draft, progress.note = None, ""
+            if run.build is not None:
+                run.build.page_pass = None
             order = ""
             if "show_first" in item:
                 if run.build is None or not run.build.page_spec:

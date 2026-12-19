@@ -63,6 +63,8 @@ PASSED, FAILED, UNVERIFIED, SKIPPED = "passed", "failed", "unverified", "skipped
 # What the builder is told to do about a failure, in its fix round (`problem`).
 FIXES = {
     "record": "Use the named fields, exact result rows and records storage format from the page specification.",
+    "record_choice": "Use a named single select for each choices field with the exact enabled labels and values "
+                     "in order. The Save tool must reject other values with a message and no write.",
     "record_order": "Show matching rows first on every render, including after edits. Keep storage in insertion order.",
     "record_scale": "Keep decimal entry in the trusted template and pass whole-cent strings to the save tool.",
     "record_total": "Declare the requested list_total money field and return the full list from read and save.",
@@ -147,6 +149,8 @@ def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
     if not plugin.manifest.storage:
         return result(FAILED, "no_state")
     if records := spec.get("records"):
+        if records.get("choices") and page.uploads:
+            return result(FAILED, "record_choice")
         if records.get("show_first") and page.uploads:
             return result(FAILED, "record_order")
         if records.get("list_total") and (page.list_total != records["list_total"]
@@ -208,6 +212,8 @@ def record_script(records: dict, decimal_fields: set[str]) -> tuple[dict[str, Vi
             options["display"] = [item["row"] for item, _ in sorted(expected, key=lambda pair: not matches(pair[0]))]
         if money_list:
             options["total"] = list_total_text(records, expected)
+        if records.get("choices"):
+            options["choices"] = records["choices"]
         add(tab, "read", expected=expected, reason=reason, **options)
 
     add("a", "open")
@@ -256,6 +262,8 @@ def record_script(records: dict, decimal_fields: set[str]) -> tuple[dict[str, Vi
     ran = ["records", "record_retry", "conflict", "isolated"]
     if first:
         ran.append("record_order")
+    if records.get("choices"):
+        ran.append("record_choice")
     if money_list:
         ran.append("money_list")
     if records["reject"]:
@@ -389,6 +397,11 @@ def record_problem(run: Run, step: dict, index: int, ids: dict[tuple[str, int], 
         return step["reason"]
     if not isinstance(view, dict) or not isinstance(stored, dict):
         return step["reason"]
+    for choice in step.get("choices", []):
+        dropdowns = view.get("dropdowns")
+        pos = step["names"].index(choice["field"])
+        if not isinstance(dropdowns, list) or pos >= len(dropdowns) or dropdowns[pos] != choice["options"]:
+            return "record_choice"
     expected = step["expected"]
     shown = reversed(expected) if "total" in step else expected
     expected_rows = step.get("display", [case["row"] for case, _ in shown])
@@ -421,12 +434,36 @@ def record_problem(run: Run, step: dict, index: int, ids: dict[tuple[str, int], 
     return None
 
 
-def conflict_response(text: str) -> bool:
+def response_message(text: str) -> str:
     try:
         data = json.loads(text)
     except (ValueError, RecursionError):
-        return False
-    return isinstance(data, dict) and data.get("message") == "revision conflict"
+        return ""
+    message = data.get("message") if isinstance(data, dict) else None
+    return message if isinstance(message, str) else ""
+
+
+def invalid_choices(records: dict, seen: Run, edit_index: int):
+    """Try a new row and a current edit, changing just one constrained field each time."""
+    if seen.dropped_call is None:  # the missing retry evidence already prevents a pass
+        return
+    create_tool, create = seen.dropped_call
+    for choice in records.get("choices", []):
+        position = records["fields"].index(choice["field"])
+        unknown = secrets.token_hex(6)
+        while unknown in choice["options"]:
+            unknown += "x"
+        example = choice["options"][0]
+        misspelling = example.lower() if example.lower() != example else example.upper()
+        if misspelling in choice["options"] or len(misspelling) > 40:
+            misspelling = unknown
+        for tool, saved, case, value, revision in (
+            (create_tool, create, "create", unknown, 0),
+            (seen.edit_tool, seen.saves[edit_index], "edit", misspelling, 2),
+        ):
+            values = list(records[case]["values"])
+            values[position] = value
+            yield tool, {**saved, "op": secrets.token_hex(16), "values": values, "revision": revision}
 
 
 def judge_records(run: Run, steps: list[dict]) -> tuple[str, str | None]:
@@ -646,7 +683,7 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
                                 if step.get("edit"):
                                     seen.edit_tool = request["tool"]
                             elif (step.get("stale") and request["tool"] == seen.edit_tool
-                                  and conflict_response(text)):
+                                  and response_message(text) == "revision conflict"):
                                 seen.saves[index] = request["args"]
                     # The first call of the dropped press that changed the stored state: it was kept, and the page
                     # hears the line went down. A read before it is answered as usual.
@@ -684,7 +721,16 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
                             "values": spec["records"]["create"]["values"]}
                     ok, text, wrote = await call(viewers["a"], seen.edit_tool, args)
                     calls += 1
-                    seen.backend_conflict = ok and not wrote and conflict_response(text)
+                    seen.backend_conflict = ok and not wrote and response_message(text) == "revision conflict"
+                    # Probe the actual save tool in throwaway storage. A select alone cannot
+                    # prevent another caller from saving a misspelling or an unknown status.
+                    for tool, invalid in invalid_choices(records, seen, index - 1):
+                        ok, text, wrote = await call(viewers["a"], tool, invalid)
+                        calls += 1
+                        if seen.gap:
+                            return result(UNVERIFIED, seen.gap, calls)
+                        if not ok or wrote or response_message(text).strip() in ("", "revision conflict"):
+                            return result(FAILED, "record_choice", calls)
                 if judge(seen, steps[:index + 1], spec.get("value_label", ""))[0] == FAILED:
                     break  # a failure decides it: the rest of the script can't undo it
             elif answer.get("done") is True:

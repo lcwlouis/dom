@@ -108,7 +108,7 @@ _TOOLS = {
     "run_checks": (
         "Run Dom's own checks on the build as it stands: the project's tests, and for a plugin build Dom's plugin "
         "loader on plugin/, its tests, its self_test trial and its page check. Returns exactly what fails, or that they "
-        "pass. finish runs them too.",
+        "pass. finish may reuse an unchanged browser pass. The final commit is checked independently.",
         {},
     ),
     "finish": ("Finish with a concise result, how it went and optional sandbox files to send. outcome is done only when "

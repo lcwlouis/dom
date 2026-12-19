@@ -844,7 +844,7 @@ PRESS = """(({label, names, values, target, edit_index, read}) => {
     const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
     return hit !== null && (hit === item || item.contains(hit));
   };
-  const fields = [...document.querySelectorAll('input:not([type]), input[type=text], input[type=search], input[type=number], textarea')];
+  const fields = [...document.querySelectorAll('input:not([type]), input[type=text], input[type=search], input[type=number], textarea, select')];
   const fieldFor = name => fields.find(item => item.name === name && !item.readOnly && usable(item, true));
   if (read) {
     const visible = item => usable(item, true) ? norm(item.innerText) : null;
@@ -852,7 +852,16 @@ PRESS = """(({label, names, values, target, edit_index, read}) => {
     const status = document.querySelector('[data-message]');
     const total = document.querySelector('#dom-list-total');
     const footers = [...document.querySelectorAll('#dom-rows tfoot')].map(visible);
-    return JSON.stringify({rows, total: total && visible(total), footers,
+    const dropdowns = names.map(name => {
+      const field = fieldFor(name);
+      if (!field || field.tagName !== 'SELECT' || field.multiple) return null;
+      return [...field.options].map(option => {
+        if (option.matches(':disabled') || option.closest('[hidden]') ||
+            getComputedStyle(option).display === 'none' || option.label !== option.value) return null;
+        return option.value;
+      });
+    });
+    return JSON.stringify({rows, total: total && visible(total), footers, dropdowns,
       message: status && visible(status), draft: names.map(name => fieldFor(name)?.value)});
   }
   if (names) {
@@ -866,7 +875,7 @@ PRESS = """(({label, names, values, target, edit_index, read}) => {
       }
     }
   } else for (const field of fields) {
-    if (field.readOnly || field.value || !usable(field, false)) continue;
+    if (field.tagName === 'SELECT' || field.readOnly || field.value || !usable(field, false)) continue;
     field.value = field.type === 'number' ? '1' : 'Sample item';
     for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true }));
   }

@@ -526,7 +526,7 @@ def test_bad_records_fail_acceptance(change, reason):
 
 
 @needs_browser
-@pytest.mark.parametrize("scenario", ["none", "picker", "money", "priority"])
+@pytest.mark.parametrize("scenario", ["none", "picker", "money", "priority", "choices"])
 async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, scenario):
     from dom.desktop.build import Build
     from dom.desktop.worker import DesktopWorker
@@ -551,6 +551,8 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
     monkeypatch.setattr(box.check_runner, "start", with_browser)
     intake = "picker" if scenario == "picker" else "none"
     plugin = expenses_plugin() if scenario == "money" else records_plugin(PICKER if intake == "picker" else None)
+    if scenario == "choices":
+        plugin = choice_plugin("ok")
     name = plugin.manifest.name
     root = projects.container_path("owner", projects.plugin_project(name), box.projects_mount)
     files = {"plugin/" + path: data.decode() for path, data in plugin.files.items()}
@@ -562,6 +564,8 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
              f"Path({root!r}, 'tests').mkdir(exist_ok=True)")
     steps = [call("run_python", code=mkdir)]
     steps.extend(call("write_file", path=f"{root}/{path}", content=data) for path, data in files.items())
+    if scenario == "choices":
+        steps.append(call("run_checks"))
     app.client = Engine(steps, call("finish", result="Built group records."))
     worker = adopt(app, DesktopWorker(app, box))
     if scenario == "priority":
@@ -590,6 +594,8 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
     turn = ctx(app)
     turn.mark_untrusted()
     requested = projects.check_page_spec(EXPENSES) if scenario == "money" else RECORDS
+    if scenario == "choices":
+        requested = choice_spec(ASSIGNMENT)
     if intake == "picker":
         requested = {**requested, "image_intake": intake}
     await PAGE_CAPABILITIES_TOOL.handler({"scope": "group", "state": "records", "image_intake": intake}, turn)
@@ -638,6 +644,11 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
     digest = receipt["plugin"]["hash"]
     review = await app.plugins.review(name, digest)
     assert "two viewers" in " ".join(review["build"]["lines"])
+    if scenario == "choices":
+        # One explicit check and one independent check on the commit.
+        assert browser.started == ["page", "accept", "page", "accept"]
+        assert "single select" in build.note()
+        assert "record_choice" in receipt["plugin"]["acceptance"]["ran"]
     if scenario == "money":
         assert "money_list" in receipt["plugin"]["acceptance"]["ran"]
     assert await app.plugins.approved() == []
@@ -938,3 +949,71 @@ def test_only_demonstrable_custom_record_priorities_are_accepted():
             projects.check_page_spec({**RECORDS, "records": {**RECORDS["records"], "show_first": priority}})
     with pytest.raises(projects.ProjectError):
         projects.check_page_spec({**prioritized("both"), "image_intake": "picker"})
+
+
+ASSIGNMENT = {"field": "assignment", "options": ["both", "first", "second"]}
+
+
+def choice_spec(*choices):
+    return projects.check_page_spec({**RECORDS, "records": {**RECORDS["records"], "choices": list(choices)}})
+
+
+def test_fixed_choices_are_explicit_and_compatible_with_the_examples():
+    spec = choice_spec(ASSIGNMENT)
+    assert projects.snapshot_page_spec({"page": spec}) == spec
+    assert "assignment (both, first, second)" in projects.page_spec_words(spec)
+    assert projects.with_priority(spec, {"field": "assignment", "value": "second"})["records"]["choices"] == [ASSIGNMENT]
+    for bad in [[], [None], [ASSIGNMENT, ASSIGNMENT], [dict(ASSIGNMENT, field="unknown")],
+                *[[dict(ASSIGNMENT, options=items)] for items in (
+                    ["both"], ["both", "second", ""], ["both", "Both", "second"],
+                    ["both", "first"], ["both", "second", 42], ["both", " second"])]]:
+        with pytest.raises(projects.ProjectError):
+            choice_spec(*bad)
+    with pytest.raises(projects.ProjectError):
+        projects.check_page_spec({**spec, "image_intake": "picker"})
+
+
+def choice_plugin(mode):
+    options = b"""document.createElement(name === 'assignment' ? 'select' : 'input');
+  if (name === 'assignment') {
+    for (const value of ['both', 'first', 'second']) input.add(new Option(value, value));
+  }"""
+    if mode == "missing":
+        options = options.replace(b"'first', ", b"")
+    if mode == "disabled":
+        options += b"\n  if (input.options) input.options[1].disabled = true;"
+    if mode == "wrong_label":
+        options = options.replace(b"Option(value,", b"Option('other',")
+    changes = [] if mode == "text" else [(PAGE_FILE, b"document.createElement('input');", options)]
+    guard = b'    if assignment not in ("first", "second", "both"):\n        return "pick an assignment"\n'
+    if mode == "bad_save":
+        guard = guard.replace(b'return "pick an assignment"', b'assignment = "first"')
+    if mode == "bad_edit":
+        changes.append(("main.py", b"    result = amounts(values)", b"""    if key and values[3] == "BOTH":
+        values[3] = "both"
+    result = amounts(values)"""))
+    changes.append(("main.py", b"    if confirmed", guard + b"    if confirmed"))
+    return mutated_records(*changes)
+
+
+@needs_browser
+@pytest.mark.parametrize("mode", ["ok", "text", "missing", "disabled", "wrong_label", "bad_save", "bad_edit"])
+def test_choice_requires_the_approved_dropdown_and_a_checked_save(mode):
+    spec = choice_spec(ASSIGNMENT)
+    found = accept(choice_plugin(mode), spec=spec)
+    if mode == "ok":
+        assert found["result"] == "passed" and "record_choice" in found["ran"], found
+    else:
+        assert (found["result"], found["reason"]) == ("failed", "record_choice"), found
+
+
+def test_choice_checks_follow_the_observed_create_and_edit_tools():
+    records = choice_spec(ASSIGNMENT)["records"]
+    run = acceptance.Run(dropped_call=("add", {"op": "old", "key": "", "revision": 0}),
+                         edit_tool="update", saves={3: {"key": "row", "op": "edit", "revision": 1}})
+    (add, created), (update, edited) = acceptance.invalid_choices(records, run, 3)
+    assert (add, created["key"], created["revision"]) == ("add", "", 0)
+    assert (update, edited["key"], edited["revision"]) == ("update", "row", 2)
+    assert created["values"][3] not in ASSIGNMENT["options"]
+    assert edited["values"][3] == "BOTH"
+    assert len({"old", "edit", created["op"], edited["op"]}) == 4
