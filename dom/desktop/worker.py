@@ -30,6 +30,7 @@ import httpx
 from dom.actions import SendFile
 from dom.agent import _well_formed
 from dom.desktop import build as building, checks, guest_files, inspection, navigation, network, offline, samples, subscription, tools
+from dom.desktop.build_shadow import BuildShadow
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, ActionNotDispatched, FileMissing, NotRemoved, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
@@ -602,12 +603,7 @@ class Run:
         elapsed = max(0, self.work_seconds + self.added_seconds - (self.deadline - asyncio.get_running_loop().time()))
         minutes, seconds = divmod(int(elapsed), 60)
         passed = {name: step for name, step in self.build.first_pass.items() if step}
-        checks = ["project tests"] if self.build.manifest.test else []
-        if self.build.manifest.plugin:
-            checks.append("plugin self-test")
-            if self.build.page_spec and not self.build.page_spec.get("none"):
-                checks.extend(["browser checks", "page acceptance"])
-        remaining = [name for name in checks if name not in passed]
+        remaining = [name for name in self.build.required_checks() if name not in passed]
         recent = max(passed.values(), default=0)
         return [
             f"{steps} steps used · {minutes}m {seconds:02d}s working · estimated ${spent:.3f} spent",
@@ -2092,6 +2088,15 @@ class DesktopWorker:
         draft = None
         pending = False
         repeats, results = _Repeats(), _Results()
+        shadow = BuildShadow() if run.owner_build else None
+
+        def request() -> list[dict]:
+            # Project the current draft observations onto this request only.
+            # Never cache an outdated checkpoint in the model's history.
+            if not results.pruned or not run.owner_build or run.build is None:
+                return messages
+            last = messages[-1]
+            return [*messages[:-1], {**last, "content": last["content"] + "\n" + run.build.checkpoint()}]
 
         async def revised(*, closing: bool = False, skipped: list | None = None) -> bool:
             nonlocal draft
@@ -2113,6 +2118,8 @@ class DesktopWorker:
             if run.build is not None:
                 run.build.page_pass = None
                 run.build.retire_progress()
+            if shadow is not None:
+                shadow.revised()
             order = ""
             if "show_first" in item:
                 if run.build is None or not run.build.page_spec:
@@ -2133,7 +2140,8 @@ class DesktopWorker:
             progress.paused = await pause(run.usage_chat, run.started_at, progress.final) or ""
             return not progress.paused
 
-        with model_request("desktop", run.usage_chat, allowed):
+        reporting = shadow.reporting(run, progress) if shadow else contextlib.nullcontext()
+        with model_request("desktop", run.usage_chat, allowed), reporting:
             while True:
                 why = ""  # set when the work has to stop: "steps", "time" or "loop"
                 while not why:
@@ -2157,7 +2165,7 @@ class DesktopWorker:
                                     raise
                                 why = "cost"  # the money kept back for the wrap-up call is still there
                                 break
-                            reply = await self.app.client.complete(messages, schemas)
+                            reply = await self.app.client.complete(request(), schemas)
                     except TimeoutError:
                         if not limit.expired():
                             raise
@@ -2356,11 +2364,19 @@ class DesktopWorker:
                         if not why:
                             if _waits(call["function"]):
                                 repeats.reset()
+                                if shadow is not None:
+                                    shadow.window.clear()
                                 count = 0
                             else:
-                                count = repeats.seen(await self._signature(client, call["function"], text, run))
-                            if count >= REPEAT_STOP:
-                                why = "loop"
+                                signature = await self._signature(client, call["function"], text, run)
+                                count = repeats.seen(signature)
+                                if count >= REPEAT_STOP:
+                                    why = "loop"
+                                elif shadow is not None and run.build is not None:
+                                    if run.navigation is not None and run.navigation.eta is not None:
+                                        shadow.window.clear()
+                                    else:
+                                        shadow.observe(steps, signature, run.build.last_checks)
                             if count >= REPEAT_WARNING:
                                 content += (
                                     f"\nYou have made this same call with the same result {count} times in a row. "
@@ -2407,7 +2423,7 @@ class DesktopWorker:
                 return progress.unverified(problem, run.navigation.submit_site)
             reason = progress.paused
             if steps or why != "early":  # stopped before its first step, there is nothing to report
-                await self._wrap_up(client, run, messages, progress, why)
+                await self._wrap_up(client, run, request(), progress, why)
         if why == "early":
             raise Interrupted(ENDED_SHORT["early"])
         if why == "cost" and not progress.wrapped:  # not even the money kept back bought a report: a spend-cap stop

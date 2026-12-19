@@ -818,6 +818,11 @@ async def test_plugin_milestones_come_from_measured_checks_and_do_not_refresh(tm
     build.step = 70
     await building.self_check(None, build)
     assert build.first_pass == {"plugin self-test": 70, "browser checks": 70}
+    assert "Still to verify: page acceptance, final build" in build.checkpoint()
+    assert "page acceptance unconfirmed" in build.checkpoint()
+    assert "Items" not in build.checkpoint()
     for build.step in (88, 97):
         await building.self_check(None, build)
         assert build.first_pass == {"plugin self-test": 70, "browser checks": 70, "page acceptance": 88}
+        assert f"page acceptance passed at step {build.step}" in build.checkpoint()
+        assert "Still to verify: final build" in build.checkpoint()

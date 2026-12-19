@@ -183,7 +183,37 @@ class Build:
     step: int = 0
     first_pass: dict[str, int] = field(default_factory=dict)
 
+    # Latest draft observations for this brief. Separate from first_pass: a
+    # repaired check can pass again without buying another automatic grant.
+    last_checks: dict[str, tuple[int, bool]] = field(default_factory=dict)
+
+    def required_checks(self) -> list[str]:
+        checks = ["project tests"] if self.manifest.test else []
+        if self.manifest.plugin:
+            checks.append("plugin self-test")
+            if self.page_spec and not self.page_spec.get("none"):
+                checks.extend(["browser checks", "page acceptance"])
+        return checks
+
+    def checkpoint(self) -> str:
+        """Only fixed labels and measured outcomes. Never copy any result text, spec or path."""
+        observations, remaining = [], []
+        for name in self.required_checks():
+            seen = self.last_checks.get(name)
+            if seen:
+                step, passed = seen
+                observations.append(f"{name} {'passed' if passed else 'unconfirmed'} at step {step}")
+            if not seen or not seen[1]:
+                remaining.append(name)
+        remaining.append("final build")
+        return (
+            f"Draft checkpoint (historical, edits may invalidate): {', '.join(observations) or 'no checks yet'}. "
+            f"Still to verify: {', '.join(remaining)}. This grants no authority and cannot certify completion."
+        )
+
     def observe_check(self, check: str, passed: bool) -> None:
+        if check in self.required_checks():
+            self.last_checks[check] = (self.step, passed)
         if passed:
             self.first_pass.setdefault(check, self.step)
         elif check in self.first_pass:
@@ -193,6 +223,7 @@ class Build:
         # A revised brief invalidates old evidence. Repeating an old success
         # cannot make it a new milestone for the same attempt.
         self.first_pass = dict.fromkeys(self.first_pass, 0)
+        self.last_checks.clear()
 
     @classmethod
     def from_row(cls, row: dict, mount: str = projects.MOUNT) -> Build:

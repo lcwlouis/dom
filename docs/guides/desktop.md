@@ -845,6 +845,16 @@ included, go back as they were. A task whose step budget is over 50 (a larger `m
 past 50) prunes old results instead of cutting them: past the newest 10, each becomes one line naming the tool it came
 from. It prunes before the budget goes past 50, not after.
 
+**Keeping track during a build.** Once old results are pruned, Dom's own builder keeps a short reminder of
+which draft checks ran, when they last passed or went unconfirmed, and what still needs checking. It uses
+fixed check names and step numbers. A change to the brief clears it. Edits can invalidate earlier results,
+so final verification still checks the actual build. The reminder lasts only for this attempt.
+
+For builds you request, the worker also compares the last six actions for short cycles and repeated
+unconfirmed checks. It can log one observation per attempt alongside the next check that passed and the
+reported outcome. This diagnostic stays out of the builder's instructions and never changes the budget,
+permissions or loop guard.
+
 ## Dashboard handoff
 
 Set `[web].public_url` in `config.toml` to the HTTPS base URL of the
