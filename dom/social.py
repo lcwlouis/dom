@@ -75,7 +75,13 @@ def conversation_cue(
             break
         # Only the immediate follow-up qualifies. A partial reply can sit between the two messages.
         if reply_gap is not None and row.msg_id != newest.msg_id:
-            if row.msg_id == reply_gap and not row.is_edited and newest.reply_to_msg_id in (None, reply_gap):
+            # Telegram's Reply can point at the part that arrived instead of the user's original question.
+            quotes_part = (
+                prior is not None and newest.reply_to_msg_id == prior.msg_id and prior.reply_to_msg_id == reply_gap
+                and not prior.is_edited and not prior.forwarded
+            )
+            if (row.msg_id == reply_gap and not row.is_edited
+                    and (newest.reply_to_msg_id in (None, reply_gap) or quotes_part)):
                 parts.append(
                     f"Your reply to message {reply_gap} may be missing or incomplete. If they follow up, "
                     "acknowledge that briefly. Answer from current evidence or say what you can't verify. "
