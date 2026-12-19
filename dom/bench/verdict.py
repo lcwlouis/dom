@@ -23,8 +23,9 @@ from typing import Any, Literal
 from dom.bench import speed
 from dom.bench.cases import Case
 from dom.bench.checks.compat import hard_failures as probe_failures
-from dom.bench.checks.core import CaseResult, Sample, collapse_repeats, collapse_samples, score_sample
+from dom.bench.checks.core import ATTRIBUTED, CaseResult, Sample, collapse_repeats, collapse_samples, score_sample
 from dom.bench.checks.global_ import CALL_CHECKS
+from dom.bench.provenance import attribute
 
 Outcome = Literal["GO", "NO-GO", "INCONCLUSIVE", "DIAGNOSTIC"]
 EXIT_CODES: dict[str, int] = {"GO": 0, "NO-GO": 1, "INCONCLUSIVE": 2, "DIAGNOSTIC": 3}
@@ -45,7 +46,7 @@ CALL_CHECK_IDS = frozenset(check.id for check in CALL_CHECKS)  # kept on an unat
 def score_run(found: dict, cases: list[Case]) -> dict:
     """One run's `scores.json` from its captured files (`rundir.read_run`): the manifest's probe rows, the speed checks
     and metrics, and per case its section, driver, repeats (`{result, samples}`, samples named `<repeat>-<n>`) and case
-    result."""
+    result. Each attributed sample's provenance is worked out again from its calls, steps and delivered actions."""
     from dom.bench.capture import Outcome as Captured
 
     manifest = found["manifest"]
@@ -54,9 +55,10 @@ def score_run(found: dict, cases: list[Case]) -> dict:
         outcomes = found["outcomes"].get(case.id, {})
         by_repeat: dict[int, list[dict]] = defaultdict(list)
         for name in sorted(outcomes, key=_sample_order):
-            sample = Sample(case, name, found["calls"].get(case.id, {}).get(name, []),
-                            Captured.from_json(outcomes[name]))
-            by_repeat[_sample_order(name)[0]].append(score_sample(sample))
+            calls, outcome = found["calls"].get(case.id, {}).get(name, []), Captured.from_json(outcomes[name])
+            if case.driver in ATTRIBUTED:  # a function of the captured files: today's attribution, as the checks are
+                outcome.provenance = attribute(calls, outcome.steps, outcome).to_json()
+            by_repeat[_sample_order(name)[0]].append(score_sample(Sample(case, name, calls, outcome)))
         repeats = [{"result": collapse_samples(rows), "samples": rows} for _, rows in sorted(by_repeat.items())]
         scored[case.id] = {"section": case.section, "driver": case.driver, "repeats": repeats,
                            "result": collapse_repeats([each["result"] for each in repeats]) if repeats else "ERROR"}

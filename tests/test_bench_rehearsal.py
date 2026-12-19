@@ -167,6 +167,7 @@ def test_an_unattributed_sample_on_a_stable_case_is_inconclusive_naming_it(basel
                           reason="planted") if outcome.case == LOST else found
 
     monkeypatch.setattr(capture, "attribute", attribute)
+    monkeypatch.setattr(verdict, "attribute", attribute)  # scoring attributes each sample again from its files
     code, run = candidate(tmp_path)
     assert code == 0  # no hard gate failed: the case is an ERROR, not a model failure
     code, result = compare(baseline, run)

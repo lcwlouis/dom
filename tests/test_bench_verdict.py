@@ -394,3 +394,24 @@ def test_score_run_collapses_samples_and_repeats_from_captured_files():
     assert case["result"] == "FLAKY" and case["section"] == "background"
     assert scored["repeats"] == 2 and scored["status"] == "complete"
     assert {each["id"] for each in scored["speed_checks"]} == {"speed.first-token", "speed.chunk-gap", "speed.overall"}
+
+
+def test_score_run_attributes_each_sample_again_from_its_captured_calls():
+    """Provenance is a function of the captured calls, steps and delivered actions, so `dom bench score` applies a
+    fixed attribution to an old run: here a call Dom cut at its chunk-gap deadline, stored as `unattributed` before
+    `call-failed` existed, scores as a FAIL, not an ERROR."""
+    turn = Case.model_construct(id="tools.stalled", section="tools", tier="quick", driver="turn", chat="owner", at=AT,
+                                checks=[], pinned=[])
+    stalled = {"kind": "chat", "step_index": 1, "state": "partial", "error": "ReadTimeout: ", "response": None,
+               "trace": {"kind": "chat", "deadline": "between_chunks", "status": "ReadTimeout"}}
+    stored = {"case": turn.id, "sample": "0-0", "delivered": None, "performed": [], "sent": [], "tools": [],
+              "store": {}, "fleet": [], "steps": ["effort=light (jev 1.00)"], "wall_s": 33.0, "error": "ReadTimeout",
+              "extra": {}, "provenance": {"label": "unattributed", "reason": "no candidate"}}
+    found = {"manifest": {"tier": "quick", "repeats": 1, "status": "complete"},
+             "calls": {turn.id: {"0-0": [stalled]}}, "outcomes": {turn.id: {"0-0": stored}}}
+    scored = verdict.score_run(found, [turn])["cases"][turn.id]
+    sample = scored["repeats"][0]["samples"][0]
+    assert (sample["label"], sample["flag"]) == ("call-failed", "between_chunks")
+    assert scored["result"] == "FAIL"
+    answered = next(row for row in sample["checks"] if row["id"] == "global.model-answered")
+    assert (answered["pass"], answered["reason"]) == (False, "call-failed")
