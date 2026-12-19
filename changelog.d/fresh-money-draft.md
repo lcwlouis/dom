@@ -1,0 +1,1 @@
+- New money-list proposals accept matching capitalised field names and a single complete rejection example. Missing examples still need correction, and existing approved checks stay unchanged.

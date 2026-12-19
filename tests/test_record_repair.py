@@ -96,3 +96,32 @@ async def test_capabilities_explain_records_shape_before_a_malformed_draft(make_
     assert turn.page_preflight.needs is None and await app.store.desktop_tasks(OWNER) == []
     assert hint in guidance and hint in error
     assert "one string per field" in guidance
+
+
+def test_only_proposed_money_lists_normalise_field_case_and_complete_single_rejection():
+    from dom import projects
+    from dom.plugins.tools import draft_page_spec
+
+    def case(label, units):
+        return {"input": [label, units], "values": [label, units.replace(".", "")], "row": label + units}
+
+    records = {
+        "fields": ["Item", "Cost"], "list_total": "Cost",
+        "create": case("Tea", "2.30"), "edit": case("Tea", "2.50"), "other": case("Milk", "1.30"),
+        "reject": {"values": ["", "2.30"], "message": "Name required"},
+    }
+    page = {"scope": "group", "shared_state": True, "records": records}
+    with pytest.raises(projects.ProjectError):
+        projects.check_page_spec(page)
+    for raw in (page, json.dumps(page)):
+        result = draft_page_spec(raw)
+        fixed = result["records"]
+        assert fixed["fields"] == ["item", "cost"] and fixed["list_total"] == "cost"
+        assert fixed["reject"][0]["values"] == ["", "2.30"]
+        assert fixed["create"]["values"] == ["Tea", "230"]
+        assert result == projects.check_page_spec(result)
+    assert records["fields"][0] == "Item" and isinstance(records["reject"], dict)
+    for change in ({"fields": ["Cost", "cost"]}, {"fields": ["İtem", "Cost"]}, {"list_total": "COSTS"},
+                   {"reject": {"values": [], "message": "Empty"}}, {"reject": {"values": ["Tea", "2.30"]}}):
+        with pytest.raises(projects.ProjectError):
+            draft_page_spec({**page, "records": {**records, **change}})

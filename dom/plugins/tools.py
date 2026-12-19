@@ -71,6 +71,19 @@ def draft_page_spec(value: object) -> dict | None:
     """Compile fixed template copy before approval. Never rewrite a saved contract during acceptance."""
     if isinstance(value, str):
         value = _page_object(value)
+    # Only a fresh money proposal has a single field reference and fixed template
+    # copy. Keep the stored contract strict, and never infer missing field values.
+    records = value.get("records") if isinstance(value, dict) else None
+    if isinstance(records, dict) and isinstance(records.get("list_total"), str):
+        fields = records.get("fields")
+        total = records["list_total"]
+        if (isinstance(fields, list) and total.isascii() and total in fields
+                and all(isinstance(key, str) and key.isascii() for key in fields)):
+            proposed = {**records, "fields": [key.lower() for key in fields], "list_total": total.lower()}
+            reject = records.get("reject")
+            if isinstance(reject, dict):
+                proposed["reject"] = [reject]
+            value = {**value, "records": proposed}
     try:
         spec = projects.check_page_spec(value)
     except projects.ProjectError as error:
@@ -254,7 +267,8 @@ async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
                      "Editable group records supported. Give page.records with synthetic examples and shared_state true. "
                      "Keep the brief concise. Omit value_label, start and buttons. Put any requested list_total inside records. "
                      "Use lowercase field names. Optional records.reject is an array, even for one example. "
-                     "Each example needs a message and values with one string per field.")
+                     "Each rejection needs a message and values with one string per field. Use an empty string "
+                     "in the blank field position, never an empty array. Saved examples need row instead of message.")
         if scope == "group" and image == "none":
             lines.append("Use page.records.choices for fixed alternatives such as Read and Unread. "
                          "Leave open-ended fields as text. Only set show_first if the owner asks for that order.")
