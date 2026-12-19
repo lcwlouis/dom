@@ -144,7 +144,8 @@ def test_image() -> bytes:
 
 async def probe_image(client) -> bool | None:
     """Ask the model what colour a generated image is. True when it says red, False when it answers otherwise or the
-    server refuses an image; None when nothing could be learned (the server is down), so nothing is cached."""
+    server refuses an image; None when nothing could be learned (the server is down, or a 404 says the model is not
+    served there), so nothing is cached."""
     data = base64.b64encode(test_image()).decode("ascii")
     messages = [{"role": "user", "content": [
         {"type": "text", "text": PROBE_PROMPT},
@@ -153,7 +154,8 @@ async def probe_image(client) -> bool | None:
     try:
         reply = await client.complete(messages, [], once=True, max_tokens=PROBE_TOKENS, timeout=60)
     except httpx.HTTPStatusError as exc:
-        return False if 400 <= exc.response.status_code < 500 and exc.response.status_code not in (401, 402, 403, 408, 429) else None
+        status = exc.response.status_code
+        return False if 400 <= status < 500 and status not in (401, 402, 403, 404, 408, 429) else None
     except Exception:
         return None
     content = reply.get("content")

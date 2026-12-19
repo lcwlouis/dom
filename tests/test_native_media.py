@@ -107,8 +107,26 @@ async def test_probe_sends_a_generated_image_and_reads_the_answer():
     assert part.startswith("data:image/png;base64,") and base64.b64decode(part.split(",")[1]).startswith(b"\x89PNG")
     assert await probe_image(Answering("I see a landscape.")) is False
     assert await probe_image(Answering(error=refusal(400))) is False  # the server turned the image down
+    assert await probe_image(Answering(error=refusal(404))) is None  # the model is not served there: learn nothing
     assert await probe_image(Answering(error=refusal(503))) is None  # nothing learned: nothing cached
     assert await probe_image(Answering(error=httpx.ConnectError("down"))) is None
+
+
+async def test_a_404_from_the_probe_caches_nothing_and_a_later_probe_learns_afresh(make_app):
+    answers = [httpx.Response(404, json={"error": "no such model"}),
+               httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "Red"}}]})]
+    app = make_app()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: answers.pop(0))) as http:
+        app.client = ChatClient(endpoint(), None, http, sleep=no_sleep)
+        native, key = app.dispatch.native, modalities._probe_key("https://llm.test/v1", "m")
+        assert await native.learn(app.client) is None
+        assert await app.store.kv_get(key) is None
+        native.modalities.forget()  # as after a restart: nothing is read back
+        assert await native.modalities.lookup(app.client.endpoint) is None
+        await native.reprobe()
+        assert await app.store.kv_get(key) is not None
+        assert await native.accepted() == {"image"}
+    assert not answers
 
 
 async def test_a_photo_arriving_for_an_unknown_model_probes_in_the_background_not_on_the_reply(make_app):
