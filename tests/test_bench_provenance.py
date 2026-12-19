@@ -129,6 +129,42 @@ def test_no_answer_with_nobody_waiting_is_a_silent_stand_in():
     assert attribute(calls, steps, sent(NO_ANSWER_NOTICE)).label == "stand-in"
 
 
+def stalled(deadline: str | None = "between_chunks", *, state: str = "partial", step_index: int = 1) -> dict:
+    """A chat call Dom cut at its own deadline: a tool call's arguments half streamed, then silence."""
+    return {"kind": "chat", "step_index": step_index, "state": state, "error": "ReadTimeout: ", "response": None,
+            "trace": {"kind": "chat", "deadline": deadline, "status": "ReadTimeout"}}
+
+
+def test_a_call_dom_cut_at_its_deadline_with_nothing_delivered_failed():
+    tool_round = chat(tool_calls=[{"function": {"name": "page_capabilities", "arguments": "{}"}}])
+    for deadline in ("between_chunks", "first_byte"):
+        found = attribute([tool_round, stalled(deadline)], ["effort", "page_capabilities"], sent())
+        assert (found.label, found.reason) == ("call-failed", deadline)
+    assert "call-failed" not in provenance.ANSWERED
+
+
+def test_a_bench_transport_error_is_still_a_harness_error():
+    """A connect error or a timeout Dom set no deadline for (a wrong base_url, the bench's own network) is no answer
+    the model failed to give: it stays unattributed, an ERROR."""
+    refused = {**stalled(None), "error": "ConnectError: refused", "trace": {"kind": "chat", "status": "ConnectError"}}
+    assert attribute([refused], ["effort"], sent()).label == "unattributed"
+    finished = stalled(state="complete")  # a deadline on a record the transport saw finish is not a cut call
+    assert attribute([finished], ["effort"], sent()).label == "unattributed"
+
+
+def test_a_silence_left_only_by_a_malformed_repair_is_flagged():
+    """A malformed first answer (as `"gif": ""` was) and a retry that empties its bubbles reads as silence: still
+    `silent`, but flagged, so a lucky pass shows. A chosen no_response after the same retry is not flagged, nor is an
+    empty first answer."""
+    emptied = json.dumps({"no_response": False, "react": None, "bubbles": []})
+    calls = [chat("sleep well, as prose"), chat(emptied, step_index=1)]
+    found = attribute(calls, ["malformed", "final"], sent())
+    assert (found.label, found.reason) == ("silent", provenance.EMPTIED_BY_REPAIR)
+    chosen = [chat("sleep well, as prose"), chat(json.dumps({"no_response": True}), step_index=1)]
+    assert attribute(chosen, ["malformed", "final"], sent()).reason == ""
+    assert attribute([chat(emptied)], ["final"], sent()).reason == ""
+
+
 def test_the_step_names_are_dom_s_own():
     source = AGENT.read_text() + LEDGER.read_text()
     steps = set(re.findall(r'turn_log\.step\("([^"]+)"\)', source))

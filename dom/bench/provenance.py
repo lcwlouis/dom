@@ -5,7 +5,10 @@ leaves the first answer standing; one that is kept replaces only the bubbles (ag
 answer sends a stand-in line. So the delivered actions are attributed from the trace first and the text second: the
 turn's steps name one candidate call (the first usable final answer, or the repair a put-back asked for and no later
 step dropped), and the delivered text must agree with exactly that candidate. Nothing is guessed from overlap: when the
-trace leaves two candidates or the text matches no named call, the label is `unattributed`, a harness error.
+trace leaves two candidates or the text matches no named call, the label is `unattributed`, a harness error. When
+nothing was delivered because Dom cut a call at its own stream deadline (`ModelCall.deadline` on a record the transport
+saw end early), the label is `call-failed`: the candidate's call failed, which its checks score as a FAIL. Any other
+transport error (the bench's own network, a wrong address) stays `unattributed`.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ from dom.turn_ledger import (
     FOLLOW_UP_OPEN, GOAL_UNCHANGED, NOT_DONE, NOTHING_TO_BACK, UNSET_REMINDER, WAITING_LINE, WAITING_TASK_LINE,
 )
 
-Label = Literal["first", "repair", "edited", "silent", "stand-in", "unattributed"]
+Label = Literal["first", "repair", "edited", "silent", "stand-in", "call-failed", "unattributed"]
 ANSWERED: frozenset[str] = frozenset({"first", "repair", "edited", "silent"})  # global.model-answered passes on these
 
 # The turn_log steps of dom/agent.py the trace is read by (a test pins each one to the source).
@@ -51,6 +54,11 @@ FIXED_LINES = (
 )
 # What a kept style repair leaves as the first answer had it: every field but the bubbles.
 FIELDS = ("no_response", "private", "react", "sticker", "gif", "voice", "image", "video_note")
+# Dom's own stream deadlines (dom.llm: `ModelCall.deadline`): a call cut at one failed, whatever the transport saw.
+DEADLINES = ("first_byte", "between_chunks", "overall")
+# The reason on a `silent` label when the silence is only a retry after a malformed answer that came back with no
+# bubbles and no no_response: production sends nothing, but the model never chose silence.
+EMPTIED_BY_REPAIR = "emptied by a malformed retry"
 
 
 @dataclass
@@ -86,7 +94,11 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
         if NO_ANSWER in steps:
             return result("stand-in")
         if named.candidate is not None and _says_nothing(named.parsed[named.candidate]):
-            return result("silent", bubbles=named.candidate, fields=named.candidate)
+            parsed = named.parsed[named.candidate]
+            emptied = named.after_malformed and named.candidate == named.first and not parsed.no_response
+            return result("silent", EMPTIED_BY_REPAIR if emptied else "", named.candidate, named.candidate)
+        if deadline := _cut_at_deadline(calls):
+            return result("call-failed", deadline)
         return result("unattributed", "nothing delivered" if named.candidate is not None else "no candidate")
     text = _text(sent)
     if len(sent.bubbles) == 1 and sent.bubbles[0].text in STAND_INS:
@@ -113,6 +125,7 @@ class _Named:
     fields_from: int | None = None
     ambiguous: bool = False
     cut: bool = False
+    after_malformed: bool = False  # the first answer came after an answer Dom could not read
 
 
 def _named(calls: list[dict], steps: list[str]) -> _Named:
@@ -142,6 +155,7 @@ def _named(calls: list[dict], steps: list[str]) -> _Named:
             continue  # a tool round or a malformed answer: production asks again
         if not stack:
             named.first = index
+            named.after_malformed = any(_malformed(calls[earlier]) for earlier in writers if earlier < index)
             stack.append((index, index, None))
             pending = None
             continue
@@ -188,6 +202,21 @@ def raw_bubbles(call: dict) -> int | None:
         if _actions(value) is not None and isinstance(value.get("bubbles"), list):
             found = len(value["bubbles"])
     return found
+
+
+def _malformed(call: dict) -> bool:
+    """An answer in words Dom could not read as actions (not a tool round)."""
+    reply = _response(call)
+    return not reply.get("tool_calls") and bool(reply.get("content")) and _final(call) is None
+
+
+def _cut_at_deadline(calls: list[dict]) -> str | None:
+    """The deadline Dom cut a call of the sample at, on a record the transport saw end early, if any."""
+    for call in calls:
+        deadline = (call.get("trace") or {}).get("deadline")
+        if deadline in DEADLINES and call.get("state") == "partial":
+            return deadline
+    return None
 
 
 def _says_nothing(actions: Actions | None) -> bool:
