@@ -6,7 +6,9 @@ spec's assumptions (prefill at `ASSUMED_PREFILL` tokens a second). The seconds a
 prefill time under those assumptions; the pilot's own prefill and decode rates scale both parts. Nothing is expected
 past the case's cap: its live calls times the per-call limit Dom itself applies (`dom.llm.TIMEOUT_SECONDS` for a turn
 round, the caller's own limit for the in-character reminder and the recovery call). A case expected at its cap is
-flagged: at that speed it is an expected hard-gate failure, as production would time out the same way.
+flagged: at that speed it is an expected hard-gate failure, as production would time out the same way. In the full
+tier a voice case runs its own `samples` (or `--samples`), each a whole run of the case, so the prediction and the
+overall cap count every sample.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from dom import escalation, llm, reminders
-from dom.bench.capture import MAX_RERUNS
+from dom.bench.capture import MAX_RERUNS, sample_count
 from dom.bench.cases import Case
 
 ASSUMED_PREFILL = 2_000.0  # tokens a second, the spec's assumption behind every published budget
@@ -78,16 +80,21 @@ def expect(cases: list[Case], rates: Rates) -> list[Expected]:
     return rows
 
 
-def predict(cases: list[Case], rates: Rates, *, repeats: int = 1) -> float:
-    """Predicted minutes of a run: the probes once, then the cases and their worlds `repeats` times."""
+def predict(cases: list[Case], rates: Rates, *, repeats: int = 1, tier: str = "quick",
+            samples: int | None = None) -> float:
+    """Predicted minutes of a run: the probes once, then the cases (each sample of a full-tier voice case, `samples`
+    overriding their own count as `--samples` does) and their worlds `repeats` times."""
     rows = expect(cases, rates)
+    counts = {case.id: sample_count(case, tier, samples) for case in cases}
     probes = sum(row.seconds for row in rows if row.id in PROBES)
-    per_pass = sum(row.seconds for row in rows if row.id not in PROBES) + WORLD_SECONDS
+    per_pass = sum(row.seconds * counts[row.id] for row in rows if row.id not in PROBES) + WORLD_SECONDS
     return round((probes + repeats * per_pass) / 60, 1)
 
 
-def overall_cap(cases: list[Case], *, repeats: int = 1) -> float:
-    """Seconds after which a run stops: the probes' caps, then per pass every case's cap plus the rerun allowance (the
-    `MAX_RERUNS` largest case caps)."""
+def overall_cap(cases: list[Case], *, repeats: int = 1, tier: str = "quick", samples: int | None = None) -> float:
+    """Seconds after which a run stops: the probes' caps, then per pass every sample's case cap (a full-tier voice
+    case runs several, as `predict` counts them) plus the rerun allowance (the `MAX_RERUNS` largest case caps: a rerun
+    is one more sample)."""
     caps = sorted((case_cap(case) for case in cases), reverse=True)
-    return sum(PROBE_CAPS.values()) + repeats * (sum(caps) + sum(caps[:MAX_RERUNS]))
+    runs = sum(case_cap(case) * sample_count(case, tier, samples) for case in cases)
+    return sum(PROBE_CAPS.values()) + repeats * (runs + sum(caps[:MAX_RERUNS]))

@@ -260,3 +260,17 @@ def test_the_component_cap_covers_every_nav_job_and_the_simulator():
     assert full.component_cap(cast, nav=True, sim=False) >= len(nav.PAIRS) * nav.job_timeout(40)
     assert full.component_cap(cast, nav=False, sim=True) == full.SIM_TIMEOUT_S
 
+
+
+def test_the_run_s_cap_counts_every_voice_sample_it_will_run(tmp_path):
+    from argparse import Namespace
+
+    from dom.bench import budget
+
+    voice = next(case for case in load_cases("full") if case.samples)
+    args = Namespace(samples=None, no_nav=True, no_sim=True)
+    job = cli.Job("full", args, KEY, load_cast(), [voice], 1, None)
+    assert cli._cap(job) == budget.overall_cap([voice], tier="full")
+    assert cli._cap(job) > budget.overall_cap([voice])  # quick would run one sample
+    job.args = Namespace(samples=voice.samples + 2, no_nav=True, no_sim=True)
+    assert cli._cap(job) == budget.overall_cap([voice], tier="full", samples=voice.samples + 2)

@@ -204,7 +204,8 @@ def _prepare(args: argparse.Namespace, tier: str, factory: Factory) -> Job:
         except (OSError, ValueError):
             raise Refused("--baseline is not a run folder") from None
     job = Job(tier, args, key, cast, selected, repeats, factory, baseline=baseline)
-    minutes = budget.predict(selected, budget.Rates(), repeats=repeats) if selected else None
+    minutes = budget.predict(selected, budget.Rates(), repeats=repeats, tier=tier, samples=_samples(job)) \
+        if selected else None
     if minutes is not None and minutes > budget.WARN_MINUTES:
         print(f"predicted {minutes:g} minutes at {budget.Rates().decode:g} tok/s, past {budget.WARN_MINUTES}: "
               "narrow the run with --cases")
@@ -259,7 +260,7 @@ def _cap(job: Job) -> float:
 
     if job.tier == "probe":
         return sum(budget.PROBE_CAPS.values()) + llm.TIMEOUT_SECONDS  # the probes and the pilot
-    cap = budget.overall_cap(job.selected, repeats=job.repeats)
+    cap = budget.overall_cap(job.selected, repeats=job.repeats, tier=job.tier, samples=_samples(job))
     if job.tier == "full":
         from dom.bench import full
 

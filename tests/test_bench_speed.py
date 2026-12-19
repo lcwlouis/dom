@@ -220,3 +220,21 @@ def test_case_caps_and_the_overall_cap():
     rerun_allowance = 270 + 180 + 180 + 180  # the four largest case caps
     assert budget.overall_cap(cases) == 782 + 2_105 + rerun_allowance
     assert budget.overall_cap(cases, repeats=2) == 782 + 2 * (2_105 + rerun_allowance)
+
+
+def test_a_full_run_s_voice_samples_count_in_its_prediction_and_its_cap():
+    """A voice case runs its own `samples` in the full tier (or `--samples`), each a whole case: the overall cap and
+    the prediction count every one; the quick tier runs one."""
+    voice = case("chat.voice", output=600, s20=34, s60=14).model_copy(update={"samples": 3})
+    plain = case("chat.plain", output=600, s20=34, s60=14)
+    cap = budget.case_cap(voice)
+    rates = budget.Rates(prefill=2_000, decode=20)
+    one = {row.id: row.seconds for row in budget.expect([voice], rates)}[voice.id]
+    probes = sum(budget.PROBE_CAPS.values())
+    assert budget.overall_cap([voice, plain]) == probes + 2 * cap + 2 * cap  # quick: one sample each, then reruns
+    assert budget.overall_cap([voice, plain], tier="full") == probes + 4 * cap + 2 * cap
+    assert budget.overall_cap([voice, plain], tier="full", samples=5) == probes + 6 * cap + 2 * cap
+    quick = budget.predict([voice, plain], rates)
+    full = budget.predict([voice, plain], rates, tier="full")
+    assert full == pytest.approx(quick + 2 * one / 60, abs=0.1)
+    assert budget.predict([voice, plain], rates, tier="full", samples=5) == pytest.approx(quick + 4 * one / 60, abs=0.1)
