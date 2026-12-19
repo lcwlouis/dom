@@ -1,0 +1,1 @@
+- **Phone and keyboard navigation.** The DM header keeps the full availability time, login help stays beside the task, and Activities brings focused chat controls clear of the pinned column.

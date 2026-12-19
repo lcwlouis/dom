@@ -108,7 +108,7 @@
   {/if}
 {/snippet}
 
-<div class="grid gap-3">
+<div class="@container grid min-w-0 gap-3">
   <div class="flex flex-wrap items-end justify-between gap-3">
     <div class="flex flex-wrap items-end gap-2">
       {#if candidates.length}
@@ -130,7 +130,21 @@
   </div>
 
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div role="region" tabindex="0" aria-label="What each chat hears, by kind of activity" class="overflow-x-auto rounded-xl border bg-surface outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+  <div
+    role="region"
+    tabindex="0"
+    aria-label="What each chat hears, by kind of activity"
+    class="levels overflow-x-auto rounded-xl border bg-surface outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+    onfocusin={(event) => {
+      const control = event.target;
+      if (control instanceof HTMLElement && control.matches(":focus-visible")) {
+        const cell = control.closest("td, th:not(:first-child)");
+        // Keep the chat name alongside the menu. A long column can be wider than the available space.
+        cell?.scrollIntoView({ block: "nearest", inline: "nearest" });
+        if (cell) control.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }}
+  >
     <table class="w-full min-w-max border-separate border-spacing-0 text-sm">
       <caption class="sr-only">Kinds of activity as rows; Groups, Friends and chats with their own levels as columns</caption>
       <thead>
@@ -170,7 +184,7 @@
               {#if row.entries.length}
                 <button
                   type="button"
-                  class="flex w-full min-w-40 items-center gap-1.5 rounded-md px-1 py-1 text-left outline-none hover:bg-raised focus-visible:ring-3 focus-visible:ring-ring/50"
+                  class="flex w-full items-center gap-1.5 rounded-md px-1 py-1 text-left outline-none hover:bg-raised focus-visible:ring-3 focus-visible:ring-ring/50"
                   aria-expanded={expanded}
                   onclick={() => (open = { ...open, [row.family]: !expanded })}
                 >
@@ -178,7 +192,7 @@
                   {@render name()}
                 </button>
               {:else}
-                <div class="flex min-w-40 items-center gap-1.5 px-1 py-1"><span class="size-4 shrink-0" aria-hidden="true"></span>{@render name()}</div>
+                <div class="flex items-center gap-1.5 px-1 py-1"><span class="size-4 shrink-0" aria-hidden="true"></span>{@render name()}</div>
               {/if}
             </th>
             {#each columns as col (col.key)}
@@ -246,3 +260,22 @@
   action={resetting === "all" ? `Reset ${resetCount(columns.map((col) => col.key))} levels` : "Reset its levels"}
   onconfirm={() => resetting && reset(resetting)}
 />
+
+<style>
+  /* Reserve room for a focused select and its ring beside the pinned row label. */
+  .levels {
+    --kind-width: clamp(6.25rem, 100cqi - 13.75rem, 12rem);
+    scroll-padding-inline: calc(var(--kind-width) + 4px) 4px;
+  }
+
+  .levels th:first-child {
+    width: var(--kind-width);
+    max-width: var(--kind-width);
+    overflow-wrap: anywhere;
+  }
+
+  @container (width < 20rem) {
+    .levels { scroll-padding-inline-start: 4px; }
+    .levels th:first-child { position: static; }
+  }
+</style>

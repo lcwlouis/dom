@@ -324,14 +324,14 @@
         class="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 {handoff ? 'border-status-waiting/50 bg-tint' : 'bg-surface'}"
       >
         <div class="grid min-w-0 flex-[1_1_18rem] gap-1">
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2">
             <StatusGlyph status={deskStatusMap[activeTask.status] ?? "running"} />
             <span class="font-medium text-foreground [overflow-wrap:anywhere]" title={activeTask.brief}>{shortTitle(activeTask.brief)}</span>
             <Badge variant="outline" class="font-mono text-[0.75rem]">Attempt {activeTask.attempt ?? 1}</Badge>
           </div>
           {#if handoff}
-            <p class="text-sm font-medium [overflow-wrap:anywhere]">
-              Dom needs you to log in{data.handoff_host ? ` on ${data.handoff_host}` : ""}: {activeTask.error}
+            <p class="flex items-start gap-1 text-sm font-medium [overflow-wrap:anywhere]">
+              <span>Dom needs you to log in{data.handoff_host ? ` on ${data.handoff_host}` : ""}. {activeTask.error}</span>
               <InfoGlyph label="About handoffs">Logins you make here are kept for later tasks.</InfoGlyph>
             </p>
           {:else}

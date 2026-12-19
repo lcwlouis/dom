@@ -177,7 +177,9 @@
     if (!current) return "";
     if (typing || current.typing) return chatId === null ? "typing…" : "Dom is replying…";
     const presence = `${word[current.state]}${current.until ? ` till ${current.until}` : ""}`;
-    return chatId === null ? `Dom is ${presence}` : `${current.scope === "group" ? "Group" : "Friend's DM"} · Dom is ${presence}`;
+    // The workspace already names Dom above this line. Keep room for the full time on a phone.
+    if (chatId === null) return look.on ? presence : `Dom is ${presence}`;
+    return `${current.scope === "group" ? "Group" : "Friend's DM"} · Dom is ${presence}`;
   });
   // The info's chat: the Chats data for its settings, named the way the list names it (never by its id).
   const infoChat = $derived.by(() => {

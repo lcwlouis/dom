@@ -202,7 +202,7 @@
   <div class="min-w-0 flex-1 py-2">
     <h2 data-chat-title tabindex="-1" class="truncate text-title font-semibold tracking-tight">{chatId === null ? "Dom" : title}</h2>
     <!-- Your DM, or another chat read along: what's written here never posts there. -->
-    <p class="truncate text-meta text-muted-foreground">
+    <p class="text-meta text-muted-foreground" class:truncate={chatId !== null}>
       {#if chatId === null}{sub ? `Your DM · ${sub}` : "Your DM"}
       {:else}<span class="max-sm:sr-only">{sub ? `${sub} · ` : ""}</span>Read along{/if}
     </p>
