@@ -91,9 +91,26 @@ async def inspect(dashboard, ref):
     return response.json()
 
 
+async def social_turn(app, script, number, text, response, *, busy):
+    """The same chat path while idle and while the desktop engine's next request is still blocked."""
+    before = len(script.requests)
+    sent = await owner_turn(app, script, number, text, reply(said(response)))
+    assert [row[2] for row in sent] == [response]
+    assert len(script.requests) == before + 1
+    latest, = await app.store.recent_turns(str(OWNER), limit=1)
+    assert latest["build_active"] == int(busy)
+    timing = json.loads(latest["phase_timings"])
+    assert timing["tool_calls"] == 0
+    assert 0 <= timing["first_useful_response_ms"] <= timing["total_ms"]
+    assert not await app.store.turn_effects(OWNER)
+
+
 async def run_build(app, script, dashboard):
+    await social_turn(app, script, 1, "Morning!", "morning, kettle on?", busy=False)
+    assert not await app.store.desktop_tasks(OWNER)
+    app.dispatch.now.advance(minutes=1)
     initial = await owner_turn(
-        app, script, 1, BRIEF,
+        app, script, 2, BRIEF,
         reply(tool_calls=[call("start_desktop_task", {
             "brief": BRIEF, "project": PROJECT, "why": "An offline synthetic swatch.",
             "test_command": "true",
@@ -106,7 +123,7 @@ async def run_build(app, script, dashboard):
     assert (script.staged / "swatch.txt").read_text() == "Sample A: amber\n"
     assert len(initial) == 1 and initial[0][2] == "The amber swatch build has started."
     app.dispatch.jev = Jev(revision={"type": "choice", "choice": "delta", "confidence": .99})
-    change = await owner_turn(app, script, 2, "Actually, change amber to " + PRIVATE_MARKER + ".")
+    change = await owner_turn(app, script, 3, "Actually, change amber to " + PRIVATE_MARKER + ".")
     assert len(change) == 1 and "queued revision 1" in change[0][2] and row["public_id"] in change[0][2]
     assert not await app.store.turn_effects(OWNER)
     assert (script.staged / "swatch.txt").read_text() == "Sample A: amber\n"
@@ -118,9 +135,12 @@ async def run_build(app, script, dashboard):
     revision, = json.loads(updated["revisions_json"])
     assert revision["attempt"] == 1 and revision["applied_at"] and PRIVATE_MARKER in revision["delta"]
     app.dispatch.jev = Jev(revision={"type": "choice", "choice": "other", "confidence": .99})
+    await social_turn(app, script, 4, "Off for tea. Back in a bit.", "save me a biscuit", busy=True)
+    assert (await app.store.get_desktop_task(OWNER, row["id"])) == updated
+    assert (script.staged / "swatch.txt").read_text() == "Sample A: " + PRIVATE_MARKER + "\n"
     app.dispatch.now.advance(minutes=12)
     back = await owner_turn(
-        app, script, 3, "I'm back. Is the swatch build still running?",
+        app, script, 5, "I'm back. Is the swatch build still running?",
         reply(tool_calls=[call("desktop_task_control", {"action": "status", "id": row["public_id"]})]),
         reply(said("The revised indigo swatch build is still running.")),
     )
@@ -237,12 +257,13 @@ async def move_unrelated_goal(app, script):
     other = await app.goals.create("Count paint chips", target_date="2026-01-09")
     reply_text = "I moved your Sort paint chips goal to Sat 10 Jan."
     sent = await owner_turn(
-        app, script, 4, "Move my Sort paint chips goal to January 10.",
+        app, script, 6, "Move my Sort paint chips goal to January 10.",
         reply(tool_calls=[call("goals", {"action": "update", "goal_id": goal["public_id"],
                                         "target_date": "2026-01-10"})]),
         reply(said(reply_text)),
     )
     dates = {row["public_id"]: row["target_date"] for row in await app.goals.list_all()}
+    assert not await app.dispatch.reminders.active()
     assert dates == {goal["public_id"]: "2026-01-10", other["public_id"]: "2026-01-09"}
     assert len(sent) == 1 and sent[0][2] == reply_text, sent
     assert len(await app.store.desktop_tasks(OWNER)) == 1
@@ -262,6 +283,8 @@ async def test_continuous_revision_journey(make_app, tmp_path, browser, monkeypa
                            "GIT_AUTHOR_EMAIL": "fixture@example.test",
                            "GIT_COMMITTER_EMAIL": "fixture@example.test"}.items():
             monkeypatch.setenv(var, value)
+        # Store timestamps and simulated incoming turns share a clock for the build-at-arrival measurement.
+        monkeypatch.setattr("dom.store.tasks._now", lambda: app.dispatch.now().isoformat())
         worker = adopt(app, DesktopWorker(app, box))
         script = SessionModel(staged)
         await online(app, OWNER)
@@ -271,14 +294,17 @@ async def test_continuous_revision_journey(make_app, tmp_path, browser, monkeypa
                 row = await run_build(app, script, dashboard)
             await app.desktop_worker.close()
             assert worker._job.cancelled() and not script.report_requests
-            assert len(deliveries(app)) == 3
+            assert len(deliveries(app)) == 5
             assert (await app.store.get_desktop_task(OWNER, row["id"]))["status"] == "running"
             await app.dispatch.close()
             app.store.close()
 
         restarted = make_app()
+        # Restarting Dom doesn't reset Telegram's sequence of message IDs.
+        restarted.bot._next_id = app.bot._next_id
         adopt(restarted, DesktopWorker(restarted, box))
-        restarted.dispatch.now.advance(minutes=13)
+        restarted.dispatch.now.advance(minutes=14)
+        monkeypatch.setattr("dom.store.tasks._now", lambda: restarted.dispatch.now().isoformat())
         after = SessionModel(staged)
         async with httpx.AsyncClient(transport=httpx.MockTransport(after)) as http:
             restarted.client = chat(http, restarted)
