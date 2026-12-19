@@ -136,6 +136,41 @@ def working_browser():
 needs_browser = pytest.mark.usefixtures("working_browser")
 
 
+@needs_browser
+def test_browser_exits_cleanly_before_profile_cleanup():
+    from dom.desktop import check_helper
+
+    with tempfile.TemporaryDirectory() as work:
+        browser = check_helper.open_browser({"browser": BROWSER}, work)
+        try:
+            assert browser.call("Browser.getVersion")["product"]
+        finally:
+            browser.close()
+        assert browser.process.returncode == 0
+
+
+def test_browser_that_ignores_close_is_killed_and_reaped(tmp_path, monkeypatch):
+    from dom.desktop import check_helper
+
+    browser = check_helper.CDP([sys.executable, "-I", "-c", "import signal; signal.pause()"], {}, tmp_path)
+    wait = browser.process.wait
+
+    def expire_grace_period(timeout=None):
+        if timeout is not None:
+            raise subprocess.TimeoutExpired(browser.process.args, timeout)
+        return wait(timeout=5)
+
+    monkeypatch.setattr(browser.process, "wait", expire_grace_period)
+    try:
+        browser.close()
+        assert browser.process.returncode == -signal.SIGKILL
+        assert browser.out.closed
+        browser.close()  # a second teardown is harmless
+    finally:
+        browser.process.kill()
+        wait()
+
+
 class LocalChecks:
     """The check container, run here: the real check helper, each run in a process group of its own."""
 
