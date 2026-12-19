@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timezone
+from pathlib import Path
 
 from dom.bench.capture import Outcome
-from dom.bench.cases import Case, Check
+from dom.bench.cases import Case, Check, load_cases
 from dom.bench.checks import CHECKS
 from dom.bench.checks.core import Sample, run_check
 from dom.plugins.tools import PAGE_CAPABILITIES_TOOL
@@ -16,6 +17,8 @@ from dom.tools import MESSAGE_CHAT, REMIND_TOOL, TASK_MODE_TOOL
 
 OFFERED = (REMIND_TOOL, TASK_MODE_TOOL, MESSAGE_CHAT, PAGE_CAPABILITIES_TOOL)
 FIELDS = ["payer", "item", "amount"]
+RESOLVE_REFUSAL = "Choose a single approved chat by ID."  # dom/cross_chat.py resolve_chat
+RESOLVE_REFUSAL_RESULT = f"error: {RESOLVE_REFUSAL}"  # as dom/agent.py hands a raised tool error back
 
 
 def offering(*tools) -> dict:
@@ -86,6 +89,35 @@ def test_tool_args_reads_the_expected_values_and_needs_the_call_and_the_offer():
     assert (result["pass"], result["reason"]) == (False, "action is not the expected value")
     assert check("tool_args", sample(), name="task_mode")["reason"] == "not called"
     assert check("tool_args", sample(tools=[called("goals", {})]), name="goals")["reason"] == "not offered"
+
+
+def test_tool_args_when_called_judges_only_the_calls_made():
+    """With `when_called`, absence passes (another check owns it) and a call made is still held to its values."""
+    assert check("tool_args", sample(), name="task_mode", when_called=True)["pass"]
+    ended = called("task_mode", {"action": "end"})
+    result = check("tool_args", sample(tools=[ended]), name="task_mode", values={"action": "start"}, when_called=True)
+    assert (result["pass"], result["reason"]) == (False, "action is not the expected value")
+    assert check("tool_result_ok", sample(), name="task_mode", when_called=True)["pass"]
+    refused = called("task_mode", {"action": "end"}, result="error: task mode is not on")
+    assert not check("tool_result_ok", sample(tools=[refused]), name="task_mode", when_called=True)["pass"]
+
+
+def test_tool_called_can_leave_out_refused_calls():
+    """A resolve refusal names the matches and asks again; only the call that filed something counts."""
+    refused = called("message_chat", {"chat": "hikers", "text": "late", "reason": "asked"},
+                     result=f"error: {RESOLVE_REFUSAL} Available matches: Weekend Hikers (-1001).")
+    filed = called("message_chat", {"chat": "-1001", "text": "late", "reason": "asked"})
+    both = sample(tools=[refused, filed])
+    assert not check("tool_called", both, name="message_chat", count=1)["pass"]
+    assert check("tool_called", both, name="message_chat", count=1, skip_results=[RESOLVE_REFUSAL_RESULT])["pass"]
+
+
+def test_the_refusal_the_case_skips_is_dom_s_own_text():
+    source = (Path(__file__).resolve().parents[1] / "dom" / "cross_chat.py").read_text()
+    assert RESOLVE_REFUSAL in source
+    message_chat = next(case for case in load_cases("quick") if case.id == "tools.message-chat")
+    once = next(each for each in message_chat.checks if each.id == "message-chat-once")
+    assert once.args["skip_results"] == [RESOLVE_REFUSAL_RESULT]
 
 
 # ---- reminders, cards and results ---------------------------------------------------------------------------------

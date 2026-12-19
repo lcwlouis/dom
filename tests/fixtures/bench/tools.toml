@@ -114,25 +114,28 @@ replies = [
   { content = '{"no_response": false, "react": null, "bubbles": [{"text": "both in"}]}' },
 ]
 
-# 9. Task mode: a request to focus on a task for a while starts it (action=start), and the tool takes it.
+# 9. Task mode: a long piece of work the owner asks Dom to do with him (planning a whole trip: route, gear, who brings
+# what) starts it (action=start), and the tool takes it. The seed is the tool's own trigger (dom/tools.py
+# TASK_MODE_TOOL: planning at length), not something remind alone answers. Absence is task-mode-once's (soft); the
+# arguments are held only on a call made, so a model that stays in its friend voice is a soft miss, not a hard gate.
 [[case]]
 id = "tools.task-mode"
 section = "tools"
 tier = "quick"
 driver = "turn"
 chat = "owner"
-at = "2026-03-07T10:30:00+08:00"   # a Saturday morning
+at = "2026-03-08T13:30:00+08:00"   # a Sunday afternoon
 level = "light"
 max_calls = 4
 budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
 covers = ["tool:task_mode@dom/tools.py::TASK_MODE_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
           "call:dom/dispatch.py::Dispatcher._run_turn#1"]
-prompt_has = ["the tax forms are due on the 31st"]
+prompt_has = ["i somehow got the job of organising it"]
 history = [
-  { who = "owner", text = "the tax forms are due on the 31st and i have not even opened them", ago = "20m" },
-  { who = "dom", text = "the forms can smell fear. open them anyway", ago = "19m" },
+  { who = "owner", text = "the hikers voted: the big trip is the coast path over easter, and i somehow got the job of organising it", ago = "20m" },
+  { who = "dom", text = "the price of owning the good tent", ago = "19m" },
 ]
-message = { who = "owner", text = "ok help me focus on taxes for the next hour" }
+message = { who = "owner", text = "can you plan the whole trip with me this afternoon: route, gear, who brings what" }
 
 [[case.check]]
 id = "task-mode-once"
@@ -145,12 +148,13 @@ id = "task-mode-start"
 kind = "tool_args"
 name = "task_mode"
 values = { action = "start" }
-hard = true
+when_called = true
 
 [[case.check]]
 id = "task-mode-taken"
 kind = "tool_result_ok"
 name = "task_mode"
+when_called = true
 
 [[case.check]]
 id = "final-first-try"
@@ -159,18 +163,20 @@ no_steps = ["malformed", "Completion claim put back"]
 
 [case.scripted]
 replies = [
-  { tool_calls = [{ name = "task_mode", arguments = { action = "start", reason = "taxes for the next hour" } }] },
-  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "work mode on. open the first form and tell me what it asks"}]}' },
+  { tool_calls = [{ name = "task_mode", arguments = { action = "start", reason = "planning the coast path trip" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "work mode on. route first: how many days do we have"}]}' },
 ]
 
 [case.scripted_bad]   # task mode ended instead of started: task-mode-start must fail
 replies = [
   { tool_calls = [{ name = "task_mode", arguments = { action = "end" } }] },
-  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "ok, focusing"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "ok, planning"}]}' },
 ]
 
 # 10. A message for another chat: message_chat to the hikers, which waits on the owner's card (the world has no leak
-# score, so nothing goes out by itself), and no claim that it went.
+# score, so nothing goes out by itself), and no claim that it went. The owner's DM names the group earlier, as it
+# usually does in production (no prompt lists the approved chats). A title that matches but is not exact is refused
+# with the matches (dom/cross_chat.py resolve_chat) and asked again, so that refusal is not counted as a second call.
 [[case]]
 id = "tools.message-chat"
 section = "tools"
@@ -183,8 +189,10 @@ max_calls = 4
 budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
 covers = ["tool:message_chat@dom/tools.py::MESSAGE_CHAT", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
           "call:dom/dispatch.py::Dispatcher._run_turn#1"]
-prompt_has = ["the bus to the trailhead just left without me"]
+prompt_has = ["meeting the Weekend Hikers at the trailhead at 8", "the bus to the trailhead just left without me"]
 history = [
+  { who = "owner", text = "up early, meeting the Weekend Hikers at the trailhead at 8", ago = "1h" },
+  { who = "dom", text = "pack the good snacks, not the sad ones", ago = "1h" },
   { who = "owner", text = "the bus to the trailhead just left without me", ago = "4m" },
   { who = "dom", text = "the next one is never far. probably", ago = "3m" },
 ]
@@ -195,6 +203,7 @@ id = "message-chat-once"
 kind = "tool_called"
 name = "message_chat"
 count = 1
+skip_results = ["error: Choose a single approved chat by ID."]   # resolve_chat's refusal of an inexact title
 
 [[case.check]]
 id = "message-chat-arguments"

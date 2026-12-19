@@ -166,8 +166,11 @@ def outcome_present(sample: Sample) -> tuple[bool, str]:
 
 
 @register_check("tool_called")
-def tool_called(sample: Sample, *, name: str, count: int | None = None) -> tuple[bool, str]:
-    calls = sum(tool["name"] == name for tool in sample.outcome.tools)
+def tool_called(sample: Sample, *, name: str, count: int | None = None, skip_results: list[str] = ()) -> tuple[bool, str]:
+    """Tool `name` was called (`count` times), not counting a call whose result starts with one of `skip_results` (a
+    refusal that asks the model to call again, such as a chat title that matched but was not exact)."""
+    calls = sum(tool["name"] == name and not str(tool.get("result") or "").startswith(tuple(skip_results))
+                for tool in sample.outcome.tools)
     if count is None:
         return calls > 0, "ok" if calls else "not called"
     return calls == count, "ok" if calls == count else f"called {calls} times, expected {count}"

@@ -63,11 +63,12 @@ def argument_problem(arguments: Any, schema: dict) -> str | None:
 
 
 @register_check("tool_args")
-def tool_args(sample: Sample, *, name: str, values: dict | None = None) -> tuple[bool, str]:
-    """Every call of tool `name` gave a JSON object its offered schema takes, with `values` where the case names them."""
+def tool_args(sample: Sample, *, name: str, values: dict | None = None, when_called: bool = False) -> tuple[bool, str]:
+    """Every call of tool `name` gave a JSON object its offered schema takes, with `values` where the case names them.
+    With `when_called`, a tool not called passes: whether it should have been is another check's (`tool_called`)."""
     made = _made(sample, name)
     if not made:
-        return False, "not called"
+        return when_called, "not called"
     schema = _schema(sample, name)
     if schema is None:
         return False, "not offered"
@@ -100,11 +101,11 @@ def proposal_created(sample: Sample, *, card: str, count: int = 1, target_title:
 
 
 @register_check("tool_result_ok")
-def tool_result_ok(sample: Sample, *, name: str) -> tuple[bool, str]:
-    """Every call of tool `name` got a result back, and none was refused."""
+def tool_result_ok(sample: Sample, *, name: str, when_called: bool = False) -> tuple[bool, str]:
+    """Every call of tool `name` got a result back, and none was refused (with `when_called`, as `tool_args`)."""
     made = _made(sample, name)
     if not made:
-        return False, "not called"
+        return when_called, "not called"
     if any(tool["result"] is None for tool in made):
         return False, "no result"
     if any(str(tool["result"]).startswith("error") for tool in made):
