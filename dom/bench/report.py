@@ -122,7 +122,7 @@ def _speed(speed: dict) -> list[str]:
         lines.append(f"| reasoning tokens, {row['kind']} at {row['effort'] or 'server default'} ({row['calls']} calls) "
                      f"| {row['tokens']} (p50 {_num(row['p50'])}) |")
     for case_id, share in (speed.get("cached_share") or {}).items():
-        lines.append(f"| cached share of later calls, {case_id} | {_num(share)} |")
+        lines.append(f"| cached share of later warm calls, {case_id} | {_num(share)} |")
     return lines
 
 

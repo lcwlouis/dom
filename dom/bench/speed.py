@@ -3,7 +3,8 @@
 Every threshold is Dom's own, read by name. The hard checks are the deadlines Dom itself fired on a streamed call (the
 first token, the gap between chunks, the call's overall limit), as its `ModelCall.deadline` recorded them: a slow
 first token that came inside Dom's deadline is not a failure, whatever its size. The rest is reported: how close first
-tokens came to their deadline, the decode rate, reasoning tokens by kind and effort, the cached share of later calls,
+tokens came to their deadline, the decode rate, reasoning tokens by kind and effort, the cached share of later warm
+calls (a call is cold when it is the run's first with its prompt prefix, the tools and first message it sent),
 how often an owner-DM turn would have offered the switch to a bigger model, and the wall time of turn samples, which
 the verdict compares with the baseline's (`dom.bench.verdict`).
 """
@@ -55,6 +56,7 @@ def deadline_checks(found: dict) -> list[dict]:
 def summary(found: dict, cases: list[Case]) -> dict:
     """The reported speed metrics of one run (spec §7.2), for `scores.json` and the report."""
     by_id = {case.id: case for case in cases}
+    cold = cold_calls(found, cases)
     ratios, rates, cached, offers, walls, actuals = [], [], {}, {}, [], {}
     reasoning: dict[tuple[str, str | None], list[int]] = {}
     default: dict[str, list[int]] = {}
@@ -72,7 +74,7 @@ def summary(found: dict, cases: list[Case]) -> dict:
                 reasoning.setdefault(key, []).append(tokens)
                 if case is not None and case.section in THINKING_SECTIONS and trace.get("effort") is None:
                     default.setdefault(case.section, []).append(tokens)
-        later = calls[1:]
+        later = [call for index, call in enumerate(calls) if index and (case_id, name, index) not in cold]
         inputs = sum(_trace(call).get("input_tokens") or 0 for call in later)
         if inputs:
             hits = cached.setdefault(case_id, [0, 0])
@@ -100,6 +102,34 @@ def summary(found: dict, cases: list[Case]) -> dict:
         "turn_wall": walls, "wall_p50": percentile(walls, 0.5), "wall_p90": percentile(walls, 0.9),
         "actuals": actuals,
     }
+
+
+def cold_calls(found: dict, cases: list[Case]) -> set[tuple[str, str, int]]:
+    """(case id, sample, call index) of every call that was the first of its prompt prefix in the run, taken in run
+    order: repeat by repeat, the cases in their selection order, each case's samples in turn. Its cached share says
+    nothing about the cache, so it is left out."""
+    order = {case.id: index for index, case in enumerate(cases)}
+
+    def run_order(item: tuple[str, str, list[dict], dict]) -> tuple:
+        repeat, _, sample = item[1].partition("-")
+        return int(repeat), order.get(item[0], len(order)), item[0], int(sample or 0)
+
+    seen: set[str] = set()
+    cold = set()
+    for case_id, name, calls, _ in sorted(samples(found), key=run_order):
+        for index, call in enumerate(calls):
+            prefix = _prefix(call)
+            if prefix not in seen:
+                seen.add(prefix)
+                cold.add((case_id, name, index))
+    return cold
+
+
+def _prefix(call: dict) -> str:
+    """What a server's prefix cache keys a request's start on: the tools it was sent and its first message."""
+    request = call.get("request") if isinstance(call.get("request"), dict) else {}
+    messages = request.get("messages") or [None]
+    return json.dumps([request.get("model"), request.get("tools"), messages[0]], sort_keys=True, default=str)
 
 
 def would_offer(calls: list[dict], wall: float) -> bool:

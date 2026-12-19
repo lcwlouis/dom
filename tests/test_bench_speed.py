@@ -118,6 +118,24 @@ def test_decode_rate_reasoning_cached_share_and_wall_times():
     assert actual == {"samples": 10, "seconds": 100.0, "calls": 2, "output_tokens": 1_000}
 
 
+def test_the_cached_share_leaves_out_a_call_whose_prefix_the_run_had_not_sent_before():
+    """A style repair sends its request with the tools withheld: on a template that renders tools first, its prompt
+    differs from the start, so the run's first such call is cold, whatever the server caches. Warm calls only."""
+    turn = call(input_tokens=12_000, cached_tokens=0)
+    turn["request"]["tools"] = [{"type": "function", "function": {"name": "remind"}}]
+    repair = call(input_tokens=3_000, cached_tokens=0)  # the same messages, no tools: a prefix the run never sent
+    later_repair = call(input_tokens=3_100, cached_tokens=2_000)  # the same prefix, sent again later in the run
+    data = found({("tools.task-mode", "0-0"): ([turn, repair], 5.0),
+                  ("repair.style-keeps-times", "0-0"): ([turn, later_repair], 5.0)})
+    cases = [case("tools.task-mode", live=2), case("repair.style-keeps-times", live=2)]
+    shares = speed.summary(data, cases)["cached_share"]
+    assert "tools.task-mode" not in shares  # its only later call was cold: no share rather than a 0
+    assert shares == {"repair.style-keeps-times": pytest.approx(2_000 / 3_100, abs=0.001)}
+    # the run order is the selection's, not the alphabet's: the other way round, the repair case warms the prefix
+    shares = speed.summary(data, list(reversed(cases)))["cached_share"]
+    assert shares == {"tools.task-mode": 0.0}
+
+
 def test_thinking_above_twice_the_baselines_default_is_flagged():
     base = {"default_thinking": {"composed": 400, "background": 300}}
     assert speed.thinking_flags(base, {"default_thinking": {"composed": 801, "background": 600}}) == ["composed"]
