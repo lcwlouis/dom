@@ -87,6 +87,9 @@ class Turn:
         self.chat = row.get("chat_id")  # to compare calls within one chat; never printed
         self.duration_ms = row.get("duration_ms") or 0
         self.first_bubble_ms = row.get("first_bubble_ms")
+        self.first_text_ms = self.first_bubble_ms if row.get("text_reply") and (
+            type(self.first_bubble_ms) is int and self.first_bubble_ms >= 0
+        ) else None
         self.build_active = row.get("build_active") if row.get("build_active") in (0, 1) else None
         try:
             phases = json.loads(row.get("phase_timings") or "{}")
@@ -143,13 +146,14 @@ def build_report(conn: sqlite3.Connection, *, days: int, now: datetime, all_chat
     if not turns:
         out.append(f"\nno turns in the {window}")
     else:
-        if _has_calls(conn):
+        has_calls = _has_calls(conn)
+        if has_calls:
             out.extend(_calls_per_turn(replied))
             out.extend(_cache(turns))
         else:
             missing.append("turns.model_calls is missing (the database is older than per-call records), so the call sections are skipped")
         out.extend(_time(replied))
-        out.extend(_first_useful(turns))
+        out.extend(_first_useful(turns, has_calls=has_calls))
         out.extend(_effort(replied))
         out.extend(_extra_calls(replied))
     out.extend(_database(conn, missing))
@@ -169,15 +173,19 @@ def _turns(conn: sqlite3.Connection, since: str, all_chats: bool, missing: list[
     wanted = [name for name in (
         "chat_id", "duration_ms", "trace", "model_calls", "first_bubble_ms", "phase_timings", "build_active",
     ) if name in present]
+    # bubble_sent also records stickers and GIFs. Match the dispatcher's fixed text outcomes
+    # (Actions caps replies at four bubbles) in SQLite so no outcome text enters the report.
+    if "outcome" in present:
+        wanted.append("(outcome = 'Replied in 1 bubble' OR outcome GLOB 'Replied in [2-9] bubbles') AS text_reply")
     query = f"SELECT {', '.join(wanted)} FROM turns WHERE at >= ?" + ("" if all_chats else " AND scope = 'owner_dm'") + " ORDER BY at, id"
     return [Turn(dict(row)) for row in conn.execute(query, (since,))]
 
 
-def _first_useful(turns: list[Turn]) -> list[str]:
+def _first_useful(turns: list[Turn], *, has_calls: bool) -> list[str]:
     """Count reactions and tool deliveries even on turns with no text bubble. Keep missing samples explicit."""
     if not any(t.phases for t in turns):
         return []
-    lines = ["\nFirst useful response by build state at arrival (including reactions, away waits shown separately)"]
+    lines = ["\nFirst useful response by build state at turn start (including reactions, away waits shown separately)"]
     states = ((0, "No build"), (1, "Build active"), (None, "Build state unknown"))
     for state, label in states:
         group = [t for t in turns if t.build_active == state and not t.timings["away_wait"]]
@@ -185,6 +193,18 @@ def _first_useful(turns: list[Turn]) -> list[str]:
             continue
         times = [t.phases["first_useful_response_ms"] for t in group if "first_useful_response_ms" in t.phases]
         lines.append(f"  {label} ({len(times)} of {len(group)} measured): {spread(times) if times else 'unknown'}")
+        beats = [t.phases["first_useful_response_ms"] for t in group
+                 if "First beat: reaction" in t.steps and "first_useful_response_ms" in t.phases]
+        if beats:
+            lines.append(f"    First useful with a first-beat reaction (n={len(beats)}): {spread(beats)}")
+        text = [t for t in group if t.first_text_ms is not None]
+        samples = [t.first_text_ms for t in text]
+        lines.append(f"    First text ({len(text)} of {plural(len(group), 'turn')}): {spread(samples) if samples else 'unknown'}")
+        if has_calls:
+            for has_chat, name in ((True, "With successful chat call"), (False, "No successful chat call recorded")):
+                samples = [t.first_text_ms for t in text if bool(t.kind_calls("chat")) == has_chat]
+                if samples:
+                    lines.append(f"      {name} (n={len(samples)}): {spread(samples)}")
         parts = []
         for key in ("queue_wait", "generation", "tool_execution", "repair_retry", "delivery", "other", "total"):
             values = [t.phases[key + "_ms"] for t in group if key + "_ms" in t.phases]
