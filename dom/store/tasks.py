@@ -72,7 +72,10 @@ class TasksMixin:
         if len(history) >= 8:
             raise ValueError("This task already has eight changes. Start a new task for further changes.")
         if not reserve:
-            history.append(dict(number=len(history) + 1, attempt=row["attempt"], at=_now(), delta=body["brief"]))
+            item = dict(number=len(history) + 1, attempt=row["attempt"], at=_now(), delta=body["brief"])
+            if "show_first" in target:
+                item["show_first"] = target["show_first"]
+            history.append(item)
         conn.execute("UPDATE desktop_tasks SET revision_version=revision_version+1, revisions_json=? WHERE id=?",
                      (json.dumps(history, ensure_ascii=False), row["id"]))
         if not reserve:

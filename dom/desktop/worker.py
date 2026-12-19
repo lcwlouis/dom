@@ -2044,10 +2044,17 @@ class DesktopWorker:
             run.sites.clear()
             run.screenshots.clear()
             draft, progress.note = None, ""
+            order = ""
+            if "show_first" in item:
+                if run.build is None or not run.build.page_spec:
+                    raise SandboxError("The revised page order has no matching build.")
+                run.build.page_spec = projects.with_priority(run.build.page_spec, item["show_first"])
+                order = (" The display check now uses show_first " + json.dumps(item["show_first"])
+                         + ". Reorder the visible list after edits and reloads. Preserve stored row order and IDs.")
             messages.append({"role": "user", "content": (
                 f"Owner revision {item['number']} for attempt {item['attempt']}. Keep every other requirement. "
                 "Replan from completed work. Never repeat an effect. No extra permissions or budget are granted. "
-                f"Remaining budget: {run.budget_left(steps)}. Change: {item['delta']}"
+                f"Remaining budget: {run.budget_left(steps)}.{order} Change: {item['delta']}"
             )})
             await inspection.revised()
             return True

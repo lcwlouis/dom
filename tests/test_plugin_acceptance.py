@@ -526,7 +526,7 @@ def test_bad_records_fail_acceptance(change, reason):
 
 
 @needs_browser
-@pytest.mark.parametrize("scenario", ["none", "picker", "money"])
+@pytest.mark.parametrize("scenario", ["none", "picker", "money", "priority"])
 async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, scenario):
     from dom.desktop.build import Build
     from dom.desktop.worker import DesktopWorker
@@ -564,6 +564,29 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
     steps.extend(call("write_file", path=f"{root}/{path}", content=data) for path, data in files.items())
     app.client = Engine(steps, call("finish", result="Built group records."))
     worker = adopt(app, DesktopWorker(app, box))
+    if scenario == "priority":
+        from test_mid_build_revision import judge, request
+        from test_usage import online
+
+        await online(app, OWNER)
+        app.dispatch.jev = judge("delta")
+        app.dispatch.jev.answers["order"] = {"type": "choice", "choice": "option0", "confidence": .99}
+        # Pause after the worker starts. The first version ignores the revision. Only a
+        # failed host check hands control back to the scripted builder for a repair.
+        entered, release = asyncio.Event(), asyncio.Event()
+        work = worker._work
+
+        async def paused(row, progress):
+            entered.set()
+            await release.wait()
+            return await work(row, progress)
+
+        monkeypatch.setattr(worker, "_work", paused)
+        path = "plugin/page/index.html"
+        app.client.fixes = [[call("write_file", path=f"{root}/{path}", content=files[path].replace(
+            "for (const row of data.records)",
+            "const rank = r => r.values[3] === 'both'; "
+            "for (const row of data.records.slice().sort((a,b) => rank(b) - rank(a)))"))]]
     turn = ctx(app)
     turn.mark_untrusted()
     requested = projects.check_page_spec(EXPENSES) if scenario == "money" else RECORDS
@@ -583,6 +606,15 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
     assert spec["page"] == requested and "editable records" in projects.spec_detail(spec)
     outcome = await app.proposals.decide(card["id"], True, revision=card["revision"])
     assert outcome.delivery == "started"
+    if scenario == "priority":
+        try:
+            await asyncio.wait_for(entered.wait(), 10)
+            assert "queued revision 1" in await request(app, "Actually, show rows assigned to both first.")
+            queued, = await app.store.desktop_tasks(OWNER)
+            assert Build.from_row(queued).page_spec == RECORDS
+        finally:
+            release.set()
+        requested = prioritized("both")
     await asyncio.wait_for(asyncio.shield(worker._job), 200)
     row, = await app.store.desktop_tasks(OWNER)
     build = Build.from_row(row)
@@ -595,6 +627,12 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
         assert 'list_total = "amount"' in build.note() and "Omit entry" in build.note()
         assert "[data-record]" not in build.note()
     receipt = json.loads(row["receipt_json"])
+    if scenario == "priority":
+        assert json.loads(row["build_json"])["page"] == RECORDS
+        assert projects.stored_page_spec([row]) == requested
+        assert "show_first" in json.dumps(app.client.requests[0][0])
+        assert "Show matching rows first" in json.dumps(app.client.requests)
+        assert receipt["fix_rounds"] == 1
     assert row["outcome"] == "done", json.dumps(receipt, indent=2)
     assert receipt["plugin"]["acceptance"]["result"] == "passed"
     digest = receipt["plugin"]["hash"]
@@ -866,3 +904,37 @@ def test_plain_examples_explain_how_to_correct_unexpected_input():
     records = {**RECORDS["records"], "create": {**case, "input": case["values"]}}
     with pytest.raises(projects.ProjectError, match="omit input"):
         projects.check_records(records)
+
+
+def prioritized(value):
+    first = {"field": "assignment", "value": value}
+    return projects.check_page_spec({**RECORDS, "records": {**RECORDS["records"], "show_first": first}})
+
+
+@pytest.mark.parametrize("value", ["both", "second"])
+@needs_browser
+def test_display_priority_keeps_storage_order_and_rejects_an_unsorted_page(value):
+    spec = prioritized(value)
+    assert projects.snapshot_page_spec({"page": spec}) == spec
+    assert f"assignment = {value} first" in projects.page_spec_words(spec)
+    assert accept(records_plugin(), spec=spec)["reason"] == "record_order"
+    before = b"for (const row of data.records)"
+    after = (b"const priority = r => r.values[3] === '" + value.encode() +
+             b"'; for (const row of data.records.slice().sort((a,b) => priority(b) - priority(a)))")
+    assert accept(records_plugin(("page/index.html", before, after)), spec=spec)["result"] == "passed"
+    if value == "both":
+        # Both viewers must edit the original row even when it starts in second place.
+        records = spec["records"]
+        swapped = projects.check_page_spec({**spec, "records": {
+            **records, "create": records["edit"], "edit": records["create"],
+        }})
+        assert accept(records_plugin(("page/index.html", before, after)), spec=swapped)["result"] == "passed"
+
+
+def test_only_demonstrable_custom_record_priorities_are_accepted():
+    for priority in [{"field": "confirmed", "value": "yes"}, {"field": "assignment", "value": "none"},
+                     {"field": "missing", "value": "both"}, {"field": "assignment"}, None]:
+        with pytest.raises(projects.ProjectError):
+            projects.check_page_spec({**RECORDS, "records": {**RECORDS["records"], "show_first": priority}})
+    with pytest.raises(projects.ProjectError):
+        projects.check_page_spec({**prioritized("both"), "image_intake": "picker"})

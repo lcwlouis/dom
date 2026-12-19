@@ -179,6 +179,7 @@ REASONS: frozenset[str] = frozenset({
     "record_leak",
     "record_scale",
     "record_total",
+    "record_order",
     "record_silent",
     "record_warning",
     # Plugin and check errors (dom.projects.PLUGIN_ERRORS, CHECK_ERRORS, RUN_ERRORS)
@@ -339,6 +340,7 @@ _REASON_LABELS: dict[str, str] = {
     "no_retry": "The page did not retry after a dropped connection",
     "picker": "The picker did not show the expected records",
     "record": "The record did not match the expected state",
+    "record_order": "The list did not show the requested records first",
     "validation": "The page failed the invalid-entry or warning check",
     "conflict": "The page did not handle conflicting changes correctly",
     "record_retry": "Retrying did not preserve exactly one record",

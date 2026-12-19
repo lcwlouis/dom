@@ -364,6 +364,14 @@ For custom pages, the check fills visible inputs or textareas by `name`, presses
 **Edit**, and reads one visible `[data-record]` result per row with controls
 outside it. Show warnings in `[data-message]`. Dom supplies this markup for templates.
 
+Custom lists display records in creation order by default. To show unread books first,
+for example, set `page.records.show_first` to `{"field":"status","value":"Unread"}`.
+Include both matching and nonmatching values in the three saved examples. Display exact
+matches first and keep creation order within each group. Sort a copy on every render,
+including after an edit, a conflict or a reload. Keep each **Edit** button next to its
+row and identify the record by ID. The stored array stays in creation order.
+This option applies only to custom pages without image intake or a list total.
+
 For both page types, store a `records` array in the
 per-chat blob. Each record needs a stable string `id`, integer `revision`
 starting at 1 and `values` in field order as strings. Additional keys are fine.

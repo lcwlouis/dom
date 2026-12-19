@@ -63,6 +63,7 @@ PASSED, FAILED, UNVERIFIED, SKIPPED = "passed", "failed", "unverified", "skipped
 # What the builder is told to do about a failure, in its fix round (`problem`).
 FIXES = {
     "record": "Use the named fields, exact result rows and records storage format from the page specification.",
+    "record_order": "Show matching rows first on every render, including after edits. Keep storage in insertion order.",
     "record_scale": "Keep decimal entry in the trusted template and pass whole-cent strings to the save tool.",
     "record_total": "Declare the requested list_total money field and return the full list from read and save.",
     "record_retry": "Keep the operation id and replay the identical Save. Deduplicate in the tool before writing.",
@@ -146,6 +147,8 @@ def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
     if not plugin.manifest.storage:
         return result(FAILED, "no_state")
     if records := spec.get("records"):
+        if records.get("show_first") and page.uploads:
+            return result(FAILED, "record_order")
         if records.get("list_total") and (page.list_total != records["list_total"]
                 or [f["name"] for f in page.fields] != records["fields"]):
             return result(FAILED, "record_total")
@@ -175,6 +178,13 @@ def record_script(records: dict, decimal_fields: set[str]) -> tuple[dict[str, Vi
     create, edit, separate = (records[key] for key in ("create", "edit", "other"))
     money_list = "list_total" in records
     edit_target = {"target": 1} if money_list else {}
+    first = records.get("show_first")
+
+    def matches(case):
+        return case["values"][records["fields"].index(first["field"])] == first["value"]
+
+    if first and matches(separate) and not matches(create):
+        edit_target = {"edit_index": 1}  # the original record is now second in the UI
     create_draft = []
     for name, entry in zip(records["fields"], record_entry(create)["values"]):
         if name in decimal_fields:
@@ -185,12 +195,17 @@ def record_script(records: dict, decimal_fields: set[str]) -> tuple[dict[str, Vi
     def add(tab, action, **options):
         steps.append({"tab": tab, "do": action, "names": records["fields"], **options})
 
-    def read(tab, case=None, reason="record", *, single=False, **options):
+    def read(tab, case=None, reason="record", *, single=False, extra=None, **options):
         expected = []
         if case:
             expected.append((case, 2 if case is edit else 1))
             if tab != "c" and not single:
                 expected.append((separate, 1))
+            if extra:
+                expected.append((extra, 1))
+        if first:
+            # The blob stays in creation order. Only the view is a stable partition.
+            options["display"] = [item["row"] for item, _ in sorted(expected, key=lambda pair: not matches(pair[0]))]
         if money_list:
             options["total"] = list_total_text(records, expected)
         add(tab, "read", expected=expected, reason=reason, **options)
@@ -228,8 +243,19 @@ def record_script(records: dict, decimal_fields: set[str]) -> tuple[dict[str, Vi
     for tab, case in (("a", edit), ("c", separate)):
         add(tab, "open")
         read(tab, case, "record_leak")
+        if tab == "c" and first and not matches(separate):
+            # In the first chat, insertion order alone could pass. Add a later priority
+            # record here so every accepted specification exercises a visible reorder.
+            preferred = create if matches(create) else edit
+            add(tab, "press", label="Save", **record_entry(preferred), commit=True)
+            read(tab, separate, extra=preferred)
+            add(tab, "close")
+            add(tab, "open")
+            read(tab, separate, extra=preferred)
         add(tab, "close")
     ran = ["records", "record_retry", "conflict", "isolated"]
+    if first:
+        ran.append("record_order")
     if money_list:
         ran.append("money_list")
     if records["reject"]:
@@ -365,7 +391,12 @@ def record_problem(run: Run, step: dict, index: int, ids: dict[tuple[str, int], 
         return step["reason"]
     expected = step["expected"]
     shown = reversed(expected) if "total" in step else expected
-    if view.get("rows") != [case["row"] for case, _ in shown]:
+    expected_rows = step.get("display", [case["row"] for case, _ in shown])
+    rows = view.get("rows")
+    if rows != expected_rows:
+        if ("display" in step and isinstance(rows, list) and all(isinstance(row, str) for row in rows)
+                and sorted(rows) == sorted(expected_rows)):
+            return "record_order"
         return step["reason"]
     if "total" in step and view.get("total") != step["total"]:
         return "record_total"
@@ -529,7 +560,7 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
         for tab, viewer in viewers.items()}
     spec_out = {"shells": shells, "shell_csp": pages.shell_csp("'self'", uploads=page.uploads), "frame": frame,
                 "frame_csp": f"{pages.FRAME_CSP}; sandbox {pages.SANDBOX}",
-                "steps": [{key: step[key] for key in ("do", "tab", "label", "names", "values", "target") if key in step}
+                "steps": [{key: step[key] for key in ("do", "tab", "label", "names", "values", "target", "edit_index") if key in step}
                           for step in steps]}
     tools = pages.callable_tools(plugin, scope)
     blobs: dict[tuple[int, int | None], str] = {}

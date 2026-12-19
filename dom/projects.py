@@ -828,11 +828,10 @@ def stored_page_spec(rows: list[dict]) -> dict | None:
     the build that created the project, so a plugin made again under the same name inherits nothing and an
     unreadable record is never skipped for an older one."""
     for row in rows:
-        try:
-            snapshot = json.loads(row["build_json"])
-            page = snapshot.get("page")
-        except (KeyError, TypeError, ValueError, AttributeError):
+        snapshot = build_snapshot(row)
+        if snapshot is None:
             return dict(UNSTATED)
+        page = snapshot.get("page")
         if page not in (None, False):
             try:
                 return check_page_spec(page)
@@ -844,14 +843,22 @@ def stored_page_spec(rows: list[dict]) -> dict | None:
 
 
 def build_snapshot(row: dict | None) -> dict | None:
-    """A build row's snapshot, None without one; an unreadable one reads as a page statement that can't be read."""
+    """Overlay only applied presentation changes on the original snapshot for retries and later builds."""
     if row is None or not row.get("build_json"):
         return None
     try:
         snapshot = json.loads(row["build_json"])
-    except ValueError:
+        for item in json.loads(row.get("revisions_json") or "[]"):
+            if item.get("applied_at") and "show_first" in item:
+                snapshot["page"] = with_priority(snapshot["page"], item["show_first"])
+    except (ValueError, TypeError, KeyError, AttributeError):
         snapshot = None
     return snapshot if isinstance(snapshot, dict) else {"page": dict(UNSTATED)}
+
+
+def with_priority(spec: dict, first: dict) -> dict:
+    """A presentation revision can select one existing example value and cannot replace any checks."""
+    return check_page_spec({**spec, "records": {**spec["records"], "show_first": first}})
 
 
 RESTATE_PAGE = "ask Dom to rebuild it with draft_plugin, stating what the owner asked its page to do"
@@ -1087,8 +1094,8 @@ DECIMAL_ENTRY = r"(0|[1-9][0-9]{0,6})(\.[0-9]{1,2})?"
 
 def check_records(data: object) -> dict:
     """Bounded synthetic examples supplied before the builder sees the request."""
-    if not isinstance(data, dict) or set(data) - {"fields", "create", "edit", "other", "reject", "list_total"}:
-        raise ProjectError("records needs fields, create, edit, other and optionally reject or list_total")
+    if not isinstance(data, dict) or set(data) - {"fields", "create", "edit", "other", "reject", "list_total", "show_first"}:
+        raise ProjectError("records needs fields, create, edit, other and optionally reject, list_total or show_first")
     fields = data.get("fields")
     if (not isinstance(fields, list) or not 1 <= len(fields) <= 12
             or not all(isinstance(f, str) and re.fullmatch("[a-z][a-z0-9_]{0,31}", f) for f in fields)
@@ -1139,7 +1146,20 @@ def check_records(data: object) -> dict:
     if (len({case["row"] for case in cases.values()}) != 3
             or len({tuple(case.get("input", case["values"])) for case in examples}) != len(examples)):
         raise ProjectError("give distinct inputs and distinct saved rows for create, edit and another group")
-    return {"fields": list(fields), **cases, "reject": invalid} | ({"list_total": total_field} if total_field else {})
+    result = {"fields": list(fields), **cases, "reject": invalid}
+    if total_field:
+        result["list_total"] = total_field
+    if "show_first" in data:
+        first = data["show_first"]
+        if (total_field or not isinstance(first, dict) or set(first) != {"field", "value"}
+                or first["field"] not in fields or not isinstance(first["value"], str)
+                or not first["value"].strip() or len(first["value"]) > 64):
+            raise ProjectError("show_first needs a custom list field and a short matching value")
+        position = fields.index(first["field"])
+        if len({case["values"][position] == first["value"] for case in cases.values()}) != 2:
+            raise ProjectError("include both matching and nonmatching examples for show_first")
+        result["show_first"] = dict(first)
+    return result
 
 
 def check_page_spec(value: object) -> dict | None:
@@ -1174,6 +1194,8 @@ def check_page_spec(value: object) -> dict | None:
         if scope != "group" or not spec["shared_state"] or set(value) & {"value_label", "buttons", "start"}:
             raise ProjectError("editable records require group scope and shared_state true without counter fields")
         spec["records"] = check_records(value["records"])
+        if "show_first" in spec["records"] and "image_intake" in spec:
+            raise ProjectError("show_first applies only to custom record pages")
         return spec
 
     def label(text: object, what: str) -> str:
@@ -1233,8 +1255,9 @@ def page_spec_words(spec: dict) -> str:
         where += ", with a Dom template and private local preview (manual entry only, no OCR)"
     if records := spec.get("records"):
         total = f", with decimal money entry and a list total for {records['list_total']}" if "list_total" in records else ""
+        order = f", show {first['field']} = {first['value']} first" if (first := records.get("show_first")) else ""
         return (f"used in {where}, editable records shared and saved per group "
-                f"({', '.join(records['fields'])}){total}, with retry and revision conflict checks")
+                f"({', '.join(records['fields'])}){total}{order}, with retry and revision conflict checks")
     if not spec.get("shared_state"):
         return f"used in {where}, keeping no state"
     buttons = ", ".join(f"{button['label']} ({button['change']:+d})" for button in spec.get("buttons") or [])
@@ -1841,6 +1864,7 @@ PLUGIN_ERRORS = {
 ACCEPTANCE_REASONS = {
     "picker": "the trusted picker, field declarations or confirmed submission failed verification",
     "record": "the saved record or its displayed result differs from the requested example",
+    "record_order": "the displayed records do not follow the requested priority",
     "record_scale": "the confirmed amount was sent at the wrong scale",
     "record_total": "the visible list total differs from the expected sum",
     "record_silent": "Save showed no visible warning for an invalid entry",
@@ -1878,6 +1902,7 @@ ACCEPTANCE_REASONS = {
 ACCEPTANCE_RAN = {
     "picker": "Dom previewed a synthetic image locally and checked cancellation",
     "records": "two viewers created, edited and reopened the same records",
+    "record_order": "matching rows appeared first while stored records kept their original order",
     "money_list": "decimal entries sent and stored as cents with the expected list total",
     "validation": "invalid examples showed their warnings and saved nothing",
     "conflict": "a stale revision was refused with its draft kept",

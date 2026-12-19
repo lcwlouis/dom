@@ -177,7 +177,7 @@ class Build:
 
     @classmethod
     def from_row(cls, row: dict, mount: str = projects.MOUNT) -> Build:
-        snapshot = json.loads(row["build_json"])
+        snapshot = projects.build_snapshot(row) or {}
         manifest = projects.Manifest(**snapshot["manifest"])
         samples = [url for url in snapshot.get("samples") or [] if isinstance(url, str)]
         build = cls(snapshot["kind"], snapshot["name"], snapshot["checks"], manifest, row["public_id"], mount,
@@ -238,8 +238,10 @@ class Build:
                              "as exact visible text in its own [data-record] element, buttons outside. Show errors in "
                              "[data-message]. The sandbox blocks form submissions. Use type=button and handle "
                              "click directly. On a stale edit show exactly 'revision conflict' in [data-message]. "
-                             "The page check expects rows in insertion order after edits too. If a requested sort "
-                             "conflicts with that check, report the conflict rather than silently changing the request.")
+                             "By default display rows in insertion order. When show_first is specified or revised, "
+                             "display exact matches for its field and value first, keeping insertion order within "
+                             "each group. Apply on every render including edits and conflicts. Sort a copy only. "
+                             "Keep Edit buttons in the same order as their rows and bind each by record ID.")
                 note += (
                     " Use storage=true. Store a records array in the chat blob, each row with a unique string id, "
                     "integer revision starting at 1 and values (strings in field order). In the tool validate, "

@@ -402,3 +402,51 @@ async def test_only_owner_loops_accept_changes_on_start(make_app, options, allow
     await store.seal_desktop_revisions(task)
     row = await store.update_desktop_task(task, OWNER, ("running",), "running", steps=1)
     assert not row["revision_open"]
+
+
+@pytest.mark.parametrize("decision", ["option0", "same", "unclear", "option1", "both_terms", None])
+async def test_owner_changes_display_priority_only_on_the_applied_attempt(make_app, decision):
+    from dom import projects
+
+    app = make_app()
+    await online(app, OWNER)
+    await worker_for(app)
+    records = {
+        "fields": ["title", "status"],
+        "create": {"values": ["Alpine", "Unread"], "row": "Alpine Unread"},
+        "edit": {"values": ["Alpine", "Read"], "row": "Alpine Read"},
+        "other": {"values": ["Bay", "Unread"], "row": "Bay Unread"},
+    }
+    page = projects.check_page_spec({"scope": "group", "shared_state": True, "records": records})
+    task = await app.store.enqueue_desktop_task(OWNER, "Create a reading list.",
+        build={"kind": "owner", "name": "books", "page": page})
+    before = await app.store.update_desktop_task(task, OWNER, ("queued",), "running")
+    app.dispatch.jev = judge("delta")
+    if decision:
+        choice = "option0" if decision == "both_terms" else decision
+        app.dispatch.jev.answers["order"] = {"type": "choice", "choice": choice, "confidence": .99}
+    text = "Actually, put unread books first. Keep the title and status."
+    if decision == "same":
+        text = "Actually, change the heading to Unread."
+    elif decision == "both_terms":
+        text = "Put unread stories first and keep the read status visible."
+    reply = await request(app, text)
+    state = next(json.loads(data) for data, questions in app.dispatch.jev.calls if "order" in questions)
+    expected = {"field": "status", "value": "Unread"}
+    options = {"option0": expected}
+    if decision == "both_terms":
+        options["option1"] = {"field": "status", "value": "Read"}
+    assert state["priorities"] == options  # no substring match for Read
+    queued = await task_row(app, task)
+    if decision not in ("option0", "same", "both_terms"):
+        assert "Nothing has been queued" in reply
+        assert queued == before
+        return
+    assert "queued revision" in reply
+    assert projects.build_snapshot(queued)["page"] == page
+    await app.store.desktop_boundary(task)
+    applied = await task_row(app, task)
+    assert applied["build_json"] == before["build_json"]
+    wanted = page if decision == "same" else projects.with_priority(page, expected)
+    assert await projects.retried_page_spec(app.store, "books", projects.build_snapshot(applied)) == wanted
+    assert projects.stored_page_spec([applied]) == wanted

@@ -202,7 +202,7 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
     if app.desktop_worker is None or not app.config.desktop.builds.enabled:
         return False, "Builds are off here, so it can't start."
     try:
-        snapshot = json.loads(row["build_json"])
+        snapshot = projects.build_snapshot(row) or {}
         plugin = snapshot["manifest"]["plugin"]
         task = {"plugin": plugin, "sample_urls": snapshot.get("samples") or None,
                 "page": await projects.retried_page_spec(app.store, plugin, snapshot)}  # this build's own page
@@ -296,6 +296,13 @@ RECORD_SCHEMA = {
                    "before approval. Never include uploaded data.",
     "properties": {
         "fields": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
+        "show_first": {
+            "type": "object",
+            "description": "Only for an explicitly requested priority on a custom list, e.g. status = Unread first. "
+                           "Include examples both with and without that exact value. Omit for upload or money templates.",
+            "properties": {"field": {"type": "string"}, "value": {"type": "string", "maxLength": 64}},
+            "required": ["field", "value"], "additionalProperties": False,
+        },
         "list_total": {"type": "string", "description": "Name of the one requested money field to sum."},
         **{key: _example_schema("row") for key in ("create", "edit", "other")},
         "reject": {"type": "array", "items": _example_schema("message"), "maxItems": 5}},

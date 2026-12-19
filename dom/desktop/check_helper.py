@@ -827,7 +827,7 @@ ACCEPT_TEXT = 200_000  # of a frame's visible text, per read (a longer one is cu
 # the control itself (nothing over it, nothing clipping it); and a label given only as text must be visible (not in
 # transparent ink). Answers "pressed", "unusable" (the button is there but a person couldn't press it) or "missing".
 # The label goes in as JSON.
-PRESS = """(({label, names, values, target, read}) => {
+PRESS = """(({label, names, values, target, edit_index, read}) => {
   const norm = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
   const clear = (color) => color === 'transparent' || /^rgba\\(.*,\\s*0(\\.0+)?\\)$/.test(color);
   const usable = (item, byText) => {
@@ -877,7 +877,8 @@ PRESS = """(({label, names, values, target, read}) => {
     const byName = [item.getAttribute('aria-label'), item.value].some((text) => norm(text) === label);
     if (byName || norm(item.textContent) === label) named.push([item, !byName]);
   }
-  const found = named.find(([item, byText]) => usable(item, byText));
+  const found = edit_index === undefined ? named.find(([item, byText]) => usable(item, byText))
+                                         : named.filter(([item, byText]) => usable(item, byText))[edit_index];
   if (!found) return named.length ? 'unusable' : 'missing';
   found[0].click();
   return 'pressed';
