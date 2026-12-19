@@ -1,7 +1,8 @@
 """The case sync test every `tests/test_bench_cases_<section>.py` runs (docs/superpowers/plans/2026-12-19-model-bench.md
 T5): each case of a section, run offline from its own scripted replies through the production entry point, passes
-every check (its own and the global ones) with its `prompt_has` markers in the first request; its known-bad replies
-fail at least one check; and a `turn` or `composed` case answered only in prose fails `global.model-answered`.
+every check (its own and the global ones) with its `prompt_has` markers in the first request, and observes every id
+it `covers` (spec §9.2 item 3: claims are observed, not trusted); its known-bad replies fail at least one check; and a
+`turn` or `composed` case answered only in prose fails `global.model-answered`.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import httpx
 
+from dom.bench import coverage
 from dom.bench.capture import Settings, run_case
 from dom.bench.cases import Case, Reply, load_cases, load_cast
 from dom.bench.checks.core import Sample, score_sample
@@ -55,10 +57,27 @@ def failures(result: dict) -> list[str]:
     return [f"{check['id']}: {check['reason']}" for check in result["checks"] if not check["pass"]]
 
 
+def called(calls: list[dict]) -> set[str]:
+    """The names of the tools the model called across a case's calls."""
+    return {(each.get("function") or {}).get("name") for call in calls
+            for each in (call.get("response") or {}).get("tool_calls") or []}
+
+
+def unobserved(case: Case, calls: list[dict], returns: dict[str, list[str]]) -> set[str]:
+    """The ids the case covers that its captured calls do not show (a `turn` case must also call its tools)."""
+    return set(case.covers) - coverage.observed(calls, returns=returns,
+                                                called=called(calls) if case.driver == "turn" else None)
+
+
 async def check_case(case_id: str, workdir: Path, template: Path | None = None) -> None:
     case = case_by_id(case_id)
-    good = await scored(case, scripted_settings(workdir / "scripted", template))  # a prompt_has miss raises BenchBug
+    settings = scripted_settings(workdir / "scripted", template)
+    with coverage.record_helpers() as returns:  # a prompt helper is observed by what it returned
+        calls, outcome = await run_case(case, 0, settings)  # a prompt_has miss raises BenchBug
+    good = score_sample(Sample(case, "0-0", calls, outcome))
     assert not failures(good), f"{case_id} scripted: {failures(good)}"
+    unseen = unobserved(case, calls, returns)
+    assert not unseen, f"{case_id} covers ids its scripted run never observed: {sorted(unseen)}"
     if case.scripted_bad is not None:
         bad = await scored(case, scripted_settings(workdir / "scripted_bad", template, script="scripted_bad"))
         assert failures(bad), f"{case_id}: its scripted_bad replies pass every check"

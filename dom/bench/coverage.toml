@@ -1,0 +1,422 @@
+# The coverage gate's exemptions (docs/superpowers/specs/2026-12-19-model-bench.md §9.3): registry ids
+# (dom/bench/coverage.py, `dom bench cases --registry`) that no bench case covers, each with why. Generated from the
+# registries minus what the quick cases and the probes cover, then reviewed down to the §9.3 policy.
+#
+# Ids that only full-tier cases will reach carry the reason "covered by full tier, lands in task A4" (or A5). The task
+# deletes its own when its cases land: an id both covered and exempt fails the gate as stale. After plan task C1, only
+# those deletions touch this file.
+
+# ---- pending: the full tier ----------------------------------------------------------------------------------------
+
+[[exempt]]
+reason = "covered by full tier, lands in task A4"
+ids = [
+  # tools.fit.<tool>, goals-move, search-history, event-day, preferred-name (spec §6.1)
+  "tool:between_chats@dom/tools.py::BETWEEN_CHATS",
+  "tool:booking@dom/booking.py::offered#1",
+  "tool:booking@dom/booking.py::offered#2",
+  "tool:calendar@dom/google_tools.py::offered#1",
+  "tool:carried_history@dom/tools.py::CARRIED_HISTORY_TOOL",
+  "tool:coding_overview@dom/t3/tools.py::TOOLS",
+  "tool:coding_search@dom/t3/tools.py::TOOLS",
+  "tool:coding_send@dom/t3/tools.py::TOOLS",
+  "tool:coding_thread@dom/t3/tools.py::TOOLS",
+  "tool:contacts@dom/google_contacts.py::contacts_tool#1",
+  "tool:declare_event_day@dom/tools.py::EVENT_DAY_TOOL",
+  "tool:desktop_task_control@dom/tools.py::DESKTOP_TASK_CONTROL",
+  "tool:drive@dom/google_files.py::offered#1",
+  "tool:files@dom/files_tools.py::OWNER_FILES_TOOL",
+  "tool:files@dom/files_tools.py::SHARED_FILES_TOOL",
+  "tool:find_devices@dom/devices.py::FIND_DEVICES_TOOL",
+  "tool:gmail@dom/google_tools.py::offered#2",
+  "tool:goals@dom/tools.py::GOALS_TOOL",
+  "tool:guest_desktop_access@dom/tools.py::GUEST_DESKTOP_ACCESS",
+  "tool:jobs@dom/tools.py::JOBS_TOOL",
+  "tool:memory_checkup@dom/memory_checkup.py::MEMORY_CHECKUP_TOOL",
+  "tool:own_code@dom/tools.py::OWN_CODE_TOOL",
+  "tool:plugin_pitches@dom/plugins/tools.py::PLUGIN_PITCHES_TOOL",
+  "tool:propose_job@dom/tools.py::PROPOSE_JOB_TOOL",
+  "tool:propose_memory_edit@dom/memory_edit.py::PROPOSE_MEMORY_EDIT_TOOL",
+  "tool:request_guest_desktop@dom/tools.py::REQUEST_GUEST_DESKTOP",
+  "tool:request_secret@dom/tools.py::REQUEST_SECRET_TOOL",
+  "tool:search@dom/tools.py::SEARCH_TOOL",
+  "tool:self_inspect@dom/tools.py::SELF_INSPECT_TOOL",
+  "tool:set_preferred_name@dom/preferred_name.py::SET_PREFERRED_NAME_TOOL",
+  "tool:share_plugin_page@dom/plugins/tools.py::SHARE_PAGE_TOOL",
+  "tool:skill_manage@dom/tools.py::SKILL_MANAGE_TOOL",
+  "tool:skill_view@dom/tools.py::SKILL_VIEW_TOOL",
+  "tool:skills_list@dom/tools.py::SKILLS_LIST_TOOL",
+  "tool:start_desktop_task@dom/tools.py::START_DESKTOP_TASK",
+  "tool:switch_vibe@dom/tools.py::SWITCH_VIBE_TOOL",
+  "tool:tell_owner@dom/tools.py::TELL_OWNER",
+  "tool:watch_video@dom/video_links.py::watch_tool#1",
+  "tool:web_search@dom/tools.py::_web_search_tool#1",
+  "tool:write_brief@dom/tools.py::WRITE_BRIEF_TOOL",
+  "tool-family:dom/plugins/tools.py::_tool#1",  # the acceptance tally plugin's tool
+  # what those tools' results and required-tool put-backs say
+  "prompt:dom/desktop/tools.py::untrusted",
+  "prompt:dom/files_tools.py::DATA_NOTE",
+  "prompt:dom/google_tools.py::DATA_NOTE",
+  "prompt:dom/video_links.py::DATA_NOTE",
+  "prompt:dom/guest_desktop.py::REQUEST_TOOL_NOTE",
+  "prompt:dom/preferred_name.py::NAME_REQUEST",
+  "prompt:dom/tools.py::REMIND_REQUEST",
+  # repair.completion-claim, repair.media-promise, chat.owner-think-now
+  "prompt:dom/agent.py::completion_request",
+  "prompt:dom/agent.py::media_promise_request",
+  "prompt:dom/think_more.py::NOW_NOTE",
+  # the Markdown-notes chat frame: the bench world runs layered memory, so the quick cases observe FRAME_LAYERED
+  "prompt:dom/prompt.py::FRAME",
+]
+
+[[exempt]]
+reason = "covered by full tier, lands in task A5"
+ids = [
+  # composed: opener-checkin, follow-up, pass-on-news, second-look-fix, scheduled-job, noticing-act
+  "prompt:dom/goals.py::checkin_opener_note",
+  "call:dom/follow_ups.py::FollowUps._send#1",
+  "prompt:dom/follow_ups.py::SEND_NOTE",
+  "call:dom/pass_on.py::PassOn._card#1",
+  "prompt:dom/pass_on.py::SEND_NOTE",
+  "prompt:dom/world.py::NEWS_NOTE",
+  "call:dom/think_more.py::ThinkMore._think#1",
+  "prompt:dom/think_more.py::MORE_NOTE",
+  "kind:job",
+  "prompt:dom/scheduled_send.py::PROCESS_INSTRUCTION",
+  "call:dom/noticings.py::Noticings._act_in_chat#1",
+  # background: ping, desktop-report, memory-pass-notes, memory-pass-group, reflection, journal-summary, noticings,
+  # selfwork-plan, news, pass-on-reword, soul-chat, studio-look, draft-job
+  "call:dom/pings.py::compose#1",
+  "prompt:dom/pings.py::FRAME",
+  "call:dom/desktop/reports.py::DesktopReports.report_desktop_task#1",
+  "prompt:dom/prompt.py::REPORT_FRAME",
+  "prompt:dom/prompt.py::_frame_report_note",
+  "prompt:dom/prompt.py::report_messages#1",
+  "prompt:dom/memory_pass.py::SYSTEM_PROMPT",
+  "prompt:dom/memory_pass.py::FORMAT_NOTE",
+  "prompt:dom/pass_on.py::NEWS_NOTE",
+  "kind:reflection",
+  "call:dom/reflection.py::_ask#1",
+  "prompt:dom/reflection.py::FRAME",
+  "prompt:dom/reflection.py::_ask#1",
+  "call:dom/journal_archive.py::_summarise#1",
+  "call:dom/noticings.py::Noticings._reflect#1",
+  "prompt:dom/noticings.py::REFLECT_FRAME",
+  "call:dom/selfwork.py::SelfWork.plan#1",
+  "prompt:dom/selfwork.py::PLAN_FRAME",
+  "kind:news",
+  "call:dom/news.py::run#1",
+  "prompt:dom/news.py::FRAME",
+  "prompt:dom/news.py::run#1",
+  "call:dom/pass_on.py::PassOn._reword#1",
+  "call:dom/web/shared.py::soul_chat.ask#1",
+  "prompt:dom/web/shared.py::soul_chat#1",
+  "call:dom/studio/look.py::_ask#1",
+  "prompt:dom/studio/look.py::CHECK_PROMPT",
+  "call:dom/proposals.py::Proposals._write_draft#1",
+  "call:dom/proposals.py::Proposals._write_draft#2",
+]
+
+# ---- client plumbing, hosted routes, other models (spec §9.3) -----------------------------------------------------
+
+[[exempt]]
+reason = "client plumbing every request passes through; the call ids above it are the ones that differ"
+ids = [
+  "call:dom/llm.py::ChatClient._send#1",
+  "call:dom/llm.py::FallbackClient._complete#1",
+]
+
+[[exempt]]
+reason = "the escalation provider is hosted; the local recovery call is sent by speed.recovery with the same arguments"
+ids = [
+  "call:dom/escalation.py::Pinned.complete#1",
+  "call:dom/escalation.py::Pinned.complete#2",
+  "call:dom/escalation.py::Pinned.complete#3",
+  "call:dom/escalation.py::EscalationTurn.complete#1",
+  "call:dom/escalation.py::EscalationTurn.complete#2",
+  "call:dom/escalation.py::EscalationTurn.complete#3",
+  "call:dom/escalation.py::EscalationTurn.complete#4",
+  "call:dom/agent.py::run_turn.complete#1",  # a turn under escalation: EscalationTurn.complete sends it
+  "call:dom/dispatch.py::Dispatcher._compose_turn#2",  # the escalation retry, on retry.provider
+  "kind:escalation",
+]
+
+[[exempt]]
+reason = "the hosted fallback after the home model failed; the home model's own call is run_turn.complete#3"
+ids = ["call:dom/agent.py::run_turn.complete#2"]
+
+[[exempt]]
+reason = "the night grumble; same report_messages builder and REPORT_FRAME as background.desktop-report, with its own trigger"
+ids = ["call:dom/dispatch.py::Dispatcher.grumble_after_command#1"]
+
+[[exempt]]
+reason = "needs an approved guest session; same builder as background.desktop-report"
+ids = ["call:dom/guest_desktop.py::GuestDesktop.say#1"]
+
+[[exempt]]
+reason = "the media role (Perceptron), not the home model"
+ids = ["call:dom/media.py::MediaDescriber._describe_with_client#1"]
+
+[[exempt]]
+reason = "audio and video strips; the candidate takes no audio, and strips are gated by the image probe"
+ids = [
+  "call:dom/native_media.py::NativeMedia.hear#1",
+  "call:dom/native_media.py::NativeMedia._describe_parts#1",
+]
+
+[[exempt]]
+reason = "reaches the home model only with no drafting route; same once JSON path as background.draft-job"
+ids = ["call:dom/memory_import.py::MemoryImport.ask#1"]
+
+[[exempt]]
+reason = "not sent on the home chat model by any covered path"
+ids = [
+  "prompt:dom/media.py::STICKER_PREVIEW_PROMPT",
+  "prompt:dom/native_media.py::TRANSCRIBE_PROMPT",
+  "prompt:dom/native_media.py::STRIP_PROMPT",
+]
+
+[[exempt]]
+reason = "Jev (the TypeSafe decisions API), not the home chat model"
+ids = [
+  "kind:triage",
+  "kind:guard",
+  "prompt:dom/guard.py::_WITHDRAWN_RULE",
+  "prompt:dom/intent.py::_NOT_A_REQUEST",
+]
+
+[[exempt]]
+reason = "not the home chat model: search, embeddings, the desktop subscription and the studio are other routes"
+ids = [
+  "kind:search",
+  "kind:embedding",
+  "kind:subscription",
+  "kind:studio_image",
+  "kind:studio_video",
+  "kind:studio_voice",
+  "prompt:dom/search.py::SearchClient._search_openrouter#1",
+  "prompt:dom/desktop/subscription.py::NOTE",
+]
+
+# ---- the desktop (spec §9.3) --------------------------------------------------------------------------------------
+
+[[exempt]]
+reason = "the nav course needs Chromium and is not a TOML case; tests/test_bench_nav.py asserts each was observed when Chromium is available"
+ids = [
+  "kind:desktop",
+  "call:dom/desktop/worker.py::DesktopWorker._loop#1",
+  "call:dom/desktop/worker.py::DesktopWorker._wrap_up#1",
+  "desktop-tool:search",
+  "desktop-tool:browse",
+  "desktop-tool:read_page",
+  "desktop-tool:list_elements",
+  "desktop-tool:click",
+  "desktop-tool:fill",
+  "desktop-tool:press",
+  "desktop-tool:scroll",
+  "desktop-tool:look",
+  "desktop-tool:finish",
+  "prompt:dom/desktop/worker.py::WORKER_SYSTEM_PROMPT",
+  "prompt:dom/desktop/worker.py::OWN_SYSTEM_PROMPT",
+  "prompt:dom/desktop/worker.py::GUEST_SYSTEM_PROMPT",
+  "prompt:dom/desktop/worker.py::WORKSPACE_NOTE",
+  "prompt:dom/desktop/worker.py::REPOSITORY_NOTE",
+  "prompt:dom/desktop/worker.py::DesktopWorker._loop#1",
+  "prompt:dom/desktop/worker.py::DesktopWorker._loop#2",
+  "prompt:dom/desktop/worker.py::DesktopWorker._loop#3",
+  "prompt:dom/desktop/worker.py::DesktopWorker._loop.revised#1",
+  "prompt:dom/desktop/worker.py::DesktopWorker._loop.revised#2",
+]
+
+[[exempt]]
+reason = "Engine A build nights need the sandbox containers and the build harness"
+ids = [
+  "desktop-tool:run_shell",
+  "desktop-tool:run_python",
+  "desktop-tool:read_file",
+  "desktop-tool:write_file",
+  "desktop-tool:edit_file",
+  "desktop-tool:search_files",
+  "desktop-tool:git",
+  "desktop-tool:run_tests",
+  "desktop-tool:serve",
+  "desktop-tool:stop_server",
+  "desktop-tool:run_checks",
+  "prompt:dom/desktop/worker.py::OWN_BUILD_SYSTEM_PROMPT",
+  "prompt:dom/desktop/build.py::BUILD_NOTE",
+  "prompt:dom/desktop/build.py::PLUGIN_NOTE",
+]
+
+[[exempt]]
+reason = "same function-call path as the covered browser tools"
+ids = [
+  "desktop-tool:save_screenshot",
+  "desktop-tool:handoff",
+  "desktop-tool:saved_logins",
+  "desktop-tool:fill_saved_login",
+  "desktop-tool:type_secret",
+  "desktop-tool:upload_file",
+  "desktop-tool:skill_view",
+  "desktop-tool:propose_skill",
+]
+
+[[exempt]]
+reason = "a desktop receipt's budget-extension line, only for a task whose budget was extended; background.desktop-report sends the receipt"
+ids = ["prompt:dom/desktop/receipts.py::extension_note"]
+
+# ---- observed another way ------------------------------------------------------------------------------------------
+
+[[exempt]]
+reason = "no static segment of 16 characters, so it cannot be observed; the probes observe its call (compat.settings-test, compat.effort-measure, compat.doctor-online)"
+ids = [
+  "prompt:dom/web/model_settings.py::_probe#1",
+  "prompt:dom/effort.py::measure#1",
+  "prompt:dom/doctor.py::_model#1",
+]
+
+[[exempt]]
+reason = "a wrapper tag with no static segment of 16 characters, so it cannot be observed; its call is covered with its frame"
+ids = [
+  "prompt:dom/journal_archive.py::_summarise#1",
+  "prompt:dom/pings.py::request#1",
+  "prompt:dom/pings.py::request#2",
+]
+
+[[exempt]]
+reason = "the same retry text as reflection._ask#1 (identical static segments): a message observing one observes both"
+ids = ["prompt:dom/selfwork.py::SelfWork.plan#1"]
+
+[[exempt]]
+reason = "the dashboard's measure step: the probes call effort.measure with the same arguments (compat.effort-measure)"
+ids = ["call:dom/web/model_settings.py::_measure_levels#1"]
+
+[[exempt]]
+reason = "reaches style_request with its first letter capitalised, so its return is never sent verbatim; repair.style-keeps-times sends it"
+ids = ["prompt:dom/style.py::length_request"]
+
+[[exempt]]
+reason = "a photo read by the home model, only when the image probe answered yes; the probes' compat.selftest-picture sends the same image message"
+ids = ["call:dom/media.py::MediaDescriber._on_chat_model#1"]
+
+# ---- conditional turns no case reaches yet -------------------------------------------------------------------------
+
+[[exempt]]
+reason = "the active-context recompose: the same _compose_turn as #1, only when a composed activity line changed mid-turn"
+ids = ["call:dom/dispatch.py::Dispatcher._run_turn#2"]
+
+[[exempt]]
+reason = "the activity-sharing drafter, only with active context on and an activity to share; the bench world keeps it off"
+ids = [
+  "call:dom/active_context/drafting.py::Drafts._ask#1",
+  "prompt:dom/active_context/service.py::FRAME",
+]
+
+[[exempt]]
+reason = "a turn put-back with no spec §6.1 case yet; its round is the one repair.style-keeps-times and repair.malformed cover"
+ids = [
+  "prompt:dom/agent.py::FINAL_REQUEST",
+  "prompt:dom/agent.py::action_promise_request",
+  "prompt:dom/agent.py::picture_request",
+  "prompt:dom/agent.py::watched_request",
+  "prompt:dom/agent.py::run_turn.put_back_malformed#1",
+  "prompt:dom/agent.py::run_turn.put_back_untaken_nudge#1",
+  "prompt:dom/style.py::REPEAT_REQUEST",
+]
+
+[[exempt]]
+reason = "a follow-up wording variant; the same compose path as follow_ups.SEND_NOTE (composed.follow-up)"
+ids = [
+  "prompt:dom/follow_ups.py::SEND_DM_NOTE",
+  "prompt:dom/follow_ups.py::SEND_UPGRADED_NOTE",
+]
+
+[[exempt]]
+reason = "added to the memory pass only under an owner status, a held dated plan or refused writes; the same request as the covered pass"
+ids = [
+  "prompt:dom/memory_pass.py::STATUS_RULE",
+  "prompt:dom/memory_pass.py::DATED_PLAN_RULE",
+  "prompt:dom/memory_pass.py::CONSOLIDATE_NOTE",
+  "prompt:dom/memory/writer.py::STATUS_RULE",
+]
+
+[[exempt]]
+reason = "a studio look variant (two pictures, a video note's first frame); the same call as studio/look.py CHECK_PROMPT"
+ids = [
+  "prompt:dom/studio/look.py::COMPARE_PROMPT",
+  "prompt:dom/studio/look.py::CLOUD_VIDEO_PROMPT",
+]
+
+[[exempt]]
+reason = "the studio's part of the turn note, only with a studio configured; the bench world has none"
+ids = [
+  "prompt:dom/studio/policy.py::STUDIO_NOTE",
+  "prompt:dom/studio/policy.py::UNAVAILABLE_NOTE",
+  "prompt:dom/studio/policy.py::turn_note",
+]
+
+[[exempt]]
+reason = "soul chat's follow-up after an edit that cannot be filed; the same call as soul_chat#1"
+ids = ["prompt:dom/web/shared.py::soul_chat#2"]
+
+[[exempt]]
+reason = "side threads: only in a Telegram topic of a chat; the bench cast has no topics"
+ids = [
+  "prompt:dom/side_threads.py::SUMMARY_INSTRUCTION",
+  "prompt:dom/side_threads.py::main_note",
+]
+
+[[exempt]]
+reason = "only in a chat with another bot at its turn limit; the bench cast has no bots"
+ids = ["prompt:dom/dispatch.py::BOT_EXIT_NOTE"]
+
+[[exempt]]
+reason = "only when a message holds a Google Drive link and Drive is connected; the bench world has no Google account"
+ids = ["prompt:dom/google_files.py::link_note"]
+
+[[exempt]]
+reason = "only while the last self-test run found a failure; the bench world has no self-test history"
+ids = ["prompt:dom/selftest.py::turn_note"]
+
+[[exempt]]
+reason = "an ACP provider's text rendering of the messages, not the home model's chat request"
+ids = ["prompt:dom/acp.py::render_prompt"]
+
+# ---- named like a prompt, never sent to a model --------------------------------------------------------------------
+
+[[exempt]]
+reason = "not prompt text: a regular expression's source"
+ids = [
+  "prompt:dom/actions.py::_CALENDAR_REQUEST",
+  "prompt:dom/actions.py::_REMINDER_REQUEST",
+]
+
+[[exempt]]
+reason = "not prompt text: a settings validation message for the owner"
+ids = [
+  "prompt:dom/config.py::MEDIA_ADDRESS_RULE",
+  "prompt:dom/config.py::MEDIA_KEY_RULE",
+  "prompt:dom/config.py::MEDIA_PROVIDER_KEY_RULE",
+  "prompt:dom/config.py::STT_ENV_RULE",
+  "prompt:dom/config.py::STT_URL_RULE",
+  "prompt:dom/desktop/fleet.py::NAME_RULE",
+  "prompt:dom/web/model_settings.py::URL_RULE",
+  "prompt:dom/web/services_settings.py::STUDIO_ORIGIN_RULE",
+]
+
+[[exempt]]
+reason = "not prompt text: a plugin page's Content-Security-Policy header"
+ids = ["prompt:dom/plugins/pages.py::FRAME_CSP"]
+
+[[exempt]]
+reason = "not prompt text: shown to the owner (self-test lines, a card line, a Telegram notice, the export prompt to paste elsewhere)"
+ids = [
+  "prompt:dom/selftest.py::STALE_NOTE",
+  "prompt:dom/selftest.py::CAP_NOTE",
+  "prompt:dom/plugins/registry.py::update_note",
+  "prompt:dom/studio/profile.py::unserved_note",
+  "prompt:dom/memory_import.py::export_prompt",
+]
+
+[[exempt]]
+reason = "not prompt text: reads a note file for the memory doctor"
+ids = ["prompt:dom/memory_edit.py::read_regular_note"]
