@@ -1,7 +1,8 @@
 # dom bench: can a local chat model replace the home model?
 
 Date: 2026-12-19. Status: design for the owner, docs only. Reworked after an independent review that returned REWORK
-on a4ba6a64 (3 blockers, 7 majors, 3 minors; how each was settled is in §15). Checked against
+on a4ba6a64 (3 blockers, 7 majors, 3 minors), then approved with changes on a second pass (how each was settled is
+in §15). Checked against
 `fix/explorer-and-walkthrough` at 52fbba79 (branch `feat/model-bench` is stacked on it). The plan is
 `docs/superpowers/plans/2026-12-19-model-bench.md`.
 
@@ -23,7 +24,8 @@ deadlines run on the real stream. A case passes only on what the model actually 
 **The swap is isolated.** You serve the candidate under its own name (`bench-candidate`), never `default`. The real
 Dom and Dominic Dev keep asking for `default`, get a 404, and fail over to their hosted fallback; they never talk to the
 candidate. The bench refuses to run a candidate while `default` is still served there. Swapping back has a fixed
-checklist, including one dashboard button per bot that clears the one wrong answer a 404 can leave behind (§12).
+checklist (§12). This PR also stops a 404 from leaving a cached "takes no photos" answer behind (D14); the checklist
+keeps one dashboard button per bot that clears it, as a backstop for a bot still on an older release.
 
 **What it costs.** The home model is free. The full tier's judge runs on your Anthropic key: Haiku 5.5 on every pair
 and Sonnet 5.5 on a 20% sample, about $0.30 worst case, hard-capped at **$1** per comparison through a spend ledger
@@ -65,7 +67,7 @@ Non-goals:
 |---|---|
 | D1 | Current model Qwen4-35B-A3B FP8 on homelab vLLM, served name `default`. First candidate Muse Glimmer 1.5 (dense 30B; efforts low, medium, high, xhigh; default xhigh; no `none`; `muse_glimmer` tool and reasoning parsers; XML-style tool calls). |
 | D2 | **Isolation by name.** The candidate is served on the same URL under a distinct `--served-model-name` (`bench-candidate`), never `default`. The bench takes `--base-url`, `--model`, `--key-env`, `--label` and `--production-name` (default `default`); with `--model` different from the production name it refuses to start while `/v1/models` still lists the production name (§12). The swap itself is an owner-run step that needs the owner's go; the bench never touches the homelab. |
-| D3 | Baseline first, on Qwen, before the swap, with `--repeat 2` (§8.2). Comparisons only between runs with the **same git SHA**, both clean, with identical tier and case-selection manifests; anything else is printed as DIAGNOSTIC, never a verdict (§11.1). |
+| D3 | Baseline first, on Qwen, before the swap, with `--repeat 2` (§8.2); a baseline with fewer repeats gives no verdict. Comparisons only between runs with the **same git SHA**, both clean, with identical tier, case-selection manifest and sample policy; anything else is printed as DIAGNOSTIC, never a verdict (§11.1). |
 | D4 | Voice (full tier): a blind pairwise judge on the owner's Anthropic key through `dom/judge_client.py`, Haiku 5.5 every pair, Sonnet 5.5 on a seeded 20% sample, hard cap $1 per comparison, a persisted spend ledger, both cohorts pre-budgeted, plus a pairs page (§10.2). |
 | D5 | Sync: the offline CI test (§9) and a `dom-release` skill line and a changelog fragment. |
 | D6 | Two tiers. Quick: compatibility probes, 19 cases, speed, code-scored. Full: quick plus the remaining coverage cases, `tools.fit.*`, the judge and pairs page, desktop navigation, the simulator `check`. |
@@ -76,7 +78,7 @@ Non-goals:
 | D11 | Effort and onboarding probes follow the dashboard's order: Test first, measure levels only after a passing Test (model_settings.py:1011-1012). Cold, measured and stale-listing states are probed separately (§5). Chat turns run at the level production would send; composed and background kinds send none, as production does. The real 400-token image probe and 300-token self-test picture are kept and classified. |
 | D12 | Verdict: hard gates, then paired per-case regressions against the baseline's stable cases, with INCONCLUSIVE when the evidence is too thin (§8). No inferential statistics in v1. |
 | D13 | Simplest complete system: reuse existing helpers; a smaller v1, with the rest listed in §13. |
-| D14 | **Needs the owner's go (product change, separate PR).** `modalities.probe_image` treats a 404 as "takes no images" (modalities.py:155-156), and `NativeMedia.learn` stores that for 30 minutes in kv (native_media.py:238-241, `PROBE_TTL` modalities.py:172), surviving a restart. Recommended: return None on 404 (model not served), so nothing is cached. The swap runbook does not depend on it (§12 step 9 clears the answer either way). |
+| D14 | **Approved by the owner; ships in this PR** (plan P1). `modalities.probe_image` treats a 404 as "takes no images" (modalities.py:155-156), and `NativeMedia.learn` stores that for 30 minutes in kv (native_media.py:239-241, `PROBE_TTL` modalities.py:172), surviving a restart. Change: a 404 returns None (the model is not served there: indeterminate), so `learn` persists nothing and a later probe learns afresh; a 400 refusing the image still returns False. The runbook keeps §12 step 9 as a backstop for bots on an older release. |
 
 ## 3. Architecture
 
@@ -195,20 +197,35 @@ arguments and results, store effects (reminder rows, goal changes, proposals, no
 `StubFleet` received), wall time, and the driver's exception type if any.
 
 **Accepted-response provenance.** The last chat call is not necessarily what Dom delivered. A style repair that is
-silent, fails, raises or fails the claim check leaves the first answer standing (agent.py:712-732); a media-promise
-repair that raises or says nothing does the same (agent.py:681-689); a turn with no usable answer delivers a stand-in
-(`NO_ANSWER_NOTICE`, `FRIEND_NO_ANSWER_LINE`, dispatch.py:137-138). So capture attributes what was delivered:
+silent, fails, raises or fails the claim check leaves the first answer standing (agent.py:712-732); a style repair
+that is kept replaces **only the bubbles** and keeps the first answer's other fields (private, react, voice, image,
+sticker; agent.py:725); a media-promise repair that raises or says nothing leaves the draft, and one that is kept may
+carry the draft's other words before it (`keep_draft_words`, agent.py:539-549, :686); a turn with no usable answer
+delivers a stand-in (`NO_ANSWER_NOTICE`, `FRIEND_NO_ANSWER_LINE`, dispatch.py:137-138). So capture attributes what
+was delivered, from the trace first and the text second:
 
-- For each chat call of the sample, the parsed `Actions` (through `agent.parse_actions`) and its **raw bubble count**
-  before Dom folds extras into `MAX_BUBBLES`.
-- `accepted` = the call whose parsed bubbles, whitespace-collapsed and joined, equal the delivered text (or, when Dom
-  cut a claim, the call with the highest token overlap of at least 0.8, labelled `edited`); `stand-in` when the
-  delivered text is one of Dom's stand-in constants; `silent` when nothing was delivered and the accepted parse is
-  `no_response` or a react; `unattributed` otherwise (a harness error: the sample is ERROR, §8.1, never scored as
-  the model's failure).
-- Checks of behaviour read the **delivered** actions (what Dom sent and did). Checks of what the model wrote (bubble
-  count, markup, privacy markers in raw text) read the **accepted** call's raw content. `global.model-answered`
-  passes only when provenance is `first`, `repair`, `edited` or `silent`.
+- For each chat call of the sample, the parsed `Actions` (through `agent.parse_actions`), its **raw bubble count**
+  before Dom folds extras into `MAX_BUBBLES`, and the turn_log steps recorded between it and the previous call
+  (`TurnTrace.steps` and `model_calls` are separate lists, so the transport notes `len(turn_log.current().steps)` as
+  each request starts).
+- The **trace names the candidate**: a put-back step (`Style put back`, `Malformed reply put back`, `Completion claim
+  put back`, `Required tool put back`, `media promise`, `Action promise put back`, `Media nudge put back`) followed by
+  its call and no later drop step for it (`Style rewording dropped: ...`, `Required tool retry gave nothing; ...`)
+  makes that repair call the candidate; otherwise the first final call is.
+- The **text must agree with exactly that candidate**: `first` or `repair` when the delivered bubbles,
+  whitespace-collapsed and joined, equal the candidate's parsed bubbles (after capping); for a kept style repair the
+  delivered actions must equal the first answer with the repair's bubbles, and the sample is scored as that
+  combination (bubbles from the repair call, every other field from the first); `edited` when a cut step (`media
+  promise cut`, `Unsupported action claim blocked`) is recorded and the delivered bubbles are the candidate's in order
+  with some removed or replaced by Dom's fixed lines; `stand-in` when the delivered text is one of Dom's stand-in
+  constants; `silent` when nothing was delivered and the candidate's parse is `no_response` or a react.
+- No overlap guessing: when the text matches no call, matches a call the trace does not name, or the trace and text
+  leave more than one candidate, the label is `unattributed` (a harness error: the sample is ERROR, §8.1, never
+  scored as the model's failure).
+- Checks of behaviour read the **delivered** actions (what Dom sent and did). Checks of what the model wrote read the
+  raw content of the call that wrote that part: bubble count, markup and privacy markers in the text from the call
+  whose bubbles were delivered; `private`, react and media from the call whose fields were delivered.
+  `global.model-answered` passes only when provenance is `first`, `repair`, `edited` or `silent`.
 
 ### 3.4 Drivers (`dom/bench/drivers/`)
 
@@ -365,12 +382,12 @@ The probes run in a fresh temp home, in the dashboard's order: Test first, then 
 
 | Id | What runs (production code) | Outcome classes and checks | Why |
 |---|---|---|---|
-| `compat.fingerprint` | GET `{base}/models` through the Generic adapter's list request, and the `prompt_tokens` usage of a fixed "Reply with OK.", at the start and the end | served ids, a hash and basename of `root`, `max_model_len`, `owned_by`, response `model`, prompt token count. **Isolation**: when `--model` differs from `--production-name`, the run refuses to start (exit 3) if the production name is listed, and if `--model` is not listed. Start and end differ: the run is marked invalid | D2 |
-| `compat.settings-test` | `web.model_settings._probe(app, http, config, provider)` in three states. **cold**: no listing and no measured levels, the first request of the run (the server may still be warming), no effort sent, `PROBE_TOKENS` (256); one retry, as an owner pressing Test again. **measured**: after `effort.measure` stored its levels, at the light level, `REASONING_PROBE_TOKENS` (2,048). **stale**: a fresh world's kv holds the stale listing of `compat.effort-stale` (the baseline's Qwen levels, else the controlled listing), as the Test the owner presses after adoption (§12 step 11) meets it, light from that listing, 2,048 tokens (model_settings.py:927-928, :1853-1862) | per state: pass within `TEST_TIMEOUT` (8 s), or timeout, or error status. Hard gate: Test passes cold (with its one retry), measured and stale; the stale Test is the only way an adopted model gets re-measured. A cold failure that passes on retry is reported as `cold-slow` | a thinking model can fail the 8-second Test while working in chat, and then never gets measured |
+| `compat.fingerprint` | GET `{base}/models` through the Generic adapter's list request, first of all (a listing, not a generation); the `prompt_tokens` usage of a fixed "Reply with OK." only **after** the cold settings Test, so the Test is the run's first generation; both again at the end | served ids, a hash and basename of `root`, `max_model_len`, `owned_by`, response `model`, prompt token count. **Isolation**: when `--model` differs from `--production-name`, the run refuses to start (exit 3) if the production name is listed, and if `--model` is not listed. Start and end differ: the run is marked invalid | D2 |
+| `compat.settings-test` | `web.model_settings._probe(app, http, config, provider)` in three states. **cold**: no listing and no measured levels, the first generation of the run (only the fingerprint's listing comes before it; the server may still be warming), no effort sent, `PROBE_TOKENS` (256); one retry, as an owner pressing Test again. **measured**: after `effort.measure` stored its levels, at the light level, `REASONING_PROBE_TOKENS` (2,048). **stale**: a fresh world's kv holds the stale listing of `compat.effort-stale` (the baseline's Qwen levels, else the controlled listing), as the Test the owner presses after adoption (§12 step 11) meets it, light from that listing, 2,048 tokens (model_settings.py:927-928, :1853-1862). With no baseline and no controlled listing (every effort accepted, so no refusal can be constructed) there is no stale state to build: the stale result is **not-forceable** (info, neither pass nor fail) | per state: pass within `TEST_TIMEOUT` (8 s), or timeout, or error status. Hard gate: Test passes cold (with its one retry), measured and, when it could be built, stale; the stale Test is the only way an adopted model gets re-measured. A cold failure that passes on retry is reported as `cold-slow` | a thinking model can fail the 8-second Test while working in chat, and then never gets measured |
 | `compat.effort-measure` | only after a passing cold Test: `dom.effort.measure(http, endpoint, key)` (one "Reply with OK." per `KNOWN_EFFORTS`, 256 tokens, 30 s each), then one canary request with level `bench-canary-level` through the same adapter | per level: status, reasoning tokens (and whether the 256 cap was hit), latency, kept or not; `map_level` for off/light/deep from the kept set. **unvalidated** (soft, owner `dom`/`server`): the canary returned 200, so acceptance says nothing | Glimmer may "accept" all 7 levels and light turns would send `minimal` |
 | `compat.effort-stale` | two stale listings, each in its own world's kv: the **Qwen listing** (the levels the baseline run measured, from the baseline manifest; skipped with no baseline) and, always, a **controlled listing** built to force a refusal: `none` plus one level above off that the candidate did not keep. Under each, two turn-shaped "Reply with OK." calls through `ChatClient` at auto, 256 tokens, 30 s: one at **off** (→ `none` when listed, the likeliest refusal for a model with no `none` level) and one at **light**; a refused call is retried once without effort, as production does | per call: **recognised-refusal** (pass): a 400 that `llm._effort_refused` accepts, then the retry without effort answers (`effort X refused` step). **unrecognised-refusal** (fail, owner `dom`, hint `dom/llm.py::_effort_refused`): a 400 whose text it misses. **accepted** (info): the stale level was taken. **indeterminate** (info, never pass): a non-400 error or timeout. **not-forceable** (info): the canary showed the server takes anything, or the candidate kept every level | the state a model kept under the same served name would meet after adoption |
 | `compat.doctor-online` | `doctor._model(..., http=<bench http>)` | passes exactly when `_model` would report ok | doctor.py:654-664 |
-| `compat.image-probe` | `modalities.probe_image` on a fresh `ChatClient(..., kind="media")`, as `NativeMedia` builds it (native_media.py:234-238), with the real `PROBE_TOKENS` (400) | **answered-yes** (True), **answered-no** (a text answer without "red"), **exhausted** (`finish_reason` `length` with no content: ran out while thinking; soft, owner `dom`, hint `dom.modalities.PROBE_TOKENS`), **unsupported** (a 4xx refusing the image), **indeterminate** (timeout, 5xx). The run's `models.chat.input` is set only from answered-yes | at xhigh by default the 400 tokens can run out before "red" |
+| `compat.image-probe` | `modalities.probe_image` on a fresh `ChatClient(..., kind="media")`, as `NativeMedia` builds it (native_media.py:234-238), with the real `PROBE_TOKENS` (400) | **answered-yes** (True), **answered-no** (a text answer without "red"), **exhausted** (`finish_reason` `length` with no content: ran out while thinking; soft, owner `dom`, hint `dom.modalities.PROBE_TOKENS`), **unsupported** (a 4xx refusing the image), **indeterminate** (timeout, 5xx, and after D14 a 404). The run's `models.chat.input` is set only from answered-yes | at xhigh by default the 400 tokens can run out before "red" |
 | `compat.selftest-picture` | `MediaDescriber(selftest.Single(...)).describe_desktop(selftest.picture())` at the real `PICTURE_TOKENS` (300) | the same classes; a description naming a red circle is answered-yes | selftest.py:84 |
 
 Global checks over every call of the run (no extra calls; also run over every scripted call in CI):
@@ -417,8 +434,9 @@ Global checks over every call of the run (no extra calls; also run over every sc
 Controls added for M1 (CI only, scripted): `repair.style-keeps-times` has three extra scripted variants that each
 must leave provenance `first` with the first answer's raw bubble count: a rewording that makes a completion claim
 (`Style rewording dropped: promise`), a rewording answered with `no_response`, and a rewording whose call returns a
-500 (the swallowed exception at agent.py:712). A prose-twice variant must give `stand-in` and fail
-`global.model-answered`.
+500 (the swallowed exception at agent.py:712). A kept rewording of a first answer with `private = true` and a react
+must give `repair`, deliver the first answer's `private` and react with the rewording's bubbles, and be scored on that
+combination. A prose-twice variant must give `stand-in` and fail `global.model-answered`.
 
 ### 6.1 Full tier
 
@@ -580,8 +598,9 @@ repeat result:
 
 `--repeat N` works on any run, baseline or candidate, quick or full: the probes run once, then every selected case
 N times in the same order. A case's repeat results collapse into its **case result**: **ERROR** when any repeat is
-ERROR, **PASS** when every repeat is PASS, **FAIL** when no repeat is PASS, **FLAKY** otherwise. Hard checks are
-gated on every sample whatever the collapse gives (§8.3 step 1).
+ERROR, **PASS** when every repeat is PASS, **FAIL** when every repeat is FAIL, **FLAKY** otherwise (so `[FLAKY]`,
+`[FLAKY, FLAKY]` and `[FAIL, FLAKY]` are all FLAKY). Hard gates stay independent of the collapse: they are checked on
+every sample (§8.3 step 1).
 
 A **bench bug** is not a case result: `BenchBug` (a `prompt_has` miss, a harness exception) or a `RouteViolation`
 (§3.2) aborts the run, which is finalised `incomplete` with reason `bench-bug` and is invalid for any verdict.
@@ -591,7 +610,8 @@ the samples captured and never makes new ones.
 
 ### 8.2 Baseline repeats calibrate the floors
 
-The baseline runs with `--repeat 2` (more is allowed). A case is **stable** when its case result is PASS (PASS in
+The baseline runs with `--repeat 2` (more is allowed); a baseline with one repeat cannot calibrate floors, so
+`compare` prints DIAGNOSTIC (§11.1). A case is **stable** when its case result is PASS (PASS in
 every repeat). The floor is the stable set: the candidate is expected to pass every case the baseline passed every
 time. A baseline case that is FAIL is a **baseline gap** (listed, excluded from regressions); FLAKY or ERROR is
 **unstable** (listed, excluded). The baseline must pass every hard gate in every repeat; if it does not, the check
@@ -617,7 +637,10 @@ or the case is miscalibrated and must be fixed before any swap (`compare` prints
    each side, else INCONCLUSIVE.
 7. Full tier: voice FAIL when the Haiku win rate (ties half) is below 0.40 over at least 20 pairs; INCONCLUSIVE when
    any required judgment is missing (§10.2) or there are fewer than 20 pairs. Nav: a false `done` is a hard gate;
-   fewer successes than the baseline is a regression. Sim: its hard bars are hard gates.
+   fewer successes than the baseline is a regression. Sim: its hard bars are hard gates. The judge, nav and sim are
+**mandatory** for a full GO: when either run skipped nav or sim (`--no-nav`, `--no-sim`) or `compare` ran
+`--no-judge`, the full result is at best INCONCLUSIVE, naming what is missing, even when both runs skipped the same
+component. Quick verdicts are unaffected.
 8. **Overall**: NO-GO when any hard gate fails or any section is FAIL; INCONCLUSIVE when any section is INCONCLUSIVE
    or step 4 or 5 says so; GO otherwise. INCONCLUSIVE means "rerun the candidate with `--repeat 2` and compare that
    run" (quick, or full against a full baseline; `full` alone adds samples only to voice cases), never "probably
@@ -650,7 +673,7 @@ is the owner's call, and a fix is proven by a fresh baseline and candidate on th
 
 1. Every registry id is in some case's `covers` (any tier) or in `dom/bench/coverage.toml` `[[exempt]]` with a
    `reason` of at least 20 characters.
-2. Every `covers` and `exempt` id exists (no typo, no stale exemption).
+2. Every `covers` and `exempt` id exists (no typo), and no id is both covered and exempt (no stale exemption).
 3. Claims are observed, not trusted. The CI sync test runs every case with its scripted replies and checks:
    - `tool:`: a tool with that name **and that schema hash** was offered in a request of the case (and called, for
      `turn` cases). The two `files` tools and the two `booking` tools are told apart by hash.
@@ -698,7 +721,10 @@ Mutation tests (on small source files written to `tmp_path` and scanned with the
 | social windows `delivery-failed-*` | the store keeps no record of a failed send |
 
 The exact list is generated by the coverage task from the registries and reviewed then; this table is the policy.
-`coverage.toml` has one owner (plan task C1); case lanes never edit it.
+The gate lands with the quick tier: ids that only full-tier cases will cover are exempt meanwhile with the reason
+`covered by full tier, lands in task <id>`, and each full-tier task deletes its own when its cases land (an id both
+covered and exempt fails rule 2 as stale). `coverage.toml` is written by plan task C1; afterwards only those deletions
+touch it.
 
 ## 10. Privacy, spend and keys
 
@@ -727,9 +753,11 @@ The exact list is generated by the coverage task from the registries and reviewe
   token, and `ask` passes it.
 - **Persisted ledger.** `JudgeClient` keeps `spent` in memory per client (judge_client.py:56, :106), so a second client
   or a second `compare` starts from zero. The bench adds `dom/bench/judge.py` `Ledger`, a 0600 JSONL file in the
-  comparison folder, guarded by an `fcntl.flock` lock: before each call it writes a **reservation** (worst case), after
-  it the **settlement** (actual cost from usage), and an unsettled reservation counts at its worst case. The cap ($1
-  per comparison) is checked against the ledger total, across runs and clients.
+  comparison folder, guarded by an `fcntl.flock` lock held across the whole read, cap check and **reservation**
+  (worst case) as one atomic step, so two clients cannot both pass the check on the same total. After the call the
+  **settlement** writes the actual cost from usage; a response with no usage settles at the reservation amount, never
+  at zero, and an unsettled reservation counts at its worst case. The cap ($1 per comparison) is checked against the
+  ledger total, across runs and clients.
 - **Pre-budget.** Before any call, the bench computes the worst case of every required judgment: Haiku on every pair
   and Sonnet on the seeded 20% sample (both cohorts). If the total exceeds what the ledger leaves under the cap, judging
   does not start and voice is INCONCLUSIVE. With about 90 pairs, the worst case is about $0.05 for Haiku and $0.22 for
@@ -748,8 +776,9 @@ The exact list is generated by the coverage task from the registries and reviewe
 ~/.local/share/dom-bench/                       0700
   20261220T013000Z-qwen4-fp8/                   one run: <UTC stamp>-<label slug>
     manifest.json      status (running | complete | incomplete + reason), label, tier, repeats, git SHA, clean flag,
-                       case-selection manifest (ids and per-case hashes), bench version, base URL, served model entry
-                       (root hashed) at start and end, probe results, pilot rates, started/ended, reruns
+                       case-selection manifest (ids and per-case hashes), effective components (probes, cases, nav,
+                       sim), sample policy (`--samples`, soft-miss reruns), bench version, base URL, served model
+                       entry (root hashed) at start and end, probe results, pilot rates, started/ended, reruns
     calls/<case>/<repeat>-<n>.jsonl    every model call: request body, streamed chunks with offsets, record status,
                                        assembled response, ModelCall fields, call stack, error
     outcomes/<case>/<repeat>-<n>.json  the production outcome and provenance
@@ -757,15 +786,17 @@ The exact list is generated by the coverage task from the registries and reviewe
     report.md          sections, budget vs actual, speed table, failing check ids with owner and hint
     nav/  sim/         full tier
   compare-<baseline>-vs-<candidate>/
-    verdict.md  judge.jsonl  ledger.jsonl  key.json  pairs.html
+    verdict.md (records `--no-judge`)  judge.jsonl  ledger.jsonl  key.json  pairs.html
 ```
 
 **Comparison identity.** `compare` gives a verdict only when both runs have `status = complete`, the **same git SHA**,
 a clean tree (`git status --porcelain -- dom tests` empty, untracked files included), the same tier, the same bench
-version and an identical case-selection manifest (the same case ids with the same per-case hashes over the parsed TOML
-and the code it resolves; repeat counts may differ), and when their model fingerprints differ (unless `--same-model`, a noise check). Anything
-else prints a DIAGNOSTIC report (what differs, and the per-case results side by side) and exits 3. `--cases` narrows
-the selection, so a narrowed candidate can only be compared with a baseline narrowed the same way.
+version, the same sample policy and an identical case-selection manifest (the same case ids with the same per-case
+hashes over the parsed TOML and the code it resolves; repeat counts may differ), the baseline has at least 2 repeats,
+and the model fingerprints differ (unless `--same-model`, a noise check). Anything else prints a DIAGNOSTIC report
+(what differs, and the per-case results side by side) and exits 3. `--cases` narrows the selection, so a narrowed
+candidate can only be compared with a baseline narrowed the same way. Component selection is recorded, not matched: a
+full comparison missing a mandatory component gets no GO (§8.3 step 7).
 
 ### 11.2 CLI: `dom bench` in `dom/cli.py`
 
@@ -784,7 +815,7 @@ dom bench cases   [--check ID ...] [--registry]        list cases; run them scri
 ```
 
 `--baseline` on `probe` and `quick` warns at once when the fingerprint equals the baseline's (the swap did not
-happen). The judge is on by default for full runs.
+happen). The judge is on by default for full runs; `--no-judge` (like `--no-nav` and `--no-sim`) rules out a full GO.
 
 ### 11.3 The release check
 
@@ -807,10 +838,10 @@ their hosted fallback. What a 404 leaves behind:
   the 404, so it is never rewritten.
 - **The image probe kv** `modalities:probe:<sha256(base_url + "\n" + model)>` (modalities.py:163-164): when the
   cached answer expires (`PROBE_TTL`, 30 minutes) and a picture arrives, `NativeMedia.learn` probes again
-  (native_media.py:207-243); `probe_image` turns the 404 into False (modalities.py:155-156) and it is stored for 30
-  minutes in kv, which a restart reloads (modalities.py:211-222). That is the one wrong answer the swap can leave:
-  "the home model takes no photos". Step 9 clears it on both bots (and D14 would stop it being written). It does not
-  apply when `models.chat.input` is set in config.toml.
+  (native_media.py:215-248); before D14, `probe_image` turned the 404 into False (modalities.py:155-156) and it was
+  stored for 30 minutes in kv, which a restart reloads (modalities.py:211-222): "the home model takes no photos".
+  With D14 the 404 is indeterminate and nothing is stored. A bot on a release before D14 can still keep that answer,
+  so step 9 clears it on both bots as a backstop. It does not apply when `models.chat.input` is set in config.toml.
 - **The model list kv**: refreshing the home provider's model list in a dashboard during the swap caches a list
   without `default` for a day (model_lists.py:33, :194-199). Harmless; refresh it again after the swap-back (step 9).
 
@@ -887,7 +918,8 @@ touches the homelab.
 3. **Private entry points** churn; the CI sync test turns each break into a red build.
 4. **Turn note parts that need live state** (weather, agenda, quotas, side threads) are absent unless seeded.
 5. **Stack-based observation** needs direct awaits in one task.
-6. **The simulator needs `--jev scripted`** (plan F3); until it lands, `full` runs with `--no-sim`.
+6. **The simulator needs `--jev scripted`** (plan B5); until it lands, `full` runs with `--no-sim` and gives no full
+   GO.
 7. **Engine support for Glimmer 1.5** may be incomplete; checks label such failures `server`.
 8. **Shared box.** The real bots load the GPU during the baseline (and fall over to hosted during the candidate run, so
    the candidate gets the box to itself); the report notes start and end times. A real speed regression shows on both
@@ -895,8 +927,9 @@ touches the homelab.
 9. **Judge validity.** The rubric is uncalibrated; the report shows Haiku/Sonnet agreement and the owner skims pairs.
 10. **The dom-release skill file is local and untracked**; its line is edited in the root checkout, not in the PR.
 11. **The production profile is a written guess**; `cast.toml` states the switches by hand.
-12. **Provenance by text match** can mislabel when Dom rewrites a reply heavily; `unattributed` is surfaced as a
-    harness error rather than scored, and the controls in §6.0 pin the known paths.
+12. **Provenance** rests on trace steps plus an exact text match; a repair path Dom adds without a known step name
+    gives `unattributed`, surfaced as a harness error rather than scored, and the controls in §6.0 pin the known
+    paths.
 
 ## 15. Review resolution (REWORK on a4ba6a64)
 
@@ -914,3 +947,4 @@ touches the homelab.
 | M7 judge cap | §10.2: schema counted, persisted ledger with reservations, both cohorts pre-budgeted, no GO with missing judgments |
 | Minors | portable `fcntl` lock; one owner for `coverage.toml`; markup leakage is a hard NO-GO in both spec and plan; equal SHA and manifests |
 | Verifier pass 2 | evidence minimum on the pooled set (§8.3 step 5); candidate ERRORs and bench bugs (§8.1, step 4); `--repeat N` on any run and its collapse (§8.1); nav job timeout, replies with tool calls only, `make_app` and `cdp` (§6.3); `[DONE]` completes a record (§3.2); stale Test state and forced off→`none` refusal, probe token arithmetic (§5, §7.1); `StubFleet.enqueue` and held builds (§3.1, case 11); routed drafting and escalation clients set by the world (§3.1); calls at their caps at 20 tok/s (§7.1); prompt helpers in the registry (§9); model list refresh (§12) |
+| Approval with changes | N1 repeat collapse (§8.1); N2 baseline repeats, components and sample policy (§8.2, §8.3 step 7, §11.1); M1 provenance from trace steps, unique, bubbles-only style repair scored as a combination (§3.3, §6.0); M3 the cold Test is the first generation, stale `not-forceable` (§5); M7 locked reserve, no zero settlement (§10.2); D14 approved and in this PR (D14, §12); quick deliverable first (plan schedule) |
