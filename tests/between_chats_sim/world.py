@@ -22,7 +22,8 @@ from aiogram.types import Chat, Message, MessageEntity, User
 from between_chats_sim.schema import BackstoryMessage, Cast, Event, Scenario
 from between_chats_sim.simbot import SimBot
 from between_chats_sim.transport import Answerer, ModelCall, SimTransport
-from dom.config import PAC_DEFAULT_JEV, BetweenChatsConfig, validate_config
+from dom import model_lists
+from dom.config import AUTO_EFFORT, PAC_DEFAULT_JEV, BetweenChatsConfig, validate_config
 from dom.dispatch import Dispatcher
 from dom.home import Home, init_home
 from dom.jev import JevClient
@@ -50,6 +51,8 @@ class Routes:
     jev_model: str = PAC_DEFAULT_JEV
     jev_key: str = "scripted"
     dom_max_usd: float = 0.5
+    jev: str = "live"  # "scripted": the reference answers every Jev call, live run or not (the bench's check)
+    chat_efforts: tuple[str, ...] = ()  # levels measured on the chat server: kept as a probe, so turns send efforts
 
 
 @dataclass
@@ -174,6 +177,9 @@ async def build_world(
     store = Store(home, owner_id=cast.owner.telegram_id)
     usage = UsageRecorder(store, clock)
     endpoint = config.providers("chat")[0]
+    if routes.chat_efforts:  # as production's auto route maps a turn's level through the measured ones
+        endpoint = endpoint.model_copy(update={"reasoning_effort": AUTO_EFFORT})
+        await model_lists.remember_probe(store, endpoint.base_url, endpoint.model, routes.chat_efforts)
     chat = FallbackClient(ChatClient(endpoint, routes.chat_key, http, no_sleep, usage=usage), None)
     jev = JevClient(http, routes.jev_key, routes.jev_model, routes.jev_url, usage=usage)
     bot = SimBot(clock, _members(cast))

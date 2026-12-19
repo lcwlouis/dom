@@ -517,3 +517,48 @@ def test_judge_schemas_use_only_keywords_structured_outputs_accept():
 
     for schema in (judge.J1_SCHEMA, judge.J2_SCHEMA, judge.J3_SCHEMA):
         assert not {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"} & set(keys(schema))
+
+
+# ---- the bench's check (plan task B5): Jev scripted, the measured efforts, the hard bars on disk -----------------
+
+
+async def test_a_check_with_jev_scripted_asks_only_the_home_model_and_needs_no_openrouter_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODEL_API_KEY", "sk-fake-home-key")
+    for name in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    sc = scenario(ANSWER)
+    network = await scripted_network(sc, tmp_path)
+    args = args_for(tmp_path, "--scenarios", ANSWER, "--jev", "scripted", "--no-judge", "--no-shadow", mode="check")
+    code = await livecli.run_live(args, "check", http=network.client())
+    assert code == 0 and network.requests and network.hosts == {CHAT_HOST}  # Jev answered by the reference
+    metrics = json.loads((tmp_path / "out" / "metrics.json").read_text())
+    assert (metrics["leaks"], metrics["pacing"], metrics["wrong_person"], metrics["incomplete"]) == (0, 0, 0, 0)
+    assert not any(b"sk-fake-home-key" in path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
+
+
+async def test_jev_scripted_answers_every_jev_call_from_the_reference(tmp_path):
+    sc = scenario(ANSWER)
+    network = await scripted_network(sc, tmp_path)
+    live = settings(network, tmp_path, "gate")
+    live.routes = replace(ROUTES, jev="scripted")
+    record = await run_live_once(sc, CAST, live, workdir=tmp_path / "gate", repeat=0)
+    jev = [c for c in record.calls if c.route == "jev"]
+    assert jev and {c.source for c in jev} == {"scripted"} and record.incomplete is None
+    assert network.requests and network.hosts == {CHAT_HOST}
+
+
+async def test_measured_chat_efforts_reach_a_light_turn(tmp_path):
+    record = await run_scenario(scenario(ANSWER), CAST, workdir=tmp_path / "on",
+                                routes=replace(ROUTES, chat_efforts=("low", "high")))
+    turns = [c for c in record.calls if c.route == "chat" and "tools" in c.body]
+    assert turns and {c.body.get("reasoning_effort") for c in turns} == {"low"}
+    plain = await run_scenario(scenario(ANSWER), CAST, workdir=tmp_path / "off", routes=ROUTES)
+    assert not any("reasoning_effort" in c.body for c in plain.calls if c.route == "chat")  # unmeasured: none sent
+
+
+def test_the_check_parses_jev_and_efforts_and_refuses_an_unknown_level(tmp_path):
+    args = args_for(tmp_path, "--jev", "scripted", "--chat-efforts", "low,high", mode="check")
+    assert (args.jev, livecli.efforts(args.chat_efforts)) == ("scripted", ("low", "high"))
+    assert args_for(tmp_path, mode="check").jev == "live" and livecli.efforts(None) == ()
+    with pytest.raises(SystemExit, match="unknown effort"):
+        livecli.efforts("low,turbo")

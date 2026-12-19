@@ -1,7 +1,7 @@
 """What the `check`, `gate`, `dry-run` and `collect` commands do (the script only parses and calls these).
 
-The three keys come from the environment and nowhere else: MODEL_API_KEY for the home model, OPENROUTER_API_KEY for Jev,
-ANTHROPIC_API_KEY for the judge. A live run is started by a person; nothing here is reached from CI or from the tests'
+The three keys come from the environment and nowhere else: MODEL_API_KEY for the home model, OPENROUTER_API_KEY for Jev
+(not needed with `--jev scripted`, where the reference answers every Jev call), ANTHROPIC_API_KEY for the judge. A live run is started by a person; nothing here is reached from CI or from the tests'
 default run.
 """
 
@@ -30,9 +30,11 @@ from between_chats_sim.loader import DEFAULT_SCENARIOS_DIR, load_cast, load_scen
 from between_chats_sim.report import measure
 from between_chats_sim.schema import Scenario
 from between_chats_sim.world import Routes
+from dom.adapters import KNOWN_EFFORTS
 
 ROOT = Path(__file__).resolve().parents[2]
 JUDGE_MARK = "\n## Judge\n"
+METRICS_FILE = "metrics.json"  # the bars' values and the incomplete count, for `dom bench full` to read
 
 
 def outside_repo(path: Path, label: str) -> Path:
@@ -59,12 +61,17 @@ def add_live_arguments(parser: argparse.ArgumentParser, *, run: bool = True) -> 
         parser.add_argument("--no-shadow", action="store_true", help="skip the shadow-parity pass")
         parser.add_argument("--no-judge", action="store_true", help="code checks only: no judge batch, no ANTHROPIC_API_KEY needed")
         parser.add_argument("--no-wait", action="store_true", help="submit the judge batch and stop; `collect` picks it up later")
+        parser.add_argument("--jev", choices=("live", "scripted"), default="live",
+                            help="scripted: the reference answers every Jev call, no OPENROUTER_API_KEY needed")
+        parser.add_argument("--chat-efforts", help="the levels the chat server took when measured, comma-separated "
+                            "(e.g. low,high): turns send efforts mapped through them, as the dashboard's probe sets it")
 
 
-def keys(*, judge: bool) -> tuple[str, str, str | None]:
-    """The keys from the environment; a run does not start without the ones it needs."""
+def keys(*, judge: bool, jev_live: bool = True) -> tuple[str, str, str | None]:
+    """The keys from the environment; a run does not start without the ones it needs (Jev's only when it is live)."""
     chat, jev = os.environ.get("MODEL_API_KEY", "").strip(), os.environ.get("OPENROUTER_API_KEY", "").strip()
-    missing = [name for name, value in (("MODEL_API_KEY", chat), ("OPENROUTER_API_KEY", jev)) if not value]
+    needed = (("MODEL_API_KEY", chat), *((("OPENROUTER_API_KEY", jev),) if jev_live else ()))
+    missing = [name for name, value in needed if not value]
     judge_key = None
     if judge:
         try:
@@ -74,6 +81,15 @@ def keys(*, judge: bool) -> tuple[str, str, str | None]:
     if missing:
         raise SystemExit(f"set {', '.join(missing)} in the environment first (keys are never read from a file or a flag)")
     return chat, jev, judge_key
+
+
+def efforts(text: str | None) -> tuple[str, ...]:
+    """`--chat-efforts` as levels; an unknown one stops the run."""
+    levels = tuple(level.strip() for level in (text or "").split(",") if level.strip())
+    unknown = [level for level in levels if level not in KNOWN_EFFORTS]
+    if unknown:
+        raise SystemExit(f"unknown effort in --chat-efforts: {', '.join(unknown)} (known: {', '.join(KNOWN_EFFORTS)})")
+    return levels
 
 
 def pick(scenarios: list[Scenario], ids: list[str] | None) -> list[Scenario]:
@@ -144,12 +160,13 @@ def finish_judging(out: Path, items, result) -> int:
 async def run_live(args: argparse.Namespace, mode: str, *, http: httpx.AsyncClient | None = None, client: Any = None) -> int:
     out = outside_repo(args.out, "--out")
     recordings = outside_repo(args.recordings, "--recordings") if args.recordings else out / "recordings"
-    chat_key, jev_key, judge_key = keys(judge=not args.no_judge)
+    chat_key, jev_key, judge_key = keys(judge=not args.no_judge, jev_live=args.jev == "live")
     validate_judge_model(args.judge_model, run_kind=mode)
     cast = load_cast()
     scenarios = pick(load_scenarios(DEFAULT_SCENARIOS_DIR, cast), args.scenarios)
     routes = Routes(
-        chat_url=args.chat_base_url, chat_model=args.chat_model, chat_key=chat_key, jev_key=jev_key, dom_max_usd=args.dom_max_usd,
+        chat_url=args.chat_base_url, chat_model=args.chat_model, chat_key=chat_key, jev_key=jev_key or "scripted",
+        dom_max_usd=args.dom_max_usd, jev=args.jev, chat_efforts=efforts(args.chat_efforts),
     )
     owned = http is None
     http = http or httpx.AsyncClient(timeout=httpx.Timeout(900.0, connect=10.0))
@@ -169,6 +186,7 @@ async def run_live(args: argparse.Namespace, mode: str, *, http: httpx.AsyncClie
         if owned:
             await http.aclose()
     metrics = measure(result.outcomes)
+    (out / METRICS_FILE).write_text(json.dumps({**metrics.values(), "runs": metrics.runs, "incomplete": metrics.incomplete}))
     print(f"report: {out / 'report.md'}")
     print(dict(metrics.values()), f"incomplete={metrics.incomplete}", f"dom=${live.spend.total:.4f}")
     print("as written (reference):", dict(measure(result.outcomes, as_written=True).values()))

@@ -166,15 +166,19 @@ def test_manifest_records_components_and_sample_policy(tmp_path):
     assert compare(base, cand) == 0
 
 
-def test_full_records_its_flags_without_claiming_unwired_components(tmp_path):
+def test_full_records_its_flags_and_the_components_that_ran(tmp_path):
     lab = Lab(cases=load_cases("full", [ONE]))
     argv = ["bench", "full", "--base-url", URL, "--model", "default", "--key-env", KEY_ENV, "--label", "f",
             "--out-root", str(tmp_path), "--cases", ONE, "--samples", "3", "--no-sim"]
-    assert cli.main(argv, http_factory=lab) == 0
+
+    async def nav(settings):  # the course itself is tests/test_bench_nav.py's; the simulator is skipped
+        return {"pairs": [], "successes": 4, "false_done": []}
+
+    assert cli.main(argv, http_factory=lab, nav_runner=nav, sim_runner=None) == 0
     manifest = manifest_of(only_run(tmp_path))
     assert manifest["tier"] == "full" and manifest["sample_policy"]["samples"] == 3
     assert manifest["requested"] == {"nav": True, "sim": False}
-    assert manifest["components"]["nav"] is False  # nav is not wired yet (plan task B5)
+    assert (manifest["components"]["nav"], manifest["components"]["sim"]) == (True, False)
 
 
 def test_probe_runs_the_pilot_and_predicts_quick(tmp_path, capsys):

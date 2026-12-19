@@ -3,9 +3,12 @@
 A run goes in the order of spec §5 and §7.1: the checks that need no network (the out root, the key, the checkout's
 identity, the cases), a run folder whose manifest says `running`, the probes (the fingerprint's listing and its
 isolation rule first, the cold settings Test as the first generation), the timing pilot (`probe` only), every selected
-case in file order once per `--repeat`, and the end fingerprint. Only then is the manifest `complete`; Ctrl-C, a bench
+case in file order once per `--repeat`, for `full` the navigation course and the simulator (`dom.bench.full`, unless
+`--no-nav` / `--no-sim`), and the end fingerprint. Only then is the manifest `complete`; Ctrl-C, a bench
 bug, the overall cap, a lost endpoint or a changed fingerprint leave it `incomplete` with the reason, and `compare`
-gives no verdict on it. The run is scored from its captured files into `scores.json` and `report.md`.
+gives no verdict on it. The run is scored from its captured files into `scores.json` and `report.md`. `compare` on full
+runs also runs the voice judge (`dom.bench.judge`, on `ANTHROPIC_API_KEY`) unless `--no-judge`, and only when the runs
+can get a verdict.
 
 The terminal gets counts, rates, seconds and case ids. Anything unexpected prints only its type, the case it happened
 in and the run folder; the scrubbed traceback goes to `error.txt` in the run. Every exit of a run whose `--model` is not
@@ -34,7 +37,6 @@ import httpx
 DEFAULT_OUT_ROOT = "~/.local/share/dom-bench"
 EXIT_REFUSED = 3  # no result: refused, incomplete, or no verdict
 EXIT_INTERRUPTED = 130
-FULL_COMPONENTS: tuple[str, ...] = ()  # the full tier's components wired so far: nav and sim land in plan task B5
 SCRIPTED_URL = "http://home:8080/v1"  # `cases --check` runs offline: the scripted transport answers this address
 SCRIPTED_MODEL = "bench-candidate"
 SCRIPTED_KEY_ENV = "DOM_BENCH_SCRIPTED_KEY"
@@ -115,16 +117,20 @@ def parse(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | argparse.Namespace, *, http_factory: Factory | None = None) -> int:
+def main(argv: list[str] | argparse.Namespace, *, http_factory: Factory | None = None, nav_runner=None,
+         sim_runner=None, judge_factory: Callable[[], Any] | None = None) -> int:
+    """`nav_runner` and `sim_runner` stand in for the full tier's components (`dom.bench.full`), and `judge_factory`
+    for the voice judge's `JudgeClient`, in tests."""
     args = argv if isinstance(argv, argparse.Namespace) else parse(argv)
     command = args.bench_command
     try:
         if command in ("probe", "quick", "full"):
-            return run_command(args, http_factory or httpx.AsyncHTTPTransport)
+            return run_command(args, http_factory or httpx.AsyncHTTPTransport, nav_runner=nav_runner,
+                               sim_runner=sim_runner)
         if command == "score":
             return score_command(args)
         if command == "compare":
-            return compare_command(args)
+            return compare_command(args, judge_factory=judge_factory)
         return cases_command(args)
     except Refused as exc:
         print(f"dom bench {command}: refused: {exc}")
@@ -148,13 +154,16 @@ class Job:
     factory: Factory
     run: Path | None = None
     baseline: dict | None = None
+    nav_runner: Any = None  # the full tier's components (`dom.bench.full`); None: the real ones
+    sim_runner: Any = None
 
 
-def run_command(args: argparse.Namespace, factory: Factory) -> int:
+def run_command(args: argparse.Namespace, factory: Factory, *, nav_runner=None, sim_runner=None) -> int:
     tier = args.bench_command
     try:
         try:
             job = _prepare(args, tier, factory)
+            job.nav_runner, job.sim_runner = nav_runner, sim_runner
         except Refused as exc:
             print(f"dom bench {tier}: refused: {exc}")
             return EXIT_REFUSED
@@ -223,8 +232,7 @@ def _fields(job: Job, identity: dict, minutes: float | None) -> dict:
     return {
         "label": args.label, "tier": job.tier, "repeats": job.repeats, "git": identity,
         "bench_version": fingerprint.BENCH_VERSION, "selection": cases.selection_manifest(job.selected),
-        "components": {"probes": True, "cases": job.tier != "probe",
-                       **{part: requested[part] and part in FULL_COMPONENTS for part in ("nav", "sim")}},
+        "components": {"probes": True, "cases": job.tier != "probe", "nav": False, "sim": False},  # set as they run
         "requested": requested,
         "sample_policy": {"samples": args.samples if full else None, "reruns": capture.MAX_RERUNS},
         "base_url": args.base_url, "model": args.model, "production_name": args.production_name,
@@ -239,7 +247,12 @@ def _cap(job: Job) -> float:
 
     if job.tier == "probe":
         return sum(budget.PROBE_CAPS.values()) + llm.TIMEOUT_SECONDS  # the probes and the pilot
-    return budget.overall_cap(job.selected, repeats=job.repeats)
+    cap = budget.overall_cap(job.selected, repeats=job.repeats)
+    if job.tier == "full":
+        from dom.bench import full
+
+        cap += full.component_cap(job.cast, nav=not job.args.no_nav, sim=not job.args.no_sim)
+    return cap
 
 
 def _run(job: Job) -> int:
@@ -316,6 +329,8 @@ async def _execute(job: Job) -> None:
                           f"quick predicted {pilot['quick_minutes']:g} minutes")
                 if job.selected:
                     await capture.run_pass(job.selected, settings, repeats=job.repeats)
+                if job.tier == "full":
+                    await _components(job, settings)
                 end = await _end_fingerprint(settings)
         except TimeoutError:
             if limit.expired():
@@ -327,6 +342,18 @@ async def _execute(job: Job) -> None:
             rundir.finish_manifest(run, "incomplete", "fingerprint-changed")
         else:
             rundir.finish_manifest(run, "complete")
+
+
+async def _components(job: Job, settings) -> None:
+    """The full tier's navigation course and simulator (`dom.bench.full`), unless `--no-nav` / `--no-sim`, into the
+    manifest: each one's summary, which ran, and why one that was asked for did not."""
+    from dom.bench import full, rundir
+
+    args = job.args
+    found = await full.run_components(settings, nav=not args.no_nav, sim=not args.no_sim,
+                                      nav_runner=job.nav_runner, sim_runner=job.sim_runner)
+    components = {**rundir.read_manifest(job.run)["components"], **found["ran"]}
+    rundir.update_manifest(job.run, components=components, component_errors=found["errors"], **found["results"])
 
 
 async def _end_fingerprint(settings) -> dict:
@@ -420,7 +447,8 @@ def pilot_rates(call) -> tuple[float | None, float | None]:
 
 
 def _where(job: Job) -> str:
-    """The case a failed run was in: the probes, the next case its manifest had not done, or the end fingerprint."""
+    """The case a failed run was in: the probes, the next case its manifest had not done, the full tier's components,
+    or the end fingerprint."""
     from dom.bench import rundir
     from dom.bench.drivers import probes
 
@@ -429,7 +457,9 @@ def _where(job: Job) -> str:
         return probes.PROBE_CASE.id
     order = [case.id for _ in range(job.repeats) for case in job.selected]
     done = len(manifest.get("done") or ())
-    return order[done] if done < len(order) else "compat.fingerprint"
+    if done < len(order):
+        return order[done]
+    return "full.components" if job.tier == "full" and "component_errors" not in manifest else "compat.fingerprint"
 
 
 def _write_error(run: Path, key: str) -> None:
@@ -460,18 +490,28 @@ def score_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def compare_command(args: argparse.Namespace) -> int:
+def compare_command(args: argparse.Namespace, *, judge_factory: Callable[[], Any] | None = None) -> int:
     from dom import fsutil
     from dom.bench import fingerprint, report, verdict
 
     base_run, cand_run = args.baseline, args.candidate
     base, cand = _manifest(base_run), _manifest(cand_run)
     problems = fingerprint.identity_problems(base, cand, same_model_ok=args.same_model)
-    result = verdict.compare(_scores(base_run, base), _scores(cand_run, cand), judge=None)
+    folder = fsutil.private_tree(fsutil.prepare(cand_run.parent), f"compare-{base_run.name}-vs-{cand_run.name}")
+    base_scores, cand_scores = _scores(base_run, base), _scores(cand_run, cand)
+    result = verdict.compare(base_scores, cand_scores, judge=None)
+    full = "full" in (base.get("tier"), cand.get("tier"))
+    if full and not args.no_judge and not problems and result.outcome != "DIAGNOSTIC":  # no spend without a verdict
+        judged = _judge(folder, base_run, cand_run, cand, args.rejudge, judge_factory)
+        result = verdict.compare(base_scores, cand_scores, judge=judged)
     if problems:
         result.reasons = problems + (result.reasons if result.outcome == "DIAGNOSTIC" else [])
         result.outcome = "DIAGNOSTIC"
-    folder = fsutil.private_tree(fsutil.prepare(cand_run.parent), f"compare-{base_run.name}-vs-{cand_run.name}")
+    if args.reveal:
+        from dom.bench.judge import KEY
+
+        key = folder / KEY
+        print(key.read_text() if key.is_file() else "nothing to reveal: no pairs were judged")
     fsutil.replace_private(folder / "verdict.md", report.verdict_report(
         base_run.name, cand_run.name, result, no_judge=args.no_judge).encode())
     fsutil.replace_private(folder / "verdict.json", json.dumps(verdict.as_json(result), indent=2).encode())
@@ -479,6 +519,28 @@ def compare_command(args: argparse.Namespace) -> int:
         print(line)
     print(f"verdict {folder / 'verdict.md'}")
     return result.exit_code
+
+
+def _judge(folder: Path, base_run: Path, cand_run: Path, cand: dict, rejudge: bool,
+           judge_factory: Callable[[], Any] | None) -> dict | None:
+    """The voice judge over both runs' captured samples (spec §10.2), into the comparison folder: its summary, or None
+    when it cannot run (no `ANTHROPIC_API_KEY`), which leaves the full verdict INCONCLUSIVE."""
+    from dom.bench import judge, rundir
+    from dom.bench.cases import load_cast
+    from dom.judge_client import JudgeClient, JudgeRefused
+
+    try:
+        client = judge_factory() if judge_factory is not None else JudgeClient(cap_usd=judge.CAP_USD)
+    except JudgeRefused as exc:
+        print(f"judge: not run ({exc})")
+        return None
+    with client:
+        summary = judge.judge_comparison(folder, rundir.read_run(base_run), rundir.read_run(cand_run),
+                                         _cases_of(cand), load_cast(), client, runs=(base_run.name, cand_run.name),
+                                         rejudge=rejudge)
+    print(f"judge: {summary['pairs']} pairs, {len(summary['missing'])} missing, ${summary['spent_usd']:.4f}"
+          + (f", stopped at {summary['stopped']}" if summary["stopped"] else ""))
+    return summary
 
 
 def _manifest(run: Path) -> dict:
