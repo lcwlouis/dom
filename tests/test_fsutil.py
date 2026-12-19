@@ -1,3 +1,4 @@
+import json
 import os
 import stat
 from pathlib import Path
@@ -112,3 +113,66 @@ def test_a_link_at_the_path_is_replaced_not_written_through(tmp_path):
 def test_a_missing_folder_is_an_error(tmp_path):
     with pytest.raises(FileNotFoundError):
         write_atomic(tmp_path / "nope" / "file", "x")
+
+
+# ---- private run folders (moved from scripts/room_set_pull.py) ---------------------------------------------------
+
+def test_refuses_a_git_tree(tmp_path):
+    (tmp_path / ".git").mkdir()
+    with pytest.raises(fsutil.UnsafeTarget):
+        fsutil.check_target(tmp_path / "runs")
+
+
+def test_prepare_makes_a_private_root(tmp_path):
+    root = fsutil.prepare(tmp_path / "runs")
+    assert root == (tmp_path / "runs").resolve()
+    assert _mode(root) == 0o700
+
+
+def test_files_are_0600_and_folders_0700(tmp_path):
+    root = fsutil.prepare(tmp_path / "runs")
+    folder = fsutil.private_tree(root, "run-1", "calls", "case-a")
+    assert folder == root / "run-1" / "calls" / "case-a"
+    for level in (root / "run-1", root / "run-1" / "calls", folder):
+        assert _mode(level) == 0o700
+    assert fsutil.private_tree(root, "run-1", "calls") == root / "run-1" / "calls"  # again is fine
+    fsutil.write_private(folder / "1-1.jsonl", b"{}\n")
+    fsutil.write_private_json(folder / "outcome.json", {"ok": True})
+    assert _mode(folder / "1-1.jsonl") == 0o600
+    assert _mode(folder / "outcome.json") == 0o600
+    assert json.loads((folder / "outcome.json").read_text()) == {"ok": True}
+
+
+def test_private_tree_tightens_an_existing_level(tmp_path):
+    root = fsutil.prepare(tmp_path / "runs")
+    (root / "run-1").mkdir(mode=0o755)
+    os.chmod(root / "run-1", 0o755)
+    fsutil.private_tree(root, "run-1", "outcomes")
+    assert _mode(root / "run-1") == 0o700
+
+
+def test_write_private_never_overwrites(tmp_path):
+    target = tmp_path / "manifest.json"
+    fsutil.write_private(target, b"first")
+    with pytest.raises(FileExistsError):
+        fsutil.write_private(target, b"second")
+    with pytest.raises(FileExistsError):
+        fsutil.write_private_json(target, {"second": True})
+    assert target.read_bytes() == b"first"
+
+
+def test_replace_private_keeps_0600(tmp_path):
+    target = tmp_path / "manifest.json"
+    fsutil.write_private_json(target, {"status": "running"})
+    fsutil.replace_private(target, json.dumps({"status": "complete"}).encode())
+    assert json.loads(target.read_text()) == {"status": "complete"}
+    assert _mode(target) == 0o600
+    assert [p.name for p in tmp_path.iterdir()] == ["manifest.json"]  # no temp file left behind
+    target.chmod(0o644)
+    fsutil.replace_private(target, b"{}")
+    assert _mode(target) == 0o600
+
+
+def test_replace_private_creates_a_missing_file_private(tmp_path):
+    fsutil.replace_private(tmp_path / "new.json", b"{}")
+    assert _mode(tmp_path / "new.json") == 0o600
