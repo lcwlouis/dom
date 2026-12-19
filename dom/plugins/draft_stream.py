@@ -4,18 +4,16 @@ import json
 
 OBJECT_GUIDANCE = "Use a nested object, never quoted JSON, including on rebuilds. "
 
-# A small worked example shows the two units and the three distinct cases. The actual
-# allowed fields (including custom lists and counters) come from the offered tool.
+# Show the whole page so the model can see exactly where records and page each close.
 _EXAMPLE = (
-    'Only for a requested money total: set records.list_total to the exact money field name from the request. '
-    'Keep the requested field names and order. In records.create, edit and other give distinct inputs and rows '
-    'with different data for the other group. Type decimals in input and store whole cents in values. '
-    'Omit counter fields (value_label, start, buttons). Example entries inside records, including a rejected '
-    'input (adapt to the requested fields): '
-    '{"create":{"input":["Soap","2.40"],"values":["Soap","240"],"row":"Soap 2.40"},'
+    'Keep the requested fields in order. Records exclude counter keys (value_label, start, buttons). '
+    'Only when asked to sum money, use decimal input and whole cents in saved values. '
+    'Complete money page example: {"scope":"group","shared_state":true,"records":{'
+    '"fields":["item","amount"],"list_total":"amount",'
+    '"create":{"input":["Soap","2.40"],"values":["Soap","240"],"row":"Soap 2.40"},'
     '"edit":{"input":["Soap","2.60"],"values":["Soap","260"],"row":"Soap 2.60"},'
     '"other":{"input":["Ink","1.80"],"values":["Ink","180"],"row":"Ink 1.80"},'
-    '"reject":[{"values":["","2.40"],"message":"Item is required"}]}'
+    '"reject":[{"values":["","2.40"],"message":"Item is required"}]}}'
 )
 
 
@@ -41,9 +39,18 @@ def streamable(tool: dict) -> dict:
     if page.get("type") != "object" or not page.get("properties"):
         return tool
     description = page.get("description", "").removeprefix(OBJECT_GUIDANCE)
-    keys = json.dumps(page["properties"], separators=(",", ":"))
+    # The string description travels on every local turn offering drafts. Describe the
+    # identical example shape once, without modifying the reusable provider schema.
+    keys = dict(page["properties"])
+    records = keys.get("records", {})
+    examples = dict(records.get("properties", {}))
+    if examples.get("create") and examples["create"] == examples.get("edit") == examples.get("other"):
+        for name in ("edit", "other"):
+            examples[name] = {"type": "object", "description": "Same schema as create, different data."}
+        keys["records"] = {**records, "properties": examples}
+    encoded = json.dumps(keys, separators=(",", ":"))
     text = {"type": "string", "description": (
-        f"One JSON object as text, no markdown. {description} Available keys and their schemas: {keys} {_EXAMPLE}")}
+        f"One JSON object as text, no markdown. {description} Available keys and their schemas: {encoded} {_EXAMPLE}")}
     schema = {**parameters, "properties": {**props, "page": text}}
     return {**tool, "function": {**fn, "parameters": schema}}
 

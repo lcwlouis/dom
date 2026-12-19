@@ -424,6 +424,26 @@ async def test_usage_is_recorded_when_a_stream_fails_after_its_usage_chunk(quick
     assert recorded == [USAGE]
 
 
+def test_streamed_money_example_is_a_complete_page_with_one_shared_row_schema():
+    from dom.plugins.draft_stream import streamable
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, draft_page_spec
+
+    original = DRAFT_PLUGIN_TOOL.openai_schema()
+    page = original["function"]["parameters"]["properties"]["page"]
+    text = streamable(original)["function"]["parameters"]["properties"]["page"]["description"]
+    description, sample = text.split("Complete money page example: ")
+    assert description.count("Only for list_total. Omit input entirely on other pages.") == 1
+    assert all(f'"{key}"' in description for key in page["properties"])
+    records = draft_page_spec(json.loads(sample))["records"]
+    assert records["fields"] == ["item", "amount"] and records["list_total"] == "amount"
+    assert records["reject"][0]["values"] == ["", "2.40"]
+    # An edit-only addition in the offered schema must never disappear into a shorthand.
+    changed = json.loads(json.dumps(original))
+    props = changed["function"]["parameters"]["properties"]["page"]["properties"]
+    props["records"]["properties"]["edit"]["description"] = "edit-specific rule"
+    assert "edit-specific rule" in streamable(changed)["function"]["parameters"]["properties"]["page"]["description"]
+
+
 @pytest.mark.parametrize("tail", ["", "}"])
 async def test_local_draft_streams_the_page_and_restores_it_before_the_tool_runs(tail):
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL, draft_page_spec
