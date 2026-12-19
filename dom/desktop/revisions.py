@@ -188,9 +188,12 @@ async def detect(app, jev, newest, rows: list[dict] | None) -> Change | str | No
     if answer.get("choice") == "other":
         return None
     if answer.get("choice") == "progress":
-        if (len(rows) == len(unread) == 1 and not unread[0].media_kind and confident(answer, "progress", .8)
-                and (not address or address[1].lower() == rows[0]["public_id"])):
-            return await _progress(app, rows[0])
+        # An exact public ID can select one running task even if other work is queued.
+        # Never assume the first task matches an unknown or ambiguous address.
+        if len(unread) == 1 and not unread[0].media_kind and confident(answer, "progress", .8):
+            matches = [row for row in rows if not address or row["public_id"] == address[1].lower()]
+            if len(matches) == 1:
+                return await _progress(app, matches[0])
         return None
     material = confident(answer, "material", .8)
     if (len(unread) != 1 or unread[0].media_kind or len(text) > 800

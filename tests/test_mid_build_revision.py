@@ -450,3 +450,22 @@ async def test_owner_changes_display_priority_only_on_the_applied_attempt(make_a
     wanted = page if decision == "same" else projects.with_priority(page, expected)
     assert await projects.retried_page_spec(app.store, "books", projects.build_snapshot(applied)) == wanted
     assert projects.stored_page_spec([applied]) == wanted
+
+
+async def test_addressed_status_uses_one_inspect_read_without_chat_or_revision(make_app):
+    app = make_app()
+    worker, task, _ = await running(app)
+    try:
+        other = await app.store.enqueue_desktop_task(OWNER, "Sort sample cards", container="other")
+        before = await task_row(app, task)
+        untouched = await task_row(app, other)
+        app.dispatch.jev = judge("progress")
+        calls = len(app.client.requests)
+        reply = await request(app, f"For #{before['public_id']}, how far along are you?")
+        assert f"#{before['public_id']} is running on attempt 1" in reply
+        assert len(app.client.requests) == calls
+        assert await task_row(app, task) == before
+        assert await task_row(app, other) == untouched
+        assert not await app.store.pending_proposals("desktop_task")
+    finally:
+        await worker.close()

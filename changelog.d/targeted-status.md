@@ -1,0 +1,1 @@
+- Asking for progress with a public task ID can go straight to that task's Inspect summary even when other tasks are queued. This saves a chat model call.
