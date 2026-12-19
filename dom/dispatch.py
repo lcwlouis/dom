@@ -3980,6 +3980,13 @@ class Dispatcher:
                 note += f"\n{elsewhere}"
             check_back = await self.follow_ups.offer(chat_id, scope, newest) if not final_bot_turn else []
             attempt.follow_ups = [item["id"] for item in check_back]
+            # Keep the conversation hint ahead of the current cross-chat evidence.
+            if newest is not None and not final_bot_turn and not tool_free and not second_look:
+                if cue := conversation_cue(
+                    chat_id, scope, window, newest, now, work_open=bool(active_desktop_tasks),
+                    reply_gap=self._reply_gaps.get((chat_id, newest.thread_id)),
+                ):
+                    note += f"\n{cue}"
             if across := await self.mind.block_for(chat_id, scope, self.now(), follow_ups=check_back):
                 note += f"\n{across}"
             if scope == "owner_dm" and answers_unread:
@@ -3998,12 +4005,6 @@ class Dispatcher:
             if (check := await memory_recall.check_for_turn(app, chat_id, scope, layered)) is not None:
                 attempt.memory_check, block = check
                 note += f"\n{block}"
-            if newest is not None and not final_bot_turn and not tool_free and not second_look:
-                if cue := conversation_cue(
-                    chat_id, scope, window, newest, now, work_open=bool(active_desktop_tasks),
-                    reply_gap=self._reply_gaps.get((chat_id, newest.thread_id)),
-                ):
-                    note += f"\n{cue}"
             if told := await self.mind.told_note(chat_id, scope, self.now(), self.presence.tz):
                 note += f"\n{told}"  # last, where the model's attention is: who asked and that he was told
         attachments, media_notes = [], {}
