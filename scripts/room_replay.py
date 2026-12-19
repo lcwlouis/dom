@@ -34,7 +34,7 @@ import httpx
 from dom import interests, world
 from dom.home import parse_front_matter
 from dom.jev import JevClient, JevUnavailable
-from dom.judge_client import JudgeError, SpendCapReached
+from dom.judge_client import JudgeError, SpendCapReached, mask
 from dom.models import StoredMessage
 from dom.room_style import (
     PROFILE_DAYS, build_profile, energy_now, hold_back, hour_share, note_line, state_line,
@@ -311,24 +311,6 @@ def code_scores(rows: Sequence[Row], outcomes: Sequence[Outcome], topics: Sequen
 
 
 # --- The judge ------------------------------------------------------------------------------------------------------
-
-_LINK = re.compile(
-    r"(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)+/\S*"
-    r"|\b(?:[\w-]+\.)+(?:com|net|org|sg|my|io|co|me|app|dev|ai|ly|gg|xyz|info|edu|gov|uk|us|tv|to)\b",
-    re.IGNORECASE,
-)
-_EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
-_HANDLE = re.compile(r"(?<![\w@])@\w{3,}")
-_PHONE = re.compile(r"(?<!\w)\+?\d[\d\s.-]{6,}\d(?!\w)")
-
-
-def mask(text: str) -> str:
-    """Links, e-mail addresses, Telegram usernames and phone numbers masked (owner decision 3; names in text stay)."""
-    text = _EMAIL.sub("[email]", text)
-    text = _LINK.sub("[link]", text)
-    text = _HANDLE.sub("[handle]", text)
-    return _PHONE.sub("[phone]", text)
-
 
 def excerpt(rows: Sequence[Row], i: int) -> str:
     out = []
