@@ -193,10 +193,26 @@ def _scripted(reply: Any, content: bytes) -> tuple[int, dict, httpx.AsyncByteStr
             return status, {"content-type": "text/plain"}, _Pieces([body.encode()], [])
         return status, {"content-type": "application/json"}, _Pieces([json.dumps(body or {}).encode()], [])
     text = getattr(reply, "content", None)
+
+    def arguments(call: dict) -> str:
+        args = call.get("arguments")
+        if isinstance(args, str):
+            return args
+        # The scripted page is kept as a dict so controls can mutate its fields.
+        # Serialize it like the server only when Dom actually asks for JSON text.
+        if call["name"] == "draft_plugin" and isinstance(args, dict) and isinstance(args.get("page"), dict):
+            for tool in json.loads(content).get("tools") or ():
+                fn = tool.get("function") or {}
+                page = fn.get("parameters", {}).get("properties", {}).get("page", {})
+                if fn.get("name") == "draft_plugin" and page.get("type") == "string":
+                    args = {**args, "page": json.dumps(args["page"])}
+                    break
+        return json.dumps(args or {})
+
     calls = [
         {"id": f"call_{index}", "type": "function", "function": {
             "name": call["name"],
-            "arguments": call.get("arguments") if isinstance(call.get("arguments"), str) else json.dumps(call.get("arguments") or {}),
+            "arguments": arguments(call),
         }}
         for index, call in enumerate(getattr(reply, "tool_calls", None) or ())
     ]

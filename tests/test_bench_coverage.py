@@ -119,3 +119,16 @@ async def test_a_claim_the_case_never_observes_fails_its_sync_test(tmp_path, ben
     with pytest.raises(AssertionError, match="never observed") as raised:
         await check_case(case.id, tmp_path, bench_template)
     assert all(claim in str(raised.value) for claim in claims)
+
+
+def test_streamed_draft_coverage_requires_the_exact_wire_schema():
+    from dom.plugins.draft_stream import streamable
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL
+
+    tool = streamable(DRAFT_PLUGIN_TOOL.openai_schema())
+    calls = [{"request": {"tools": [tool]}}]
+    site = "tool:draft_plugin@dom/plugins/tools.py::DRAFT_PLUGIN_TOOL"
+    assert site in coverage.observed(calls, called={"draft_plugin"})
+    assert site not in coverage.observed(calls, called=set())
+    tool["function"]["parameters"]["properties"]["page"]["description"] = "different"
+    assert site not in coverage.observed(calls, called={"draft_plugin"})

@@ -564,6 +564,16 @@ def observed(captured: list[dict], *, returns: dict[str, list[str]] | None = Non
             if kind:
                 found.add(f"kind:{kind}")
     shown = offered(captured)
+    # A streamed draft has a distinct wire schema. Match only the exact transformation
+    # of the current tool, never by name alone.
+    if any(name == "draft_plugin" for name, _ in shown):
+        from dom.plugins.draft_stream import streamable
+        from dom.plugins.tools import DRAFT_PLUGIN_TOOL
+
+        draft = DRAFT_PLUGIN_TOOL.openai_schema()
+        streamed = streamable(draft)["function"]["parameters"]
+        if ("draft_plugin", schema_hash(streamed)) in shown:
+            shown.add(("draft_plugin", schema_hash(DRAFT_PLUGIN_TOOL.schema)))
     for site in known_tools.values():
         names = {site.name} if site.name else set((built or {}).get(site.id, ()))
         if called is not None:
