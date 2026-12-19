@@ -1103,7 +1103,7 @@ def check_records(data: object) -> dict:
         raise ProjectError("records needs 1 to 12 distinct lowercase field names")
     reject = data.get("reject", [])
     if not isinstance(reject, list) or len(reject) > 5:
-        raise ProjectError("records reject takes up to five invalid examples")
+        raise ProjectError("records.reject must be an array of up to five examples, each with values and message")
 
     total_field = data.get("list_total")
     if "list_total" in data and total_field not in fields:

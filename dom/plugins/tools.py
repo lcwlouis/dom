@@ -252,7 +252,9 @@ async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
     if state == "records":
         lines.append("Editable records require group scope." if scope != "group" else
                      "Editable group records supported. Give page.records with synthetic examples and shared_state true. "
-                     "Keep the brief concise. Omit value_label, start and buttons. Put any requested list_total inside records.")
+                     "Keep the brief concise. Omit value_label, start and buttons. Put any requested list_total inside records. "
+                     "Use lowercase field names. Optional records.reject is an array, even for one example. "
+                     "Each example needs a message and values with one string per field.")
         if scope == "group" and image == "none":
             lines.append("Use page.records.choices for fixed alternatives such as Read and Unread. "
                          "Leave open-ended fields as text. Only set show_first if the owner asks for that order.")

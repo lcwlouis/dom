@@ -106,10 +106,10 @@ def conversation_cue(
                     parts.append(f"Check what you already sent in your message {part_id}.")
                 parts.append(
                     f"Your reply to message {reply_gap} may be missing or incomplete. If they follow up, "
-                    "acknowledge that briefly. A delivery problem says nothing about the result. "
-                    "Answer from current evidence or say what you can't verify. "
-                    "Don't assume they saw it, blame them or guess what happened. Check receipts and never "
-                    "repeat an action just because the reply was interrupted. If they moved on, follow them."
+                    "acknowledge the interruption briefly. Check receipts and never repeat an action just because "
+                    "the reply was interrupted. If the result is missing, say you can't verify it and offer to check. "
+                    "Never infer that you found nothing or that your notes are empty from a missing reply. "
+                    "Don't assume they saw it or blame them. If they moved on, follow them."
                 )
                 return " ".join(parts)
             reply_gap = None

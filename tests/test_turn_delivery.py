@@ -996,6 +996,7 @@ async def test_a_refused_resend_is_given_up_on_and_the_new_message_still_answere
     prompt = turn_requests(app)[-1]["messages"][-1]["content"]
     assert "reply to message 1 may be missing" in prompt
     assert "never repeat an action" in prompt and "unconfirmed draft" not in prompt
+    assert "Never infer that you found nothing" in prompt and "offer to check" in prompt
     await handlers.handle_message(app, owner_message(app, 6000, "new subject"))
     await drain_dispatch(app.dispatch)
     assert "reply to message 1 may be missing" not in turn_requests(app)[-1]["messages"][-1]["content"]

@@ -77,3 +77,22 @@ async def test_retry_hint_only_for_pages(make_app):
         error = await draft({**args, **extra}, turn)
         assert "brief must be" in error
         assert ("page_capabilities" in error) == ("scope" in extra.get("page", {}))
+
+
+@pytest.mark.parametrize(("bad", "hint"), [
+    ({"fields": ["Item", "Price"]}, "lowercase"),
+    ({"fields": ["item", "price"], "reject": {"values": [], "message": "Missing"}}, "array"),
+])
+async def test_capabilities_explain_records_shape_before_a_malformed_draft(make_app, bad, hint):
+    app = make_app()
+    await worker_for(app)
+    turn = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, desktop=app.desktop_worker, app=app)
+    needs = {"scope": "group", "state": "records", "image_intake": "none"}
+    guidance = await PAGE_CAPABILITIES_TOOL.handler(needs, turn)
+    page = {"scope": "group", "shared_state": True, "records": bad}
+    args = {"name": "crafts", "brief": "Track supplies", "page": page}
+    error = await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert error.startswith("error: Not started") and "call page_capabilities again" in error
+    assert turn.page_preflight.needs is None and await app.store.desktop_tasks(OWNER) == []
+    assert hint in guidance and hint in error
+    assert "one string per field" in guidance
