@@ -86,6 +86,11 @@ the next provider like any other:
 | Between events | 20 s once tokens flow, counted from the last data event: SSE comments (`: keep-alive`) and blank lines don't renew it |
 | Overall | the call's own limit, 90 s for a chat turn |
 
+Some local tool parsers buffer an entire object argument before sending it. A long plugin page can take more than
+20 seconds to generate. For streamed chat requests, Dom asks for `draft_plugin.page` as JSON text so the parser
+can send it incrementally. Dom restores the object after the reply finishes and runs the usual page and capability
+checks. Hosted calls, including fallback calls, keep the nested object schema. The deadlines above still apply.
+
 A server that ignores `stream` and answers with a plain body is read whole under the overall limit once its headers
 arrive, and so is an error status (retries and failover are unchanged). A stream that ends before a finish reason,
 carries an error event or has a malformed event fails over too, instead of Dom guessing at a half reply; if it had
