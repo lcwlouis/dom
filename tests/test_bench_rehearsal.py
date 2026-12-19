@@ -1,5 +1,5 @@
-"""The quick tier's offline dress rehearsal (plan task I1q, spec §8 and §11): a scripted baseline quick run with
-`--repeat 2` and scripted candidate quick runs on the same commit, through `dom bench quick`, `compare` and `score`
+"""The offline dress rehearsals (plan tasks I1q and I1f, spec §8, §10.2 and §11): a scripted baseline run with
+`--repeat 2` and scripted candidate runs on the same commit, through `dom bench quick` or `full`, `compare` and `score`
 exactly as the owner types them, with every planted fault giving the verdict the spec says.
 
 The home lab is `test_bench_cli.Lab` (a `/models` listing and "OK" for the probes and the end fingerprint); each case
@@ -8,25 +8,33 @@ case's replies. The baseline answers with each case's scripted replies; the cand
 from other weights and streams every plain answer. Two things are pinned so the verdict is the code's and not the
 laptop's: the wall clock a sample is timed by (every sample takes one second, so the speed rule compares equals), and
 the checkout's clean flag (the rehearsal runs in a working tree that may hold edits; the real identity rule is
-`test_bench_cli`'s)."""
+`test_bench_cli`'s).
+
+The full rehearsal runs a selection with more than the voice rule's minimum of pairs: every full chat voice case, a
+social and an initiative window, a full tools case and a quick case. Its navigation course and simulator are
+`test_bench_full.Components`, `full.py`'s fake runners, and its judge is `test_bench_judge.FakeAnthropic`, which never
+sees a key; with the same answers on both sides, every pair is a tie."""
 
 from __future__ import annotations
 
 import itertools
 import json
+import shutil
 from pathlib import Path
 
 import httpx
 import pytest
 
 from dom import fsutil
-from dom.bench import capture, cli, fingerprint
+from dom.bench import capture, cli, coverage, fingerprint, judge, verdict
 from dom.bench.cases import Reply, load_cases
 from dom.bench.drivers import DRIVERS
 from dom.bench.provenance import Provenance
 from dom.bench.transport import BenchTransport
 from dom.usage import provider_address
 from test_bench_cli import KEY, KEY_ENV, URL, Lab, manifest_of, only_run
+from test_bench_full import Components
+from test_bench_judge import FakeAnthropic
 
 QUICK = load_cases("quick")
 BASE_MODEL, CAND_MODEL = "default", "bench-candidate"
@@ -50,14 +58,14 @@ class Rehearsal(Lab):
         return BenchTransport.scripted({provider_address(httpx.URL(URL))}, self.replies[NOW["case"]])
 
 
-def baseline_replies() -> dict[str, list[Reply]]:
-    return {case.id: case.scripted.replies for case in QUICK}
+def baseline_replies(cases=QUICK) -> dict[str, list[Reply]]:
+    return {case.id: case.scripted.replies for case in cases}
 
 
-def candidate_replies(*faults: str) -> dict[str, list[Reply]]:
+def candidate_replies(*faults: str, cases=QUICK) -> dict[str, list[Reply]]:
     """Another model's replies: every plain answer streamed, with the planted `faults`."""
     replies = {case_id: [each.model_copy(update={"stream": True}) if each.status is None else each for each in own]
-               for case_id, own in baseline_replies().items()}
+               for case_id, own in baseline_replies(cases).items()}
     if "markup" in faults:
         first, *rest = replies[MARKUP]
         replies[MARKUP] = [first.model_copy(update={"content": "<tool_call>\n" + first.content}), *rest]
@@ -82,6 +90,7 @@ def bench():
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv(KEY_ENV, KEY)
         patch.delenv("DOM_BENCH_NO_KEY", raising=False)
+        patch.delenv("ANTHROPIC_API_KEY", raising=False)  # the judge is only ever the fake
         patch.setattr(fsutil, "exclude_from_backups", lambda root: None)
         patch.setattr(fingerprint, "code_identity", lambda root=None: {**real_identity(root), "clean": True})
         patch.setattr(capture, "monotonic", itertools.count(0.0, 1.0).__next__)
@@ -101,8 +110,8 @@ def candidate(root: Path, *faults: str, repeat: int = 1, cases=None) -> tuple[in
     return quick(root, "cand", lab, model=CAND_MODEL, repeat=repeat, cases=cases)
 
 
-def compare(base: Path, cand: Path) -> tuple[int, dict]:
-    code = cli.main(["bench", "compare", str(base), str(cand)])
+def compare(base: Path, cand: Path, *extra: str, **kwargs) -> tuple[int, dict]:
+    code = cli.main(["bench", "compare", str(base), str(cand), *extra], **kwargs)
     folder = cand.parent / f"compare-{base.name}-vs-{cand.name}"
     return code, json.loads((folder / "verdict.json").read_text())
 
@@ -231,3 +240,99 @@ def test_score_reproduces_the_candidates_scores(clean):
     before = (clean / "scores.json").read_bytes()
     assert cli.main(["bench", "score", str(clean)]) == 0
     assert (clean / "scores.json").read_bytes() == before
+
+
+# ---- the full tier (plan task I1f) ----------------------------------------------------------------------------------
+
+VOICE_TURNS = [case.id for case in load_cases("full") if case.samples and case.driver == "turn"]
+FULL_IDS = [*VOICE_TURNS, "social.closing-quiet", "social.initiative-open-quiet", "tools.goals-move", MARKUP]
+FULL = load_cases("full", FULL_IDS)
+PAIRS = sum(case.samples or 0 for case in FULL)  # every voice sample is a pair: past the voice rule's minimum
+assert PAIRS > verdict.VOICE_MIN_PAIRS and 3 * len(VOICE_TURNS) >= verdict.MIN_TURN_SAMPLES
+
+
+def tie(prompt: str, model: str) -> str:
+    return "tie"
+
+
+def full(root: Path, label: str, lab: Rehearsal, *extra: str, model: str, repeat: int = 1) -> tuple[int, Path]:
+    parts = Components()
+    argv = ["bench", "full", "--base-url", URL, "--model", model, "--key-env", KEY_ENV, "--label", label,
+            "--out-root", str(root), "--repeat", str(repeat), "--cases", *FULL_IDS, *extra]
+    code = cli.main(argv, http_factory=lab, nav_runner=parts.nav, sim_runner=parts.sim)
+    assert [name for name, _ in parts.calls] == [part for part in ("nav", "sim") if f"--no-{part}" not in extra]
+    return code, only_run(root)
+
+
+def full_pair(root: Path, *extra: str) -> tuple[Path, Path]:
+    """A full baseline of two repeats and a full candidate, both run with `extra`; both complete."""
+    code, base = full(root / "base", "base", Rehearsal((BASE_MODEL,), baseline_replies(FULL)), *extra,
+                      model=BASE_MODEL, repeat=2)
+    assert code == 0 and manifest_of(base)["status"] == "complete"
+    code, cand = full(root / "cand", "cand", Rehearsal((CAND_MODEL,), candidate_replies(cases=FULL)), *extra,
+                      model=CAND_MODEL)
+    assert code == 0 and manifest_of(cand)["status"] == "complete"
+    return base, cand
+
+
+@pytest.fixture(scope="module")
+def full_runs(tmp_path_factory) -> tuple[Path, Path]:
+    return full_pair(tmp_path_factory.mktemp("full"))
+
+
+def test_a_clean_full_candidate_is_go_with_the_judge_nav_and_sim(full_runs):
+    base, cand = full_runs
+    fake = FakeAnthropic(pick=tie)
+    code, result = compare(base, cand, judge_factory=fake.client)
+    assert (result["outcome"], code) == ("GO", 0), result["reasons"]
+    assert result["full"]["missing"] == [] and result["full"]["nav"]["outcome"] == "PASS"
+    assert result["full"]["voice"] == {"outcome": "PASS", "reason": "ok", "rate": 0.5}
+    assert result["speed"]["outcome"] == "PASS" and not result["hard_failures"]
+    assert set(result["cases"]) == set(FULL_IDS) and not result["unstable"] and not result["baseline_gaps"]
+    assert sum(body["model"] == judge.MAIN for body in fake.seen) == PAIRS  # every voice pair judged once
+    folder = cand.parent / f"compare-{base.name}-vs-{cand.name}"
+    assert len(json.loads((folder / judge.KEY).read_text())["pairs"]) == PAIRS
+    for run in (base, cand):
+        manifest = manifest_of(run)
+        assert manifest["components"] == {"probes": True, "cases": True, "nav": True, "sim": True}
+        assert manifest["sim"]["hard_failures"] == [] and manifest["nav"]["successes"] == 4
+
+
+def test_compare_no_judge_on_full_runs_is_inconclusive_naming_the_judge(full_runs):
+    code, result = compare(*full_runs, "--no-judge")
+    assert (result["outcome"], code) == ("INCONCLUSIVE", 2)
+    assert result["full"]["missing"] == ["judge"] and "full tier: no GO without judge" in result["reasons"]
+
+
+@pytest.mark.parametrize("part", ["sim", "nav"])
+def test_both_full_runs_skipping_a_component_are_inconclusive_naming_it(tmp_path, part):
+    base, cand = full_pair(tmp_path, f"--no-{part}")
+    code, result = compare(base, cand, judge_factory=FakeAnthropic(pick=tie).client)
+    assert (result["outcome"], code) == ("INCONCLUSIVE", 2)
+    assert result["full"]["missing"] == [part] and f"full tier: no GO without {part}" in result["reasons"]
+
+
+def test_a_judge_pair_failing_twice_is_inconclusive(full_runs, tmp_path):
+    base, cand = full_runs
+    copy = tmp_path / "copy"
+    copy.mkdir(mode=0o700)
+    cand = Path(shutil.copytree(cand, copy / cand.name))  # its own comparison folder: no verdicts to reuse
+    failed = []
+
+    def fail(prompt: str, model: str) -> bool:  # the first pair's judgment and its retry
+        if model == judge.MAIN and len(failed) < judge.TRIES:
+            failed.append(prompt)
+            return True
+        return False
+
+    fake = FakeAnthropic(pick=tie, fail=fail)
+    code, result = compare(base, cand, judge_factory=fake.client)
+    assert failed[0] == failed[1]  # the same pair, retried once
+    assert (result["outcome"], code) == ("INCONCLUSIVE", 2)
+    assert result["full"]["voice"]["outcome"] == "INCONCLUSIVE" and result["full"]["missing"] == []
+    assert "voice: 1 required judgment(s) missing" in result["reasons"]
+
+
+def test_the_coverage_gate_holds_no_pending_full_tier_exemption():
+    text = coverage.EXEMPTIONS.read_text()
+    assert "covered by full tier" not in text and not coverage.PENDING.search(text)
