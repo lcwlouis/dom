@@ -27,6 +27,7 @@ WRITES = [
     ("/api/system/plugins/decide", {"name": "convert", "digest": HASH, "decision": "approve"}),
     ("/api/system/plugins/review-again", {"name": "convert", "digest": HASH}),
     ("/api/system/plugins/delete", {"name": "convert", "expected": HASH}),
+    ("/api/system/plugins/page-link", {"name": "convert", "share_id": "a" * 22}),
     ("/api/system/plugins/panel", {"name": "convert", "panel_id": "summary"}),
 ]
 READS = ["/api/waiting", "/api/system/plugins", "/api/system/usage", "/api/system/turns", "/api/system/context"]

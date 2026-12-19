@@ -486,18 +486,24 @@ def mini_app_document() -> str:
     )
 
 
-def shell_document(title: str, frame_url: str, config: dict) -> str:
+def shell_document(title: str, frame_url: str, config: dict, *, audience: str | None = None) -> str:
     """The shell around a page's frame. `config`: {"call": URL, "viewer": {...}, "headers": {...}} for SHELL_SCRIPT,
     with optional "send". Uploads select a separate trusted document without a frame."""
     data = json.dumps(config, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     name = markup.escape(title)
     if config.get("uploads"):
-        return template.document(name, data)
+        return template.document(name, data, markup.escape(audience) if audience else "")
+    # Keep the audience visible outside the plugin frame. The plugin never receives the group name.
+    banner = f"<header>Shared with {markup.escape(audience)}</header>" if audience else ""
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">'
         f"<title>{name}</title><style>html,body{{margin:0;padding:0;background:#fff}}"
-        "iframe{border:0;width:100%;display:block;height:100vh}</style></head><body>"
+        "body{display:flex;flex-direction:column;height:100vh;height:100dvh}"
+        "header{background:#e6f1e9;color:#193d30;font:500 14px/1.4 system-ui;padding:10px 16px;"
+        "overflow-wrap:anywhere;max-height:20vh;overflow:auto}"
+        "iframe{border:0;width:100%;display:block;min-height:0;flex:1}</style></head><body>"
+        f"{banner}"
         f'<iframe id="dom-page" title="{name}" sandbox="{SANDBOX}" src="{markup.escape(frame_url)}"></iframe>'
         f'<script type="application/json" id="dom-config">{data}</script><script>{SHELL_SCRIPT}</script></body></html>'
     )

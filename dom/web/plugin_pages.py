@@ -209,20 +209,39 @@ class Pages:
                 return plugin if plugin.manifest.page is not None else None
         return None
 
-    async def owner_link(self, name: str) -> str:
+    async def owner_link(self, name: str, *, share_id: str | None = None) -> str:
         """A single-use link that opens the approved plugin's page for the owner. ValueError says why there is none."""
         if self.origin is None:
             raise ValueError("Plugin pages are off. Set [plugins.pages] enabled and origin first.")
         plugin = await self._approved(name)
         if plugin is None:
             raise ValueError("That plugin isn't approved or has no page.")
-        if "owner_dm" not in plugin.manifest.page.scopes:
-            raise ValueError("That page isn't offered in your DM.")
         owner = self.app.owner_id
         if owner is None:
             raise ValueError("Dom has no owner yet.")
-        viewer = {"scope": "owner_dm", "owner": True, "id": await self.viewer_id(name, owner, owner)}
-        return f"{self.origin}/o/{self._ticket(Session(name, plugin.hash, 'owner_dm', owner, owner, viewer, 0))}"
+        scope, chat = "owner_dm", owner
+        if share_id is not None:
+            # The dashboard authenticates the owner. Only the live share can select a group.
+            share = await self._live_share(share_id) if SHARE_ID.fullmatch(share_id) else None
+            if (not share or share["plugin"] != name or share["scope"] != "group"
+                    or "group" not in plugin.manifest.page.scopes):
+                raise ValueError("That group page is no longer shared.")
+            scope, chat = "group", int(share["chat_id"])
+            if chat >= 0 or not await self._chat_approved(chat):
+                raise ValueError("That group isn't approved.")
+            if self._over(("user opens", owner), USER_OPENS_PER_MINUTE):
+                raise ValueError("Too many page opens. Try again in a minute.")
+            # Ask again on each dashboard launch, even after a recent Telegram open.
+            self.members.pop((chat, owner), None)
+            if await self._in_chat(chat, scope, owner) is not True:
+                raise ValueError("Telegram couldn't confirm you're a member of this group.")
+            if self._over(("share opens", share_id), OPENS_PER_SHARE):
+                raise ValueError("Too many page opens. Try again in a minute.")
+        elif "owner_dm" not in plugin.manifest.page.scopes:
+            raise ValueError("That page isn't offered in your DM.")
+        viewer = {"scope": scope, "owner": True, "id": await self.viewer_id(name, chat, owner)}
+        session = Session(name, plugin.hash, scope, chat, owner, viewer, 0, share=share_id)
+        return f"{self.origin}/o/{self._ticket(session)}"
 
     def _ticket(self, session: Session) -> str:
         self._prune()
@@ -253,13 +272,14 @@ class Pages:
         config = {"call": "/api/call", "viewer": session.viewer, "headers": {"X-Dom-Session": token}}
         if plugin.manifest.page.send and not session.template:
             config["send"] = "/api/send"
-        if plugin.manifest.page.uploads:
-            audience = "Your private chat"
-            if session.scope == "group":
-                chat = await self.app.store.get_chat_auth_status(str(session.chat_id))
-                audience = f"Everyone in group {chat.get('title') or session.chat_id} ({session.chat_id})"
+        audience = "Your private chat"
+        if session.scope == "group" and (session.template or not session.telegram):
+            chat = await self.app.store.get_chat_auth_status(str(session.chat_id))
+            audience = f"Everyone in group {chat.get('title') or session.chat_id} ({session.chat_id})"
+        if session.template:
             config.update(pages.intake_config(plugin, audience), confirm="/api/confirm")
-        return pages.shell_document(plugin.manifest.page.title, f"/f/{frame}", config), session
+        banner = audience if session.scope == "group" and not session.telegram else None
+        return pages.shell_document(plugin.manifest.page.title, f"/f/{frame}", config, audience=banner), session
 
     async def frame(self, token: str) -> tuple[str, Session] | None:
         """The frame's document for its session, once."""
@@ -373,6 +393,8 @@ class Pages:
         of Telegram again once the 10 minutes are up). None when Telegram may not be asked this minute."""
         if session.share is None:
             return True
+        if not session.telegram and self.app.owner_id != session.sender_id:
+            return False
         if await self._live_share(session.share) is None or not await self._chat_approved(session.chat_id):
             return False
         return await self._in_chat(session.chat_id, session.scope, session.sender_id)

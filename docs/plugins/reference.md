@@ -232,6 +232,13 @@ single-use link that lasts 10 minutes. With `mini_app` set, Dom can share a
 page into a chat as a button that opens it as a Telegram Mini App for 7 days;
 the Plugins page lists shared pages with **Stop sharing**.
 
+Under **Settings → Plugins → Shared pages**, the owner can also open a
+live group page in a new tab. Dom checks that the group is approved and asks
+Telegram to confirm membership on each dashboard launch. The page names
+the group and uses the same records and viewer identity as the Mini App.
+Edits are visible to the group. Stopping the share ends access from both
+places. Friend DMs stay private.
+
 ### Requesting fields from a private preview
 
 With `uploads = true`, Dom renders the entire page. Omit `entry`, `send`

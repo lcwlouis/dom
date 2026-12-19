@@ -321,15 +321,16 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-weight:60
 """
 
 
-def document(title, config):
-    """Both inputs are pre-escaped for HTML by shell_document."""
+def document(title, config, audience=""):
+    """Inputs are pre-escaped for HTML by shell_document."""
+    banner = f'<p id="dom-audience">Shared with {audience}</p>' if audience else ""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>{title}</title><link rel="icon" href="data:,"><style>{STYLE}</style>
 <style media="(prefers-color-scheme:dark)">
 :root {{ --paper:#102422; --ink:#edf7f5; --action:#9fe5d5; --on:#102422; --line:#8cbcb4 }}
 </style></head>
-<body><main id="dom-template"><h1>{title}</h1>
+<body><main id="dom-template"><h1>{title}</h1>{banner}
 <section><h2>Private image preview</h2><p>Manual entry only. Images stay on this device.</p>
 <label>Choose a JPEG, PNG or WebP up to 5 MB<input id="dom-upload" type="file" accept="image/jpeg,image/png,image/webp"></label></section>
 <p id="dom-status" role="status" data-message></p>

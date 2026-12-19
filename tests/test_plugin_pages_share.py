@@ -518,3 +518,57 @@ async def test_a_button_that_could_not_be_posted_leaves_no_new_share(make_app, m
     live = await shared(app, app.pages)
     assert (await SHARE_PAGE_TOOL.handler({"plugin": "tally"}, ctx)).startswith("error:")
     assert (await app.store.plugin_share(live))["revoked_at"] is None  # a share that was live keeps its button
+
+
+async def test_dashboard_group_page_uses_the_owners_group_identity(make_app, monkeypatch, browser):
+    from test_plugin_tools import JSON
+
+    app = make_app()
+    _, asked = sharing(app)
+    await approved(app, monkeypatch, manifest=MANIFEST.replace('scopes = ["owner_dm", "group"]', 'scopes = ["group"]'))
+    app.pages, _ = state_for(app)
+    share = await shared(app, app.pages)
+    async with browser(app) as dashboard, client(app.pages) as http:
+        listed = (await dashboard.get("/api/system/plugins")).json()["plugins"][0]
+        assert listed["group_page"] and not listed["page"]
+        route = "/api/system/plugins/page-link"
+        assert (await dashboard.post(route, json={"name": "tally"}, headers=JSON)).status_code == 409
+        link = await dashboard.post(route, json={"name": "tally", "share_id": share}, headers=JSON)
+        assert link.status_code == 200 and asked == [(GROUP, app.owner_id)]
+        url = link.json()["url"]
+        shell = await http.get(url)
+        assert shell.status_code == 200 and "Board games" in shell.text
+        assert "frame-ancestors 'none'" in shell.headers["content-security-policy"]
+        assert (await http.get(url)).status_code == 404
+        config = json.loads(re.search(r'id="dom-config">(.*?)</script>', shell.text).group(1))
+        assert config["viewer"]["scope"] == "group" and config["viewer"]["owner"] is True
+        assert (await call(http, config, {"tool": "secret"})).json()["ok"]
+        # Dashboard access leaves the Telegram pin alone and uses the same per-chat identity.
+        _, from_chat = await opened_share(http, init_data(share, app.owner_id))
+        assert from_chat["viewer"] == config["viewer"]
+        await app.pages.stop_share(share)
+        assert (await call(http, config, {"tool": "secret"})).status_code == 404
+
+
+async def test_dashboard_group_link_requires_a_live_matching_share_and_membership(make_app, monkeypatch):
+    app = make_app()
+    members, asked = sharing(app)
+    await approved(app, monkeypatch)
+    state, _ = state_for(app)
+    share = await shared(app, state)
+    dm = await shared(app, state, app.owner_id, "owner_dm")
+    for other in (dm, "z" * 22):
+        with pytest.raises(ValueError):
+            await state.owner_link("tally", share_id=other)
+    assert not asked
+    ticket = (await state.owner_link("tally", share_id=share)).split("/")[-1]
+    members[GROUP].clear()
+    with pytest.raises(ValueError):
+        await state.owner_link("tally", share_id=share)
+    assert await state.open(ticket) is None
+    members[GROUP].add(app.owner_id)
+    ticket = (await state.owner_link("tally", share_id=share)).split("/")[-1]
+    await state.stop_share(share)
+    assert await state.open(ticket) is None
+    with pytest.raises(ValueError):
+        await state.owner_link("tally", share_id=share)

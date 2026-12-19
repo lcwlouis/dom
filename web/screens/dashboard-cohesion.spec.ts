@@ -420,3 +420,31 @@ test("thread context distinguishes the next turn from backlog and a blocked trim
   await expect(unread).toContainText("150%");
   await expect(unread).toContainText("waiting for memory");
 });
+
+test("Plugins opens the chosen shared group page in its own tab", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 700 });
+  const plugin = { name: "cards", available: true, status: "approved", group_page: true,
+    hash: "a".repeat(64), network: false, storage: false, uploads: 0, page: false, test_run: null };
+  await page.route("**/api/system/plugins", route => route.fulfill({ json: {
+    pages_on: true, panels: [], notices: {}, plugins: [plugin, { ...plugin, name: "books" }],
+    shares: ["North", "South", "Friend"].map((chat, i) => ({ id: String(i).repeat(22), chat,
+      plugin: plugin.name, scope: i === 2 ? "friend_dm" : "group", expires_at: "2030-01-01T12:00:00Z" })),
+  }}));
+  let posted: unknown;
+  await page.route("**/api/system/plugins/page-link", route => {
+    posted = route.request().postDataJSON();
+    return route.fulfill({ json: { url: "https://apps.example.com/o/example" } });
+  });
+  await page.context().route("https://apps.example.com/**", route => route.fulfill({ body: "Group page" }));
+  await page.goto("/app/system/plugins");
+  await expect(page.getByText(/Ask Dom to share this page/)).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /Open cards in/ })).toHaveCount(2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+  const popup = page.waitForEvent("popup");
+  await page.getByRole("button", { name: "Open cards in South" }).click();
+  const tab = await popup;
+  await expect(tab).toHaveURL("https://apps.example.com/o/example");
+  expect(await tab.evaluate(() => window.opener === null)).toBe(true);
+  expect(posted).toEqual({ name: "cards", share_id: "1".repeat(22) });
+  await tab.close();
+});

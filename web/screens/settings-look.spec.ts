@@ -198,7 +198,7 @@ test("phone settings fit closed rows, keep drafts and restore desktop cards on r
       await field.fill("unsaved-example");
       await toggle.click();
       await expect(field).toBeHidden();
-      await page.setViewportSize({width:1024, height:768});
+      await page.setViewportSize({width:1280, height:800});
       await expect(toggle).toBeHidden();
       await expect(field).toBeVisible();
       await expect(field).toHaveValue("unsaved-example");
@@ -206,5 +206,25 @@ test("phone settings fit closed rows, keep drafts and restore desktop cards on r
       await toggle.click();
       await expect(field).toHaveValue("unsaved-example");
     }
+  }
+});
+
+test("Studio and provider lists stay compact across phone and tablet rotation", async ({ page }) => {
+  for (const [section, id] of [["models", "studio-title"], ["providers", "providers-chat"]]) {
+    await page.goto(system + "?section=" + section);
+    const group = page.locator(`section[aria-labelledby="${id}"]`);
+    const toggles = group.locator("[data-mobile-row] > button");
+    for (const width of [390, 768, 844, 1024, 1194]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(toggles.first()).toBeVisible();
+      await expect(group.locator("[data-slot=card]:visible")).toHaveCount(0);
+      const positions = await toggles.evaluateAll(all => all.map(el => el.getBoundingClientRect()));
+      for (const [i, rect] of positions.entries()) {
+        expect(rect.height).toBeLessThanOrEqual(100);
+        if (i) expect(Math.abs(rect.top - positions[i-1].bottom)).toBeLessThan(2);
+      }
+    }
+    await toggles.first().click();
+    await expect(group.locator("[data-slot=card]:visible")).toHaveCount(1);
   }
 });

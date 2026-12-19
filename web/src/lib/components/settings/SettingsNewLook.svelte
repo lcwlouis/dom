@@ -595,10 +595,10 @@
   {@const guide = "docs/guides/models-and-providers.md#subscription-agents-pilot"}
   {@const suffix = "; see " + guide + "."}
   {@const compact = !open && !unavailable && !item.id.startsWith("acp_") && item.id !== "studio_profile"}
-  <div class={["flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 py-4", compact && "max-md:flex-nowrap max-md:items-center max-md:gap-2 max-md:px-4 max-md:py-2"]}>
+  <div class={["flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 py-4", compact && "max-xl:flex-nowrap max-xl:items-center max-xl:gap-2 max-xl:px-4 max-xl:py-2"]}>
     <div class="min-w-0 flex-1 basis-60">
       <p class="font-semibold">{item.label}</p>
-      <p class={["mt-1 text-sm text-muted-foreground", compact && "max-md:hidden"]}>
+      <p class={["mt-1 text-sm text-muted-foreground", compact && "max-xl:hidden"]}>
         {#if item.id.startsWith("acp_") && item.description.endsWith(suffix)}
           {item.description.slice(0, -suffix.length)}.
           <a class="underline" href={"https://github.com/lcwlouis/dom/blob/main/" + guide} target="_blank" rel="noopener noreferrer">Setup guide ↗</a>
@@ -999,7 +999,7 @@
       </section>
       <section aria-labelledby="studio-title">
         <SectionHeading id="studio-title" title="Studio" kicker="In use, then cloud backups" />
-        <div class="grid gap-2 md:grid-cols-2 md:gap-4 xl:grid-cols-3">
+        <div class="grid min-w-0 max-xl:divide-y max-xl:rounded-2xl max-xl:border max-xl:bg-card xl:grid-cols-3 xl:gap-4">
           {#each CHAINS as chainName (chainName)}
             {@const group = CHAIN_INFO[chainName]}
             {@const chain = settings.studio[chainName]}
@@ -1008,7 +1008,7 @@
             {@const failedTest = chain.some((_, i) => tested(`studio:${chainName}:${i}`) === false)}
             {@const state = studioService ? SERVICE_STATE[studioService.state].label : "Unknown"}
             {@const disabled = permissions.find(p => p.id === group.permission)?.enabled === false}
-            <MobileSetting title={group.label} icon={chainName === "voice" ? AudioLines : chainName === "image" ? ImageIcon : Video}
+            <MobileSetting inset title={group.label} icon={chainName === "voice" ? AudioLines : chainName === "image" ? ImageIcon : Video}
               summary={[`Local studio ${state.toLowerCase()}`, disabled && "Sending off",
                 `${chain.length} backup${chain.length === 1 ? "" : "s"}`, missing && "Key missing", failedTest && "Test failed"].filter(Boolean).join(" · ")}
               warn={failedTest || missing || studioService?.state === "error"}>
@@ -1120,7 +1120,7 @@
       {/if}
       {#each TYPES as group (group)}
         {@const list = settings.providers.filter((item) => item.type === group)}
-        <section aria-labelledby={`providers-${group}`} aria-describedby={`providers-${group}-summary`} class="mb-4 md:mb-8">
+        <section aria-labelledby={`providers-${group}`} aria-describedby={`providers-${group}-summary`} class="mb-4 xl:mb-8">
           <SectionHeading
             id={`providers-${group}`}
             title={TYPE_INFO[group].heading}
@@ -1137,11 +1137,11 @@
               </Button>
             </StatusNote>
           {/if}
-          <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          <div class="grid min-w-0 max-xl:divide-y max-xl:rounded-2xl max-xl:border max-xl:bg-card xl:grid-cols-3 max-xl:empty:hidden xl:gap-3">
             {#each list as provider, n (provider.name)}
               {@const missing = Boolean(provider.api_key_env && !provider.key_set)}
               {@const failedTest = tested(`provider:${provider.name}`) === false}
-              <MobileSetting title={provider.name} icon={provider.is_local ? Server : Cloud} warn={missing || failedTest}
+              <MobileSetting inset title={provider.name} icon={provider.is_local ? Server : Cloud} warn={missing || failedTest}
                 summary={`${KIND_INFO[provider.kind].label} · ${provider.is_local ? "Local" : "Cloud"}${missing ? " · Key missing" : ""}${failedTest ? " · Test failed" : ""}`}>
                 {@render providerCard(settings, provider, `${group}-${n}`)}
               </MobileSetting>
@@ -1156,7 +1156,7 @@
           summary="Transcribes voice notes, audio files and video soundtracks when the chat model doesn't take audio."
           kicker="Your network only"
         />
-        <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <div class="grid gap-3 xl:grid-cols-3">
           <SttProvider bind:revision bind:editing={isEditingStt, setSttEditing} locked={editing !== null} />
         </div>
       </section>
