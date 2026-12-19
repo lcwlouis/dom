@@ -569,6 +569,8 @@ class Run:
     progress_extension: bool = False  # an automatic grant at the progress gate buys steps only
     build: building.Build | None = None  # a build on a project: the coding tools, the localhost exception, the receipt
     navigation: navigation.Navigation | None = None
+    attempt: int | None = None
+    shadow: BuildShadow | None = field(default=None, init=False, repr=False)
     base_steps: int = field(init=False)  # the budget it started with; max_steps grows when it is extended
 
     def __post_init__(self) -> None:
@@ -1478,7 +1480,7 @@ class DesktopWorker:
             task_id, chat_id, row["started_at"], system_prompt, brief, names, budget, deadline,
             step=lambda steps, until: self._step(task_id, chat_id, steps, until), tool=self._tool,
             ask_more=self._ask_more, redactions=progress.redactions, work_seconds=work_seconds,
-            inbox=inbox_dir(row["public_id"]), build=build,
+            inbox=inbox_dir(row["public_id"]), build=build, attempt=row["attempt"],
             navigation=navigation.Navigation() if build is None else None,
         )
         run.tool = partial(self._owner_tool, run)
@@ -1863,6 +1865,8 @@ class DesktopWorker:
         }
         if receipt["outcome"] == "done" and build.checked is not None and build.checked.plugin is not None:
             receipt["card"] = await self._plugin_card(build, receipt)
+        if run.shadow is not None:
+            receipt["shadow"] = {"attempt": run.attempt, **run.shadow.evidence()}
         await self.app.store.set_desktop_receipt(run.task_id, json.dumps(receipt, ensure_ascii=False))
         progress.outcome = receipt["outcome"]
         return files
@@ -2088,7 +2092,7 @@ class DesktopWorker:
         draft = None
         pending = False
         repeats, results = _Repeats(), _Results()
-        shadow = BuildShadow() if run.owner_build else None
+        run.shadow = shadow = BuildShadow() if run.owner_build else None
 
         def request() -> list[dict]:
             # Project the current draft observations onto this request only.
@@ -2452,7 +2456,9 @@ class DesktopWorker:
         if not problems:
             return None
         build.fix_rounds += 1
-        await inspection.retry("fix", "fix_round")
+        run.attempt = await inspection.retry("fix", "fix_round")
+        if run.shadow is not None:
+            run.shadow.retire()
         log.info("build %s: finish handed back for fix round %d (%d problems)", build.ref, build.fix_rounds, len(problems))
         return self._redact(client, building.not_finished(problems, build.fix_rounds), run)
 

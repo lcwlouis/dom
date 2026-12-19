@@ -178,9 +178,11 @@ async def revised() -> None:
     await record("revision", "act", "changed")
 
 
-async def retry(phase: str, reason: str) -> None:
+async def retry(phase: str, reason: str) -> int | None:
     if (current := _current.get()) is not None:
         await current.retry(phase, reason)
+        return current.attempt
+    return None
 
 
 def reason_key(value: object, fallback: str | None = None) -> str | None:

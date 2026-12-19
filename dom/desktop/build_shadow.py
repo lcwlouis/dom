@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from collections import Counter, deque
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
@@ -21,19 +22,55 @@ log = logging.getLogger(__name__)
 WINDOW = 6
 
 
+@dataclass
+class _Alert:
+    kind: str
+    step: int
+    later_pass: int | None = None
+
+
+def _pattern(window: list[tuple[bytes, set[str]]]) -> str:
+    """A six-action suspicion. Varying output can hide a repeated failed check."""
+    keys = [key for key, _ in window]
+    for period in (1, 2, 3):
+        if keys[period:] == keys[:-period]:
+            return f"cycle={period}"
+    counts = Counter(label for _, labels in window for label in labels)
+    return "repeated_unconfirmed" if any(count >= 3 for count in counts.values()) else ""
+
+
 class BuildShadow:
     def __init__(self) -> None:
-        self.window: deque[tuple[bytes, set[str]]] = deque(maxlen=WINDOW)
+        self.window: deque[tuple[bytes, set[str]]] = deque(maxlen=2 * WINDOW)
         self.passed: set[str] = set()
-        self.signal = ""
-        self.later_pass = 0
+        self.short: _Alert | None = None
+        self.long: _Alert | None = None
+        self.revisions = self.retired_short = self.retired_long = 0
+
+    @property
+    def signal(self) -> str:
+        return f"step={self.short.step} {self.short.kind}" if self.short else ""
+
+    def evidence(self) -> dict:
+        """Only final-objective alerts can be compared with the receipt. A later draft pass
+        is not verification. The independently assigned receipt outcome remains authoritative."""
+        return {
+            "revisions": self.revisions, "retired_short": self.retired_short, "retired_long": self.retired_long,
+            "short": asdict(self.short) if self.short else None,
+            "long": asdict(self.long) if self.long else None,
+        }
 
     def revised(self) -> None:
-        # Prior advice and proof no longer concern this objective.
+        self.revisions += 1
+        self.retire()
+
+    def retire(self) -> None:
+        """Neither a new brief nor a new fix attempt inherits a warning."""
+        self.retired_short += int(self.short is not None)
+        self.retired_long += int(self.long is not None)
         self.window.clear()
         self.passed.clear()
-        self.signal = ""
-        self.later_pass = 0
+        self.short = self.long = None
 
     def measured_progress(self, step: int, checks: dict[str, tuple[int, bool]]) -> bool:
         passed = {name for name, (_, ok) in checks.items() if ok}
@@ -41,12 +78,13 @@ class BuildShadow:
         self.passed = passed
         if progress:
             self.window.clear()
-            if self.signal and not self.later_pass:
-                self.later_pass = step
+            for alert in (self.short, self.long):
+                if alert and alert.later_pass is None:
+                    alert.later_pass = step
         return bool(progress)
 
     def observe(self, step: int, signature: tuple, checks: dict[str, tuple[int, bool]]) -> None:
-        if self.measured_progress(step, checks) or self.signal:
+        if self.measured_progress(step, checks) or (self.short and self.long):
             return
 
         # Ignore incidental pixel changes. Different pages, arguments or
@@ -57,23 +95,29 @@ class BuildShadow:
         self.window.append((key, unconfirmed))
         if len(self.window) < WINDOW:
             return
-        keys = [key for key, _ in self.window]
-        for period in (1, 2, 3):
-            if keys[period:] == keys[:-period]:
-                self.signal = f"step={step} cycle={period}"
-                return
-        # A varying test tail (timing, file names, etc.) can hide a loop.
-        counts = Counter(label for _, labels in self.window for label in labels)
-        if any(count >= 3 for count in counts.values()):
-            self.signal = f"step={step} repeated_unconfirmed"
+        window = list(self.window)
+        kind = _pattern(window[-WINDOW:])
+        if kind and not self.short:
+            self.short = _Alert(kind, step)
+
+        # Compare with a second rule in parallel. Two adjacent windows must agree,
+        # or the same four-action path must occur three times without progress.
+        if not self.long and len(window) == 2 * WINDOW:
+            keys = [key for key, _ in window]
+            if kind and kind == _pattern(window[:WINDOW]):
+                self.long = _Alert(kind, step)
+            elif keys[4:] == keys[:-4]:
+                self.long = _Alert("cycle=4", step)
 
     @contextmanager
     def reporting(self, run: Run, progress: Progress):
         try:
             yield
         finally:
-            if self.signal and run.build is not None:
+            if (self.short or self.long) and run.build is not None:
                 # A successful finish returns directly from the tool loop.
                 self.measured_progress(progress.steps, run.build.last_checks)
-                log.info("Build %d shadow redirect %s later_pass=%s end_step=%d reported=%s",
-                         run.task_id, self.signal, self.later_pass or "none", progress.steps, progress.outcome or "none")
+                if self.short:
+                    log.info("Build %d shadow redirect %s later_pass=%s end_step=%d reported=%s",
+                             run.task_id, self.signal, self.short.later_pass or "none", progress.steps,
+                             progress.outcome or "none")

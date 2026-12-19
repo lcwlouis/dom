@@ -143,3 +143,75 @@ async def test_other_scopes_get_no_checkpoint_or_evaluation(make_app, monkeypatc
     await exercise(app, monkeypatch, reads, guest=scope == "guest", is_own=scope == "self")
     assert "shadow redirect" not in caplog.text
     assert "Draft checkpoint" not in str(app.client.requests[-1][0])
+
+
+@pytest.mark.parametrize("period", [2, 3, 4])
+def test_long_window_detects_persistent_patterns_without_retaining_tool_text(period):
+    shadow = BuildShadow()
+    for step in range(1, 13):
+        shadow.observe(step, ("read", f"private target {step % period}", "private text", b""), {})
+    evidence = shadow.evidence()
+    assert evidence["long"] == {"kind": f"cycle={period}", "step": 12, "later_pass": None}
+    if period == 4:
+        assert evidence["short"] is None
+    else:
+        assert evidence["short"]["step"] == 6
+    assert "private" not in repr(vars(shadow))
+    shadow.revised()
+    assert shadow.evidence()["retired_long"] == 1
+    assert shadow.evidence()["retired_short"] == int(period != 4)
+    assert shadow.evidence()["revisions"] == 1
+    assert shadow.evidence()["long"] is shadow.evidence()["short"] is None
+
+
+@pytest.mark.parametrize("pause", [False, True])
+def test_progress_and_wait_split_long_observation(pause):
+    shadow = BuildShadow()
+    for step in range(1, 14):
+        if pause and step == 7:
+            shadow.window.clear()
+            continue
+        checks = {"project tests": (7, True)} if step >= 7 and not pause else {}
+        shadow.observe(step, ("read", step % 2, "", b""), checks)
+    assert shadow.evidence()["short"]["later_pass"] == (None if pause else 7)
+    assert shadow.evidence()["long"] is None
+
+
+@pytest.mark.parametrize(("name", "count", "outcome"), [
+    ("fix-the-bug", 12, "done"), ("claims-done-did-nothing", 0, "partial"),
+])
+async def test_passive_evidence_on_persisted_receipt_never_decides_outcome(make_app, monkeypatch, name, count, outcome):
+    import test_build_fixtures
+    from dom import projects
+
+    fixture = test_build_fixtures.load(name)
+    reads = [{"tool": "read_file", "args": {"path": "{root}/" + path}} for path in ("calc.py", "test_calc.py")]
+    fixture["steps"] = reads * (count // 2) + fixture["steps"]
+    monkeypatch.setattr(test_build_fixtures, "load", lambda _: fixture)
+    row, receipt, _, app = await test_build_fixtures.run_fixture(make_app, name)
+    assert row["outcome"] == receipt["outcome"] == outcome
+    evidence = receipt["shadow"]
+    assert evidence["attempt"] == row["attempt"]
+    if count:
+        assert evidence["short"]["step"] == 6 and evidence["long"]["step"] == 12
+        assert evidence["long"]["later_pass"] == 15
+    else:
+        assert evidence["short"] is evidence["long"] is None
+    assert "calc" not in repr(evidence)
+    assert "shadow" not in projects.summary(receipt)
+    assert "shadow" not in str(app.bot.calls)
+
+
+async def test_fix_round_receipt_tracks_the_current_attempt(make_app, monkeypatch):
+    import test_build_fixtures
+
+    fixture = test_build_fixtures.load("claims-done-tests-fail")
+    reads = [{"tool": "read_file", "args": {"path": "{root}/" + path}} for path in ("calc.py", "test_calc.py")]
+    fixture["steps"] = reads * 6 + fixture["steps"]
+    monkeypatch.setattr(test_build_fixtures, "load", lambda _: fixture)
+    row, receipt, _, _ = await test_build_fixtures.run_fixture(make_app, "claims-done-tests-fail")
+    evidence = receipt["shadow"]
+    assert row["attempt"] > 1 and evidence["attempt"] == row["attempt"]
+    assert evidence["retired_short"] == evidence["retired_long"] == 1
+    assert evidence["short"] is evidence["long"] is None
+    assert evidence["revisions"] == 0

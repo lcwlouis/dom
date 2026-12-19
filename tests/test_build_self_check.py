@@ -185,7 +185,7 @@ async def test_a_fix_round_only_comes_within_the_bound_and_the_builds_own_limits
 
     monkeypatch.setattr(building, "self_check", failing)
     deadline = asyncio.get_running_loop().time() + 600
-    run = SimpleNamespace(build=build, max_steps=20, soft_deadline=deadline, redactions=set())
+    run = SimpleNamespace(build=build, max_steps=20, soft_deadline=deadline, redactions=set(), shadow=None)
     monkeypatch.setattr(worker, "_redact", lambda client, text, run=None: text)
     held = await worker._fix_round(None, run, {"outcome": change.get("outcome", "done")}, change.get("steps", 5))
     assert (held is not None) == bool(rounds) and build.fix_rounds == change.get("used", 0) + rounds
@@ -300,7 +300,7 @@ async def fix_round(make_app, monkeypatch, check, seconds_left):
     monkeypatch.setattr(building, "self_check", check)
     monkeypatch.setattr(worker, "_redact", lambda client, text, run=None: text)
     run = SimpleNamespace(build=build, max_steps=20, soft_deadline=asyncio.get_running_loop().time() + seconds_left,
-                          redactions=set())
+                          redactions=set(), shadow=None)
     return await worker._fix_round(None, run, {"outcome": "done"}, 5), build
 
 
