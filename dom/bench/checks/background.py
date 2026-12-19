@@ -2,7 +2,9 @@
 
 `layered_ops` and `notes_lack` read the layered memory pass: its raw reply and the request it answered (the chat window
 the model was shown), and the facts the pass filed (`outcome.extra["facts"]`, from the `memory_pass` driver).
-`score_reply_properties` scores what Dom delivered in a social window with `dom.eval.social_continuity.score_reply`.
+`notes_have` reads the same facts, or the note lines a Markdown pass added. `delivered_has` reads what Dom delivered to
+the case's chat. `score_reply_properties` scores what Dom delivered in a social window with
+`dom.eval.social_continuity.score_reply`.
 Reasons are fixed labels: a fact or property name, never what the model wrote.
 """
 
@@ -78,6 +80,27 @@ def notes_lack(sample: Sample, *, patterns: list[str]) -> tuple[bool, str]:
     for index, pattern in enumerate(patterns):
         if any(re.search(pattern, text) for text in filed):
             return False, f"pattern {index} filed"
+    return True, "ok"
+
+
+@register_check("notes_have")
+def notes_have(sample: Sample, *, patterns: list[str]) -> tuple[bool, str]:
+    """Each of `patterns` matches a fact or note line the pass filed."""
+    filed = _filed(sample)
+    for index, pattern in enumerate(patterns):
+        if not any(re.search(pattern, text) for text in filed):
+            return False, f"request {index} did not land"
+    return True, "ok"
+
+
+@register_check("delivered_has")
+def delivered_has(sample: Sample, *, patterns: list[str]) -> tuple[bool, str]:
+    """Each of `patterns` matches what Dom delivered to the case's chat (not the owner's card about it)."""
+    actions = delivered(sample)
+    text = "" if actions is None else "\n".join(bubble.text for bubble in actions.bubbles)
+    for index, pattern in enumerate(patterns):
+        if not re.search(pattern, text):
+            return False, f"pattern {index} missing"
     return True, "ok"
 
 

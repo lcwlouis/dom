@@ -354,10 +354,12 @@ async def _seed_reminders(world: World, value: Any) -> None:
 
 
 async def _seed_goals(world: World, value: Any) -> None:
-    """`seed.goals = [{text, category, target_date, rhythm, public_id}]`: active goals, written by the store's own
-    insert. `public_id` replaces the random id the database gave the row, so a scripted reference can name it; a live
-    model reads it from the turn's goal block as production shows it."""
+    """`seed.goals = [{text, category, target_date, rhythm, public_id, last_checkin}]`: active goals, written by the
+    store's own insert. `public_id` replaces the random id the database gave the row, so a scripted reference can name
+    it; a live model reads it from the turn's goal block as production shows it. `last_checkin` (the owner's local
+    time) is when Dom last checked in on it, as an opener's check-in marks it, so its rhythm can be due."""
     store = world.app.store
+    tz = ZoneInfo(world.app.config.timezone)
     for row in value:
         goal = await store.create_goal(
             row["text"], row.get("category", ""), row.get("target_date"), row.get("rhythm", ""),
@@ -369,6 +371,9 @@ async def _seed_goals(world: World, value: Any) -> None:
                     conn.execute("UPDATE goals SET public_id = ? WHERE id = ?", (public, goal_id))
 
             await store._run(pin)
+        if goal is not None and (last := row.get("last_checkin")):
+            at = datetime.fromisoformat(last).replace(tzinfo=tz).astimezone(timezone.utc)
+            await store.mark_goal_checkin(goal["id"], at.isoformat())
 
 
 async def _seed_journal(world: World, value: Any) -> None:

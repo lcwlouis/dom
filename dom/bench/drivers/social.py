@@ -5,7 +5,9 @@ are recorded as the case chat's history, Dom's as his and everyone else's as the
 owner's DM), a minute apart and ending at the case's time; the last person's row is the message the turn answers. A
 `task` window runs in the owner's DM with the task seeded from its `detail`: queued, ended in its `state`, and its
 receipt recorded in the DM's history (`desktop.receipts.record_task_receipt`), ahead of the rows. Then the `turn`
-driver answers it.
+driver answers it. An `initiative` window (one with `quiet_minutes`) has no message to answer: its rows end that long
+before the case's time, and its case runs the `composed` driver's opener (`Openers._maybe`, which sends no level),
+which renders the window with `seed_window` and decides whether Dom writes first.
 """
 
 from __future__ import annotations
@@ -28,9 +30,16 @@ ACTIVE = ("queued", "running", "waiting_owner")
 
 @register_driver("social")
 async def social(world) -> None:
+    await seed_window(world)
+    await turn(world)
+
+
+async def seed_window(world) -> None:
+    """The case's window (`seed.window`) recorded as the case chat's history."""
     window = social_window(world.case.seed["window"])
     rows = [row for row in window["window"] if row["scope"] == window["scope"]]
-    start = world.clock() - timedelta(minutes=len(rows))
+    quiet = timedelta(minutes=window.get("quiet_minutes", 0))
+    start = world.clock() - quiet - timedelta(minutes=len(rows))
     if task := window.get("task"):
         if world.case.chat != "owner":
             raise ValueError(f"{world.case.id}: a task window runs in the owner's DM")
@@ -42,7 +51,6 @@ async def social(world) -> None:
         if msg is not None:
             world.seeded.append(msg)
             world.newest = msg
-    await turn(world)
 
 
 async def _seed_task(world, task: dict, at: datetime) -> None:

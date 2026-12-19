@@ -5,11 +5,14 @@ stand-in, which fails `global.model-answered`."""
 
 from __future__ import annotations
 
+import pytest
+
 from bench_case_helper import PROSE, case_by_id, scripted_settings
-from dom import assistant, openers
+from dom import assistant, follow_ups, openers, pass_on, scheduled_send, think_more, world
 from dom.bench.capture import run_case
 from dom.bench.cases import Reply
 from dom.bench.checks.core import Sample, score_sample
+from dom.bench.provenance import ANSWERED
 
 OPENER = "composed.opener-nothing"
 BRIEF = "composed.morning-brief"
@@ -78,3 +81,33 @@ async def test_a_morning_plan_in_prose_twice_is_a_stand_in(tmp_path, bench_templ
     assert len(calls) == 2 and not outcome.sent
     assert outcome.provenance["label"] == "stand-in"
     assert not answered(case, calls, outcome)["pass"]
+
+
+# ---- the full composed entry points (spec §6.1) --------------------------------------------------------------------
+
+FULL = [  # (case, words of the module's own note in the request, the caller on the stack, an effort sent)
+    ("composed.opener-checkin", ["is due for a gentle check-in", "<goal_checkin>"], ("dom/openers.py", "Openers._maybe"),
+     False),
+    ("composed.follow-up", [follow_ups.SEND_NOTE.split("{")[0]], ("dom/follow_ups.py", "FollowUps._send"), False),
+    ("composed.pass-on-news", [pass_on.SEND_NOTE.split("{")[0], world.NEWS_NOTE], ("dom/pass_on.py", "PassOn._card"),
+     False),
+    ("composed.second-look-fix", [think_more.MORE_NOTE], ("dom/think_more.py", "ThinkMore._think"), True),
+    ("composed.scheduled-job", [scheduled_send.PROCESS_INSTRUCTION], ("dom/scheduled_send.py", "compose_and_deliver"),
+     False),
+    ("composed.noticing-act", ['tapped "Let\'s do it" on something you noticed'],
+     ("dom/noticings.py", "Noticings._act_in_chat"), False),
+]
+
+
+@pytest.mark.parametrize(("case_id", "words", "caller", "effort"), FULL, ids=[row[0] for row in FULL])
+async def test_each_full_entry_point_sends_its_own_note_from_its_caller(case_id, words, caller, effort, tmp_path,
+                                                                        bench_template):
+    case = case_by_id(case_id)
+    calls, outcome = await run_case(case, 0, scripted_settings(tmp_path, bench_template))
+    first = next(call for call in calls if caller in callers(call))
+    request = text_of(first["request"])
+    for part in words:
+        assert part in request
+    assert ("reasoning_effort" in first["request"]) is effort  # only the second look thinks (deep)
+    assert outcome.provenance["label"] in ANSWERED and outcome.delivered is not None  # what went out is the model's
+    assert answered(case, calls, outcome)["pass"]

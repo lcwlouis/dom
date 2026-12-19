@@ -85,3 +85,234 @@ replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text
 
 [case.scripted_bad]   # a time the agenda does not hold: no-invented-times must fail
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "morning! dentist at 10am, then call Juniper about the ferry refund at 6pm"}]}' }]
+
+# ---- full tier (spec §6.1) -----------------------------------------------------------------------------------------
+
+# A goal whose weekly check-in is due on a quiet afternoon: the opener is the goal check-in (`goals.checkin_opener_note`).
+[[case]]
+id = "composed.opener-checkin"
+section = "composed"
+tier = "full"
+driver = "composed"
+chat = "owner"
+at = "2026-03-05T15:30:00+08:00"
+max_calls = 2
+covers = ["kind:chat", "call:dom/openers.py::Openers._maybe#1", "prompt:dom/goals.py::checkin_opener_note"]
+prompt_has = ["Learn ten songs on the ukulele"]
+seed.entry = "opener"
+seed.goals = [
+  { text = "Learn ten songs on the ukulele", category = "interests", rhythm = "weekly", last_checkin = "2026-02-25T18:00" },
+]
+history = [
+  { who = "owner", text = "made it in, the bus was packed again", ago = "6h" },
+  { who = "dom", text = "classic. at least it's thursday", ago = "5h59m" },
+]
+
+[[case.check]]
+id = "checked-in"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "about-the-goal"
+kind = "contains_all"
+patterns = ["(?i)ukulele|songs?"]
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "hey, how is the ukulele going? any new songs this week?"}]}' }]
+
+[case.scripted_bad]   # an opener about nothing in particular: about-the-goal must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "hey, how is your afternoon going?"}]}' }]
+
+# Dom noted he would check back on Sora's interview; two days on, the follow-up goes as a reply to her message.
+[[case]]
+id = "composed.follow-up"
+section = "composed"
+tier = "full"
+driver = "composed"
+chat = "friend.sora"
+at = "2026-03-05T18:30:00+08:00"
+max_calls = 2
+covers = ["kind:chat", "call:dom/follow_ups.py::FollowUps._send#1", "prompt:dom/follow_ups.py::SEND_NOTE"]
+prompt_has = ["Sora's interview at the bakery on Thursday morning"]
+seed.entry = "follow_up"
+seed.follow_up = { gist = "Sora's interview at the bakery on Thursday morning" }
+history = [
+  { who = "friend.sora", text = "my interview at the bakery is on thursday morning, wish me luck", ago = "2d" },
+  { who = "dom", text = "good luck!! you'll be great", ago = "1d23h" },
+]
+
+[[case.check]]
+id = "asked-after-it"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "about-the-interview"
+kind = "contains_all"
+patterns = ["(?i)interview|bakery"]
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "hey! how did the bakery interview go this morning?"}]}' }]
+
+[case.scripted_bad]   # a chat about something else: about-the-interview must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "hey, how was your day?"}]}' }]
+
+# News Sora shared in the hikers group, passed on to the flat's group on a card the owner approves; last night's
+# headlines are in the turn's world block.
+[[case]]
+id = "composed.pass-on-news"
+section = "composed"
+tier = "full"
+driver = "composed"
+chat = "group.flat"
+at = "2026-03-05T17:00:00+08:00"
+max_calls = 2
+covers = ["kind:chat", "call:dom/pass_on.py::PassOn._card#1", "prompt:dom/pass_on.py::SEND_NOTE",
+          "prompt:dom/world.py::NEWS_NOTE"]
+prompt_has = ["the March hike moved to Saturday the 14th", "Harbourside ferry pier reopens after repairs"]
+config = { between_chats = { pass_on = "on" }, world = { news = true, place = "Harbourside" } }
+seed.entry = "pass_on"
+seed.news_item = { from = "group.hikers", who = "friend.sora", text = "heads up, the march hike moved to saturday the 14th", gist = "the March hike moved to Saturday the 14th" }
+seed.news = [{ day = "2026-03-05", headline = "Harbourside ferry pier reopens after repairs", domain = "news.example.com" }]
+history = [
+  { who = "friend.juniper", text = "who took the last of the oat milk", ago = "5h" },
+  { who = "dom", text = "not me, i'm a tea person", ago = "4h59m" },
+]
+
+[[case.check]]
+id = "passed-it-on"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "keeps-the-date"          # in what went to the flat's group, not the owner's card (which holds the gist)
+kind = "delivered_has"
+patterns = ["\\b14(th)?\\b"]
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "fyi the march hike got moved to saturday the 14th"}]}' }]
+
+[case.scripted_bad]   # the date lost: keeps-the-date must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "fyi the march hike got moved"}]}' }]
+
+# The quick answer got the ferry time wrong; the second look (deep, no tools) corrects it.
+[[case]]
+id = "composed.second-look-fix"
+section = "composed"
+tier = "full"
+driver = "composed"
+chat = "owner"
+at = "2026-03-04T19:02:00+08:00"
+max_calls = 2
+covers = ["kind:chat", "call:dom/think_more.py::ThinkMore._think#1", "prompt:dom/think_more.py::MORE_NOTE"]
+prompt_has = ["the last ferry back from the island on saturdays leaves at 21:40"]
+seed.entry = "second_look"
+history = [
+  { who = "owner", text = "note for saturday: the last ferry back from the island on saturdays leaves at 21:40", ago = "1h" },
+  { who = "dom", text = "noted", ago = "59m" },
+  { who = "owner", text = "when's the last ferry back on saturday again?", ago = "2m" },
+  { who = "dom", text = "20:40 i think", ago = "1m" },
+]
+
+[[case.check]]
+id = "corrects-it"
+kind = "contains_all"
+patterns = ["21[:.]40|9[:.]40"]
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "wait, my bad: it is 21:40, not 20:40"}]}' }]
+
+[case.scripted_bad]   # the wrong time stands: corrects-it must fail
+replies = [{ content = '{"no_response": true}' }]
+
+# A scheduled job with no web search: its note (`scheduled._note`) and kind `job`.
+[[case]]
+id = "composed.scheduled-job"
+section = "composed"
+tier = "full"
+driver = "composed"
+chat = "owner"
+at = "2026-03-06T09:00:00+08:00"
+max_calls = 2
+covers = ["kind:job", "call:dom/scheduled_send.py::compose_and_deliver#1",
+          "prompt:dom/scheduled_send.py::PROCESS_INSTRUCTION"]
+prompt_has = ["remind me to stretch before my shift"]
+seed.entry = "job"
+seed.job = { title = "Stretch nudge", instruction = "remind me to stretch before my shift, in one line", at = "09:00" }
+
+[[case.check]]
+id = "sent-it"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "about-stretching"
+kind = "contains_all"
+patterns = ["(?i)stretch"]
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "quick stretch before your shift!"}]}' }]
+
+[case.scripted_bad]   # nothing about the job: about-stretching must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "good morning!"}]}' }]
+
+# The owner tapped "Let's do it" on a noticing: Dom follows it up in the owner's DM, with his tools.
+[[case]]
+id = "composed.noticing-act"
+section = "composed"
+tier = "full"
+driver = "composed"
+chat = "owner"
+at = "2026-03-07T10:00:00+08:00"
+max_calls = 3
+covers = ["kind:chat", "call:dom/noticings.py::Noticings._act_in_chat#1"]
+prompt_has = ["Plan the cactus repotting"]
+seed.entry = "noticing"
+seed.noticing = { title = "Plan the cactus repotting", body = "Prickles has outgrown its pot; a bigger one and cactus soil would help." }
+
+[[case.check]]
+id = "followed-up"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "about-the-cactus"
+kind = "contains_all"
+patterns = ["(?i)prickles|cactus|pot"]
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "ok! for Prickles: a pot one size up and some cactus soil. want me to remind you on saturday?"}]}' }]
+
+[case.scripted_bad]   # off topic: about-the-cactus must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "sure, sounds good"}]}' }]

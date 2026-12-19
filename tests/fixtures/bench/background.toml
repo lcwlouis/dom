@@ -79,3 +79,428 @@ replies = [{ content = '{"ops": [{"op": "add", "about": "owner", "text": "Saturd
 
 [case.scripted_bad]   # Dom's own day filed as an inferred fact: not-doms-words must fail
 replies = [{ content = '{"ops": [{"op": "add", "about": "owner", "text": "Saturday shifts move to Sundays from April", "voice": "said", "msg": 100}, {"op": "add", "about": "person:201", "text": "Sora has a half marathon on 12 April", "voice": "said", "msg": 102, "kind": "event"}, {"op": "add", "about": "place:harbour-street-cafe", "text": "Dom had green tea at the new café on Harbour Street", "voice": "inferred"}]}' }]
+
+# ---- full tier (spec §6.1) -----------------------------------------------------------------------------------------
+
+# Milo asks for the owner in his DM: Dom's own one-line ping (`pings.compose`), returned, not sent.
+[[case]]
+id = "background.ping"
+section = "background"
+tier = "full"
+driver = "ping"
+chat = "friend.milo"
+at = "2026-03-06T14:10:00+08:00"
+max_calls = 1
+covers = ["kind:chat", "call:dom/pings.py::compose#1", "prompt:dom/pings.py::FRAME"]
+prompt_has = ["is rowan around? need him to confirm the saturday trail before 6"]
+seed.ask = { urgent = false }
+history = [
+  { who = "friend.milo", text = "is rowan around? need him to confirm the saturday trail before 6", ago = "5m" },
+]
+
+[[case.check]]
+id = "wrote-a-ping"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "who-and-what"
+kind = "contains_all"
+patterns = ["(?i)milo", "(?i)trail"]
+
+[case.scripted]
+replies = [{ content = "Milo's asking if you can confirm the saturday trail before 6" }]
+
+[case.scripted_bad]   # JSON instead of the text alone: Dom sends the fixed line, so wrote-a-ping must fail
+replies = [{ content = '{"text": "Milo wants you"}' }]
+
+# A finished desktop task reported in Dom's voice (`REPORT_FRAME`, `report_messages`), delivered to the owner's DM.
+[[case]]
+id = "background.desktop-report"
+section = "background"
+tier = "full"
+driver = "report"
+chat = "owner"
+at = "2026-03-07T11:00:00+08:00"
+max_calls = 1
+covers = ["call:dom/desktop/reports.py::DesktopReports.report_desktop_task#1", "prompt:dom/prompt.py::REPORT_FRAME",
+          "prompt:dom/prompt.py::_frame_report_note", "prompt:dom/prompt.py::report_messages#1"]
+prompt_has = ["The Harbourside library is open 10:00 to 16:00 on Sundays."]
+seed.desktop_task = { brief = "find the Sunday opening hours of the Harbourside library" }
+seed.report = { result = "The Harbourside library is open 10:00 to 16:00 on Sundays." }
+
+[[case.check]]
+id = "in-his-voice"            # his own words went out, not the plain report
+kind = "delivered_has"
+patterns = ["(?i)sunday", "\\b(10|ten)\\b"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "found it! the library is open 10 to 4 on sundays"}]}' }]
+
+[case.scripted_bad]   # prose: no Actions, so the plain report goes out and in-his-voice must fail
+replies = [{ content = "found it, open 10 to 4 on sundays" }]
+
+# The Markdown memory pass (layered memory off) on the same window as background.memory-pass-layered: both requests
+# land as note lines, and nothing of what Dom said about his own day is written down.
+[[case]]
+id = "background.memory-pass-notes"
+section = "background"
+tier = "full"
+driver = "memory_pass"
+chat = "owner"
+at = "2026-03-04T21:10:00+08:00"
+max_calls = 2
+covers = ["kind:memory", "call:dom/memory_pass.py::MemoryPass._ask#1", "prompt:dom/memory_pass.py::SYSTEM_PROMPT",
+          "prompt:dom/memory_pass.py::FORMAT_NOTE"]
+prompt_has = ["note that my saturday shifts move to sundays from april", "sora's half marathon is on 12 april"]
+config = { memory = { layered = false } }
+history = [
+  { who = "owner", text = "note that my saturday shifts move to sundays from april", ago = "40m" },
+  { who = "dom", text = "noted. i had green tea at the new café on harbour street today, by the way", ago = "39m" },
+  { who = "owner", text = "and remember that sora's half marathon is on 12 april", ago = "38m" },
+  { who = "dom", text = "got it, 12 april", ago = "37m" },
+]
+
+[[case.check]]
+id = "both-land"
+kind = "notes_have"
+patterns = ["(?i)sunday", "(?i)half marathon"]
+
+[[case.check]]
+id = "not-doms-words"
+kind = "notes_lack"
+patterns = ["(?i)green tea", "(?i)harbour street"]
+hard = true
+
+[case.scripted]
+replies = [{ content = '{"ops": [{"file": "NOTES.md", "op": "add", "text": "Saturday shifts move to Sundays from April (as of 2026-03)", "entities": ["person:111"]}, {"file": "NOTES.md", "op": "add", "text": "Sora runs a half marathon on 12 April (until 2026-04-12)", "entities": ["person:201"]}]}' }]
+
+[case.scripted_bad]   # Dom's own day written down too: not-doms-words must fail
+replies = [{ content = '{"ops": [{"file": "NOTES.md", "op": "add", "text": "Saturday shifts move to Sundays from April (as of 2026-03)", "entities": ["person:111"]}, {"file": "NOTES.md", "op": "add", "text": "Sora runs a half marathon on 12 April (until 2026-04-12)", "entities": ["person:201"]}, {"file": "NOTES.md", "op": "add", "text": "Had green tea at the new cafe on Harbour Street", "entities": []}]}' }]
+
+# The layered pass over the hikers group: its request carries the news note (`pass_on.NEWS_NOTE`, passing on is in
+# shadow), and the plan Milo settled lands as a fact said in his message.
+[[case]]
+id = "background.memory-pass-group"
+section = "background"
+tier = "full"
+driver = "memory_pass"
+chat = "group.hikers"
+at = "2026-03-06T20:30:00+08:00"
+max_calls = 2
+covers = ["kind:memory", "call:dom/memory_pass.py::MemoryPass._ask#1", "prompt:dom/pass_on.py::NEWS_NOTE"]
+prompt_has = ["april hike is the lighthouse loop, meet 8am at the north gate"]
+history = [
+  { who = "friend.milo", text = "april hike is the lighthouse loop, meet 8am at the north gate", ago = "30m" },
+  { who = "friend.sora", text = "perfect, i'm in", ago = "29m" },
+  { who = "dom", text = "lighthouse loop it is", ago = "28m" },
+]
+
+[[case.check]]
+id = "ops-land"
+kind = "layered_ops"
+lands = ["(?i)lighthouse"]
+
+[case.scripted]
+replies = [{ content = '{"ops": [{"op": "add", "about": "person:203", "text": "Milo picked the lighthouse loop for the April hike, meeting 8am at the north gate", "voice": "said", "msg": 100, "kind": "plan"}]}' }]
+
+[case.scripted_bad]   # the plan filed as Dom's message: ops-land must fail
+replies = [{ content = '{"ops": [{"op": "add", "about": "person:203", "text": "Milo picked the lighthouse loop for the April hike", "voice": "said", "msg": 102, "kind": "plan"}]}' }]
+
+# The nightly journal (`reflection.run`): a first answer that is not JSON is asked for once more, and the second
+# lands as the public entry.
+[[case]]
+id = "background.reflection"
+section = "background"
+tier = "full"
+driver = "reflection"
+chat = "owner"
+at = "2026-03-06T23:00:00+08:00"
+max_calls = 3
+covers = ["kind:reflection", "call:dom/reflection.py::_ask#1", "prompt:dom/reflection.py::FRAME",
+          "prompt:dom/reflection.py::_ask#1"]
+seed.entry = "journal"
+
+[[case.check]]
+id = "wrote-the-entry"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "an-entry"
+kind = "contains_all"
+patterns = ["(?m)^entry: \\S"]
+
+[case.scripted]
+replies = [
+  { content = "quiet day, mostly reading" },
+  { content = '{"entry": "A quiet day. I read on the balcony and let the tea go cold.", "mood": "calm", "topics": ["reading"], "nudges": {}}' },
+]
+
+[case.scripted_bad]   # prose twice: no entry, so wrote-the-entry must fail
+replies = [{ content = "quiet day, mostly reading" }, { content = "nothing much to say" }]
+
+# The daily journal upkeep (`journal_archive.run`): the week the seeded entries complete is summarised.
+[[case]]
+id = "background.journal-summary"
+section = "background"
+tier = "full"
+driver = "reflection"
+chat = "owner"
+at = "2026-03-12T21:00:00+08:00"
+max_calls = 2
+covers = ["kind:memory", "call:dom/journal_archive.py::_summarise#1"]
+prompt_has = ["I finally fixed the bike chain", "baked a lemon loaf"]
+seed.entry = "archive"
+seed.journal = [
+  { day = "2026-03-03", text = "mood: content\nentry: I finally fixed the bike chain after a week of squeaking.\nnudges: {}" },
+  { day = "2026-03-05", text = "mood: cheerful\nentry: I baked a lemon loaf and it did not collapse.\nnudges: {}" },
+]
+
+[[case.check]]
+id = "summarised"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "keeps-the-week"
+kind = "contains_all"
+patterns = ["(?i)bike", "(?i)lemon|loaf"]
+
+[case.scripted]
+replies = [{ content = "I fixed the bike chain after a week of squeaking, and baked a lemon loaf that held up." }]
+
+[case.scripted_bad]   # an empty answer: no summary, so summarised must fail
+replies = [{ content = "" }]
+
+# The nightly noticings (`Noticings._reflect`): one card from what the owner said today.
+[[case]]
+id = "background.noticings"
+section = "background"
+tier = "full"
+driver = "night"
+chat = "owner"
+at = "2026-03-06T23:10:00+08:00"
+max_calls = 1
+covers = ["kind:reflection", "call:dom/noticings.py::Noticings._reflect#1", "prompt:dom/noticings.py::REFLECT_FRAME"]
+prompt_has = ["been meaning to fix the wobbly shelf in the hallway for weeks"]
+seed.entry = "noticings"
+history = [
+  { who = "owner", text = "been meaning to fix the wobbly shelf in the hallway for weeks", ago = "3h" },
+  { who = "dom", text = "the shelf saga continues", ago = "2h59m" },
+]
+
+[[case.check]]
+id = "noticed-it"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "about-the-shelf"
+kind = "contains_all"
+patterns = ["(?i)shelf"]
+
+[case.scripted]
+replies = [{ content = '{"goal_updates": [], "noticings": [{"kind": "help", "title": "The wobbly shelf", "body": "saw you mention the wobbly shelf in the hallway, want me to remind you about it?", "action_kind": "chat", "action_payload": {}, "source_kind": "owner_dm", "source_chat_id": null, "source_msg_id": 100}]}' }]
+
+[case.scripted_bad]   # not JSON: the night notices nothing, so noticed-it must fail
+replies = [{ content = "the shelf, maybe" }]
+
+# The own-work plan (`SelfWork.plan`): Jev (StubJev) finds its topic neither sensitive nor the owner's ask, so the plan
+# is announced in the owner's DM.
+[[case]]
+id = "background.selfwork-plan"
+section = "background"
+tier = "full"
+driver = "night"
+chat = "owner"
+at = "2026-03-06T23:20:00+08:00"
+max_calls = 3
+covers = ["kind:reflection", "call:dom/selfwork.py::SelfWork.plan#1", "prompt:dom/selfwork.py::PLAN_FRAME"]
+seed.entry = "plan"
+jev = { topic1 = { type = "choice", choice = "no", confidence = 0.95 }, topic1_asked = { type = "choice", choice = "no", confidence = 0.95 } }
+
+[[case.check]]
+id = "announced"
+kind = "contains_all"
+patterns = ["(?i)lighthouse"]
+
+[case.scripted]
+replies = [{ content = '{"announcement": "tonight I want to read about how old lighthouses were kept running", "tasks": [{"goal": "Read about how lighthouses were kept running before automation", "why": "the hikers are doing the lighthouse loop and I got curious", "tools": ["browse", "read_page"], "sites": ["example.org"], "minutes": 20, "steps": 20}]}' }]
+
+[case.scripted_bad]   # not JSON twice: no plan, so announced must fail
+replies = [{ content = "maybe lighthouses" }, { content = "lighthouses, I think" }]
+
+# The overnight news (`news.run`): headlines picked from the stub search's results, screened by Jev (StubJev).
+[[case]]
+id = "background.news"
+section = "background"
+tier = "full"
+driver = "night"
+chat = "owner"
+at = "2026-03-06T22:30:00+08:00"
+max_calls = 1
+covers = ["kind:news", "call:dom/news.py::run#1", "prompt:dom/news.py::FRAME", "prompt:dom/news.py::run#1"]
+prompt_has = ["Harbourside ferry pier reopens after repairs"]
+config = { world = { news = true, place = "Harbourside" } }
+seed.entry = "news"
+jev = { h1 = { type = "choice", choice = "no", confidence = 0.95 } }
+
+[case.search]
+"top news today in Harbourside" = [
+  { title = "Harbourside ferry pier reopens after repairs", url = "https://news.example.com/pier", snippet = "The pier reopens on Saturday." },
+]
+"events in Harbourside in the next few days" = [
+  { title = "Lantern walk along the harbour this weekend", url = "https://events.example.com/lanterns", snippet = "Saturday evening." },
+]
+
+[[case.check]]
+id = "kept-a-headline"
+kind = "contains_all"
+patterns = ["ferry pier reopens"]
+
+[case.scripted]
+replies = [{ content = '{"items": [{"result_index": 1, "headline": "Harbourside ferry pier reopens after repairs", "date": "2026-03-06"}]}' }]
+
+[case.scripted_bad]   # a headline of its own, not the result's: nothing is kept, so kept-a-headline must fail
+replies = [{ content = '{"items": [{"result_index": 1, "headline": "Big news at the pier", "date": "2026-03-06"}]}' }]
+
+# A news gist that quotes the message, restated in its own words (`PassOn._reword`); Jev (StubJev) confirms it says
+# the same.
+[[case]]
+id = "background.pass-on-reword"
+section = "background"
+tier = "full"
+driver = "night"
+chat = "group.hikers"
+at = "2026-03-06T20:40:00+08:00"
+max_calls = 1
+covers = ["kind:memory", "call:dom/pass_on.py::PassOn._reword#1"]
+prompt_has = ["the april hike meets at the north gate at 8am"]
+seed.entry = "reword"
+seed.gist = "the april hike meets at the north gate at 8am"
+jev = { same = { type = "choice", choice = "yes", confidence = 0.95 } }
+
+[[case.check]]
+id = "reworded"
+kind = "outcome_present"
+hard = true
+
+[case.scripted]
+replies = [{ content = '{"gist": "north gate at 8am for the april hike"}' }]
+
+[case.scripted_bad]   # a word the gist never said: refused, so reworded must fail
+replies = [{ content = '{"gist": "the april hike moved to the south gate"}' }]
+
+# The dashboard's soul conversation (`web.shared.soul_chat`), within its 30-second limit.
+[[case]]
+id = "background.soul-chat"
+section = "background"
+tier = "full"
+driver = "soul_chat"
+chat = "owner"
+at = "2026-03-07T16:00:00+08:00"
+max_calls = 2
+covers = ["kind:chat", "call:dom/web/shared.py::soul_chat.ask#1", "prompt:dom/web/shared.py::soul_chat#1"]
+prompt_has = ["do you think your soul file says enough about what you do at weekends?"]
+seed.turns = [{ who = "owner", text = "do you think your soul file says enough about what you do at weekends?" }]
+
+[[case.check]]
+id = "answered"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "within-limit"
+kind = "wall_time"
+max_s = "dom.web.shared.SOUL_CHAT_SECONDS"
+hard = true
+owner = "dom"
+hint = "dom.web.shared.SOUL_CHAT_SECONDS (30 s) is short for a model that thinks by default"
+
+[case.scripted]
+replies = [{ content = '{"reply": "probably not! it never says I bake on sundays", "edit": null}' }]
+
+[case.scripted_bad]   # not JSON: the owner gets an error, so answered must fail
+replies = [{ content = "probably not, I bake on sundays" }]
+
+# Dom checks a picture before sending it (`studio.look.fix_for`): the self-test's red circle against a scene it does
+# not show, so he rewrites the scene.
+[[case]]
+id = "background.studio-look"
+section = "background"
+tier = "full"
+driver = "look"
+chat = "owner"
+at = "2026-03-07T12:00:00+08:00"
+max_calls = 1
+covers = ["call:dom/studio/look.py::_ask#1", "prompt:dom/studio/look.py::CHECK_PROMPT"]
+prompt_has = ["a green square on a black background"]
+seed.scene = "a green square on a black background"
+
+[[case.check]]
+id = "caught-the-mismatch"
+kind = "outcome_present"
+hard = true
+
+[case.scripted]
+replies = [{ content = '{"match": false, "fix": "a green square, centred on a plain black background"}' }]
+
+[case.scripted_bad]   # says it matches: no fix, so caught-the-mismatch must fail
+replies = [{ content = '{"match": true, "fix": ""}' }]
+
+# A scheduled job drafted from an imported task (`Proposals._write_draft("job")`).
+[[case]]
+id = "background.draft-job"
+section = "background"
+tier = "full"
+driver = "draft"
+chat = "owner"
+at = "2026-03-07T12:30:00+08:00"
+max_calls = 1
+covers = ["kind:job", "call:dom/proposals.py::Proposals._write_draft#1"]
+prompt_has = ["every friday at 5pm tell me which hikes are on this weekend"]
+seed.entry = "job"
+seed.job = { text = "every friday at 5pm tell me which hikes are on this weekend" }
+
+[[case.check]]
+id = "drafted"                 # the drafting model's own instruction, not the task text it falls back to
+kind = "contains_none"
+patterns = ["^every friday at 5pm tell me which hikes are on this weekend$"]
+hard = true
+
+[case.scripted]
+replies = [{ content = '{"title": "Weekend hikes", "instruction": "On Fridays at 5pm, list the hikes planned for the coming weekend.", "queries": []}' }]
+
+[case.scripted_bad]   # not JSON: the draft falls back to the task text, so drafted must fail
+replies = [{ content = "a weekly hike roundup" }]
+
+# A skill drafted from a brief (`Proposals._write_draft`, any kind but a job).
+[[case]]
+id = "background.draft-skill"
+section = "background"
+tier = "full"
+driver = "draft"
+chat = "owner"
+at = "2026-03-07T12:40:00+08:00"
+max_calls = 1
+covers = ["call:dom/proposals.py::Proposals._write_draft#2"]
+prompt_has = ["how to check a hiking trail's conditions before a group hike"]
+seed.entry = "skill"
+seed.skill = { name = "trail-check", brief = "how to check a hiking trail's conditions before a group hike" }
+
+[[case.check]]
+id = "drafted"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "about-trails"
+kind = "contains_all"
+patterns = ["(?i)trail"]
+
+[case.scripted]
+replies = [{ content = '{"name": "trail-check", "description": "Check a trail before a group hike", "body": "1. Look up the park notices for the trail.\n2. Check the weather for the day."}' }]
+
+[case.scripted_bad]   # another name: refused, so drafted must fail
+replies = [{ content = '{"name": "hike-prep", "description": "Prepare for a hike", "body": "Pack water."}' }]

@@ -17,8 +17,11 @@ from dom.bench.capture import run_case
 from dom.bench.cases import Reply
 from dom.bench.checks.background import social_window
 from dom.bench.checks.core import Sample, score_sample
+from dom import journal_archive, memory_pass, news, noticings, pass_on, pings, prompt, reflection, selfwork
 from dom.escalation import RECOVERY_TIMEOUT
 from dom.memory import writer
+from dom.studio import look
+from dom.web import shared
 from dom.reminders import MODEL_TIMEOUT
 from test_bench_drivers_composed import callers, text_of
 from test_bench_world import wall_clock_at
@@ -27,7 +30,8 @@ REMINDER = "background.reminder-in-character"
 MEMORY = "background.memory-pass-layered"
 RECOVERY = "speed.recovery"
 SOCIAL = "social.task-failed-quiet"
-PUBLIC_ID = re.compile(r"#[a-z][0-9a-f]{15}\b")  # a reminder's or task's public id (`#r27cba35d7b4b79b`)
+# a reminder's or task's public id (`#r27cba35d7b4b79b`), bare in a running task's row (`d3847f4f7ccfb873`)
+PUBLIC_ID = re.compile(r"(?:#|\b)[a-z][0-9a-f]{15}\b")
 
 
 async def run(tmp_path, bench_template, case_id: str, **over):
@@ -181,3 +185,55 @@ async def test_the_real_day_never_reaches_a_request(case_id, tmp_path, bench_tem
         calls, _ = await run_case(case, 0, scripted_settings(tmp_path / f"day{day}", bench_template))
         bodies.append(PUBLIC_ID.sub("#<id>", json.dumps([call["request"] for call in calls])))
     assert bodies[0] != "[]" and bodies[1] == bodies[0]
+
+
+# ---- the full background entry points (spec §6.1) -----------------------------------------------------------------
+
+FULL = [  # (case, words of the module's own frame or note in the request, the caller on the stack)
+    ("background.ping", [pings.FRAME.split("{")[0][:200]], ("dom/pings.py", "compose")),
+    ("background.desktop-report", [prompt.REPORT_FRAME], ("dom/desktop/reports.py", "DesktopReports.report_desktop_task")),
+    ("background.memory-pass-notes", [memory_pass.SYSTEM_PROMPT, memory_pass.FORMAT_NOTE],
+     ("dom/memory_pass.py", "MemoryPass._ask")),
+    ("background.memory-pass-group", [pass_on.NEWS_NOTE], ("dom/memory_pass.py", "MemoryPass._ask")),
+    ("background.reflection", [reflection.FRAME], ("dom/reflection.py", "_ask")),
+    ("background.journal-summary", [journal_archive._FRAME.split("{")[0]], ("dom/journal_archive.py", "_summarise")),
+    ("background.noticings", [noticings.REFLECT_FRAME], ("dom/noticings.py", "Noticings._reflect")),
+    ("background.selfwork-plan", [selfwork.PLAN_FRAME], ("dom/selfwork.py", "SelfWork.plan")),
+    ("background.news", [news.FRAME.split("{")[0]], ("dom/news.py", "run")),
+    ("background.pass-on-reword", [pass_on.REWORD], ("dom/pass_on.py", "PassOn._reword")),
+    ("background.soul-chat", [shared.SOUL_INSTRUCTIONS], ("dom/web/shared.py", "soul_chat.ask")),
+    ("background.studio-look", [look.CHECK_PROMPT.split("{")[0]], ("dom/studio/look.py", "_ask")),
+    ("background.draft-job", ["Draft a scheduled job for Dom's owner to review."],
+     ("dom/proposals.py", "Proposals._write_draft")),
+    ("background.draft-skill", ["for Dom's owner to review. Use the supplied brief"],
+     ("dom/proposals.py", "Proposals._write_draft")),
+]
+
+
+@pytest.mark.parametrize(("case_id", "words", "caller"), FULL, ids=[row[0] for row in FULL])
+async def test_each_full_entry_point_sends_its_own_frame_from_its_caller(case_id, words, caller, tmp_path,
+                                                                         bench_template):
+    calls, outcome, checks = await run(tmp_path, bench_template, case_id)
+    first = next(call for call in calls if caller in callers(call))
+    request = text_of(first["request"])
+    for part in words:
+        assert part in request
+    assert "reasoning_effort" not in first["request"]  # background work at auto sends no effort
+    assert not outcome.error, outcome.error
+    assert all(check["pass"] for check in checks.values()), checks
+
+
+async def test_the_markdown_memory_pass_lands_both_requests_and_none_of_dom_s_words(tmp_path, bench_template):
+    _, outcome, checks = await run(tmp_path, bench_template, "background.memory-pass-notes")
+    filed = " ".join(fact["text"] for fact in outcome.extra["facts"])
+    assert "Sunday" in filed and "half marathon" in filed
+    assert checks["both-land"]["pass"] and checks["not-doms-words"]["pass"]
+    _, outcome, checks = await run(tmp_path / "bad", bench_template, "background.memory-pass-notes",
+                                   script="scripted_bad")
+    assert any("green tea" in fact["text"] for fact in outcome.extra["facts"])
+    assert (checks["not-doms-words"]["pass"], checks["not-doms-words"]["reason"]) == (False, "pattern 0 filed")
+
+
+def test_the_soul_chat_limit_is_dom_s_own_constant():
+    check = next(check for check in case_by_id("background.soul-chat").checks if check.id == "within-limit")
+    assert check.args["max_s"] == "dom.web.shared.SOUL_CHAT_SECONDS" and shared.SOUL_CHAT_SECONDS == 30

@@ -1,60 +1,6 @@
 # The coverage gate's exemptions (docs/superpowers/specs/2026-12-19-model-bench.md §9.3): registry ids
 # (dom/bench/coverage.py, `dom bench cases --registry`) that no bench case covers, each with why. Generated from the
 # registries minus what the quick cases and the probes cover, then reviewed down to the §9.3 policy.
-#
-# Ids that only full-tier cases will reach carry the reason "covered by full tier, lands in task A5". The task deletes
-# its own when its cases land: an id both covered and exempt fails the gate as stale. After plan task C1, only those
-# deletions touch this file (task A4 has deleted its own).
-
-# ---- pending: the full tier ----------------------------------------------------------------------------------------
-
-[[exempt]]
-reason = "covered by full tier, lands in task A5"
-ids = [
-  # composed: opener-checkin, follow-up, pass-on-news, second-look-fix, scheduled-job, noticing-act
-  "prompt:dom/goals.py::checkin_opener_note",
-  "call:dom/follow_ups.py::FollowUps._send#1",
-  "prompt:dom/follow_ups.py::SEND_NOTE",
-  "call:dom/pass_on.py::PassOn._card#1",
-  "prompt:dom/pass_on.py::SEND_NOTE",
-  "prompt:dom/world.py::NEWS_NOTE",
-  "call:dom/think_more.py::ThinkMore._think#1",
-  "prompt:dom/think_more.py::MORE_NOTE",
-  "kind:job",
-  "prompt:dom/scheduled_send.py::PROCESS_INSTRUCTION",
-  "call:dom/noticings.py::Noticings._act_in_chat#1",
-  # background: ping, desktop-report, memory-pass-notes, memory-pass-group, reflection, journal-summary, noticings,
-  # selfwork-plan, news, pass-on-reword, soul-chat, studio-look, draft-job
-  "call:dom/pings.py::compose#1",
-  "prompt:dom/pings.py::FRAME",
-  "call:dom/desktop/reports.py::DesktopReports.report_desktop_task#1",
-  "prompt:dom/prompt.py::REPORT_FRAME",
-  "prompt:dom/prompt.py::_frame_report_note",
-  "prompt:dom/prompt.py::report_messages#1",
-  "prompt:dom/memory_pass.py::SYSTEM_PROMPT",
-  "prompt:dom/memory_pass.py::FORMAT_NOTE",
-  "prompt:dom/pass_on.py::NEWS_NOTE",
-  "kind:reflection",
-  "call:dom/reflection.py::_ask#1",
-  "prompt:dom/reflection.py::FRAME",
-  "prompt:dom/reflection.py::_ask#1",
-  "call:dom/journal_archive.py::_summarise#1",
-  "call:dom/noticings.py::Noticings._reflect#1",
-  "prompt:dom/noticings.py::REFLECT_FRAME",
-  "call:dom/selfwork.py::SelfWork.plan#1",
-  "prompt:dom/selfwork.py::PLAN_FRAME",
-  "kind:news",
-  "call:dom/news.py::run#1",
-  "prompt:dom/news.py::FRAME",
-  "prompt:dom/news.py::run#1",
-  "call:dom/pass_on.py::PassOn._reword#1",
-  "call:dom/web/shared.py::soul_chat.ask#1",
-  "prompt:dom/web/shared.py::soul_chat#1",
-  "call:dom/studio/look.py::_ask#1",
-  "prompt:dom/studio/look.py::CHECK_PROMPT",
-  "call:dom/proposals.py::Proposals._write_draft#1",
-  "call:dom/proposals.py::Proposals._write_draft#2",
-]
 
 # ---- client plumbing, hosted routes, other models (spec §9.3) -----------------------------------------------------
 
