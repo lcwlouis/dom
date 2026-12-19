@@ -5,9 +5,10 @@ repeat's samples collapsed into a repeat result and the repeats into a case resu
 probes' rows and the speed checks and metrics (`dom.bench.speed`). It never makes a call, so `dom bench score` gives
 the same file again. `compare` reads two such scores. Identity (the same commit, tier, selection and bench version,
 spec §11.1) is checked by the caller before it; `compare` itself refuses a verdict on an incomplete run, a baseline
-of fewer than `MIN_BASELINE_REPEATS`, or a baseline that fails a hard gate it does not fail in every repeat (all
-DIAGNOSTIC). A case's hard gate the baseline fails in every repeat is a **known baseline gap** (spec §8.2): the
-candidate failing it too is no regression, and passing it is an improvement. Then, in the spec's order: the
+of fewer than `MIN_BASELINE_REPEATS`, or a baseline that fails a probe, nav or sim hard gate (all DIAGNOSTIC). A case's
+hard gate the baseline fails in every repeat is a **known baseline gap**, and one it fails only in some repeats a
+**flaky baseline gap** (spec §8.2): the candidate failing it the same way is no regression and no hard failure, only
+listed, and passing it in every repeat is an improvement. Then, in the spec's order: the
 candidate's other hard gates, paired regressions per section over the baseline's stable cases, candidate errors, the
 pooled evidence minimum, the speed rule and, for the full tier, the voice, nav and sim rules with their mandatory
 components. Failing checks are listed by their `owner` with their `hint`; the Wilson interval is information only.
@@ -179,7 +180,7 @@ class Verdict:
     listed_errors: list[str] = field(default_factory=list)  # candidate ERRORs on other cases
     baseline_gaps: list[str] = field(default_factory=list)
     known_gaps: list[dict] = field(default_factory=list)  # hard gates the baseline failed every time, with the candidate's
-    flaky_gates: list[dict] = field(default_factory=list)  # hard gates the baseline failed only in some repeats
+    flaky_gates: list[dict] = field(default_factory=list)  # ... failed only in some repeats, with how often the candidate did
     unstable: list[str] = field(default_factory=list)
     speed: dict = field(default_factory=dict)
     full: dict = field(default_factory=dict)
@@ -198,11 +199,16 @@ def compare(base: dict, cand: dict, *, judge: dict | None = None) -> Verdict:
                               case_result(entry)) for case_id, entry in cand["cases"].items()}
     for case_id in base["cases"].keys() - cand["cases"].keys():
         result.cases[case_id] = (case_result(base["cases"][case_id]), "ERROR")
-    gaps, result.flaky_gates = baseline_gates(base)
-    known = {(gap["case"], gap["id"]): set(gap["reasons"]) for gap in gaps}
+    gaps, flaky = baseline_gates(base)
+    known = {(gap["case"], gap["id"]): set(gap["reasons"]) for gap in (*gaps, *flaky)}
     result.hard_failures = [row for row in hard_failures(cand)
                             if failed_how(row) not in known.get((row.get("case"), row["id"]), ())]
     result.known_gaps = [gap | {"candidate": _gap_state(cand, gap)} for gap in gaps]
+    theirs = {(gate["case"], gate["id"]): gate for gate in (gate for part in baseline_gates(cand) for gate in part)}
+    result.flaky_gates = [gate | {"candidate": _gap_state(cand, gate),
+                                  "candidate_failed": len(theirs.get((gate["case"], gate["id"]), {}).get("failed", ())),
+                                  "candidate_of": len(cand["cases"].get(gate["case"], {}).get("repeats", ()))}
+                          for gate in flaky]
     result.by_owner = by_owner(cand)
     result.flags = speed.thinking_flags(base.get("speed", {}), cand.get("speed", {}))
 
@@ -272,7 +278,7 @@ def compare(base: dict, cand: dict, *, judge: dict | None = None) -> Verdict:
 
 
 def _gap_state(cand: dict, gap: dict) -> str:
-    """How the candidate did on a known gap: `fails` it too the way the baseline did (no regression), `fails
+    """How the candidate did on a known or flaky baseline gap: `fails` it too the way the baseline did (no regression), `fails
     differently` (a hard failure), `passes` it in every sample (an improvement), or `not run` when it has no scored row
     for it."""
     rows = [row for row in _checks(cand) if row.get("case") == gap["case"] and row["id"] == gap["id"]]
@@ -295,11 +301,7 @@ def _diagnostic(base: dict, cand: dict) -> list[str]:
     if repeats < MIN_BASELINE_REPEATS:
         reasons.append(f"the baseline has {repeats} repeat{'s' if repeats != 1 else ''}; "
                        f"it needs {MIN_BASELINE_REPEATS} to calibrate the floors")
-    gaps, flaky = baseline_gates(base)
-    if flaky:
-        reasons.append("the baseline fails a hard gate only in some repeats (flaky): "
-                       + ", ".join(f"{each['id']} ({each['case']})" for each in flaky))
-    gated = {(each["case"], each["id"]) for each in (*gaps, *flaky)}
+    gated = {(each["case"], each["id"]) for part in baseline_gates(base) for each in part}
     if failing := [row for row in hard_failures(base) if (row.get("case"), row["id"]) not in gated]:
         reasons.append("the baseline fails a hard gate: " + ", ".join(sorted({each["id"] for each in failing})))
     return reasons

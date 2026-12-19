@@ -171,10 +171,11 @@ def test_an_improvement_is_listed():
     assert result.outcome == "GO" and result.sections["chat"]["improvements"] == ["chat.gap"]
 
 
-def test_a_baseline_failing_a_hard_gate_is_diagnostic():
-    base = stable()
-    base["chat.case-0"] = entry("PASS", "PASS", hard_fail=row("x", ok=False, hard=True, case="chat.case-0"))
-    result = compare(base, {key: entry("PASS") for key in base})
+@pytest.mark.parametrize("part", [{"nav": {"false_done": ["nav.settings-toggle"]}},
+                                  {"sim": {"hard_failures": [row("sim.leak", ok=False, hard=True)]}}])
+def test_a_baseline_failing_a_nav_or_sim_hard_gate_is_diagnostic(part):
+    result = compare(stable(), {key: entry("PASS") for key in stable()}, **{f"base_{key}": value
+                                                                            for key, value in part.items()})
     assert result.outcome == "DIAGNOSTIC" and result.exit_code == 3
     assert any("baseline" in reason and "hard" in reason for reason in result.reasons)
 
@@ -182,11 +183,11 @@ def test_a_baseline_failing_a_hard_gate_is_diagnostic():
 GAP = "tools.gap"
 
 
-def gated(*failed: bool, extra=()) -> dict:
+def gated(*failed: bool, extra=(), case=GAP) -> dict:
     """A case whose repeats each failed the hard gate `build` (True) or passed it, besides `extra` rows on repeat 0."""
     repeats = []
     for index, fails in enumerate(failed):
-        checks = [row("build", ok=not fails, hard=True, owner="server", hint="the tool parser", case=GAP,
+        checks = [row("build", ok=not fails, hard=True, owner="server", hint="the tool parser", case=case,
                       sample=f"{index}-0")]
         if index == 0:
             checks += list(extra)
@@ -257,12 +258,34 @@ def test_another_hard_gate_on_a_gap_case_is_still_no_go():
     assert result.outcome == "NO-GO" and [each["id"] for each in result.hard_failures] == ["records"]
 
 
-def test_a_hard_gate_the_baseline_fails_only_sometimes_is_a_flaky_baseline():
+def test_a_hard_gate_the_baseline_fails_only_sometimes_is_a_flaky_baseline_gap():
+    """The production model itself is unreliable there (the live Qwen4 repair.style-keeps-times, 1 of 2): no verdict
+    could ever be reached if it blocked one, so the candidate failing it is no regression and no hard failure, only
+    listed, and passing it in every repeat is an improvement."""
     base = stable() | {GAP: gated(True, False)}
-    result = compare(base, {key: entry("PASS") for key in stable()} | {GAP: gated(False)})
-    assert result.outcome == "DIAGNOSTIC"
-    assert [(each["case"], each["id"]) for each in result.flaky_gates] == [(GAP, "build")]
-    assert any("only in some repeats" in reason and "build" in reason for reason in result.reasons)
+    cand = {key: entry("PASS") for key in stable()}
+    result = verdict.compare(scores(base), scores(cand | {GAP: gated(True, False)}))
+    assert result.outcome == "GO" and result.hard_failures == [] and result.reasons == []
+    assert [(each["case"], each["id"], each["failed"], each["of"], each["candidate"], each["candidate_failed"],
+             each["candidate_of"]) for each in result.flaky_gates] == [(GAP, "build", [0], 2, "fails", 1, 2)]
+    report = verdict_report("base", "cand", result, no_judge=False)
+    assert "`build` (tools.gap): server, the tool parser (failed: missed); baseline fails this sometimes (1 of 2 " \
+           "repeats); candidate failed it 1 of 2" in report
+    assert f"flaky baseline gaps: build ({GAP}, candidate failed it 1 of 2)" in "\n".join(verdict_lines(result))
+
+    improved = verdict.compare(scores(base), scores(cand | {GAP: gated(False, False)}))
+    assert improved.outcome == "GO" and [each["candidate"] for each in improved.flaky_gates] == ["passes"]
+    assert "candidate failed it 0 of 2; it passes every repeat: an improvement" in verdict_report(
+        "base", "cand", improved, no_judge=False)
+
+
+def test_a_candidate_that_fails_a_flaky_baseline_gap_another_way_is_no_go():
+    base = stable() | {GAP: gated(True, False)}
+    other = gated(True)
+    other["repeats"][0]["samples"][0]["checks"][0]["reason"] = "another way"
+    result = compare(base, {key: entry("PASS") for key in stable()} | {GAP: other})
+    assert result.outcome == "NO-GO" and [each["id"] for each in result.hard_failures] == ["build"]
+    assert [each["candidate"] for each in result.flaky_gates] == ["fails differently"]
 
 
 def test_a_speed_gate_counts_by_the_repeat_its_sample_names():
@@ -297,12 +320,27 @@ def test_the_run_report_flags_a_silence_only_a_malformed_retry_left():
 
 
 def test_the_run_report_lists_its_known_gaps_first():
-    base = scores(stable() | {GAP: gated(True, True), "tools.wobbly": gated(True, False)})
+    base = scores(stable() | {GAP: gated(True, True), "tools.wobbly": gated(True, False, case="tools.wobbly")})
     text = run_report("base", {"git": {}}, base, [])
     top = text.index("## Known baseline gaps")
     assert top < text.index("## Probes")
     assert f"`build` ({GAP})" in text[top:text.index("## Probes")]
-    assert "only in some repeats" in text[top:text.index("## Probes")] and "tools.wobbly" in text
+    assert "baseline fails this sometimes (1 of 2 repeats)" in text[top:text.index("## Probes")]
+    assert "tools.wobbly" in text
+
+
+def test_each_gap_is_printed_once():
+    """One heading, each intro once, and each gap line once, in the run report and in the verdict."""
+    wobbly = "tools.wobbly"
+    base = scores(stable() | {GAP: gated(True, True), wobbly: gated(True, False, case=wobbly)})
+    cand = scores({key: entry("PASS") for key in stable()} | {GAP: gated(True), wobbly: gated(True, case=wobbly)},
+                  repeats=1)
+    for text in (run_report("base", {"git": {}}, base, []),
+                 verdict_report("base", "cand", verdict.compare(base, cand), no_judge=False)):
+        lines = text.splitlines()
+        assert lines.count("## Known baseline gaps") == 1
+        gap_lines = [line for line in lines if line.startswith(("- `build` (tools.", "Hard gates"))]
+        assert len(gap_lines) == len(set(gap_lines)) == 4, gap_lines
 
 
 @pytest.mark.parametrize("side", ["base", "cand"])

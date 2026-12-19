@@ -33,7 +33,10 @@ def run_report(name: str, manifest: dict, scores: dict, cases: list[Case]) -> st
         lines.append(f"- pilot: prefill {_num(pilot.get('prefill'))} tok/s, decode {_num(pilot.get('decode'))} tok/s, "
                      f"quick predicted {_num(pilot.get('quick_minutes'))} min")
     lines += _gaps(*baseline_gates(scores), intro="Hard gates this run failed in every repeat: as the baseline, a "
-                   "candidate failing them too is no regression (spec §8.2). Each needs an explanation.")
+                   "candidate failing them too is no regression (spec §8.2). Each needs an explanation.",
+                   flaky_intro="Hard gates this run failed only in some repeats: the model is unreliable there. As the "
+                   "baseline, a candidate failing them the same way is no regression, only listed (spec §8.2). Each "
+                   "needs an explanation.")
     lines += ["", "## Probes", "", "| Probe | Outcome | Result |", "|---|---|---|"]
     lines += [f"| {row['id']} | {row['outcome']} | {_pass(row['pass'], row['hard'])} |"
               for row in scores.get("probes", ())]
@@ -127,25 +130,39 @@ def _speed(speed: dict) -> list[str]:
     return lines
 
 
-def _gaps(gaps: list[dict], flaky: list[dict], *, intro: str) -> list[str]:
-    """The known baseline gaps (`verdict.baseline_gates`), and the hard gates failed only in some repeats."""
+def _gaps(gaps: list[dict], flaky: list[dict], *, intro: str, flaky_intro: str) -> list[str]:
+    """The known baseline gaps and the flaky baseline gaps (`verdict.baseline_gates`), under one heading, each once;
+    with the candidate's result when the rows carry it (a comparison)."""
     if not gaps and not flaky:
         return []
-    lines = ["", "## Known baseline gaps", ""]
+    lines = ["", "## Known baseline gaps"]
     if gaps:
-        lines += [intro, ""]
-        for gap in gaps:
-            state = gap.get("candidate")
-            after = {"passes": "; candidate passes: an improvement", "fails": "; candidate fails it too",
-                     "fails differently": "; candidate fails it another way: a hard failure",
-                     "not run": "; candidate has no result for it"}.get(state, "")
-            how = f" (failed: {', '.join(gap['reasons'])})" if gap.get("reasons") else ""
-            lines.append(f"- `{gap['id']}` ({gap['case']}): {gap['owner']}, {gap['hint'] or 'no hint'}{how}{after}")
+        lines += ["", intro, ""]
+        lines += [_gap(gap) + _GAP_STATES.get(gap.get("candidate"), "") for gap in gaps]
     if flaky:
-        lines += ["", "Hard gates failed only in some repeats (a flaky baseline: no verdict until fixed):", ""]
-        lines += [f"- `{each['id']}` ({each['case']}): repeats {', '.join(map(str, each['failed']))} of {each['of']}"
-                  for each in flaky]
+        lines += ["", flaky_intro, ""]
+        lines += [_gap(each) + f"; baseline fails this sometimes ({len(each['failed'])} of {each['of']} repeats)"
+                  + _flaky_state(each) for each in flaky]
     return lines
+
+
+_GAP_STATES = {"passes": "; candidate passes: an improvement", "fails": "; candidate fails it too",
+               "fails differently": "; candidate fails it another way: a hard failure",
+               "not run": "; candidate has no result for it"}
+
+
+def _gap(gap: dict) -> str:
+    how = f" (failed: {', '.join(gap['reasons'])})" if gap.get("reasons") else ""
+    return f"- `{gap['id']}` ({gap['case']}): {gap['owner']}, {gap['hint'] or 'no hint'}{how}"
+
+
+def _flaky_state(gate: dict) -> str:
+    if "candidate" not in gate:
+        return ""
+    after = {"passes": "; it passes every repeat: an improvement",
+             "fails differently": "; it fails it another way: a hard failure",
+             "not run": "; it has no result for it"}.get(gate["candidate"], "")
+    return f"; candidate failed it {gate['candidate_failed']} of {gate['candidate_of']}{after}"
 
 
 def _owners(grouped: dict[str, list[dict]]) -> list[str]:
@@ -170,7 +187,10 @@ def verdict_report(base_name: str, cand_name: str, result: Verdict, *, no_judge:
              f"**{result.outcome}** (exit {result.exit_code})", ""]
     lines += [f"- {reason}" for reason in result.reasons] or ["- every rule holds"]
     lines += _gaps(result.known_gaps, result.flaky_gates, intro="Hard gates the baseline failed in every repeat: the "
-                   "candidate failing them too is no regression; passing them is an improvement.")
+                   "candidate failing them too is no regression; passing them is an improvement.",
+                   flaky_intro="Hard gates the baseline failed only in some repeats (flaky baseline gaps): the "
+                   "candidate failing them the same way is no regression and no hard failure; passing them in every "
+                   "repeat is an improvement.")
     if no_judge:
         lines += ["", "Judged: no (`--no-judge`): a full comparison cannot be GO."]
     if result.sections:
@@ -215,6 +235,10 @@ def verdict_lines(result: Verdict) -> list[str]:
     if result.known_gaps:
         lines.append("known baseline gaps: " + ", ".join(
             f"{gap['id']} ({gap['case']}, candidate {gap['candidate']})" for gap in result.known_gaps))
+    if result.flaky_gates:
+        lines.append("flaky baseline gaps: " + ", ".join(
+            f"{gate['id']} ({gate['case']}, candidate failed it {gate['candidate_failed']} of {gate['candidate_of']})"
+            for gate in result.flaky_gates))
     return lines
 
 

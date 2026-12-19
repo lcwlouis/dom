@@ -644,21 +644,28 @@ case **the same way** is not a regression and not a hard-gate failure; passing i
 improvement. The way is the failed row's reason (for `global.model-answered`, the provenance label), without a call
 index, and a speed row's deadline: a baseline that stalled on the server (`call-failed`) excuses no `stand-in` reply,
 which stays a hard failure (`fails differently`).
-Known gaps are listed at the top of `report.md` and `verdict.md`, each with its owner and hint and the candidate's
-result. The baseline must still pass every other hard gate: one it fails only in some repeats is a **flaky
-baseline** (listed with the repeats it failed), and a probe, nav or sim hard gate it fails is miscalibration too; both
-print DIAGNOSTIC until the check or the case is fixed.
+A case's hard gate the baseline fails in **some repeats but not all** is a **flaky baseline gap**: the home model as
+it is today is unreliable there, so requiring the candidate to pass it would leave no verdict reachable at all. It is
+treated as a known gap, with how often each side failed it: the candidate failing it the same way (in any number of
+its repeats) is not a regression and not a hard-gate failure, but it is listed prominently ("baseline fails this
+sometimes (1 of 2 repeats); candidate failed it 1 of 2"); passing it in every repeat is reported as an improvement;
+failing it another way is a hard failure, as for a known gap. Known and flaky gaps are listed at the top of
+`report.md` and `verdict.md`, under one heading and each once, with its owner and hint and the candidate's result.
+A probe, nav or sim hard gate the baseline fails (these have no repeats to tell a gap from a flaky gate) is
+miscalibration: it prints DIAGNOSTIC until the check or the case is fixed.
 
 ### 8.3 Comparison
 
 `compare BASE CAND` first checks identity (§11.1); a mismatch prints DIAGNOSTIC and exits 3. Then:
 
 1. **Hard gates** on the candidate: every probe hard check, every global hard check, every hard check of every case,
-   except the known baseline gaps (§8.2), which are listed with the candidate's result instead. Any other failure is
+   except the known and flaky baseline gaps (§8.2), which are listed with the candidate's result instead (for a flaky
+   gap, how many of its repeats the candidate failed it in). Any other failure is
    **NO-GO**, listed with its `owner` and `hint`.
 2. **Paired regressions**, per section, over the baseline's stable cases: a **regression** is a stable case that is
    FAIL on the candidate; a **soft regression** is one that is FLAKY (mixed on the candidate where the baseline
-   passed every time). Improvements (baseline gap, candidate PASS) are listed.
+   passed every time). Improvements (baseline gap, candidate PASS) are listed, and so is a known or flaky baseline
+   gap the candidate passes in every repeat.
 3. A section is **FAIL** with 2 or more regressions; **INCONCLUSIVE** with exactly 1 regression, or 2 or more soft
    regressions; **PASS** otherwise. Sections are not held to a minimum size: a single-case section (quick's `speed`
    and `social`) is judged on its hard gates and its paired regression only.
@@ -827,7 +834,9 @@ touch it.
 a clean tree (`git status --porcelain -- dom tests` empty, untracked files included), the same tier, the same bench
 version, the same sample policy and an identical case-selection manifest (the same case ids with the same per-case
 hashes over the parsed TOML and the code it resolves; repeat counts may differ), the baseline has at least 2 repeats,
-and the model fingerprints differ (unless `--same-model`, a noise check). Anything else prints a DIAGNOSTIC report
+and the model fingerprints differ (unless `--same-model`, a noise check). A case hard gate the baseline fails, in every
+repeat or only some, is a known or flaky baseline gap (§8.2), never a reason for DIAGNOSTIC. Anything else prints a
+DIAGNOSTIC report
 (what differs, and the per-case results side by side) and exits 3. `--cases` narrows the selection, so a narrowed
 candidate can only be compared with a baseline narrowed the same way. Component selection is recorded, not matched: a
 full comparison missing a mandatory component gets no GO (§8.3 step 7).
@@ -855,8 +864,8 @@ happen). The judge is on by default for full runs; `--no-judge` (like `--no-nav`
 
 - **No model swap** (the usual release): `dom bench quick` on the home model at the candidate commit (`--repeat 2`
   when it may become a baseline). It must pass every hard gate except its known baseline gaps (§8.2: failed in every
-  repeat), which `report.md` lists first; each needs an explanation, and a fix or an owner decision, before the tag. A
-  hard gate failed only in some repeats is flaky and must be fixed. Cases that fail are listed by id for an
+  repeat) and its flaky ones (failed only in some repeats), which `report.md` lists first; each needs an explanation,
+  and a fix or an owner decision, before the tag. Cases that fail are listed by id for an
   explanation before the tag. Comparing with the last
   release's run is a different commit, so it is DIAGNOSTIC only and never a verdict.
 - **A model swap in play**: a fresh baseline (`--repeat 2`) and candidate on the same commit, then `compare` (§12).
@@ -894,10 +903,11 @@ touches the homelab.
    `export MODEL_API_KEY=...`
    `uv run dom bench quick --base-url http://<home-lab>:8080/v1 --model default --key-env MODEL_API_KEY --label qwen4-35b-a3b-fp8 --repeat 2`
    (about 35 minutes at 20 tokens/s), then `full` with the same flags if a full comparison is wanted. The baseline
-   must pass every hard gate it does not fail in every repeat (§8.2). A hard gate it fails every time is a known
+   must pass its probe, nav and sim hard gates (§8.2). A case hard gate it fails every time is a known
    baseline gap, listed at the top of `report.md`: read it (owner and hint) before the swap, since the candidate is
-   only excused it, never helped past it. A gate it fails only sometimes is a flaky baseline: fix the case or the check
-   and record the baseline again.
+   only excused it, never helped past it. A gate it fails only sometimes is a flaky baseline gap, listed beside them
+   with how often it failed: the candidate is excused it the same way, and passing it every time is an improvement.
+   A flaky gate still needs an explanation (the model, the case or the check), but it no longer blocks a verdict.
 3. **Swap** (owner, homelab): stop Qwen and serve Glimmer 1.5 on the same port with
    `--served-model-name bench-candidate` (only that name), `--enable-auto-tool-choice --tool-call-parser muse_glimmer
    --reasoning-parser muse_glimmer --enable-prefix-caching` and the context length that fits. Note the exact launch
