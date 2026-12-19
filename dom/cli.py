@@ -656,9 +656,14 @@ def main(argv: list[str] | None = None) -> int:
     pairs_cmd.add_argument("--out", type=Path, required=True, help="the page to write, inside the home")
     pairs_cmd.add_argument("--days", type=float, default=14, help="how many days back to draw from (default 14)")
     pairs_cmd.add_argument("--count", type=int, default=40, help="how many pairs (default 40)")
+    from dom.bench import cli as bench_cli  # its parser only: the bench itself is imported by its commands
+
+    bench_cli.add_parser(sub)
     args = parser.parse_args(argv)
     if args.command == "eval":
         return cmd_eval(args)
+    if args.command == "bench":
+        return bench_cli.main(args)
     if args.command in ("desktop-setup", "desktop-check"):
         try:
             config = load_config(args.home)

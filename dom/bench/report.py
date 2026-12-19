@@ -1,0 +1,200 @@
+"""What a run and a comparison say, for the owner (spec §8.3, §10.1, §11.1).
+
+`run_report` is a run's `report.md`: the probes, each section's case results, every case's result beside its budget and
+what it actually took, the speed table, and the failing checks grouped by owner with their fixed hints. `verdict_report`
+is a comparison's `verdict.md`. The terminal gets only `run_lines` and `verdict_lines`: counts, rates, seconds and case
+ids, never what the model wrote or where the endpoint is.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+from dom.bench.cases import Case
+from dom.bench.verdict import Verdict, by_owner, case_result, hard_failures
+
+RESULTS = ("PASS", "FAIL", "FLAKY", "ERROR")
+
+
+# ---- one run --------------------------------------------------------------------------------------------------------
+
+
+def run_report(name: str, manifest: dict, scores: dict, cases: list[Case]) -> str:
+    git = manifest.get("git") or {}
+    lines = [
+        f"# dom bench run {name}", "",
+        f"- status: {_status(scores)}",
+        f"- tier: {scores.get('tier')}, repeats: {scores.get('repeats')}",
+        f"- commit: {(git.get('sha') or '')[:12]} ({'clean' if git.get('clean') else 'changes in dom or tests'})",
+        f"- started {manifest.get('started')}, ended {manifest.get('ended')}",
+    ]
+    if pilot := manifest.get("pilot"):
+        lines.append(f"- pilot: prefill {_num(pilot.get('prefill'))} tok/s, decode {_num(pilot.get('decode'))} tok/s, "
+                     f"quick predicted {_num(pilot.get('quick_minutes'))} min")
+    lines += ["", "## Probes", "", "| Probe | Outcome | Result |", "|---|---|---|"]
+    lines += [f"| {row['id']} | {row['outcome']} | {_pass(row['pass'], row['hard'])} |"
+              for row in scores.get("probes", ())]
+    lines += _sections(scores)
+    lines += _cases(scores, cases)
+    lines += _speed(scores.get("speed") or {})
+    lines += _owners(by_owner(scores))
+    return "\n".join(lines) + "\n"
+
+
+def run_lines(name: str, scores: dict) -> list[str]:
+    counts = Counter(case_result(entry) for entry in scores["cases"].values())
+    speed = scores.get("speed") or {}
+    decode = (speed.get("decode_tps") or {}).get("p50")
+    lines = [
+        f"run {name}: {_status(scores)}, {scores.get('tier')}, {scores.get('repeats')} repeat(s)",
+        "cases: " + ", ".join(f"{counts.get(result, 0)} {result}" for result in RESULTS),
+        (f"decode p50 {_num(decode)} tok/s; turn wall p50 {_num(speed.get('wall_p50'))} s, "
+         f"p90 {_num(speed.get('wall_p90'))} s"),
+    ]
+    failed = hard_failures(scores)
+    if failed:
+        lines.append(f"hard gates failed: {len(failed)} ({', '.join(sorted({row['id'] for row in failed}))})")
+    for result in ("FAIL", "FLAKY", "ERROR"):
+        ids = [case_id for case_id, entry in scores["cases"].items() if case_result(entry) == result]
+        if ids:
+            lines.append(f"{result}: {', '.join(ids)}")
+    return lines
+
+
+def _status(scores: dict) -> str:
+    return str(scores.get("status")) + (f" ({scores['reason']})" if scores.get("reason") else "")
+
+
+def _sections(scores: dict) -> list[str]:
+    sections: dict[str, Counter] = {}
+    for entry in scores["cases"].values():
+        sections.setdefault(entry["section"], Counter())[case_result(entry)] += 1
+    lines = ["", "## Sections", "", "| Section | " + " | ".join(RESULTS) + " |", "|---|" + "---|" * len(RESULTS)]
+    lines += [f"| {name} | " + " | ".join(str(counts.get(result, 0)) for result in RESULTS) + " |"
+              for name, counts in sections.items()]
+    return lines
+
+
+def _cases(scores: dict, cases: list[Case]) -> list[str]:
+    """Each case's result and repeats, its budget (expected seconds at 20 and 60 tokens a second) beside the most any
+    sample took."""
+    by_id = {case.id: case for case in cases}
+    actuals = (scores.get("speed") or {}).get("actuals") or {}
+    lines = ["", "## Cases", "",
+             "| Case | Result | Repeats | Budget s (20 / 60 tok/s) | Actual s | Calls | Output tokens |",
+             "|---|---|---|---|---|---|---|"]
+    for case_id, entry in scores["cases"].items():
+        case = by_id.get(case_id)
+        budget = case.budget if case is not None else None
+        planned = f"{budget.seconds_20:g} / {budget.seconds_60:g}" if budget is not None else "-"
+        actual = actuals.get(case_id) or {}
+        repeats = " ".join(each["result"] for each in entry.get("repeats", ()))
+        lines.append(f"| {case_id} | {case_result(entry)} | {repeats or '-'} | {planned} | "
+                     f"{_num(actual.get('seconds'))} | {actual.get('calls', '-')} | "
+                     f"{actual.get('output_tokens', '-')} |")
+    return lines
+
+
+def _speed(speed: dict) -> list[str]:
+    first = speed.get("first_byte") or {}
+    decode = speed.get("decode_tps") or {}
+    lines = ["", "## Speed", "", "| Metric | Value |", "|---|---|",
+             f"| first token / deadline, p90 ({first.get('calls', 0)} calls) | {_num(first.get('p90_ratio'))} |",
+             (f"| decode tok/s p50 / p90 ({decode.get('calls', 0)} calls) | "
+              f"{_num(decode.get('p50'))} / {_num(decode.get('p90'))} |"),
+             (f"| turn wall s p50 / p90 ({len(speed.get('turn_wall') or ())} samples) | "
+              f"{_num(speed.get('wall_p50'))} / {_num(speed.get('wall_p90'))} |"),
+             f"| would offer the switch (owner-DM samples) | {sum((speed.get('would_offer') or {}).values())} |"]
+    for row in speed.get("reasoning") or ():
+        lines.append(f"| reasoning tokens, {row['kind']} at {row['effort'] or 'server default'} ({row['calls']} calls) "
+                     f"| {row['tokens']} (p50 {_num(row['p50'])}) |")
+    for case_id, share in (speed.get("cached_share") or {}).items():
+        lines.append(f"| cached share of later calls, {case_id} | {_num(share)} |")
+    return lines
+
+
+def _owners(grouped: dict[str, list[dict]]) -> list[str]:
+    lines = ["", "## Failing checks by owner", ""]
+    if not grouped:
+        return [*lines, "None."]
+    for owner, items in grouped.items():
+        lines.append(f"### {owner}")
+        lines.append("")
+        for item in items:
+            where = f" in {', '.join(item['cases'])}" if item["cases"] else ""
+            lines.append(f"- `{item['id']}` ({item['count']}){where}: {item['hint'] or 'no hint'}")
+        lines.append("")
+    return lines
+
+
+# ---- a comparison ---------------------------------------------------------------------------------------------------
+
+
+def verdict_report(base_name: str, cand_name: str, result: Verdict, *, no_judge: bool) -> str:
+    lines = [f"# dom bench compare {base_name} vs {cand_name}", "",
+             f"**{result.outcome}** (exit {result.exit_code})", ""]
+    lines += [f"- {reason}" for reason in result.reasons] or ["- every rule holds"]
+    if no_judge:
+        lines += ["", "Judged: no (`--no-judge`): a full comparison cannot be GO."]
+    if result.sections:
+        lines += ["", "## Sections", "",
+                  "| Section | Stable | Regressions | Soft regressions | Improvements | Outcome | 90% Wilson |",
+                  "|---|---|---|---|---|---|---|"]
+        for name, section in result.sections.items():
+            wilson = section.get("wilson")
+            interval = f"{wilson[0]:.2f}-{wilson[1]:.2f}" if wilson else "-"
+            lines.append(f"| {name} | {section['stable']} | {_ids(section['regressions'])} | "
+                         f"{_ids(section['soft_regressions'])} | {_ids(section['improvements'])} | "
+                         f"{section['outcome']} | {interval} |")
+    lines += ["", "## Cases (baseline, candidate)", "", "| Case | Baseline | Candidate |", "|---|---|---|"]
+    lines += [f"| {case_id} | {theirs} | {mine} |" for case_id, (theirs, mine) in sorted(result.cases.items())]
+    for label, ids in (("Baseline gaps", result.baseline_gaps), ("Unstable on the baseline", result.unstable),
+                       ("Candidate errors on other cases", result.listed_errors)):
+        if ids:
+            lines += ["", f"{label}: {', '.join(ids)}"]
+    if result.speed:
+        speed = result.speed
+        lines += ["", "## Speed", "", f"{speed['outcome']}: {speed['reason']}", "",
+                  "| Side | Turn samples | p50 s | p90 s |", "|---|---|---|---|"]
+        lines += [f"| {side} | {speed[side]['samples']} | {_num(speed[side]['p50'])} | {_num(speed[side]['p90'])} |"
+                  for side in ("baseline", "candidate")]
+    if result.flags:
+        lines += ["", f"Thinking above twice the baseline's (information): {', '.join(result.flags)}"]
+    if result.hard_failures:
+        lines += ["", "## Hard gates failed", ""]
+        lines += [f"- `{row['id']}`{_case(row)}: {row.get('owner', '')}, {row.get('hint', '')}"
+                  for row in result.hard_failures]
+    lines += _owners(result.by_owner)
+    return "\n".join(lines) + "\n"
+
+
+def verdict_lines(result: Verdict) -> list[str]:
+    lines = [f"{result.outcome} (exit {result.exit_code})", *result.reasons]
+    for name, section in result.sections.items():
+        lines.append(f"{name}: {section['stable']} stable, {len(section['regressions'])} regression(s), "
+                     f"{len(section['soft_regressions'])} soft, {section['outcome']}")
+    if result.hard_failures:
+        lines.append("hard gates failed: " + ", ".join(sorted({row["id"] for row in result.hard_failures})))
+    return lines
+
+
+def _case(row: dict) -> str:
+    return f" ({row['case']})" if row.get("case") else ""
+
+
+def _ids(ids: list[str]) -> str:
+    return ", ".join(ids) if ids else "-"
+
+
+def _pass(passed: bool | None, hard: bool) -> str:
+    result = "info" if passed is None else "pass" if passed else "FAIL"
+    return f"{result} (hard)" if hard else result
+
+
+def _num(value: Any) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, float):
+        return f"{value:.2f}".rstrip("0").rstrip(".")
+    return str(value)
