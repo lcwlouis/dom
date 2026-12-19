@@ -279,6 +279,17 @@ def test_a_hard_gate_the_baseline_fails_only_sometimes_is_a_flaky_baseline_gap()
         "base", "cand", improved, no_judge=False)
 
 
+def test_a_candidate_failing_a_flaky_baseline_gap_more_often_is_called_out():
+    """Excused as §8.2 says (any number of its repeats), but not silently: the report says it got worse there."""
+    base = stable() | {GAP: gated(True, False)}
+    result = compare(base, {key: entry("PASS") for key in stable()} | {GAP: gated(True, True)})
+    assert result.outcome == "GO" and result.hard_failures == []
+    assert "candidate failed it 2 of 2; more often than the baseline" in verdict_report("base", "cand", result,
+                                                                                       no_judge=False)
+    assert f"flaky baseline gaps: build ({GAP}, candidate failed it 2 of 2, more often than the baseline)" in \
+        "\n".join(verdict_lines(result))
+
+
 def test_a_candidate_that_fails_a_flaky_baseline_gap_another_way_is_no_go():
     base = stable() | {GAP: gated(True, False)}
     other = gated(True)

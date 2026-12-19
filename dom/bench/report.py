@@ -162,7 +162,15 @@ def _flaky_state(gate: dict) -> str:
     after = {"passes": "; it passes every repeat: an improvement",
              "fails differently": "; it fails it another way: a hard failure",
              "not run": "; it has no result for it"}.get(gate["candidate"], "")
+    if _more_often(gate):
+        after = "; more often than the baseline"
     return f"; candidate failed it {gate['candidate_failed']} of {gate['candidate_of']}{after}"
+
+
+def _more_often(gate: dict) -> bool:
+    """The candidate fails a flaky baseline gap the same way at a higher rate: still excused (§8.2), but worse."""
+    return (gate.get("candidate") == "fails" and gate["candidate_of"] > 0
+            and gate["candidate_failed"] * gate["of"] > len(gate["failed"]) * gate["candidate_of"])
 
 
 def _owners(grouped: dict[str, list[dict]]) -> list[str]:
@@ -237,7 +245,8 @@ def verdict_lines(result: Verdict) -> list[str]:
             f"{gap['id']} ({gap['case']}, candidate {gap['candidate']})" for gap in result.known_gaps))
     if result.flaky_gates:
         lines.append("flaky baseline gaps: " + ", ".join(
-            f"{gate['id']} ({gate['case']}, candidate failed it {gate['candidate_failed']} of {gate['candidate_of']})"
+            f"{gate['id']} ({gate['case']}, candidate failed it {gate['candidate_failed']} of {gate['candidate_of']}"
+            f"{', more often than the baseline' if _more_often(gate) else ''})"
             for gate in result.flaky_gates))
     return lines
 
