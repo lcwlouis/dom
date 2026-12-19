@@ -281,14 +281,14 @@ def media_promise_request(
 
 # A day or time as an answer writes it: "today 04:35", "Mon 14 Dec 15:00", "this morning", "9am".
 _WHEN = re.compile(
-    rf"\b(?:{notes_mod.CALENDAR_DATE_PATTERN}|{notes_mod.CALENDAR_DAY_PATTERN}\b|{notes_mod.CLOCK_TIME_PATTERN}"
-    rf"|{notes_mod.RELATIVE_TIME_PATTERN}|tonight|(?:this|tomorrow)\s+(?:morning|afternoon|evening|night))",
+    rf"\b(?:(?:this|tomorrow)\s+(?:morning|afternoon|evening|night)\b|{notes_mod.CALENDAR_DATE_PATTERN}"
+    rf"|{notes_mod.CALENDAR_DAY_PATTERN}\b|{notes_mod.CLOCK_TIME_PATTERN}|{notes_mod.RELATIVE_TIME_PATTERN})",
     re.IGNORECASE,
 )
 
 
-def when_phrases(text: str) -> list[str]:
-    """The days and times `text` names, each run of them read as one ("Mon 14 Dec 15:00"), in order, once each."""
+def _when_mentions(text: str) -> list[str]:
+    """Keep the order and repeats of each run of days and times ("Mon 14 Dec 15:00")."""
     phrases: list[str] = []
     start = end = None
     for match in _WHEN.finditer(text):
@@ -300,7 +300,12 @@ def when_phrases(text: str) -> list[str]:
         start, end = match.start(), match.end()
     if start is not None:
         phrases.append(text[start:end].strip(" ,"))
-    return list(dict.fromkeys(phrases))
+    return phrases
+
+
+def when_phrases(text: str) -> list[str]:
+    """Quote each distinct time once in the rewording prompt."""
+    return list(dict.fromkeys(_when_mentions(text)))
 
 
 def style_request(notes: list[str], first: Actions | None = None) -> str:
@@ -583,11 +588,11 @@ async def run_turn(
 
     def unbacked() -> tuple[RequestedAction, ...]:
         owner_text = "\n".join(ctx.owner_texts or ())
-        # A draft held on its card is as far as a send can go this turn: asking the model again would file a second one.
+        # A card or undo preview is as far as a send can go this turn. Asking again could file a duplicate.
         # The final ledger check still cuts any claim that it went out.
         return tuple(
             action for action in requested
-            if not (action.kind == "send" and ledger.held()) and not backed(ledger, action, owner_text)
+            if not (action.kind == "send" and ledger.filed_messages()) and not backed(ledger, action, owner_text)
         )
 
     def completion_claim(actions: Actions) -> str | None:
@@ -718,6 +723,13 @@ async def run_turn(
             # The tools are withheld for rewording, so the first answer goes out.
             turn_log.step("Style rewording dropped: promise")
             log.info("style rewording in chat %s promised an action; the first answer goes out", ctx.chat_id)
+            fixed = None
+        if fixed is not None and fixed.bubbles and (
+            _when_mentions(" ".join(b.text for b in actions.bubbles))
+            != _when_mentions(" ".join(b.text for b in fixed.bubbles))
+        ):
+            # Even a conversational answer can carry a schedule with no tool receipts to verify it against.
+            turn_log.step("Style rewording dropped: time change")
             fixed = None
         if fixed is None or fixed.no_response or not fixed.bubbles:
             result = actions

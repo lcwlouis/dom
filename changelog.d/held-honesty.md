@@ -1,0 +1,1 @@
+- **Clearer updates on messages to other chats.** Dom tells you when a message needs your approval or is queued with time to cancel, and no longer calls either one sent.
