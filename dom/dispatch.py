@@ -78,6 +78,7 @@ from dom.stickers import resolve_sticker, sticker_fallback
 from dom.store import UnreadText
 from dom.store.store import TURN_EFFECT
 from dom.skills import skill_view, skills_list
+from dom.social import conversation_cue
 from dom.telegram import executor, gate
 from dom.tools import Taint, Tool, TurnCtx, enabled_tools
 from dom.traits import ASSISTANT, for_chat, keep_task_mode, switch_blocker, task_mode
@@ -3984,6 +3985,9 @@ class Dispatcher:
             if (check := await memory_recall.check_for_turn(app, chat_id, scope, layered)) is not None:
                 attempt.memory_check, block = check
                 note += f"\n{block}"
+            if newest is not None and not final_bot_turn and not tool_free and not second_look:
+                if cue := conversation_cue(chat_id, scope, window, newest, now, work_open=bool(active_desktop_tasks)):
+                    note += f"\n{cue}"
             if told := await self.mind.told_note(chat_id, scope, self.now(), self.presence.tz):
                 note += f"\n{told}"  # last, where the model's attention is: who asked and that he was told
         attachments, media_notes = [], {}

@@ -1,0 +1,88 @@
+"""Turn-local conversation cues. No content extraction, saved state or permission decisions."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
+
+from dom.models import Scope, StoredMessage, VISIBILITY_OWNER_PRIVATE
+
+_RECENT = timedelta(hours=2)
+_ROWS = 12
+
+
+def _visible(row: StoredMessage, chat_id: int, scope: Scope) -> bool:
+    if row.chat_id != str(chat_id) or row.prompt_hidden or row.is_deleted or row.is_command:
+        return False
+    return row.visibility_scope == f"chat:{chat_id}" or (
+        scope == "owner_dm" and row.visibility_scope == VISIBILITY_OWNER_PRIVATE
+    )
+
+
+def unanswered_opener(chat_id: int, scope: Scope, window: Sequence[StoredMessage], last_id: str | None) -> bool:
+    """An intervening message from Dom doesn't answer his last opener. Use only the current main chat window.
+    An Ask-first card can also leave the triggering user's id in this key. It isn't a delivered invitation."""
+    if not last_id:
+        return False
+    for row in reversed(window):
+        if row.thread_id is not None or not _visible(row, chat_id, scope):
+            continue
+        if row.role == "user" and not row.is_bot:
+            return False
+        if row.role == "assistant" and row.msg_id is not None and str(row.msg_id) == last_id:
+            return True
+    return False
+
+
+def _recent(row: StoredMessage, now: datetime) -> bool:
+    try:
+        at = datetime.fromisoformat(row.created_at)
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return timedelta() <= now - at <= _RECENT
+
+
+def conversation_cue(
+    chat_id: int, scope: Scope, window: Sequence[StoredMessage], newest: StoredMessage, now: datetime, *, work_open: bool,
+) -> str:
+    """Point to the last exchange with this speaker. Leave meaning, tone and whether to reply to the existing models.
+    IDs only, so even quoted or untrusted chat text can't become instructions. A different speaker breaks the pair."""
+    if (newest.role != "user" or newest.is_bot or newest.forwarded or newest.sender_user_id is None
+            or newest.msg_id is None or not _visible(newest, chat_id, scope) or not _recent(newest, now)):
+        return ""
+    parts = []
+    if work_open and scope == "owner_dm":
+        parts.append(
+            "If they switch to everyday chat, follow them without a status recap. Answer work questions from "
+            "actual records and honour promised updates."
+        )
+    prior = None
+    previous_user = None
+    for row in reversed(window[-_ROWS:]):
+        if row.thread_id != newest.thread_id or not _visible(row, chat_id, scope) or row.role == "event":
+            continue
+        if not _recent(row, now) or row.msg_id is None:
+            break
+        if row.role == "assistant":
+            if prior is None or row.msg_id == newest.reply_to_msg_id:
+                prior = row
+            continue
+        if row.role != "user" or row.sender_user_id != newest.sender_user_id or row.forwarded or row.is_bot:
+            prior = None
+            break
+        if prior is None:  # the newest message and any preceding fragments of this same turn
+            continue
+        previous_user = row.msg_id
+        break
+    # A DM opener can be the first visible message. In groups we need a speaker match either way.
+    if (prior is not None and (previous_user is not None or scope != "group")
+            and newest.reply_to_msg_id in (None, prior.msg_id) and prior.reply_to_msg_id in (None, previous_user)):
+        if previous_user is not None:
+            parts.append(f"Check their message {previous_user} and your message {prior.msg_id} for a question you still owe.")
+        parts.append(
+            "If they pick up a thread, give a specific detail. If they leave an invitation hanging, let it rest. "
+            "A goodbye can end here without another question."
+        )
+    return " ".join(parts)

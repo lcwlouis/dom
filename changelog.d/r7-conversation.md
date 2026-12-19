@@ -1,0 +1,1 @@
+- **Conversation during work.** Dom gets a short reminder to follow a change of subject, answer outstanding questions and let goodbyes stand. His own follow-up no longer counts as an answer to a visible opener.
