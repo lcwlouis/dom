@@ -30,6 +30,8 @@ EXTRA_CALLS = {
     "Malformed reply put back": "malformed answer put back (a required tool still undone)",
     "Style put back": "style put back",
     "Style rewording dropped: promise": "style rewording dropped",
+    "Style rewording dropped: time change": "style rewording dropped",
+    "Style rewording dropped: claim check": "style rewording dropped",
     "Required tool put back": "required tool put back",
     "Completion claim put back": "completion claim put back",
     "Action promise put back": "action promise put back",
@@ -40,6 +42,7 @@ MODEL_TIMINGS = ("model", "fallback_model")
 TIMING = re.compile(r"^([a-z_]+)@(\d+)$")
 MISS_BELOW = 0.2  # a chat call served under this share from the provider's cache is a miss
 LONG_GAP_MS = 60_000
+SLOW_TEXT_MS = 30_000
 MODEL_SET_WAIT_MS = 1000  # under this much left after the recorded waits, no typing pause was added
 # Timings that are not waits before the first bubble: the typing pause is what is left, and the rest come after it.
 NOT_BEFORE_THE_BUBBLE = ("away_wait", "typing", "send", "after_reply")
@@ -111,6 +114,7 @@ class Turn:
         calls = [call for call in _json_list(row.get("model_calls")) if isinstance(call, dict) and not call.get("after")]
         self.calls = [call for call in calls if call.get("status") in (200, None)]
         self.failed = len(calls) - len(self.calls)  # a call that got no answer (a 429, a timeout): not a call of the turn
+        self.chat_attempts = sum(call.get("kind") == "chat" for call in calls)
         self.replied = self.first_bubble_ms is not None
 
     def kind_calls(self, *kinds: str) -> list[dict]:
@@ -181,6 +185,15 @@ def _turns(conn: sqlite3.Connection, since: str, all_chats: bool, missing: list[
     return [Turn(dict(row)) for row in conn.execute(query, (since,))]
 
 
+def _phase_medians(turns: list[Turn]) -> str:
+    parts = []
+    for key in ("queue_wait", "generation", "tool_execution", "repair_retry", "delivery", "other", "total"):
+        values = [t.phases[key + "_ms"] for t in turns if key + "_ms" in t.phases]
+        if values:
+            parts.append(f"{key.replace('_', ' ')} {seconds(statistics.median(values))}")
+    return ", ".join(parts)
+
+
 def _first_useful(turns: list[Turn], *, has_calls: bool) -> list[str]:
     """Count reactions and tool deliveries even on turns with no text bubble. Keep missing samples explicit."""
     if not any(t.phases for t in turns):
@@ -205,13 +218,20 @@ def _first_useful(turns: list[Turn], *, has_calls: bool) -> list[str]:
                 samples = [t.first_text_ms for t in text if bool(t.kind_calls("chat")) == has_chat]
                 if samples:
                     lines.append(f"      {name} (n={len(samples)}): {spread(samples)}")
-        parts = []
-        for key in ("queue_wait", "generation", "tool_execution", "repair_retry", "delivery", "other", "total"):
-            values = [t.phases[key + "_ms"] for t in group if key + "_ms" in t.phases]
-            if values:
-                parts.append(f"{key.replace('_', ' ')} {seconds(statistics.median(values))}")
-        if parts:
-            lines.append("    Whole-turn medians: " + ", ".join(parts))
+            slow = [t for t in text if t.first_text_ms > SLOW_TEXT_MS]
+            if slow:
+                attempts = sum(t.chat_attempts for t in slow)
+                successes = [call for t in slow for call in t.kind_calls("chat")]
+                fallbacks = sum(bool(call.get("fallback")) for call in successes)
+                lines.append(
+                    f"      Over {SLOW_TEXT_MS // 1000} s to first text (n={len(slow)}): "
+                    f"{plural(attempts, 'chat attempt')}, {attempts - len(successes)} failed, "
+                    f"{plural(fallbacks, 'successful fallback')}"
+                )
+                if medians := _phase_medians(slow):
+                    lines.append("        Whole-turn medians: " + medians)
+        if medians := _phase_medians(group):
+            lines.append("    Whole-turn medians: " + medians)
         # The first useful action may precede the chat call itself. Group by the route the turn used,
         # without attributing the entire wait to that model or guessing intent from message length.
         routes: dict[tuple[str, str], list[int]] = {}
@@ -403,8 +423,9 @@ def _extra_calls(replied: list[Turn]) -> list[str]:
     if not replied:
         return []
     lines = ["", "Extra calls"]
-    for step, label in EXTRA_CALLS.items():
-        count = sum(1 for turn in replied if step in turn.steps)
+    for label in dict.fromkeys(EXTRA_CALLS.values()):
+        steps = {step for step, name in EXTRA_CALLS.items() if name == label}
+        count = sum(1 for turn in replied if steps & turn.steps)
         lines.append(f"  {label}: {count} of {plural(len(replied), 'turn')} ({count / len(replied):.0%})")
     return lines
 
