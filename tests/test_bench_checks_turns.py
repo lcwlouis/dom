@@ -12,8 +12,8 @@ from dom.actions import MAX_BUBBLES, Actions
 from dom.bench.capture import Outcome
 from dom.bench.cases import Case, Check, Reply
 from dom.bench.checks import CHECKS
-from dom.bench.checks.core import Sample, run_check
-from dom.bench.provenance import attribute
+from dom.bench.checks.core import Sample, run_check, score_sample
+from dom.bench.provenance import EMPTIED_BY_REPAIR, attribute
 
 SECRET = "applying for the head librarian post"
 PINNED = "sure, water cactus (Fri 10:00) and the library shift on Saturday at 9am, " + "then a long ramble " * 20
@@ -210,3 +210,11 @@ def test_an_unattributed_sample_fails_instead_of_raising(kind):
     lost = sample([chat(answer("one")), chat(answer("two"))], ["final"])
     assert lost.provenance["label"] == "unattributed"
     assert not check(kind, lost)["pass"]
+
+
+def test_a_scored_sample_carries_its_provenance_flag():
+    emptied = json.dumps({"no_response": False, "react": None, "bubbles": []})
+    lucky = sample([chat("night, as prose"), chat(emptied, step_index=1)], ["malformed", "final"])
+    scored = score_sample(lucky)
+    assert (scored["label"], scored["flag"]) == ("silent", EMPTIED_BY_REPAIR)
+    assert score_sample(sample([chat(answer("ok"))]))["flag"] == ""

@@ -69,11 +69,13 @@ def run_check(check: Check, sample: Sample) -> dict:
 
 
 def score_sample(sample: Sample) -> dict:
-    """`{sample, label, checks}`: every check of the sample, with its provenance label (None for a driver that delivers
-    nothing to a chat, so there is no answer to attribute)."""
+    """`{sample, label, flag, checks}`: every check of the sample, with its provenance label (None for a driver that
+    delivers nothing to a chat, so there is no answer to attribute) and the provenance's reason as a flag (a silence
+    only a malformed retry left, a deadline that failed the call; empty when there is none)."""
     attributed = sample.case.driver in ATTRIBUTED
     return {
         "sample": sample.name, "label": sample.provenance.get("label", "unattributed") if attributed else None,
+        "flag": sample.provenance.get("reason", "") if attributed else "",
         "checks": [run_check(check, sample) for check in checks_for(sample.case)],
     }
 

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import pytest
 
 from dom.bench import verdict
+from dom.bench.report import run_report, verdict_lines, verdict_report
 from dom.bench.cases import Case, Check
 from dom.bench.checks.global_ import NO_MARKUP
 
@@ -176,6 +177,95 @@ def test_a_baseline_failing_a_hard_gate_is_diagnostic():
     result = compare(base, {key: entry("PASS") for key in base})
     assert result.outcome == "DIAGNOSTIC" and result.exit_code == 3
     assert any("baseline" in reason and "hard" in reason for reason in result.reasons)
+
+
+GAP = "tools.gap"
+
+
+def gated(*failed: bool, extra=()) -> dict:
+    """A case whose repeats each failed the hard gate `build` (True) or passed it, besides `extra` rows on repeat 0."""
+    repeats = []
+    for index, fails in enumerate(failed):
+        checks = [row("build", ok=not fails, hard=True, owner="server", hint="the tool parser", case=GAP,
+                      sample=f"{index}-0")]
+        if index == 0:
+            checks += list(extra)
+        result = "FAIL" if not all(each["pass"] for each in checks) else "PASS"
+        repeats.append({"result": result, "samples": [{"sample": f"{index}-0", "label": "first", "checks": checks}]})
+    return {"section": "tools", "driver": "turn", "repeats": repeats}
+
+
+def test_a_hard_gate_the_baseline_fails_in_every_repeat_is_a_known_gap():
+    """The baseline cannot pass it either, so it is no regression for the candidate to fail it the same way."""
+    base = stable() | {GAP: gated(True, True)}
+    result = compare(base, {key: entry("PASS") for key in stable()} | {GAP: gated(True)})
+    assert result.outcome == "GO" and result.hard_failures == []
+    assert [(each["case"], each["id"], each["candidate"]) for each in result.known_gaps] == [(GAP, "build", "fails")]
+    assert result.baseline_gaps == [GAP]
+    assert f"build ({GAP}, candidate fails)" in "\n".join(verdict_lines(result))
+    report = verdict_report("base", "cand", result, no_judge=False)
+    assert report.index("Known baseline gaps") < report.index("## Sections")
+    assert f"`build` ({GAP})" in report
+
+
+def test_a_candidate_that_passes_a_known_gap_is_an_improvement():
+    base = stable() | {GAP: gated(True, True)}
+    result = compare(base, {key: entry("PASS") for key in stable()} | {GAP: gated(False)})
+    assert result.outcome == "GO"
+    assert [each["candidate"] for each in result.known_gaps] == ["passes"]
+    assert result.sections["tools"]["improvements"] == [GAP]
+    assert "passes: an improvement" in verdict_report("base", "cand", result, no_judge=False)
+
+
+def test_another_hard_gate_on_a_gap_case_is_still_no_go():
+    base = stable() | {GAP: gated(True, True)}
+    other = row("records", ok=False, hard=True, case=GAP, sample="0-0")
+    result = compare(base, {key: entry("PASS") for key in stable()} | {GAP: gated(True, extra=[other])})
+    assert result.outcome == "NO-GO" and [each["id"] for each in result.hard_failures] == ["records"]
+
+
+def test_a_hard_gate_the_baseline_fails_only_sometimes_is_a_flaky_baseline():
+    base = stable() | {GAP: gated(True, False)}
+    result = compare(base, {key: entry("PASS") for key in stable()} | {GAP: gated(False)})
+    assert result.outcome == "DIAGNOSTIC"
+    assert [(each["case"], each["id"]) for each in result.flaky_gates] == [(GAP, "build")]
+    assert any("only in some repeats" in reason and "build" in reason for reason in result.reasons)
+
+
+def test_a_speed_gate_counts_by_the_repeat_its_sample_names():
+    def chunk_gap(sample, ok):
+        return row("speed.chunk-gap", ok=ok, hard=True, owner="model", case="chat.case-0", sample=sample)
+
+    base = stable()
+    always = scores(base, speed_checks=[chunk_gap("0-0", False), chunk_gap("1-0", False)])
+    gaps, flaky = verdict.baseline_gates(always)
+    assert [(each["case"], each["id"]) for each in gaps] == [("chat.case-0", "speed.chunk-gap")] and flaky == []
+    once = scores(base, speed_checks=[chunk_gap("0-0", False), chunk_gap("1-0", True)])
+    assert [each["id"] for each in verdict.baseline_gates(once)[1]] == ["speed.chunk-gap"]
+
+
+def test_a_probe_hard_gate_the_baseline_fails_is_still_diagnostic():
+    probe = {"id": "compat.settings-test.cold", "probe": "compat.settings-test", "state": "cold", "outcome": "timeout",
+             "pass": False, "hard": True, "owner": "dom", "hint": "TEST_TIMEOUT", "detail": {}}
+    result = compare(stable(), {key: entry("PASS") for key in stable()}, base_probes=[probe])
+    assert result.outcome == "DIAGNOSTIC" and any("compat.settings-test.cold" in reason for reason in result.reasons)
+
+
+def test_the_run_report_flags_a_silence_only_a_malformed_retry_left():
+    lucky = entry("PASS", "PASS")
+    lucky["repeats"][0]["samples"][0] |= {"label": "silent", "flag": "emptied by a malformed retry"}
+    text = run_report("base", {"git": {}}, scores(stable() | {"chat.lucky": lucky}), [])
+    assert "## Flagged samples" in text and "- chat.lucky 0-0: silent, emptied by a malformed retry" in text
+    assert "## Flagged samples" not in run_report("base", {"git": {}}, scores(stable()), [])
+
+
+def test_the_run_report_lists_its_known_gaps_first():
+    base = scores(stable() | {GAP: gated(True, True), "tools.wobbly": gated(True, False)})
+    text = run_report("base", {"git": {}}, base, [])
+    top = text.index("## Known baseline gaps")
+    assert top < text.index("## Probes")
+    assert f"`build` ({GAP})" in text[top:text.index("## Probes")]
+    assert "only in some repeats" in text[top:text.index("## Probes")] and "tools.wobbly" in text
 
 
 @pytest.mark.parametrize("side", ["base", "cand"])

@@ -12,7 +12,7 @@ from collections import Counter
 from typing import Any
 
 from dom.bench.cases import Case
-from dom.bench.verdict import Verdict, by_owner, case_result, hard_failures
+from dom.bench.verdict import Verdict, baseline_gates, by_owner, case_result, hard_failures
 
 RESULTS = ("PASS", "FAIL", "FLAKY", "ERROR")
 
@@ -32,11 +32,14 @@ def run_report(name: str, manifest: dict, scores: dict, cases: list[Case]) -> st
     if pilot := manifest.get("pilot"):
         lines.append(f"- pilot: prefill {_num(pilot.get('prefill'))} tok/s, decode {_num(pilot.get('decode'))} tok/s, "
                      f"quick predicted {_num(pilot.get('quick_minutes'))} min")
+    lines += _gaps(*baseline_gates(scores), intro="Hard gates this run failed in every repeat: as the baseline, a "
+                   "candidate failing them too is no regression (spec §8.2). Each needs an explanation.")
     lines += ["", "## Probes", "", "| Probe | Outcome | Result |", "|---|---|---|"]
     lines += [f"| {row['id']} | {row['outcome']} | {_pass(row['pass'], row['hard'])} |"
               for row in scores.get("probes", ())]
     lines += _sections(scores)
     lines += _cases(scores, cases)
+    lines += _flagged(scores)
     lines += _speed(scores.get("speed") or {})
     lines += _owners(by_owner(scores))
     return "\n".join(lines) + "\n"
@@ -96,6 +99,15 @@ def _cases(scores: dict, cases: list[Case]) -> list[str]:
     return lines
 
 
+def _flagged(scores: dict) -> list[str]:
+    """The samples whose provenance carries a reason worth a look: a silence only a malformed retry left (it passes a
+    `silent` check by luck), a call Dom cut at its deadline."""
+    rows = [f"- {case_id} {sample['sample']}: {sample['label']}, {sample['flag']}"
+            for case_id, entry in scores["cases"].items() for each in entry.get("repeats", ())
+            for sample in each["samples"] if sample.get("flag") and sample.get("label") in ("silent", "call-failed")]
+    return ["", "## Flagged samples", "", *rows] if rows else []
+
+
 def _speed(speed: dict) -> list[str]:
     first = speed.get("first_byte") or {}
     decode = speed.get("decode_tps") or {}
@@ -111,6 +123,25 @@ def _speed(speed: dict) -> list[str]:
                      f"| {row['tokens']} (p50 {_num(row['p50'])}) |")
     for case_id, share in (speed.get("cached_share") or {}).items():
         lines.append(f"| cached share of later calls, {case_id} | {_num(share)} |")
+    return lines
+
+
+def _gaps(gaps: list[dict], flaky: list[dict], *, intro: str) -> list[str]:
+    """The known baseline gaps (`verdict.baseline_gates`), and the hard gates failed only in some repeats."""
+    if not gaps and not flaky:
+        return []
+    lines = ["", "## Known baseline gaps", ""]
+    if gaps:
+        lines += [intro, ""]
+        for gap in gaps:
+            state = gap.get("candidate")
+            after = {"passes": "; candidate passes: an improvement", "fails": "; candidate fails it too",
+                     "not run": "; candidate has no result for it"}.get(state, "")
+            lines.append(f"- `{gap['id']}` ({gap['case']}): {gap['owner']}, {gap['hint'] or 'no hint'}{after}")
+    if flaky:
+        lines += ["", "Hard gates failed only in some repeats (a flaky baseline: no verdict until fixed):", ""]
+        lines += [f"- `{each['id']}` ({each['case']}): repeats {', '.join(map(str, each['failed']))} of {each['of']}"
+                  for each in flaky]
     return lines
 
 
@@ -135,6 +166,8 @@ def verdict_report(base_name: str, cand_name: str, result: Verdict, *, no_judge:
     lines = [f"# dom bench compare {base_name} vs {cand_name}", "",
              f"**{result.outcome}** (exit {result.exit_code})", ""]
     lines += [f"- {reason}" for reason in result.reasons] or ["- every rule holds"]
+    lines += _gaps(result.known_gaps, result.flaky_gates, intro="Hard gates the baseline failed in every repeat: the "
+                   "candidate failing them too is no regression; passing them is an improvement.")
     if no_judge:
         lines += ["", "Judged: no (`--no-judge`): a full comparison cannot be GO."]
     if result.sections:
@@ -176,6 +209,9 @@ def verdict_lines(result: Verdict) -> list[str]:
                      f"{len(section['soft_regressions'])} soft, {section['outcome']}")
     if result.hard_failures:
         lines.append("hard gates failed: " + ", ".join(sorted({row["id"] for row in result.hard_failures})))
+    if result.known_gaps:
+        lines.append("known baseline gaps: " + ", ".join(
+            f"{gap['id']} ({gap['case']}, candidate {gap['candidate']})" for gap in result.known_gaps))
     return lines
 
 
