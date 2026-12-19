@@ -587,6 +587,8 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
     row, = await app.store.desktop_tasks(OWNER)
     build = Build.from_row(row)
     assert build.page_spec == requested and "revision conflict" in build.note()
+    if scenario == "none":
+        assert "type=button" in build.note() and "insertion order" in build.note()
     if intake == "picker":
         assert "Omit entry" in build.note() and "dom:fields" not in build.note()
     if scenario == "money":
@@ -842,3 +844,25 @@ def test_money_template_rejects_invalid_decimal_and_refreshes_a_bare_conflict():
     result = accept(plugin, spec=spec)
     assert result["result"] == acceptance.PASSED, result
     assert spec["records"]["reject"][0]["message"] != "Some invented warning"
+
+
+@needs_browser
+def test_form_submit_is_silent_in_the_sandbox():
+    # The frame allows scripts but not native form submission, even with preventDefault.
+    original = b'<button id="save">Save</button>'
+    form = b'<form id="form"><button type="submit" id="save">Save</button></form>'
+    plugin = mutated_records(
+        (PAGE_FILE, original, form),
+        (PAGE_FILE, b"document.querySelector('#save').onclick = async () => {",
+         b"document.querySelector('#form').onsubmit = async e => { e.preventDefault();"),
+    )
+    found = accept(plugin, spec=RECORDS)
+    assert found["reason"] == "record_silent"
+    assert "click" in acceptance.problem(found)
+
+
+def test_plain_examples_explain_how_to_correct_unexpected_input():
+    case = RECORDS["records"]["create"]
+    records = {**RECORDS["records"], "create": {**case, "input": case["values"]}}
+    with pytest.raises(projects.ProjectError, match="omit input"):
+        projects.check_records(records)

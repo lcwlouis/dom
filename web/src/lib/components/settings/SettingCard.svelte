@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MobileSetting from "./MobileSetting.svelte";
   import type { Component, Snippet } from "svelte";
   import type { HTMLFormAttributes } from "svelte/elements";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
@@ -52,6 +53,7 @@
   {/if}
 {/snippet}
 
+<MobileSetting {title} icon={Icon}>
 <Card.Root role="region" aria-labelledby={`${id}-title`} class={cn("min-w-0", className)}>
   {#if form}
     <form class="contents" {...form}>{@render body()}</form>
@@ -59,3 +61,4 @@
     {@render body()}
   {/if}
 </Card.Root>
+</MobileSetting>

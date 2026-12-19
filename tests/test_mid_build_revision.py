@@ -357,3 +357,48 @@ async def test_progress_question_cannot_be_queued_even_when_misclassified(make_a
         assert (await task_row(app, task))["revision_version"] == 1
     finally:
         await worker.close()
+
+
+async def test_change_during_sandbox_start_reaches_first_request(make_app, monkeypatch):
+    app = make_app()
+    await online(app, OWNER)
+    worker = await worker_for(app, call("finish", result="revised"), {"content": "unstructured"})
+    entered, release = asyncio.Event(), asyncio.Event()
+    work = type(worker)._work
+
+    async def preparing(self, row, progress):
+        entered.set()
+        await release.wait()
+        return await work(self, row, progress)
+
+    monkeypatch.setattr(type(worker), "_work", preparing)
+    app.dispatch.jev = judge("delta")
+    task = await worker.enqueue(OWNER, "Keep the caption.")
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        answer = await request(app)
+    finally:
+        release.set()
+        await wait_task(worker)
+    assert "queued" in answer.lower()
+    row = await task_row(app, task)
+    assert row["steps"] == 1 and row["attempt"] == 1
+    assert json.loads(row["revisions_json"])[0]["applied_at"]
+    prompt = json.dumps(app.client.requests[0][0])
+    assert DELTA in prompt and "Keep the caption" in prompt
+
+
+@pytest.mark.parametrize("options,allowed", [
+    ({"build": {"kind": "owner", "name": "sample"}}, True),
+    ({"build": {"kind": "owner", "name": "sample", "engine": "subscription"}}, False),
+    ({"guest": (111, "Sample chat", "Example")}, False),
+    ({"container": "self-work"}, False),
+])
+async def test_only_owner_loops_accept_changes_on_start(make_app, options, allowed):
+    store = make_app().store
+    task = await store.enqueue_desktop_task(OWNER, "Example", **options)
+    row = await store.update_desktop_task(task, OWNER, ("queued",), "running")
+    assert bool(row["revision_open"]) == allowed
+    await store.seal_desktop_revisions(task)
+    row = await store.update_desktop_task(task, OWNER, ("running",), "running", steps=1)
+    assert not row["revision_open"]

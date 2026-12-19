@@ -1,4 +1,6 @@
 <script lang="ts">
+  import * as Card from "$lib/components/ui/card";
+  import MobileSetting from "./MobileSetting.svelte";
   import { useLookScope } from "$lib/look.svelte";
   import Facts from "./Facts.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
@@ -145,6 +147,10 @@
   }
 </script>
 
+<MobileSetting title="Google" icon={look.icon} warn={Boolean(failed) || health === "error"}
+  summary={failed ? "Couldn’t load Google" : view ? look.label : "Loading…"}>
+<Card.Root class="py-5">
+  <Card.Content>
 <section aria-labelledby="google-title" class="flex flex-col gap-3">
   <div class="flex flex-wrap items-start gap-x-3 gap-y-1">
     <span class={cn("mt-0.5 inline-flex items-center gap-1.5", look.tone)} data-state={health}>
@@ -298,6 +304,9 @@
     </div>
   {/if}
 </section>
+  </Card.Content>
+</Card.Root>
+</MobileSetting>
 
 <AlertDialog.Root open={removing !== null} onOpenChange={(open) => !open && (removing = null)}>
   <AlertDialog.Content>

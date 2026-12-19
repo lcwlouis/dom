@@ -195,11 +195,18 @@ class TasksMixin:
             row = self._conn.execute(
                 "UPDATE desktop_tasks SET status = ?, steps = coalesce(?, steps), result = ?, error = ?, "
                 "outcome = coalesce(?, outcome), "
+                # Publish the first revision window with the running state, before sandbox preparation.
+                # Later boundaries (including the final seal) own it for the rest of this attempt.
+                "revision_open = CASE WHEN status='queued' AND ?='running' THEN "
+                "guest_chat_id IS NULL AND container<>? AND CASE WHEN build_json IS NULL THEN 1 "
+                "WHEN json_valid(build_json) THEN coalesce(json_extract(build_json,'$.engine'),'dom')='dom' "
+                "ELSE 0 END WHEN ? IN ('done','failed','cancelled') THEN 0 ELSE revision_open END, "
                 "started_at = CASE WHEN ? = 'running' THEN coalesce(started_at, ?) ELSE started_at END, "
                 "finished_at = CASE WHEN ? IN ('done', 'failed', 'cancelled') THEN ? ELSE finished_at END "
                 f"WHERE id = ? AND chat_id = ? AND status IN ({placeholders}) "
                 "AND (? IS NULL OR steps = ?) AND (? IS NULL OR public_id = ?) RETURNING *",
-                (status, steps, result, error, outcome, status, now, status, now, task_id, chat_id, *expected,
+                (status, steps, result, error, outcome, status, OWN_CONTAINER, status, status, now, status, now,
+                 task_id, chat_id, *expected,
                  expected_steps, expected_steps, expected_ref, expected_ref),
             ).fetchone()
             return dict(row) if row else None

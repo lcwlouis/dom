@@ -409,6 +409,9 @@ test("thread context distinguishes the next turn from backlog and a blocked trim
     await route.fulfill({json:data});
   });
   await page.goto("/app/system/context");
+  const chat = page.locator("[data-mobile-row] > button").first();
+  await expect(chat).toContainText("Waiting for memory");
+  await chat.click();
   const backlog = page.getByRole("region", {name:"Window, Backlog"});
   await expect(backlog).toContainText("18,000 of 32,000");
   await expect(backlog).toContainText("48,000 tokens before trimming");

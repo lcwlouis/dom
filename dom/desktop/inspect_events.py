@@ -179,6 +179,7 @@ REASONS: frozenset[str] = frozenset({
     "record_leak",
     "record_scale",
     "record_total",
+    "record_silent",
     "record_warning",
     # Plugin and check errors (dom.projects.PLUGIN_ERRORS, CHECK_ERRORS, RUN_ERRORS)
     "invalid",
@@ -343,6 +344,7 @@ _REASON_LABELS: dict[str, str] = {
     "record_retry": "Retrying did not preserve exactly one record",
     "record_leak": "Another chat could see or change this record",
     "record_scale": "The amount was saved at the wrong scale",
+    "record_silent": "Save showed no warning for an invalid entry",
     "record_warning": "The invalid entry was not saved, but the warning differed",
     "record_total": "The list total did not match the saved amounts",
     "stateless": "The page is configured without saved state",
@@ -702,7 +704,7 @@ def _check_detail(observations: Sequence[Observation]) -> tuple[str, str] | None
                 tests_passed = event.outcome == "ok"
     if not failed:
         return None
-    label = "Page validation failed" if failed.reason in ("validation", "record_warning") else "Page acceptance failed"
+    label = "Page validation failed" if failed.reason in ("validation", "record_warning", "record_silent") else "Page acceptance failed"
     headline = label + (f" {matching} times" if matching > 1 else "")
     prefix = update or ("Project tests passed." if tests_passed else "")
     return headline, f"{prefix} {headline}. {failed.reason_label}.".strip()

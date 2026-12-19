@@ -279,7 +279,7 @@ def _example_schema(key: str) -> dict:
     strings = {"type": "array", "items": {"type": "string", "maxLength": 200}, "maxItems": 12}
     properties = {"values": strings, key: {"type": "string", "maxLength": 240}}
     if key == "row":
-        properties["input"] = {**strings, "description": "For list_total, the exact UI entries in field order."}
+        properties["input"] = {**strings, "description": "Only for list_total. Omit input entirely on other pages."}
     return {"type": "object", "properties": properties, "required": ["values", key]}
 
 
@@ -287,7 +287,8 @@ RECORD_SCHEMA = {
     "type": "object",
     "description": "Editable group records, shared_state true. Synthetic examples only. Use lowercase field names "
                    "and one string value per field in order. Give distinct create, edit and second group (other) "
-                   "inputs with exact visible result row text, including calculated amounts. Include reject cases "
+                   "examples with values and exact visible row text, including calculated amounts. Omit input unless "
+                   "using list_total. Include every field in other, even for a second group. Include reject cases "
                    "for required validation, with exact warning message. Set list_total for a trusted decimal money "
                    "list only when the request identifies a money field to sum. Its create, edit and other each give "
                    "input (UI text, e.g. 3.50) and values (confirmed and stored strings, e.g. 350). For reject "

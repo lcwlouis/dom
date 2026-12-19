@@ -1,8 +1,11 @@
 <script lang="ts">
+  import MobileSetting from "./MobileSetting.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Activity from "@lucide/svelte/icons/activity";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
+  import AudioLines from "@lucide/svelte/icons/audio-lines";
+  import Video from "@lucide/svelte/icons/video";
   import Brain from "@lucide/svelte/icons/brain";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import CalendarClock from "@lucide/svelte/icons/calendar-clock";
@@ -574,14 +577,28 @@
 {/snippet}
 
 {#snippet permissionRow(item: Control)}
+  <li>
+    {#if "available" in item && !item.available && !item.id.startsWith("acp_")}
+      <MobileSetting inset icon={ShieldCheck} title={item.label} warn={item.enabled}
+        summary={word(item, item.level) + " · Unavailable"}>
+        {@render permissionControls(item)}
+      </MobileSetting>
+    {:else}
+      {@render permissionControls(item)}
+    {/if}
+  </li>
+{/snippet}
+
+{#snippet permissionControls(item: Control)}
   {@const open = candidate?.id === item.id}
   {@const unavailable = "available" in item && !item.available}
   {@const guide = "docs/guides/models-and-providers.md#subscription-agents-pilot"}
   {@const suffix = "; see " + guide + "."}
-  <li class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 py-4">
+  {@const compact = !open && !unavailable && !item.id.startsWith("acp_") && item.id !== "studio_profile"}
+  <div class={["flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 py-4", compact && "max-md:flex-nowrap max-md:items-center max-md:gap-2 max-md:px-4 max-md:py-2"]}>
     <div class="min-w-0 flex-1 basis-60">
       <p class="font-semibold">{item.label}</p>
-      <p class="mt-1 text-sm text-muted-foreground">
+      <p class={["mt-1 text-sm text-muted-foreground", compact && "max-md:hidden"]}>
         {#if item.id.startsWith("acp_") && item.description.endsWith(suffix)}
           {item.description.slice(0, -suffix.length)}.
           <a class="underline" href={"https://github.com/lcwlouis/dom/blob/main/" + guide} target="_blank" rel="noopener noreferrer">Setup guide ↗</a>
@@ -622,7 +639,7 @@
         </div>
       {/if}
     </div>
-    <Button variant="outline" class="min-h-11 max-w-full whitespace-normal" aria-label={"Change " + item.label}
+    <Button variant="outline" class="min-h-11 max-w-full shrink-0 whitespace-normal" aria-label={"Change " + item.label}
       aria-expanded={open} disabled={savingPermission || refreshingPermissions || (unavailable && item.level === "off")}
       onclick={() => edit(open ? null : item)}>
       {word(item, item.level)} <ChevronDown aria-hidden="true" class={open ? "rotate-180" : ""} />
@@ -645,7 +662,7 @@
         </div>
       </div>
     {/if}
-  </li>
+  </div>
 {/snippet}
 
 <!-- A role's routes: its primary, what it tries if that fails, its note and its test results. The Jobs list opens it
@@ -982,11 +999,19 @@
       </section>
       <section aria-labelledby="studio-title">
         <SectionHeading id="studio-title" title="Studio" kicker="In use, then cloud backups" />
-        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div class="grid gap-2 md:grid-cols-2 md:gap-4 xl:grid-cols-3">
           {#each CHAINS as chainName (chainName)}
             {@const group = CHAIN_INFO[chainName]}
             {@const chain = settings.studio[chainName]}
             {@const busy = editing !== null || reordering !== ""}
+            {@const missing = chain.some(item => !item.key_set)}
+            {@const failedTest = chain.some((_, i) => tested(`studio:${chainName}:${i}`) === false)}
+            {@const state = studioService ? SERVICE_STATE[studioService.state].label : "Unknown"}
+            {@const disabled = permissions.find(p => p.id === group.permission)?.enabled === false}
+            <MobileSetting title={group.label} icon={chainName === "voice" ? AudioLines : chainName === "image" ? ImageIcon : Video}
+              summary={[`Local studio ${state.toLowerCase()}`, disabled && "Sending off",
+                `${chain.length} backup${chain.length === 1 ? "" : "s"}`, missing && "Key missing", failedTest && "Test failed"].filter(Boolean).join(" · ")}
+              warn={failedTest || missing || studioService?.state === "error"}>
             {#if isEditingStudio(chainName, null)}
               <StudioBackupEditor chain={chainName} index={null} original={null} providers={settings.providers} {revision} onsaved={(result) => saved(result, `${group.label}: backup saved.`)} oncancel={() => (editing = null)} />
             {/if}
@@ -1070,6 +1095,7 @@
                 {@render waitNote(`studio-${chainName}-wait`)}
               </Card.Footer>
             </Card.Root>
+            </MobileSetting>
           {/each}
         </div>
       </section>
@@ -1094,7 +1120,7 @@
       {/if}
       {#each TYPES as group (group)}
         {@const list = settings.providers.filter((item) => item.type === group)}
-        <section aria-labelledby={`providers-${group}`} aria-describedby={`providers-${group}-summary`} class="mb-8">
+        <section aria-labelledby={`providers-${group}`} aria-describedby={`providers-${group}-summary`} class="mb-4 md:mb-8">
           <SectionHeading
             id={`providers-${group}`}
             title={TYPE_INFO[group].heading}
@@ -1112,7 +1138,14 @@
             </StatusNote>
           {/if}
           <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {#each list as provider, n (provider.name)}{@render providerCard(settings, provider, `${group}-${n}`)}{/each}
+            {#each list as provider, n (provider.name)}
+              {@const missing = Boolean(provider.api_key_env && !provider.key_set)}
+              {@const failedTest = tested(`provider:${provider.name}`) === false}
+              <MobileSetting title={provider.name} icon={provider.is_local ? Server : Cloud} warn={missing || failedTest}
+                summary={`${KIND_INFO[provider.kind].label} · ${provider.is_local ? "Local" : "Cloud"}${missing ? " · Key missing" : ""}${failedTest ? " · Test failed" : ""}`}>
+                {@render providerCard(settings, provider, `${group}-${n}`)}
+              </MobileSetting>
+            {/each}
           </div>
         </section>
       {/each}

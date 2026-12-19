@@ -236,7 +236,10 @@ class Build:
                     note += (" Load on dom:ready. Use visible named text/number inputs or textareas "
                              "(name matches fields), Save for create/update and Edit to load a row. Show each saved result "
                              "as exact visible text in its own [data-record] element, buttons outside. Show errors in "
-                             "[data-message].")
+                             "[data-message]. The sandbox blocks form submissions. Use type=button and handle "
+                             "click directly. On a stale edit show exactly 'revision conflict' in [data-message]. "
+                             "The page check expects rows in insertion order after edits too. If a requested sort "
+                             "conflicts with that check, report the conflict rather than silently changing the request.")
                 note += (
                     " Use storage=true. Store a records array in the chat blob, each row with a unique string id, "
                     "integer revision starting at 1 and values (strings in field order). In the tool validate, "

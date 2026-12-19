@@ -66,7 +66,10 @@ FIXES = {
     "record_scale": "Keep decimal entry in the trusted template and pass whole-cent strings to the save tool.",
     "record_total": "Declare the requested list_total money field and return the full list from read and save.",
     "record_retry": "Keep the operation id and replay the identical Save. Deduplicate in the tool before writing.",
-    "conflict": "Compare revision in the tool, return revision conflict and keep the form values while refreshing.",
+    "conflict": "Compare revision in the tool. Return and display exactly 'revision conflict' in [data-message] "
+                "and keep the draft while refreshing. Put any explanation outside [data-message].",
+    "record_silent": "Save showed no visible warning. The sandbox blocks form submission. On custom pages use "
+                     "a type=button click handler, not a submit listener. Show the warning in [data-message].",
     "record_warning": "The invalid entry was rejected, but the warning differed. Check the field schema and approved warning.",
     "validation": "Show the exact warning in [data-message] and leave storage unchanged.",
     "record_leak": "Only read and save the current chat's storage blob.",
@@ -381,7 +384,9 @@ def record_problem(run: Run, step: dict, index: int, ids: dict[tuple[str, int], 
     if len({row["id"] for row in rows}) != len(rows):
         return step["reason"]
     if "message" in step and view.get("message") != step["message"]:
-        return "record_warning" if step["reason"] == "validation" else step["reason"]
+        if step["reason"] == "validation":
+            return "record_warning" if view.get("message") else "record_silent"
+        return step["reason"]
     return None
 
 

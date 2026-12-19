@@ -104,10 +104,14 @@ for (const [width, height] of [[375, 568], [390, 600]]) for (const colorScheme o
       if (url === system) {
         await surface.getByRole("button", { name: "More settings sections" }).click();
         await page.getByRole("menuitem", { name: "Services" }).click();
+        await page.getByRole("button", {name: /^Local studio/}).click();
         await expect(page.locator("#service-studio-title")).toBeVisible();
       }
       if (url.endsWith("setup")) await page.goto("/app/setup/models");
       const field = page.locator(url === spend ? "#cap-daily" : "input[type=password]").first();
+      if (url === system && !(await field.isVisible())) {
+        await field.locator('xpath=ancestor::*[@data-mobile-row]/button').click();
+      }
       await field.focus();
       await page.setViewportSize({ width, height: height - 260 });
       await field.evaluate(el => el.scrollIntoView({ block: "center" }));
@@ -171,4 +175,36 @@ test("Permissions can jump straight to actions without changing a policy", async
   await expect(page.locator('section[aria-labelledby="actions-google"]')).toBeFocused();
   await expect(page.locator("#actions-google")).toBeInViewport();
   await expect(jump).toHaveValue("");
+});
+
+test("phone settings fit closed rows, keep drafts and restore desktop cards on rotation", async ({ page }) => {
+  await page.setViewportSize({width:375, height:667});
+  for (const [section, label] of [["models","Voice notes"], ["providers","API keys"], ["permissions","Media limits"], ["services","Local studio"]]) {
+    await page.goto(system + "?section=" + section);
+    const buttons = page.locator("[data-mobile-row] > button");
+    const toggle = buttons.filter({hasText:label}).first();
+    await expect(toggle).toHaveAttribute("aria-expanded","false");
+    expect(await buttons.evaluateAll(all => all.every(el => {
+      const r = el.getBoundingClientRect();
+      return r.height >= 44 && r.height <= 100 && r.left >= 0 && r.right <= innerWidth;
+    }))).toBeTruthy();
+    const body = page.locator('[id="' + await toggle.getAttribute("aria-controls") + '"]');
+    await expect(body.locator("[data-slot=card]").first()).toBeHidden();
+    await toggle.click();
+    await expect(body.locator("[data-slot=card]").first()).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+    if (section === "providers") {
+      const field = body.locator("input[type=password]").first();
+      await field.fill("unsaved-example");
+      await toggle.click();
+      await expect(field).toBeHidden();
+      await page.setViewportSize({width:1024, height:768});
+      await expect(toggle).toBeHidden();
+      await expect(field).toBeVisible();
+      await expect(field).toHaveValue("unsaved-example");
+      await page.setViewportSize({width:375, height:667});
+      await toggle.click();
+      await expect(field).toHaveValue("unsaved-example");
+    }
+  }
 });

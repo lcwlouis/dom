@@ -1,4 +1,6 @@
 <script lang="ts">
+  import MobileSetting from "$lib/components/settings/MobileSetting.svelte";
+  import MessagesSquare from "@lucide/svelte/icons/messages-square";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import { onMount } from "svelte";
   import type { CachePoint, ChatContext, ContextData } from "$lib/api";
@@ -75,6 +77,10 @@
       <div class="grid gap-4 xl:grid-cols-2">
         {#each data.chats as chat (chat.chat_id)}
           {@const state = held(chat)}
+          {@const blocked = chat.windows.some(win => win.trim_blocked)}
+          {@const peak = Math.max(0, ...chat.windows.map(win => win.next_tokens ?? win.tokens))}
+          <MobileSetting title={chat.title} icon={MessagesSquare} warn={blocked || peak > data.budget.budget_tokens}
+            summary={`${chat.windows.length > 1 ? "Largest window · " : ""}${peak.toLocaleString()} of ${data.budget.budget_tokens.toLocaleString()} tokens${blocked ? " · Waiting for memory" : ""}`}>
           <Card.Root aria-labelledby={`context-${chat.chat_id}`}>
             <Card.Header class="flex flex-row flex-wrap items-start justify-between gap-2">
               <Card.Title id={`context-${chat.chat_id}`} class="min-w-0 text-lg break-words">{chat.title}</Card.Title>
@@ -247,6 +253,7 @@
               </section>
             </Card.Content>
           </Card.Root>
+          </MobileSetting>
         {/each}
       </div>
     </Tabs.Content>

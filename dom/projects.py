@@ -1109,6 +1109,8 @@ def check_records(data: object) -> dict:
         if not isinstance(item, dict) or set(item) != keys:
             if "input" in keys:
                 raise ProjectError("each list_total record example needs input, values and row")
+            if isinstance(item, dict) and "input" in item and "input" not in keys:
+                raise ProjectError(f"omit input here. Give only values (one string per field) and {key}")
             raise ProjectError(f"each record example needs values and {key}")
         values, expected = item["values"], item[key]
         if (not isinstance(values, list) or len(values) != len(fields)
@@ -1841,6 +1843,7 @@ ACCEPTANCE_REASONS = {
     "record": "the saved record or its displayed result differs from the requested example",
     "record_scale": "the confirmed amount was sent at the wrong scale",
     "record_total": "the visible list total differs from the expected sum",
+    "record_silent": "Save showed no visible warning for an invalid entry",
     "record_warning": "the invalid entry was not saved, but the expected warning did not match",
     "validation": "the invalid-entry check failed",
     "conflict": "a stale edit was not rejected with its draft kept",
