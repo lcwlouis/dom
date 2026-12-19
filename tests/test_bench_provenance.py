@@ -150,6 +150,9 @@ def test_a_bench_transport_error_is_still_a_harness_error():
     assert attribute([refused], ["effort"], sent()).label == "unattributed"
     finished = stalled(state="complete")  # a deadline on a record the transport saw finish is not a cut call
     assert attribute([finished], ["effort"], sent()).label == "unattributed"
+    cut = stalled("first_byte", step_index=0)  # a deadline on one call does not hide a bench error on the next
+    assert attribute([cut, refused], ["effort", "effort"], sent()).label == "unattributed"
+    assert attribute([refused, cut], ["effort", "effort"], sent()).label == "unattributed"
 
 
 def test_a_silence_left_only_by_a_malformed_repair_is_flagged():

@@ -211,12 +211,14 @@ def _malformed(call: dict) -> bool:
 
 
 def _cut_at_deadline(calls: list[dict]) -> str | None:
-    """The deadline Dom cut a call of the sample at, on a record the transport saw end early, if any."""
-    for call in calls:
-        deadline = (call.get("trace") or {}).get("deadline")
-        if deadline in DEADLINES and call.get("state") == "partial":
-            return deadline
-    return None
+    """The deadline Dom cut the sample's last failed model call at (a record the transport saw end early), if every
+    failed model call was cut at one. A failed call with no deadline (a connect error, the transport's refusal) is the
+    bench's own error, so then there is none."""
+    failed = [call for call in calls if call.get("kind") in turn_log.MODEL_KINDS and call.get("state") == "partial"]
+    deadlines = [(call.get("trace") or {}).get("deadline") for call in failed]
+    if not deadlines or any(deadline not in DEADLINES for deadline in deadlines):
+        return None
+    return deadlines[-1]
 
 
 def _says_nothing(actions: Actions | None) -> bool:
