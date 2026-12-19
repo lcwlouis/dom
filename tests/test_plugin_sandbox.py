@@ -710,6 +710,19 @@ def test_the_alarm_ends_a_container_whose_dom_died(tmp_path, kind, monkeypatch):
         # which is set inside the container, so never sooner than `alarm` after the call began.
         assert code.strip() == "124"
         assert alarm <= ended < alarm + 10
+        # docker wait reports exit. Auto-removal is a separate daemon event,
+        # which can still be pending when the fixture checks for leftovers.
+        events = subprocess.Popen(
+            ["docker", "events", "--since", "1m", "--filter", "event=destroy",
+             "--filter", f"container={name}", "--format", "{{.Actor.Attributes.name}}"],
+            stdout=subprocess.PIPE, text=True,
+        )
+        try:
+            assert select.select([events.stdout], [], [], 10)[0], "container was not auto-removed"
+            assert events.stdout.readline().strip() == name
+        finally:
+            events.kill()
+            events.wait()
     finally:
         waiting.kill()
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
