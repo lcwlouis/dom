@@ -1,0 +1,1 @@
+- **Reply timing.** The turn report separates first responses during builds from those during ordinary use and reports away waits separately. Dom checks a plugin build's live and pending versions together and skips an unrelated reminder lookup when rechecking work.

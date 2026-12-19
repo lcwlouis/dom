@@ -3489,15 +3489,11 @@ class Dispatcher:
                 sleep=app.sleep, now=self.now, link_previews=False,
             )
 
-    async def _active_work(self, chat_id: int) -> tuple[list[dict], list[dict]]:
+    async def _active_tasks(self, chat_id: int) -> list[dict]:
         app = self.app
-        reminders = [self.reminders.describe(row) for row in await self.reminders.active()]
-        for reminder in reminders:
-            reminder["text"] = shorten(reminder["text"], 140)
         desktop = await app.store.desktop_tasks(chat_id, active=True, limit=-1)
         own_work = [*await app.store.self_tasks("planned"), *await app.store.self_tasks("running")]
-        tasks = [describe_task(row, app.config) for row in [*desktop, *own_work]]
-        return reminders, tasks
+        return [describe_task(row, app.config) for row in [*desktop, *own_work]]
 
     async def _recent_builds(self, chat_id: int) -> list[dict]:
         """What Dom's code knows of the latest builds, most recently changed first: what a reply may say about them
@@ -3532,8 +3528,7 @@ class Dispatcher:
         app = self.app
         live, pending = set(), set()
         if any(isinstance(receipt.get("plugin"), dict) for _, receipt in found):
-            live = {(plugin.manifest.name, plugin.hash) for plugin in await app.plugins.approved()}
-            pending = {(row["name"], row["hash"]) for row in await app.store.list_plugins() if row["status"] == "pending"}
+            live, pending = await app.plugins.build_versions()
         builds = []
         for row, receipt in found:
             summary = {"id": row["public_id"], **projects.summary(receipt),
@@ -3571,8 +3566,7 @@ class Dispatcher:
     async def _work_now(self, chat_id: int) -> tuple[tuple[dict, ...], tuple[dict, ...]]:
         """The owner's desktop tasks and builds as they stand now, read again just before a reply goes out: a build
         that ended, or a card approved, while Dom was composing changes what he may say (turn_ledger.verify)."""
-        _, tasks = await self._active_work(chat_id)
-        return tuple(tasks), tuple(await self._recent_builds(chat_id))
+        return tuple(await self._active_tasks(chat_id)), tuple(await self._recent_builds(chat_id))
 
     @staticmethod
     def _active_work_note(reminders: list[dict], tasks: list[dict]) -> str:
@@ -3788,7 +3782,10 @@ class Dispatcher:
         active_reminders, active_desktop_tasks, recent_builds = [], [], []
         if scope == "owner_dm" and chat_id == app.owner_id:
             if newest is not None and not tool_free:
-                active_reminders, active_desktop_tasks = await self._active_work(chat_id)
+                active_reminders = [self.reminders.describe(row) for row in await self.reminders.active()]
+                for reminder in active_reminders:
+                    reminder["text"] = shorten(reminder["text"], 140)
+                active_desktop_tasks = await self._active_tasks(chat_id)
                 recent_builds = await self._recent_builds(chat_id)
                 note += f"\n{self._active_work_note(active_reminders, active_desktop_tasks)}"
                 if newest.thread_id is None and (offer := self.escalation.recent_note(chat_id)):

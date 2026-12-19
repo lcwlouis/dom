@@ -87,6 +87,15 @@ class Turn:
         self.chat = row.get("chat_id")  # to compare calls within one chat; never printed
         self.duration_ms = row.get("duration_ms") or 0
         self.first_bubble_ms = row.get("first_bubble_ms")
+        self.build_active = row.get("build_active") if row.get("build_active") in (0, 1) else None
+        try:
+            phases = json.loads(row.get("phase_timings") or "{}")
+        except (TypeError, ValueError):
+            phases = {}
+        self.phases = {
+            key: value for key, value in phases.items()
+            if type(value) is int and 0 <= value <= sys.maxsize
+        } if isinstance(phases, dict) else {}
         self.steps: set[str] = set()
         self.timings: Counter[str] = Counter()
         for item in _json_list(row.get("trace")):
@@ -140,6 +149,7 @@ def build_report(conn: sqlite3.Connection, *, days: int, now: datetime, all_chat
         else:
             missing.append("turns.model_calls is missing (the database is older than per-call records), so the call sections are skipped")
         out.extend(_time(replied))
+        out.extend(_first_useful(turns))
         out.extend(_effort(replied))
         out.extend(_extra_calls(replied))
     out.extend(_database(conn, missing))
@@ -156,9 +166,49 @@ def _turns(conn: sqlite3.Connection, since: str, all_chats: bool, missing: list[
     if not present:
         missing.append("the turns table is missing (the database is older than the turn log)")
         return []
-    wanted = [name for name in ("chat_id", "duration_ms", "trace", "model_calls", "first_bubble_ms") if name in present]
+    wanted = [name for name in (
+        "chat_id", "duration_ms", "trace", "model_calls", "first_bubble_ms", "phase_timings", "build_active",
+    ) if name in present]
     query = f"SELECT {', '.join(wanted)} FROM turns WHERE at >= ?" + ("" if all_chats else " AND scope = 'owner_dm'") + " ORDER BY at, id"
     return [Turn(dict(row)) for row in conn.execute(query, (since,))]
+
+
+def _first_useful(turns: list[Turn]) -> list[str]:
+    """Count reactions and tool deliveries even on turns with no text bubble. Keep missing samples explicit."""
+    if not any(t.phases for t in turns):
+        return []
+    lines = ["\nFirst useful response by build state at arrival (including reactions, away waits shown separately)"]
+    states = ((0, "No build"), (1, "Build active"), (None, "Build state unknown"))
+    for state, label in states:
+        group = [t for t in turns if t.build_active == state and not t.timings["away_wait"]]
+        if not group:
+            continue
+        times = [t.phases["first_useful_response_ms"] for t in group if "first_useful_response_ms" in t.phases]
+        lines.append(f"  {label} ({len(times)} of {len(group)} measured): {spread(times) if times else 'unknown'}")
+        parts = []
+        for key in ("queue_wait", "generation", "tool_execution", "repair_retry", "delivery", "other", "total"):
+            values = [t.phases[key + "_ms"] for t in group if key + "_ms" in t.phases]
+            if values:
+                parts.append(f"{key.replace('_', ' ')} {seconds(statistics.median(values))}")
+        if parts:
+            lines.append("    Whole-turn medians: " + ", ".join(parts))
+        # The first useful action may precede the chat call itself. Group by the route the turn used,
+        # without attributing the entire wait to that model or guessing intent from message length.
+        routes: dict[tuple[str, str], list[int]] = {}
+        for turn in group:
+            chats = turn.kind_calls("chat")
+            if not chats or "first_useful_response_ms" not in turn.phases:
+                continue
+            model = safe(chats[-1].get("model"))
+            route = "fallback" if any(call.get("fallback") for call in chats) else "primary"
+            routes.setdefault((model, route), []).append(turn.phases["first_useful_response_ms"])
+        for (model, route), samples in sorted(routes.items()):
+            lines.append(f"    First useful on {model} ({route}, n={len(samples)}): {spread(samples)}")
+    away = [t for t in turns if t.timings["away_wait"]]
+    if away:
+        times = [t.phases["first_useful_response_ms"] for t in away if "first_useful_response_ms" in t.phases]
+        lines.append(f"  With away wait ({len(times)} of {len(away)} measured): {spread(times) if times else 'unknown'}")
+    return lines
 
 
 def _cost(conn: sqlite3.Connection, since: str, missing: list[str]) -> list[str]:

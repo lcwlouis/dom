@@ -353,15 +353,21 @@ class PluginRegistry:
             await self.store.record_owner_event(f"Sent plugin {name} ({digest[:12]}) back to review")
             return found[name], json.loads(row["test_run_json"] or "null")
 
-    async def _scan(self) -> dict[str, Plugin]:
+    async def _scan_rows(self) -> tuple[dict[str, Plugin], list[dict]]:
+        """One directory scan and the resulting registry rows, used together under the registry lock."""
         found = await asyncio.to_thread(self._read_all)
         await self.store.stage_plugins([
             (name, plugin.hash, json.dumps(asdict(plugin.manifest))) for name, plugin in found.items()
         ])
-        for row in await self.store.list_plugins():
+        rows = await self.store.list_plugins()
+        for row in rows:
             plugin = found.get(row["name"])
             if plugin and row["status"] != "disabled" and row["test_run_json"] is None and plugin.hash == row["hash"]:
                 self._queue_trial(plugin)
+        return found, rows
+
+    async def _scan(self) -> dict[str, Plugin]:
+        found, _ = await self._scan_rows()
         return found
 
     async def scan(self) -> dict[str, Plugin]:
@@ -377,8 +383,7 @@ class PluginRegistry:
 
     async def listing(self) -> list[dict]:
         async with self.lock:
-            found = await self._scan()
-            rows = await self.store.list_plugins()
+            found, rows = await self._scan_rows()
         listing = []
         for row in rows:
             manifest = json.loads(row["manifest_json"])
@@ -396,13 +401,24 @@ class PluginRegistry:
             })
         return listing
 
-    async def _approved(self) -> list[Plugin]:
-        found = await self._scan()
+    @staticmethod
+    def _matching_approved(found: dict[str, Plugin], rows: list[dict]) -> list[Plugin]:
         return [
-            found[row["name"]] for row in await self.store.list_plugins()
+            found[row["name"]] for row in rows
             if row["status"] == "approved" and row["name"] in found
             and found[row["name"]].hash == row["approved_hash"]
         ]
+
+    async def _approved(self) -> list[Plugin]:
+        return self._matching_approved(*await self._scan_rows())
+
+    async def build_versions(self) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+        """Read live and pending versions from the same fresh scan for a build status check."""
+        async with self.lock:
+            found, rows = await self._scan_rows()
+            live = {(p.manifest.name, p.hash) for p in self._matching_approved(found, rows)}
+            pending = {(row["name"], row["hash"]) for row in rows if row["status"] == "pending"}
+            return live, pending
 
     async def approved(self) -> list[Plugin]:
         async with self.lock:
