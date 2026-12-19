@@ -63,6 +63,25 @@ def test_only_the_same_speaker_and_their_own_exchange():
     assert not conversation_cue(GROUP, "group", [first, dom, *[newest] * 12], newest, NOW, work_open=False)
 
 
+def test_delivery_gap_requires_a_recent_visible_question_from_the_same_person_in_this_topic():
+    question = row(1, "untrusted text", thread_id=42)
+    followup = row(2, "still waiting", thread_id=42)
+
+    def cue(*window):
+        return conversation_cue(GROUP, "group", window, window[-1], NOW, work_open=False, reply_gap=1)
+
+    gap = cue(question, followup)
+    assert "reply to message 1 may be missing" in gap
+    assert question.text not in gap and followup.text not in gap
+    for change in ({"thread_id": None}, {"sender_user_id": OWNER}, {"visibility_scope": "owner_private"},
+                   {"forwarded": True}, {"is_bot": True}, {"is_deleted": True}, {"is_edited": True},
+                   {"prompt_hidden": True}, {"created_at": (NOW - timedelta(hours=3)).isoformat()}):
+        assert not cue(question.model_copy(update=change), followup)
+    assert not cue(question, followup.model_copy(update={"reply_to_msg_id": 33}))
+    assert not cue(question, row(4, "another topic", thread_id=42), followup)
+    assert not cue(followup)
+
+
 def test_only_local_human_messages_count_as_answers():
     dom = row(1, "Want to hear about the kiln?", assistant=True)
     other = [row(2, "hello", is_bot=True), row(3, "event", role="event"), row(4, "hello", thread_id=10),

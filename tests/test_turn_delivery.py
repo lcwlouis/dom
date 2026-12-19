@@ -620,7 +620,8 @@ def test_unsent_is_the_rest_of_a_reply_in_its_delivery_order(sent, sticker_sent,
 
 
 async def test_a_reply_cut_off_by_a_flood_wait_is_read_logged_and_not_replayed(make_app):
-    app = make_app(contents=(json.dumps({"bubbles": [{"text": "part one"}, {"text": "part two"}]}),))
+    app = make_app(contents=(json.dumps({"bubbles": [{"text": "part one"}, {"text": "part two"}]}),
+                             reply("sorry, that cut out")))
     await online(app, OWNER)
     real_send = app.bot.send_message
     flood = {"on": True}
@@ -642,6 +643,12 @@ async def test_a_reply_cut_off_by_a_flood_wait_is_read_logged_and_not_replayed(m
     app.dispatch.now.advance(minutes=1)
     await app.dispatch.tick()
     assert sent_texts(app) == ["part one"]
+    await handlers.handle_message(app, owner_message(app, 6000, "what was the rest?"))
+    await drain_dispatch(app.dispatch)
+    prompt = turn_requests(app)[-1]["messages"][-1]["content"]
+    assert "reply to message 1 may be missing" in prompt
+    assert "part one" in prompt and "part two" not in prompt
+    assert sent_texts(app) == ["part one", "sorry, that cut out"]
 
 
 # ---- connect failures: a short outage never loses a reply, nor answers it twice -----------------------------------
@@ -966,14 +973,14 @@ async def test_a_note_that_would_replace_an_unsettled_one_tells_the_owner(make_a
 
 
 async def test_a_refused_resend_is_given_up_on_and_the_new_message_still_answered(make_app):
-    app = make_app(contents=(reply("about the new one"),))
+    app = make_app(contents=(reply("about the new one"), reply("fine")))
     await online(app, OWNER)
     await user_message(app, OWNER, 1, "question")
-    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="the rest")]))
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="unconfirmed draft")]))
     real_send = app.bot.send_message
 
     async def refuses_the_rest(chat_id, text, **kw):
-        if text == "the rest":
+        if text == "unconfirmed draft":
             raise TelegramBadRequest(method=SendMessage(chat_id=chat_id, text=text), message="Bad Request: no")
         return await real_send(chat_id, text, **kw)
 
@@ -986,6 +993,34 @@ async def test_a_refused_resend_is_given_up_on_and_the_new_message_still_answere
     assert await app.store.get_unread(OWNER) == (0, None)
     [told] = told_cut_off((await events(app))[before:])
     assert "sending it again failed too" in told
+    prompt = turn_requests(app)[-1]["messages"][-1]["content"]
+    assert "reply to message 1 may be missing" in prompt
+    assert "never repeat an action" in prompt and "unconfirmed draft" not in prompt
+    await handlers.handle_message(app, owner_message(app, 6000, "new subject"))
+    await drain_dispatch(app.dispatch)
+    assert "reply to message 1 may be missing" not in turn_requests(app)[-1]["messages"][-1]["content"]
+    assert sent_texts(app) == ["about the new one", "fine"]
+
+
+async def test_exhausted_turn_recovery_is_local_to_the_original_topic(make_app):
+    app = make_app(contents=[reply("lost reply")] * 3 + [reply("hello"), reply("sorry, it cut out")])
+    await online(app, GROUP)
+    real_send = app.bot.send_message
+
+    async def refuse(chat_id, text, **kw):
+        if text == "lost reply":
+            raise TelegramBadRequest(method=SendMessage(chat_id=chat_id, text=text), message="Bad Request: no")
+        return await real_send(chat_id, text, **kw)
+
+    app.bot.send_message = refuse
+    for mid, topic, text in [(1, 77, "question"), (2, 77, "?"), (3, 77, "still here"),
+                             (4, 99, "another topic"), (6000, 77, "what happened?")]:
+        await handlers.handle_message(app, topic_message(mid, topic, text, app.dispatch.now))
+        await drain_dispatch(app.dispatch)
+    prompts = [r["messages"][-1]["content"] for r in turn_requests(app)]
+    assert ["may be missing or incomplete" in p for p in prompts] == [False] * 4 + [True]
+    assert "reply to message 3 may be missing" in prompts[-1] and "lost reply" not in prompts[-1]
+    assert sent_texts(app, GROUP) == ["hello", "sorry, it cut out"]
 
 
 async def test_a_chat_that_migrates_during_a_resend_is_moved_and_the_owner_told(make_app):

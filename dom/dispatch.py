@@ -458,6 +458,7 @@ class Dispatcher:
         self._polls: dict[int, asyncio.Task] = {}
         self._loop: asyncio.Task | None = None
         self._failures: dict[tuple[int, int], int] = {}
+        self._reply_gaps: dict[tuple[int, int | None], int] = {}
         self._budget_retry_at: datetime | None = None  # background turns wait for this after a provider budget refusal
         self._last_sticker: dict[int, datetime] = {}
         self._last_beat: dict[int, datetime] = {}  # when each chat last got a first beat (dom.first_beat)
@@ -1441,6 +1442,7 @@ class Dispatcher:
                       self._memory_last, self._memory_caught_up):
             state.pop(old_chat_id, None)
         self._failures = {key: count for key, count in self._failures.items() if key[0] != old_chat_id}
+        self._reply_gaps = {key: trigger for key, trigger in self._reply_gaps.items() if key[0] != old_chat_id}
         self._bot_replies = {key: at for key, at in self._bot_replies.items() if key[0] != old_chat_id}
         if old_chat_id in self._admin:
             self._admin.setdefault(new_chat_id, self._admin.pop(old_chat_id))
@@ -1815,6 +1817,8 @@ class Dispatcher:
                     self._failures.pop(fkey, None)
                     await store.mark_chat_read(chat_id, topic_newest.msg_id, thread_id=topic_thread_id)
                     self._discard_topic_interrupted(chat_id, topic_thread_id)
+                    if not topic_gone:
+                        self._note_reply_gap(chat_id, topic_thread_id, topic_newest.msg_id)
                     await self._tell_owner_gave_up(chat_id, exc, topic_gone)
                     continue
                 return
@@ -2160,6 +2164,14 @@ class Dispatcher:
         if reported_ids:
             await store.drop_effects(reported_ids)
 
+    def _note_reply_gap(self, chat_id: int, thread_id: int | None, trigger: int) -> None:
+        """A cue for the next turn only. Never carry draft words, tool results or an instruction to resend."""
+        key = (chat_id, thread_id)
+        self._reply_gaps.pop(key, None)
+        if len(self._reply_gaps) >= 128:
+            self._reply_gaps.pop(next(iter(self._reply_gaps)))
+        self._reply_gaps[key] = trigger
+
     async def _give_up_send(self, chat_id: int, pending: dict[str, Any], cut: _CutOff | None, why: str) -> None:
         """A cut-off reply's rest isn't sent: its messages are read, and the owner hears why."""
         store = self.app.store
@@ -2189,6 +2201,7 @@ class Dispatcher:
                 chat_id, thread_id, trigger, executor.delivered(cut.actions, live_pending["sent"]),
             )
         await store.end_send(chat_id, thread_id, read_through=trigger)
+        self._note_reply_gap(chat_id, thread_id, trigger)
         log.warning("gave up on a cut-off reply in chat %s (%s)", chat_id, why)
         media = f" Its {cut.studio} wasn't sent either." if cut is not None and cut.studio else ""
         await self._tell_cut_off(chat_id, f"I didn't send the rest again: {why}.{media}")
@@ -2715,6 +2728,8 @@ class Dispatcher:
         attempt.think_more = attempt.stay_check and level.think_more and self.app.config.dispatch.think_more
         # Only through `newest`: messages that came in meanwhile stay unread for a follow-up or the next turn.
         after = after_turn(result, catch_up=catch_up)
+        if not result.flood_limited:
+            self._reply_gaps.pop((chat_id, topic_thread_id), None)
         if after.mark_seen:
             # The owner wrote in his DM, the model ran and nothing went out: say so in the turn log (F-9), where a
             # friend's quiet turn or a triage skip is only "marked seen".
@@ -3126,6 +3141,7 @@ class Dispatcher:
                     told_through=None if sent.flood_limited else newest.msg_id,
                 ))
                 if sent.flood_limited and len(sent):
+                    self._note_reply_gap(chat_id, thread_id, newest.msg_id)
                     await self._drop_reported_effects(
                         chat_id, thread_id, newest.msg_id, executor.delivered(actions, len(sent)),
                     )
@@ -3983,7 +3999,10 @@ class Dispatcher:
                 attempt.memory_check, block = check
                 note += f"\n{block}"
             if newest is not None and not final_bot_turn and not tool_free and not second_look:
-                if cue := conversation_cue(chat_id, scope, window, newest, now, work_open=bool(active_desktop_tasks)):
+                if cue := conversation_cue(
+                    chat_id, scope, window, newest, now, work_open=bool(active_desktop_tasks),
+                    reply_gap=self._reply_gaps.get((chat_id, newest.thread_id)),
+                ):
                     note += f"\n{cue}"
             if told := await self.mind.told_note(chat_id, scope, self.now(), self.presence.tz):
                 note += f"\n{told}"  # last, where the model's attention is: who asked and that he was told

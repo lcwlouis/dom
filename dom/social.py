@@ -46,6 +46,7 @@ def _recent(row: StoredMessage, now: datetime) -> bool:
 
 def conversation_cue(
     chat_id: int, scope: Scope, window: Sequence[StoredMessage], newest: StoredMessage, now: datetime, *, work_open: bool,
+    reply_gap: int | None = None,
 ) -> str:
     """Point to the last exchange with this speaker. Leave meaning, tone and whether to reply to the existing models.
     IDs only, so even quoted or untrusted chat text can't become instructions. A different speaker breaks the pair."""
@@ -72,6 +73,17 @@ def conversation_cue(
         if row.role != "user" or row.sender_user_id != newest.sender_user_id or row.forwarded or row.is_bot:
             prior = None
             break
+        # Only the immediate follow-up qualifies. A partial reply can sit between the two messages.
+        if reply_gap is not None and row.msg_id != newest.msg_id:
+            if row.msg_id == reply_gap and not row.is_edited and newest.reply_to_msg_id in (None, reply_gap):
+                parts.append(
+                    f"Your reply to message {reply_gap} may be missing or incomplete. If they follow up, "
+                    "acknowledge that briefly. Answer from current evidence or say what you can't verify. "
+                    "Don't assume they saw it, blame them or guess what happened. Check receipts and never "
+                    "repeat an action just because the reply was interrupted. If they moved on, follow them."
+                )
+                return " ".join(parts)
+            reply_gap = None
         if prior is None:  # the newest message and any preceding fragments of this same turn
             continue
         previous_user = row.msg_id
