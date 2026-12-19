@@ -6,6 +6,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from types import EllipsisType
 from typing import Any, Callable
 
 from dom.deletion import stamp_matches
@@ -1070,15 +1071,30 @@ class ProposalsMixin:
 
     async def create_reminder(
         self, chat_id: int, text: str, due_at: str, importance: str, repeat: str, at: str, limit: int,
-        source: str = "", key: str = "", digest: str = "",
+        source: str = "", key: str = "", digest: str = "", *, chat_goal: int | None | EllipsisType = ...,
     ) -> tuple[int | None, bool]:
         """The new reminder's id and True; with a `source`, the id of an active reminder with the same text, time and
         source and False (it is not created twice); or (None, False) when `limit` reminders are already active.
         With a client `key`, the same key always gives the reminder it made first, and False, even after that reminder
         was cancelled or deleted; `digest` says what the key was used for, and a key used for something else raises
-        ReminderKeyReused. The key and the insert are one transaction; a key is forgotten after a week."""
+        ReminderKeyReused. The key and the insert are one transaction; a key is forgotten after a week.
+        Owner chat requests pass chat_goal (None for standalone). Match only the same active schedule and
+        goal scope, and link a new check-in in this transaction so a concurrent retry can see its scope."""
         def insert() -> tuple[int | None, bool]:
             with self._tx() as conn:
+                if chat_goal is not ...:
+                    if source or key or not self._is_owner_chat(chat_id):
+                        raise ValueError("only owner chat reminders can use a goal scope")
+                    existing = conn.execute(
+                        "SELECT r.id FROM reminders r LEFT JOIN goal_reminders gr ON gr.reminder_id = r.id "
+                        "WHERE r.chat_id = ? AND r.status = 'active' AND r.source = '' AND r.text = ? "
+                        "AND r.due_at = ? AND r.importance = ? AND r.repeat = ? AND r.wall_time IS NULL "
+                        "AND gr.goal_id IS ? ORDER BY r.id LIMIT 1",
+                        (str(chat_id), text, due_at, importance, repeat, chat_goal),
+                    ).fetchone()
+                    if existing is not None:
+                        self._bind_reminder(conn, existing["id"], already_set=True)
+                        return existing["id"], False
                 if key:
                     kv_key = REMINDER_KEY_PREFIX + key
                     expired = _iso(datetime.now(timezone.utc) - REMINDER_KEY_LIFE)
@@ -1098,6 +1114,9 @@ class ProposalsMixin:
                     return same["id"], False
                 reminder_id = self._insert_reminder(conn, chat_id, text, due_at, importance, repeat, at, limit, source)
                 if reminder_id is not None:  # a turn's reminder set is bound to its effect in this same commit
+                    if isinstance(chat_goal, int):
+                        if self._link_goal_reminder(conn, chat_id, chat_goal, reminder_id, at, "dom") != "linked":
+                            raise ValueError("Goal not found.")
                     self._bind_reminder(conn, reminder_id)
                 if key and reminder_id is not None:
                     self._write_kv(conn, {kv_key: json.dumps({"id": reminder_id, "digest": digest})})
@@ -1106,11 +1125,14 @@ class ProposalsMixin:
         return await self._run(insert)
 
     @staticmethod
-    def _bind_reminder(conn: sqlite3.Connection, reminder_id: int) -> None:
-        """Bind the reminder a running turn effect just wrote to it, as it stands now, in the write's transaction."""
+    def _bind_reminder(conn: sqlite3.Connection, reminder_id: int, *, already_set: bool = False) -> None:
+        """Bind the reminder the turn just changed or confirmed, in the same transaction."""
         row = conn.execute("SELECT * FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
         if row is not None:
-            bind_effect(conn, "remind", reminder_id, {key: row[key] for key in ("text", "due_at", "status", "repeat")})
+            snapshot = {key: row[key] for key in ("text", "due_at", "status", "repeat")}
+            if already_set:
+                snapshot["already_set"] = True
+            bind_effect(conn, "remind", reminder_id, snapshot)
 
     @staticmethod
     def _insert_reminder(conn: sqlite3.Connection, chat_id: int, text: str, due_at: str, importance: str, repeat: str, at: str,

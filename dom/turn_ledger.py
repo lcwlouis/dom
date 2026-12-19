@@ -78,7 +78,7 @@ _PENDING_PREFIX = ("asked the owner", "waiting for the owner's", "shown to the o
 _REFUSED_PREFIX = ("error:", "tool not available", "search failed", "search unavailable", "not started", "not sent:", "couldn't ")
 _RECEIPT_FIELDS = (
     "id", "when", "text", "repeat", "title", "status", "last_fired", "goal_id", "reason", "include_history", "unchecked_result",
-    "project", "checks", "moved_with_goal", "reminders_moved", "target_date",
+    "project", "checks", "moved_with_goal", "reminders_moved", "target_date", "already_set",
 )
 
 
@@ -1504,6 +1504,8 @@ def _receipt_line(item: Receipt) -> str:
             return f"cancelled {text}." if item.action == "cancel" else f"updated {text}."
         clock = day_label(item.facts["when"], clock=True, year=False)
         repeat = _REPEAT_WORDS.get(item.facts.get("repeat") or "", "")
+        if item.facts.get("already_set"):
+            return f"already set {text} for {clock}{repeat}."
         return f"moved {text} to {clock}{repeat}." if item.action == "update" else f"set {text} for {clock}{repeat}."
     if item.tool == "goals" and item.facts.get("text"):
         goal = f'"{shorten(item.facts["text"], 100)}"'
