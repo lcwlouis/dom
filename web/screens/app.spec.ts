@@ -3557,7 +3557,11 @@ test.describe("interactions under the CSP", () => {
     await expect(list.getByText("Own work", { exact: true })).toHaveCount(0);
     const menu = list.getByRole("button", { name: `Actions for desktop task ${ids.desk}` });
     await menu.focus();
-    await expect(page.locator("[data-slot=tooltip-content]").filter({ hasText: `Actions for desktop task ${ids.desk}` })).toBeVisible();
+    // A long task ID belongs in the accessible name. The visible tip stays compact.
+    await expect(menu).toHaveAccessibleName(`Actions for desktop task ${ids.desk}`);
+    const tip = page.locator("[data-slot=tooltip-content]");
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveText("Actions");
     await menu.press("Enter");
     await expect(page.getByRole("menuitem", { name: "Delete task" })).toBeFocused();
     await page.keyboard.press("Escape");

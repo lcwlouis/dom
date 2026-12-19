@@ -1,0 +1,1 @@
+- **Today and Jobs.** Today says when a task is waiting for you. With scheduling off, Jobs shows saved schedules without promising another run. Paused jobs stay marked as paused.

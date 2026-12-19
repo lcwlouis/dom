@@ -1,5 +1,6 @@
 <script lang="ts">
   import LookScope from "$lib/components/kit/LookScope.svelte";
+  import { lifecycleLabel } from "$lib/components/work/build-inspector";
   import CalendarSection from "$lib/components/work/CalendarSection.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Bell from "@lucide/svelte/icons/bell";
@@ -206,7 +207,7 @@
 
       {#if home.desktop.task}
         <a href="/app/work" class="rounded-2xl border bg-surface p-4 hover:bg-tint max-lg:order-first">
-          <h2 class="font-semibold">Active task · {home.desktop.task.status.replaceAll("_", " ")}</h2>
+          <h2 class="font-semibold">Active task · {lifecycleLabel(home.desktop.task.status)}</h2>
           <p class="mt-1 line-clamp-2">{home.desktop.task.brief}</p>
         </a>
       {/if}

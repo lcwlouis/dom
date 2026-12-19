@@ -270,7 +270,11 @@
         </InfoGlyph>
       </span>
       <span class="text-muted-foreground">
-        {data.budget.active_count}{data.budget.active_limit === "unlimited" ? " active" : ` of ${data.budget.active_limit} active`}
+        {#if data.enabled}
+          {data.budget.active_count}{data.budget.active_limit === "unlimited" ? " active" : ` of ${data.budget.active_limit} active`}
+        {:else}
+          {jobs.length} saved
+        {/if}
       </span>
     </div>
     <div class="flex items-center gap-2">
@@ -342,13 +346,13 @@
                       <h3 class="font-medium break-words">{job.title}</h3>
                       <span class="inline-flex items-center gap-0.5">
                         <Badge
-                          variant={job.status === "active"
+                          variant={data.enabled && job.status === "active"
                             ? "secondary"
                             : job.paused_reason === "failures" || job.paused_reason === "setup"
                               ? "destructive"
                               : "outline"}
                         >
-                          {job.status === "active" ? "active" : "paused"}
+                          {job.status === "paused" ? "paused" : data.enabled ? "active" : "saved"}
                         </Badge>
                         {#if job.status === "paused"}
                           <InfoGlyph label={`Why ${job.title} is paused`}>{pauseTooltip(job)}</InfoGlyph>
@@ -359,7 +363,7 @@
                           Searches: {job.queries.join(" · ")}
                         </InfoGlyph>
                       {/if}
-                      {#if job.in_sleep}
+                      {#if data.enabled && job.in_sleep}
                         <InfoGlyph icon={Moon} label={`${job.title} is during sleep hours`} class="text-amber">
                           Inside Dom's sleep hours ({data.sleep.start}–{data.sleep.end}); waits until he wakes, up to 3 hours late.
                         </InfoGlyph>
@@ -368,7 +372,7 @@
 
                     <p class="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-muted-foreground">
                       <span class="font-mono">{scheduleLabel(job.days, job.at)}</span>
-                      {#if job.next_run}
+                      {#if data.enabled && job.next_run}
                         <span>Next: <span class="text-foreground">{job.next_run}</span></span>
                       {/if}
                       {#if job.avg_cost !== null}
@@ -376,7 +380,7 @@
                       {/if}
                     </p>
 
-                    {#if job.waits_for_tomorrow}
+                    {#if data.enabled && job.waits_for_tomorrow}
                       <p class="mt-1.5 text-xs text-signal-strong">
                         Today's slot already ran — moved time starts {job.next_run}.
                         <InfoGlyph label="Why this waits for the next scheduled day">

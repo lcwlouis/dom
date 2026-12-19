@@ -44,9 +44,12 @@ for (const colorScheme of ["light", "dark"] as const) {
 
 test("file shelves link to review, Classic keeps its workspace", async ({page}) => {
   await page.goto("/app/memory");
+  await expect(page.locator("[data-shelf-label]")).toHaveCount(3);
+  await page.evaluate(() => localStorage.setItem("dom-look", "classic"));
+  await page.reload();
   await expect(page.getByRole("button", {name:"Import memories"})).toBeVisible();
   await expect(page.locator("[data-shelf-label]")).toHaveCount(0);
-  await enable(page);
+  await page.evaluate(() => localStorage.removeItem("dom-look"));
   await page.reload();
   await expect(page.locator("[data-shelf-label]")).toHaveCount(3);
   await page.getByRole("region", {name:/Memory files/}).getByRole("link", {name:"Review"}).click();

@@ -322,7 +322,7 @@ test("Jobs keeps held text private until opened and refreshes refused pause", as
   await expect(dialog.getByText(/Tap the voucher/)).toBeVisible();
   await page.keyboard.press("Escape");
   await list.getByRole("button", { name: new RegExp(job.title) }).click();
-  await expect(dialog.getByText("Stops future runs. A run already going is not stopped.")).toBeVisible();
+  await expect(dialog.getByText("Pausing stops future runs. Work already started may still incur costs.")).toBeVisible();
   Object.assign(job, { next_run: "Tomorrow 09:07", updated_at: "edited" });
   const pause = dialog.getByRole("button", { name: /^Pause / });
   await pause.click();
