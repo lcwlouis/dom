@@ -492,6 +492,8 @@
     view.model || settings.search_providers.find((item) => item.id === view.provider)?.label;
 
   // Models → Jobs: one line per job; its routes, notes and actions open on a tap, or while it is being edited.
+  let indexStatus = $state("Checking…");
+  let indexAlert = $state(false);
   let openJobs = $state<SettingsRole[]>([]);
   const jobOpen = (role: SettingsRole) => openJobs.includes(role) || isEditingRole(role);
   function toggleJob(role: SettingsRole) {
@@ -757,23 +759,20 @@
   {@render waitNote(`${role}-wait`)}
 {/snippet}
 
-{#snippet roleCard(settings: ModelSettings, role: SettingsRole)}
-  {@const info = ROLE_INFO[role]}
-  {#if isEditingRole(role)}
-    <RoleEditor {role} {settings} {revision} adding={editing !== null && "role" in editing && editing.adding} onsaved={(result) => saved(result)} oncancel={() => (editing = null)} />
-  {:else}
-    <Card.Root aria-labelledby={`${role}-title`}>
-      <Card.Header>
-        <Card.Title id={`${role}-title`} class="text-lg">{info.label}</Card.Title>
-        <Card.Description>{info.summary}</Card.Description>
-        <Card.Action>
-          <span class="grid size-9 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true"><info.icon class="size-4" /></span>
-        </Card.Action>
-      </Card.Header>
-      <Card.Content class="flex flex-1 flex-col gap-4">{@render roleBody(settings, role)}</Card.Content>
-      <Card.Footer class="flex-wrap gap-2">{@render roleActions(settings, role)}</Card.Footer>
-    </Card.Root>
-  {/if}
+{#snippet disclosure(Icon: typeof Brain, title: string, summary: string, body: import("svelte").Snippet, warn = false)}
+  <li>
+    <details class="group/row">
+      <summary class="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-raised/50 [&::-webkit-details-marker]:hidden">
+        <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true"><Icon class="size-4" /></span>
+        <span class="min-w-0 flex-1">
+          <span class="block font-medium">{title}</span>
+          <span class={["block text-xs", warn ? "text-coral" : "text-muted-foreground"]}>{summary}</span>
+        </span>
+        <ChevronDown class="size-4 shrink-0 text-muted-foreground group-open/row:rotate-180" aria-hidden="true" />
+      </summary>
+      <div class="border-t bg-raised/20">{@render body()}</div>
+    </details>
+  </li>
 {/snippet}
 
 <!-- One job on Models: its glyph, name, model and state on one line, a button that opens the rest beneath it. -->
@@ -956,26 +955,30 @@
             {#snippet badge()}<Badge variant="outline">Pilot</Badge>{/snippet}
           </SectionHeading>
           <p id="acp-warning" class="mb-3 text-sm text-coral">
-            Not zero data retention: each provider keeps your prompts under its consumer terms. Running a bot on a
-            subscription may break those terms. All off until you turn one on, and only Claude can be turned on for now: the others show why not. None ever serves chat, friends or groups.
+            Providers retain prompts. Bot use may breach subscription terms. Only Claude can be enabled, for drafting and escalation in your DM.
           </p>
           <Card.Root class="py-0">
             <ul class="divide-y">
-              {#each acpItems as item (item.id)}{@render permissionRow(item)}{/each}
+              {#each acpItems as item (item.id)}
+                {@const unavailable = "available" in item && !item.available}
+                {#snippet agent()}<ul>{@render permissionRow(item)}</ul>{/snippet}
+                {@render disclosure(Brain, item.label, word(item, item.level) + (unavailable ? " · Unavailable" : ""), agent, unavailable && item.enabled)}
+              {/each}
             </ul>
           </Card.Root>
         </section>
       {/if}
       <section aria-labelledby="meaning-title" class="mb-8">
-        <SectionHeading id="meaning-title" title="Search by meaning" kicker="Embeddings and inputs" />
-        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {@render roleCard(settings, "embedding")}
-          <!-- The index and what the chat models take share the column beside the role, so neither leaves a gap. -->
-          <div class="grid content-start gap-4 xl:col-span-2">
-            <MeaningIndex version={settings.revision} />
-            <MediaInputs />
-          </div>
-        </div>
+        <SectionHeading id="meaning-title" title="Search and inputs" />
+        <Card.Root class="py-0">
+          <ul class="divide-y">
+            {@render jobRow(settings, "embedding")}
+            {#snippet indexBody()}<MeaningIndex version={settings.revision} bind:summary={indexStatus} bind:attention={indexAlert} />{/snippet}
+            {@render disclosure(SearchIcon, "Meaning index", indexStatus, indexBody, indexAlert)}
+            {#snippet inputs()}<MediaInputs />{/snippet}
+            {@render disclosure(ImageIcon, "Chat inputs", "Photos, voice and files", inputs)}
+          </ul>
+        </Card.Root>
       </section>
       <section aria-labelledby="studio-title">
         <SectionHeading id="studio-title" title="Studio" kicker="In use, then cloud backups" />

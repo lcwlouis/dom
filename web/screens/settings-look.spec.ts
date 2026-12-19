@@ -92,7 +92,7 @@ for (const [width, height] of [[375, 568], [390, 600]]) for (const colorScheme o
       await page.goto(url);
       await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
       const surface = page.locator("[data-settings-surface]");
-      await expect(surface.getByRole("button", { name: "All settings sections" })).toBeVisible();
+      await expect(surface.getByRole("button", { name: "More settings sections" })).toBeVisible();
       if (url === system) {
         await page.locator('[aria-controls="chat-details"]').click();
         const fallback = page.locator("#chat-details").getByText(long, { exact: true });
@@ -102,7 +102,7 @@ for (const [width, height] of [[375, 568], [390, 600]]) for (const colorScheme o
       } else await expect(page.locator(url === spend ? "#cap-daily" : "#setup-required")).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
       if (url === system) {
-        await surface.getByRole("button", { name: "All settings sections" }).click();
+        await surface.getByRole("button", { name: "More settings sections" }).click();
         await page.getByRole("menuitem", { name: "Services" }).click();
         await expect(page.locator("#service-studio-title")).toBeVisible();
       }

@@ -407,6 +407,7 @@ for (const end of ["logout", "expiry"]) {
 }
 
 test("Classic releases a failed attachment after leaving Chat", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("dom-look", "classic"));
   await observeDrafts(page);
   const hold = Promise.withResolvers<void>();
   await page.route("**/api/talk/send", async (route) => {
@@ -604,3 +605,18 @@ for (const status of [401, 403, 404]) {
     }
   });
 }
+
+test("one attachment menu offers the photo and original file inputs", async ({page}) => {
+  await page.setViewportSize(viewports.phone);
+  await lookOn(page);
+  await page.goto("/app");
+  const attach = page.getByRole("button", {name: "Add attachment"});
+  for (const [name, id] of [["Send as photo", "talk-photo"], ["Send as original file", "talk-file"]]) {
+    await attach.click();
+    const picker = page.waitForEvent("filechooser");
+    await page.getByRole("menuitem", {name}).click();
+    const chooser = await picker;
+    expect(await chooser.element().getAttribute("id")).toBe(id);
+    await chooser.setFiles([]);
+  }
+});

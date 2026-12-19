@@ -359,9 +359,13 @@ test.describe("new look kit, interactions", () => {
     });
     expect(left).toBeGreaterThanOrEqual(stripLeft - 1);
     expect(right).toBeLessThanOrEqual(stripRight + 1);
-    await library.getByRole("button", { name: "All library sections" }).click();
-    const menu = page.getByRole("menu", { name: "All library sections" });
-    await expect(menu.getByRole("menuitem")).toHaveCount(5);
+    await library.getByRole("button", { name: "More library sections" }).click();
+    const menu = page.getByRole("menu", { name: "More library sections" });
+    const visible = await library.getByRole("link").allTextContents();
+    const hidden = await menu.getByRole("menuitem").allTextContents();
+    expect(hidden.length).toBeGreaterThan(0);
+    expect(new Set([...visible, ...hidden].map(text => text.trim())).size).toBe(5);
+    expect(visible.length + hidden.length).toBe(5);
     await expect(menu).toHaveAttribute("data-look", "new");
   });
 

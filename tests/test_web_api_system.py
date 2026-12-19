@@ -436,6 +436,14 @@ async def test_the_context_read_never_moves_a_window(make_app, browser):
     [window] = next(item for item in first["chats"] if item["chat_id"] == str(GROUP))["windows"]
     assert window["percent"] > 100 and window["trims"] == 0 and window["messages"] == 29  # over budget, and left as it was
     assert first["chats"] == second["chats"]
+    assert window["trim_blocked"] and window["next_tokens"] == window["tokens"]
+    await app.store.advance_memory_cursor(GROUP, 29)
+    from dom import window as chat_window
+
+    raw, _, projected = await chat_window.preview(app.store, GROUP, app.config)
+    assert projected.tokens < raw.tokens and not projected.blocked
+    assert (await chat_window.peek(app.store, GROUP, app.config))[0].tokens == raw.tokens
+    assert (await chat_window.load(app.store, GROUP, app.config)).tokens == projected.tokens
 
 
 async def test_a_forum_chat_shows_each_topics_own_window_labelled_with_its_topic(make_app, browser):

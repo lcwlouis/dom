@@ -80,6 +80,7 @@ for (const colorScheme of ["light", "dark"] as const) {
 }
 
 test("Classic stays outside New look on all four routes", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("dom-look", "classic"));
   for (const path of paths) {
     await page.goto(path);
     await expect(page.locator("h1")).toBeVisible();
@@ -428,4 +429,20 @@ test("Today distinguishes no upcoming events from incomplete coverage", async ({
     await expect(page.getByText(reason || "No upcoming events.")).toBeVisible();
     if (reason) await expect(page.getByText("No upcoming events.")).toHaveCount(0);
   }
+});
+
+test("a phone can go from Own work to desktop traces without guessing the task type", async ({page}) => {
+  await look(page);
+  await page.setViewportSize({width:375,height:600});
+  const own = await read(page, "/api/work/own");
+  await page.goto("/app/work?own=" + own.tasks[0].id);
+  await expect(page.getByText(/own work has no Inspect trace/)).toBeVisible();
+  await page.getByRole("button", {name:/Show desktop tasks/}).click();
+  const filter = page.getByRole("button", {name:"Desktop only"});
+  await expect(filter).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", {name:/Actions for own work/})).toHaveCount(0);
+  await page.getByRole("button", {name:/Actions for desktop task/}).first().click();
+  await page.getByRole("menuitem", {name:"Inspect activity"}).click();
+  await expect(page.getByRole("tab", {name:"Activity"})).toHaveAttribute("aria-selected", "true");
+  await fit(page);
 });

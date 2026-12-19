@@ -1375,6 +1375,8 @@ export type ChatContext = {
     first_at: string | null;
     last_at: string | null;
     tokens: number;
+    next_tokens?: number;
+    trim_blocked?: boolean;
     fixed_tokens: number;
     trims: number;
     percent: number | null;

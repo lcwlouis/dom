@@ -684,7 +684,21 @@ def test_general_records_need_distinct_inputs_and_results():
         projects.check_page_spec({**page, "records": wide})
 
 
-async def test_record_draft_requires_fresh_matching_preflight(make_app):
+def test_draft_page_unwraps_only_one_unambiguous_object():
+    from test_plugin_acceptance import RECORDS
+
+    encoded = json.dumps(RECORDS)
+    assert plugin_tools.draft_page_spec(encoded) == RECORDS
+    for bad in [encoded + "}}", encoded + " trailing", encoded + encoded, json.dumps(encoded),
+                '{"none":true}', '{"scope":"group",' + encoded[1:], json.dumps({**RECORDS, "extra": 1})]:
+        with pytest.raises(projects.ProjectError):
+            plugin_tools.draft_page_spec(bad)
+    with pytest.raises(projects.ProjectError):
+        projects.check_page_spec(encoded)
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+async def test_record_draft_requires_fresh_matching_preflight(make_app, encoded):
     from test_plugin_acceptance import RECORDS
 
     app = make_app()
@@ -697,7 +711,7 @@ async def test_record_draft_requires_fresh_matching_preflight(make_app):
 
     app.desktop_worker.enqueue = enqueue
     turn = ctx(app)
-    args = {"name": "records", "brief": "Editable records", "page": RECORDS}
+    args = {"name": "records", "brief": "Editable records", "page": json.dumps(RECORDS) + "}" if encoded else RECORDS}
     assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
     assert started == []
 

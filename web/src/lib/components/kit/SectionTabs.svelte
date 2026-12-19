@@ -10,15 +10,18 @@
   //
   // With `current`, the same switcher is page navigation instead (the new look's Sections: Today, Agenda, Tasks…):
   // each item is a link to its own address, the one you're on is aria-current, and it needs no Tabs.Root. Its row
-  // shows whole links, always including the selected one. The overflow menu offers the full list.
+  // shows whole links, always including the selected one. Only hidden links belong in the overflow menu.
   type Item = { value: string; label: string; href?: string; count?: number };
   let { items, more = [], current, compact = false, label = "Sections" }: { items: Item[]; more?: Item[]; current?: string; compact?: boolean; label?: string } = $props();
 
   const secondary = $derived(more.find(item => item.value === current));
+  const menuLabel = $derived((secondary ? secondary.label + " · " : "") + "More " + label.toLowerCase());
   let strip = $state<HTMLUListElement | null>(null);
   let overflowing = $state(false);
   let first = $state(0);
   let last = $state(Infinity);
+  const hidden = $derived(items.filter((_, i) => i < first || i > last));
+  const extra = $derived(more.filter(item => item.value !== current));
   $effect(() => {
     const active = items.findIndex(item => item.value === current);
     const row = strip;
@@ -69,18 +72,20 @@
         </li>
       {/each}
     </ul>
-    {#if overflowing || more.length}
+    {#if secondary && !hidden.length && !extra.length}
+      <a href={secondary.href} aria-current="page" class={link}>{secondary.label}</a>
+    {:else if overflowing || more.length}
       <DropdownMenu.Root>
         <DropdownMenu.Trigger
-          aria-label={`All ${label.toLowerCase()}`}
+          aria-label={menuLabel}
           class={cn("inline-flex h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl px-3 text-sm font-medium text-muted-foreground hover:bg-raised hover:text-foreground", secondary && "bg-tint text-signal-strong")}
         >
           {#if secondary}<span>{secondary.label}</span>{:else if more.length}<span class="max-sm:hidden">More</span>{/if}
           <Ellipsis class="size-4" aria-hidden="true" />
         </DropdownMenu.Trigger>
-        <DropdownMenu.Content align="end" aria-label={`All ${label.toLowerCase()}`} class="max-w-[min(18rem,calc(100vw-2rem))]">
-          {#each (overflowing ? [...items, ...more] : more) as item (item.value)}
-            {#if overflowing && item === more[0]}<DropdownMenu.Separator />{/if}
+        <DropdownMenu.Content align="end" aria-label={menuLabel} class="max-w-[min(18rem,calc(100vw-2rem))]">
+          {#each [...hidden, ...extra] as item (item.value)}
+            {#if hidden.length && item === extra[0]}<DropdownMenu.Separator />{/if}
             <DropdownMenu.Item class="min-h-11 whitespace-normal">
               {#snippet child({ props })}
                 <a {...props} href={item.href} aria-current={item.value === current ? "page" : undefined} class={cn(props.class as string, "aria-[current=page]:font-semibold aria-[current=page]:text-signal-strong")}>

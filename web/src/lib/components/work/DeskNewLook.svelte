@@ -34,7 +34,6 @@
     formatObservationAge,
     formatStepBudget,
     guardDeskData,
-    isTerminalTaskStatus,
     lifecycleLabel,
     markDisconnected,
     parseAttemptParam,
@@ -240,6 +239,12 @@
 
   const activeDesk = $derived(guardedDesk ?? desk.data);
   const items = $derived(workItems(activeDesk?.task ?? null, activeDesk?.history ?? [], own.data?.tasks ?? []));
+  let desktopOnly = $state(false);
+  const desktopItems = $derived(items.filter(item => item.kind === "desk"));
+  function filterDesktop(enabled: boolean) {
+    selected = null;
+    desktopOnly = enabled;
+  }
   const statuses: Status[] = ["running", "waiting", "queued", "done", "partial", "held", "blocked", "failed", "cancelled"];
   const deskStatusMap: Record<string, Status> = {
     queued: "queued",
@@ -423,7 +428,11 @@
   <section aria-labelledby="work-tasks" class="grid gap-3">
     <div class="flex flex-wrap items-center gap-1.5">
       <h2 id="work-tasks" class="text-title font-semibold">Task history</h2>
-      <InfoGlyph label="About tasks">Desktop tasks you gave Dom and work he set himself, newest first. Open one for its steps, result and screenshots.</InfoGlyph>
+      <InfoGlyph label="About tasks">Desktop tasks you gave Dom and work he set himself, newest first. Open a desktop task for its Inspect activity and receipt.</InfoGlyph>
+      {#if desktopOnly || items.length > desktopItems.length}
+        <Button size="sm" class="ml-auto min-h-11" variant={desktopOnly ? "secondary" : "ghost"} aria-pressed={desktopOnly}
+          onclick={() => filterDesktop(!desktopOnly)}>Desktop only</Button>
+      {/if}
     </div>
     {#if own.data?.guard && !own.data.guard.ok}
       <!-- A warning the owner must act on stays as words. -->
@@ -433,7 +442,7 @@
       </p>
     {/if}
     <StripList
-      {items}
+      items={desktopOnly ? desktopItems : items}
       key={(item) => item.key}
       strip={(item) => ({
         status: item.status,
@@ -474,6 +483,9 @@
         {:else}
           <RowMenu label={`Actions for ${nameOf(item)}`} disabled={desk.busy || own.busy}>
             {#if item.kind === "desk"}
+              <DropdownMenu.Item onSelect={() => openInspect(item.task.id, item.task.attempt ?? 1, "activity")}>
+                <Eye aria-hidden="true" /> Inspect activity
+              </DropdownMenu.Item>
               <DropdownMenu.Item onSelect={() => openInspect(item.task.id, item.task.attempt ?? 1, "receipt")}>
                 <Eye aria-hidden="true" /> View receipt
               </DropdownMenu.Item>
@@ -485,6 +497,18 @@
         {/if}
       {/snippet}
       {#snippet details(item)}
+        {#if item.kind === "desk"}
+          <Button class="mb-3" variant="secondary" onclick={() => openInspect(item.task.id, item.task.attempt ?? 1, "activity")}>
+            <Eye data-icon="inline-start" aria-hidden="true" /> Inspect activity
+          </Button>
+        {:else}
+          <div class="mb-3 rounded-lg bg-raised px-3 py-2 text-sm">
+            <p class="text-muted-foreground">Dom’s own work has no Inspect trace here. Open a desktop task to inspect its activity.</p>
+            {#if desktopItems.length}
+              <button class="min-h-11 font-medium text-signal-strong" onclick={() => filterDesktop(true)}>Show desktop tasks →</button>
+            {/if}
+          </div>
+        {/if}
         <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-body">
           <dt class="text-muted-foreground">Task</dt>
           <dd class="tabular-nums">#{item.task.id} · {kindOf(item)}</dd>
@@ -572,20 +596,6 @@
         {/if}
 
         <div class="mt-5 flex flex-wrap gap-2">
-          {#if item.kind === "desk"}
-            <Button
-              size="sm"
-              variant="secondary"
-              onclick={() =>
-                openInspect(
-                  item.task.id,
-                  item.task.attempt ?? 1,
-                  isTerminalTaskStatus(item.task.status) ? "receipt" : "activity",
-                )}
-            >
-              <Eye data-icon="inline-start" aria-hidden="true" /> {isTerminalTaskStatus(item.task.status) ? "Open receipt" : "Inspect"}
-            </Button>
-          {/if}
           {#if item.live}
             <Button size="sm" variant="outline" disabled={desk.busy || own.busy} onclick={() => (ending = item)}>
               <CircleStop data-icon="inline-start" aria-hidden="true" /> Cancel task

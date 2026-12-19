@@ -64,12 +64,20 @@ for (const [width, height] of [[1280, 760], [1440, 800], [768, 900], [375, 568],
         }))).toBe(true);
       };
       await wholeTabs();
+      const agent = page.locator('[aria-labelledby="acp-title"] summary').first();
+      await expect(agent).toBeVisible();
+      await expect(page.getByRole("link", { name:/Setup guide/ })).toHaveCount(0);
+      await agent.click();
       await expect(page.getByRole("link", { name:/Setup guide/ }).first()).toHaveAttribute("href", /models-and-providers.md#subscription-agents-pilot$/);
+      await agent.click();
+      await page.locator('[aria-controls="embedding-details"]').click();
+      await expect(page.locator("#embedding-details")).toBeVisible();
+      await page.locator('[aria-controls="embedding-details"]').click();
       await capture("settings");
-      await settings.getByRole("button", { name: "All settings sections" }).click();
+      await settings.getByRole("button", { name: "More settings sections" }).click();
       await page.getByRole("menuitem", { name: "Setup" }).click();
       await expect(page.locator("#setup-required")).toBeVisible();
-      await expect(settings.getByRole("button", { name: "All settings sections" })).toContainText("Setup");
+      await expect(settings.getByRole("button", { name: "More settings sections" })).toContainText("Setup");
       await wholeTabs();
       await capture("setup");
       await quietShell(page);
@@ -105,9 +113,21 @@ for (const [width, height] of [[1280, 760], [1440, 800], [768, 900], [375, 568],
       await expect(today.getByRole("link", {name:"Agenda"})).toBeVisible();
       await capture("today");
       if (width === 375) {
-        await today.getByRole("button", { name:"All today pages" }).click();
+        await today.getByRole("button", { name:"More today pages" }).click();
         await expect(page.getByRole("menuitem", {name:"Between chats"})).toBeVisible();
+        await expect(page.getByRole("menuitem", { name: /^(Today|Tasks|Agenda)$/ })).toHaveCount(0);
         await page.keyboard.press("Escape");
+      }
+      if (width === 390) {
+        await page.locator('[aria-labelledby="schedule-title"]').getByRole("button", { name: "Dismiss" }).click();
+        await page.reload();
+        await expect(page.locator("#schedule-title")).toBeVisible();
+        await expect(page.getByText("Checking calendar…")).toHaveCount(0);
+        await expect(page.getByText(/Google Calendar is disconnected/)).toHaveCount(0);
+        await page.goto("/app/work/reminders");
+        await page.getByRole("button", { name: "Show setup on Today" }).click();
+        await page.goto("/app/today");
+        await expect(page.getByText(/Google Calendar is disconnected/)).toBeVisible();
       }
       await page.unroute("**/api/shell");
       await page.goto("/app");
@@ -332,7 +352,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       await hold;
       await route.fulfill({status:503, json:{detail:"Checklist unavailable"}});
     });
-    await page.getByRole("button", {name:"All settings sections"}).click();
+    await page.getByRole("button", {name:"More settings sections"}).click();
     await page.evaluate(() => {
       const main = document.querySelector("main")!;
       const observer = new MutationObserver(() => {
@@ -374,4 +394,26 @@ test("the desktop rail gets out of the way on navigation and the canvas stays pu
   await expect(page.locator("html")).toHaveCSS("overscroll-behavior-y", "none");
   await page.setViewportSize({width:375,height:568});
   await expect(page.locator("html")).toHaveCSS("overscroll-behavior-y", "auto");
+});
+
+test("thread context distinguishes the next turn from backlog and a blocked trim", async ({page}) => {
+  await page.setViewportSize({width:375,height:740});
+  await page.route("**/api/system/context", async route => {
+    const data = await (await route.fetch()).json();
+    data.budget.budget_tokens = 32000;
+    const raw = { ...data.chats[0].windows[0], events: 480, tokens: 48000, percent: 150 };
+    data.chats[0].windows = [
+      { ...raw, label: "Backlog", thread_id:-8, next_tokens:18000, trim_blocked:false },
+      { ...raw, label: "Unread", thread_id:-9, next_tokens:48000, trim_blocked:true },
+    ];
+    await route.fulfill({json:data});
+  });
+  await page.goto("/app/system/context");
+  const backlog = page.getByRole("region", {name:"Window, Backlog"});
+  await expect(backlog).toContainText("18,000 of 32,000");
+  await expect(backlog).toContainText("48,000 tokens before trimming");
+  await expect(backlog).toContainText("Chat-wide events");
+  const unread = page.getByRole("region", {name:"Window, Unread"});
+  await expect(unread).toContainText("150%");
+  await expect(unread).toContainText("waiting for memory");
 });

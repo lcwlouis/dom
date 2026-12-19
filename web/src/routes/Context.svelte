@@ -66,7 +66,7 @@
       <p class="flex items-center gap-1.5 text-sm text-muted-foreground">
         Window budget {count(data.budget.budget_tokens)} tokens, trimmed to {count(data.budget.keep_tokens)}
         <InfoGlyph label="About the window budget">
-          A chat's window grows without sliding until its whole prompt reaches the budget, then one trim drops the oldest messages down to the keep size (and a chat past {count(data.budget.max_messages)} messages trims too). Between trims the prompt only grows at its end, so the provider's cache keeps hitting. Change both in the config file.
+          A chat's window grows without sliding until its whole prompt reaches the budget, then one trim drops the oldest messages down to the keep size (and a chat past {count(data.budget.max_messages)} messages trims too). Between trims the prompt only grows at its end, so the provider's cache keeps hitting. The estimate uses current history and the last measured prompt overhead. Chat-wide events count in side threads too. Change both limits in the config file.
         </InfoGlyph>
       </p>
       {#if !data.chats.length}
@@ -86,16 +86,30 @@
               <!-- The window against the budget: tokens as the model reported them, plus an estimate for new messages.
                    A forum chat has one per topic, each labelled with its topic. -->
               {#each chat.windows as win (win.thread_id ?? "chat")}
-                {@const over = (win.percent ?? 0) >= 100}
+                {@const estimate = win.next_tokens ?? win.tokens}
+                {@const budget = data.budget.budget_tokens}
                 {@const name = win.label ? `${chat.title}, ${win.label}` : chat.title}
                 <section aria-label={win.label ? `Window, ${win.label}` : "Window"} class="grid gap-2">
                   {#if win.label}<h3 class="font-semibold">{win.label}</h3>{/if}
+                  {#if win.trim_blocked || estimate !== win.tokens || estimate >= budget}
+                    <p class="text-meta text-muted-foreground">{win.trim_blocked ? "Stored context" : "Estimated next turn"}</p>
+                  {/if}
                   <div class="flex items-baseline justify-between gap-3">
-                    <p class="font-mono text-sm tabular-nums">{count(win.tokens)} <span class="text-muted-foreground">of {count(data.budget.budget_tokens)} tokens</span></p>
-                    <p class="font-mono text-sm tabular-nums">{win.percent ?? 0}%</p>
+                    <p class="font-mono text-sm tabular-nums">{count(estimate)} <span class="text-muted-foreground">of {count(data.budget.budget_tokens)} tokens</span></p>
+                    <p class="font-mono text-sm tabular-nums">{budget ? Math.round(1000 * estimate / budget) / 10 : 0}%</p>
                   </div>
-                  <Progress value={Math.min(win.tokens, data.budget.budget_tokens)} max={data.budget.budget_tokens} aria-label={`${name}: window against the token budget`} />
-                  {#if over}<p class="text-meta text-status-held">Over the budget: it trims at the next turn.</p>{/if}
+                  <Progress value={Math.min(estimate, data.budget.budget_tokens)} max={data.budget.budget_tokens} aria-label={`${name}: window against the token budget`} />
+                  {#if win.trim_blocked}
+                    <p class="text-meta text-status-held">Trimming is waiting for memory to catch up with unread messages.</p>
+                  {:else if estimate >= budget}
+                    <p class="text-meta text-status-held">The estimate still reaches the budget after trimming.</p>
+                  {/if}
+                  {#if estimate !== win.tokens}
+                    <p class="text-meta text-muted-foreground">{count(win.tokens)} tokens before trimming. Counts below describe stored history.</p>
+                  {/if}
+                  {#if win.thread_id != null && win.events && (win.trim_blocked || estimate !== win.tokens || estimate >= budget)}
+                    <p class="text-meta text-muted-foreground">Chat-wide events also count here, even while this thread is idle.</p>
+                  {/if}
                   <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                     <div>
                       <dt class="text-meta text-muted-foreground">Messages</dt>

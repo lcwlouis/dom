@@ -23,6 +23,7 @@
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import Upload from "@lucide/svelte/icons/upload";
   import X from "@lucide/svelte/icons/x";
+  import Markdown from "$lib/components/markdown/Markdown.svelte";
   import Code from "$lib/components/code/Code.svelte";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
@@ -62,6 +63,12 @@
   let tree = $state<HTMLUListElement>();
   let pane = $state<HTMLDivElement>();
   let wrap = $state(true);
+  const markdown = $derived(/\.(md|markdown|mdown)$/i.test(file ?? ""));
+  let source = $state(false);
+  $effect(() => {
+    void area; void selected;
+    source = false;
+  });
   let brokenImage = $state(false);
   let rootClosed = $state(false);
   let drawer = $state(false);
@@ -196,7 +203,11 @@
 {#snippet actions(rel: string, name: string)}
   {#if preview?.kind === "text"}
     {@const text = preview.text}
-    <Button size="sm" variant={wrap ? "secondary" : "ghost"} aria-pressed={wrap} onclick={() => wrap = !wrap}>Wrap</Button>
+    {#if markdown}
+      <Button size="sm" variant="secondary" onclick={() => source = !source}>{source ? "Preview" : "Source"}</Button>
+    {:else}
+      <Button size="sm" variant={wrap ? "secondary" : "ghost"} aria-pressed={wrap} onclick={() => wrap = !wrap}>Wrap</Button>
+    {/if}
     <IconButton label="Copy preview" icon={Copy} onclick={() => copyPreview(text)} />
   {/if}
   <IconButton label={`Download ${name}`} icon={Download} href={raw(rel,true)} download={name} />
@@ -299,9 +310,11 @@
               <img src={raw(rel)} alt={`Preview of ${file}`} class="mx-auto max-w-full p-3" onerror={() => brokenImage = true} />
             {/if}
           {:else if preview.kind === "text"}
-            {#if preview.text}
+            {#if preview.text && markdown && !source}
+              <Markdown text={preview.text} file class="p-4 text-sm leading-6 wrap-anywhere" />
+            {:else if preview.text}
               <Code text={preview.text} path={preview.text.length < 64000 ? file : null} focusable
-                class={`p-4 text-[0.83rem] leading-6 ${wrap ? "wrap-anywhere whitespace-pre-wrap" : "min-w-max whitespace-pre"}`} />
+                class={`p-4 text-[0.83rem] leading-6 ${markdown || wrap ? "wrap-anywhere whitespace-pre-wrap" : "min-w-max whitespace-pre"}`} />
             {:else}<p class="p-4 text-muted-foreground">This file is empty.</p>{/if}
             {#if preview.next_offset !== null}
               <Button class="m-3" size="sm" variant="outline" disabled={previewPending} onclick={more}>Show more</Button>

@@ -335,7 +335,7 @@ test.describe("build inspector history receipt fetch and query priority", () => 
 
     await page.goto("/app/work?task=d000000000000042&attempt=1");
     await page.getByRole("button", { name: /Second finished build/ }).click();
-    await page.getByRole("button", { name: "Open receipt" }).click();
+    await page.getByRole("button", { name: "Inspect activity" }).click();
 
     await expect.poll(() => askedQueries.some((q) => q.includes("task=d000000000000099") && q.includes("attempt=2"))).toBe(true);
     const panel = page.getByRole("complementary", { name: /Build inspector/ });

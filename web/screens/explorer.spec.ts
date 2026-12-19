@@ -260,3 +260,23 @@ test("the phone tree switches files directly and keeps the nested path visible",
   await expect(trigger).toBeFocused();
   await expect(page.locator("pre")).toContainText("rates.csv");
 });
+
+test("Markdown opens formatted with access to the original source", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await files(page);
+  await page.goto("/app/work/files");
+  const tree = page.getByRole("navigation", {name:"File explorer"});
+  const file = tree.getByRole("button", {name:"project-notes.md"});
+  await file.click();
+  const heading = page.locator(".markdown").getByRole("heading", {name:"project-notes.md"});
+  await expect(heading).toBeVisible();
+  await page.getByRole("button", {name:"Source", exact:true}).click();
+  await expect(page.locator("pre")).toContainText("# project-notes.md");
+  await page.getByRole("button", {name:"Preview", exact:true}).click();
+  await expect(heading).toBeVisible();
+  await page.getByRole("button", {name:"Source", exact:true}).click();
+  await tree.getByRole("button", {name:"rates.csv"}).click();
+  await expect(page.getByRole("button", {name:"Wrap"})).toBeVisible();
+  await file.click();
+  await expect(heading).toBeVisible();
+});
