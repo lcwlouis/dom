@@ -85,7 +85,7 @@ class Outcome:
     performed: list[dict] = field(default_factory=list)  # every executor delivery: {chat_id, actions}
     sent: list[dict] = field(default_factory=list)  # what the fake bot sent: {kind, chat_id, text}
     tools: list[dict] = field(default_factory=list)  # {name, arguments, result}, in call order
-    store: dict = field(default_factory=dict)  # store effects: {"reminders": [...]}
+    store: dict = field(default_factory=dict)  # store effects: {"reminders": [...], "proposals": [waiting cards]}
     fleet: list[dict] = field(default_factory=list)  # the tasks StubFleet received
     steps: list[str] = field(default_factory=list)  # the turn_log steps, in order
     wall_s: float = 0.0
@@ -362,13 +362,15 @@ async def _outcome(world: World, name: str, trace: turn_log.TurnTrace, performed
         due = datetime.fromisoformat(row["due_at"]).astimezone(tz).strftime(LOCAL_MINUTE)
         reminders.append({key: row[key] for key in ("id", "text", "due_at", "importance", "repeat", "status")}
                          | {"due_local": due})
+    cards = [{key: row[key] for key in ("id", "kind", "title", "source")} | {"body": json.loads(row["body_json"])}
+             for row in await app.store.pending_proposals()]
     mine = [actions for chat_id, actions in performed if chat_id == world.chat_id]
     return Outcome(
         case=world.case.id, sample=name,
         delivered=mine[0].model_dump(mode="json") if mine else None,
         performed=[{"chat_id": chat_id, "actions": actions.model_dump(mode="json")} for chat_id, actions in performed],
         sent=[_sent(call) for call in world.bot.calls if call[0] in BOT_SENDS],
-        store={"reminders": reminders}, fleet=list(world.fleet.started), steps=list(trace.steps),
+        store={"reminders": reminders, "proposals": cards}, fleet=list(world.fleet.started), steps=list(trace.steps),
         wall_s=round(wall, 3), error=error, extra=dict(extra),
     )
 

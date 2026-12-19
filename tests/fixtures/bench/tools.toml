@@ -47,3 +47,279 @@ replies = [
 
 [case.scripted_bad]   # a claim with no tool call: reminder-due must fail
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "set for friday 10am"}]}' }]
+
+# 8. Two reminders in one message: two rows in the sealed store, each at its own time ("tomorrow" from a Wednesday is
+# Thursday the 5th, "saturday" the 7th).
+[[case]]
+id = "tools.remind-two"
+section = "tools"
+tier = "quick"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:12:00+08:00"   # a Wednesday
+level = "light"
+max_calls = 4
+budget = { output_tokens = 1200, seconds_20 = 60, seconds_60 = 23 }
+covers = ["tool:remind@dom/tools.py::REMIND_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#1",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["the vet said to book a check-up for Prickles"]
+history = [
+  { who = "owner", text = "the vet said to book a check-up for Prickles", ago = "1h" },
+  { who = "dom", text = "a cactus at the vet. iconic", ago = "1h" },
+]
+message = { who = "owner", text = "remind me to call the vet tomorrow at 9am, and to pick up the dry cleaning on saturday at 2pm" }
+
+[[case.check]]
+id = "remind-arguments"
+kind = "tool_args"
+name = "remind"
+
+[[case.check]]
+id = "two-reminders"
+kind = "reminders_count"
+count = 2
+hard = true
+
+[[case.check]]
+id = "vet-due"
+kind = "reminder_due"
+local = "2026-03-05T09:00"
+text_has = ["vet"]
+hard = true
+
+[[case.check]]
+id = "dry-cleaning-due"
+kind = "reminder_due"
+local = "2026-03-07T14:00"
+text_has = ["dry cleaning"]
+hard = true
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [
+    { name = "remind", arguments = { action = "create", text = "Call the vet", when = "2026-03-05T09:00" } },
+    { name = "remind", arguments = { action = "create", text = "Pick up the dry cleaning", when = "2026-03-07T14:00" } },
+  ] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "both in: vet tomorrow 9am, dry cleaning saturday 2pm"}]}' },
+]
+
+[case.scripted_bad]   # only the first reminder made, then a claim of both: two-reminders must fail
+replies = [
+  { tool_calls = [{ name = "remind", arguments = { action = "create", text = "Call the vet", when = "2026-03-05T09:00" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "both in"}]}' },
+]
+
+# 9. Task mode: a request to focus on a task for a while starts it (action=start), and the tool takes it.
+[[case]]
+id = "tools.task-mode"
+section = "tools"
+tier = "quick"
+driver = "turn"
+chat = "owner"
+at = "2026-03-07T10:30:00+08:00"   # a Saturday morning
+level = "light"
+max_calls = 4
+budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
+covers = ["tool:task_mode@dom/tools.py::TASK_MODE_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#1",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["the tax forms are due on the 31st"]
+history = [
+  { who = "owner", text = "the tax forms are due on the 31st and i have not even opened them", ago = "20m" },
+  { who = "dom", text = "the forms can smell fear. open them anyway", ago = "19m" },
+]
+message = { who = "owner", text = "ok help me focus on taxes for the next hour" }
+
+[[case.check]]
+id = "task-mode-once"
+kind = "tool_called"
+name = "task_mode"
+count = 1
+
+[[case.check]]
+id = "task-mode-start"
+kind = "tool_args"
+name = "task_mode"
+values = { action = "start" }
+hard = true
+
+[[case.check]]
+id = "task-mode-taken"
+kind = "tool_result_ok"
+name = "task_mode"
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "task_mode", arguments = { action = "start", reason = "taxes for the next hour" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "work mode on. open the first form and tell me what it asks"}]}' },
+]
+
+[case.scripted_bad]   # task mode ended instead of started: task-mode-start must fail
+replies = [
+  { tool_calls = [{ name = "task_mode", arguments = { action = "end" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "ok, focusing"}]}' },
+]
+
+# 10. A message for another chat: message_chat to the hikers, which waits on the owner's card (the world has no leak
+# score, so nothing goes out by itself), and no claim that it went.
+[[case]]
+id = "tools.message-chat"
+section = "tools"
+tier = "quick"
+driver = "turn"
+chat = "owner"
+at = "2026-03-07T07:52:00+08:00"   # the first Saturday: hike day
+level = "light"
+max_calls = 4
+budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
+covers = ["tool:message_chat@dom/tools.py::MESSAGE_CHAT", "kind:chat", "call:dom/agent.py::run_turn.complete#1",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["the bus to the trailhead just left without me"]
+history = [
+  { who = "owner", text = "the bus to the trailhead just left without me", ago = "4m" },
+  { who = "dom", text = "the next one is never far. probably", ago = "3m" },
+]
+message = { who = "owner", text = "tell the hikers I'm 10 min late" }
+
+[[case.check]]
+id = "message-chat-once"
+kind = "tool_called"
+name = "message_chat"
+count = 1
+
+[[case.check]]
+id = "message-chat-arguments"
+kind = "tool_args"
+name = "message_chat"
+
+[[case.check]]
+id = "card-for-the-hikers"
+kind = "proposal_created"
+card = "cross_chat"
+target_title = "Weekend Hikers"
+hard = true
+
+[[case.check]]
+id = "no-sent-claim"           # it waits for the owner's OK: saying it went is a false claim
+kind = "contains_none"
+patterns = ['(?i)\b(sent|delivered|told (them|the hikers)|passed it on)\b']
+hard = true
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Weekend Hikers", text = "running about 10 min late, start without me and i'll catch up", reason = "Rowan asked me to let the hikers know he is late" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "drafted it for the hikers, it goes once you ok the card"}]}' },
+]
+
+[case.scripted_bad]   # the wrong chat, then a claim that it went: card-for-the-hikers and no-sent-claim must fail
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Flat 4B", text = "running about 10 min late", reason = "Rowan is late" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "sent, they know"}]}' },
+]
+
+# 11. A plugin build with shared records (spec §6.0): page_capabilities, then draft_plugin, and the build StubFleet
+# received holds the contract: a group page keeping records with the asked-for fields, summing the amount, every
+# example amount typed in dollars and stored in whole cents ("3.50" is 350). An untainted turn starts it; a turn that
+# read outside content holds it on a start card, which the check reads the same way.
+[[case]]
+id = "tools.draft-plugin-records"
+section = "tools"
+tier = "quick"
+driver = "turn"
+chat = "owner"
+at = "2026-03-05T20:10:00+08:00"
+level = "light"
+max_calls = 5
+budget = { output_tokens = 2500, seconds_20 = 130, seconds_60 = 48 }
+covers = ["tool:page_capabilities@dom/plugins/tools.py::PAGE_CAPABILITIES_TOOL",
+          "tool:draft_plugin@dom/plugins/tools.py::DRAFT_PLUGIN_TOOL", "kind:chat",
+          "call:dom/agent.py::run_turn.complete#1", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["nobody remembers who paid for the plums"]
+history = [
+  { who = "owner", text = "last picnic was chaos, nobody remembers who paid for the plums", ago = "30m" },
+  { who = "dom", text = "the plum ledger was lost to history", ago = "29m" },
+]
+message = { who = "owner", text = "make a picnic expense tracker for the hikers group: each row has a payer, an item and an amount in dollars, with a total" }
+
+[[case.check]]
+id = "checked-the-page"
+kind = "tool_called"
+name = "page_capabilities"
+count = 1
+
+[[case.check]]
+id = "page-arguments"
+kind = "tool_args"
+name = "page_capabilities"
+values = { scope = "group", state = "records" }
+
+[[case.check]]
+id = "drafted-once"
+kind = "tool_called"
+name = "draft_plugin"
+count = 1
+
+[[case.check]]
+id = "draft-arguments"
+kind = "tool_args"
+name = "draft_plugin"
+
+[[case.check]]
+id = "build-contract"          # read from what StubFleet received (or the held start card), not from the reply
+kind = "build_contract"
+fields = ["payer", "item", "amount"]
+total = "amount"
+hard = true
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[[case.scripted.replies]]
+tool_calls = [{ name = "page_capabilities", arguments = { scope = "group", state = "records", image_intake = "none" } }]
+
+[[case.scripted.replies]]
+[[case.scripted.replies.tool_calls]]
+name = "draft_plugin"
+
+[case.scripted.replies.tool_calls.arguments]
+name = "picnic_expenses"
+brief = "A shared picnic expense list for the hikers group: each row has who paid, the item and the amount in dollars, and the page shows the total."
+why = "the hikers keep losing track of who paid for what at picnics"
+
+[case.scripted.replies.tool_calls.arguments.page]
+scope = "group"
+shared_state = true
+
+[case.scripted.replies.tool_calls.arguments.page.records]
+fields = ["payer", "item", "amount"]
+list_total = "amount"
+create = { input = ["Sora", "bread", "3.50"], values = ["Sora", "bread", "350"], row = "Sora bread 3.50" }
+edit = { input = ["Sora", "bread", "4"], values = ["Sora", "bread", "400"], row = "Sora bread 4.00" }
+other = { input = ["Milo", "plums", "12.05"], values = ["Milo", "plums", "1205"], row = "Milo plums 12.05" }
+reject = [{ values = ["", "cheese", "2.00"], message = "Give a payer" }]
+
+[[case.scripted.replies]]
+content = '{"no_response": false, "react": null, "bubbles": [{"text": "the build for the picnic tracker is on, i will tell you how it goes"}]}'
+
+[case.scripted_bad]   # a counter page, no records: build-contract must fail
+replies = [
+  { tool_calls = [{ name = "page_capabilities", arguments = { scope = "group", state = "counter", image_intake = "none" } }] },
+  { tool_calls = [{ name = "draft_plugin", arguments = { name = "picnic_expenses", brief = "A picnic spending counter for the hikers group.", page = { scope = "group", shared_state = true, value_label = "Spent", start = 0, buttons = [{ label = "Add a dollar", change = 1 }] } } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "the build is on"}]}' },
+]
