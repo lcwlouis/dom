@@ -754,6 +754,23 @@ def test_a_blank_answer_with_nothing_else_is_still_malformed():
     assert parse_actions('{"bubbles": [{"text": " "}, {"text": "hi"}]}').bubbles == [Bubble(text="hi")]
 
 
+def test_a_blank_media_field_is_no_media_not_a_malformed_answer():
+    """Bench baseline (chat.friend-goodbye): `"gif": ""` beside a goodnight bubble failed min_length and cost a repair
+    round, which once came back with no bubbles at all. A blank or whitespace-only media field means no media."""
+    actions = parse_actions(json.dumps({
+        "bubbles": [{"text": "night!"}], "gif": "", "sticker": " ", "voice": "", "image": "\n", "outfit": "\t",
+    }))
+    assert actions is not None and actions.bubbles == [Bubble(text="night!")]
+    assert (actions.gif, actions.sticker, actions.voice, actions.image, actions.outfit) == (None,) * 5
+    assert parse_actions('{"bubbles": [], "gif": "dancing cat"}').gif == "dancing cat"  # a real one stays
+
+
+def test_a_blank_bubble_beside_only_blank_media_is_still_malformed():
+    """Blank media carries nothing either, so it does not save a blank bubble beside it."""
+    assert parse_actions('{"bubbles": [{"text": ""}], "gif": "  "}') is None
+    assert parse_actions('{"bubbles": [{"text": ""}], "sticker": ""}') is None
+
+
 async def test_sticker_labels_never_reach_a_reply(env):
     """Live R3-3: "dog stickers i got: 🐶9 or 🐶20, both happy dogs. pick one". The numbered labels are for the sticker
     field only: the reply is put back once, and a label still standing is sent as its bare emoji."""

@@ -124,12 +124,13 @@ async def test_a_hung_search_is_cut_off(monkeypatch):
         assert await gifs.find("x") is None
 
 
-@pytest.mark.parametrize("value", [5, ["cat"], "", "x" * 51])
+@pytest.mark.parametrize("value", [5, ["cat"], "x" * 51])
 def test_action_rejects_invalid_gif_queries(value):
     with pytest.raises(ValidationError):
         Actions(gif=value)
     assert Actions(gif="cat typing").gif == "cat typing"
     assert Actions().gif is None
+    assert Actions(gif="").gif is Actions(gif="  ").gif is None  # blank is no GIF, never a repair round
 
 
 class StubGifs:
