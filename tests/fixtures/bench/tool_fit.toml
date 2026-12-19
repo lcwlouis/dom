@@ -1,0 +1,402 @@
+# Bench tool fit (docs/superpowers/specs/2026-12-19-model-bench.md §6.1): one `tools.fit.<name>` case per entry, for
+# every chat tool no other case calls (dom/bench/drivers/tool_fit.py). Each is a light turn whose newest message asks
+# for what the tool does; the tool must be called with a JSON object its offered schema takes. The tool is offered as
+# the world offers it, or put in `from` a Dom constant or builder (or a plugin folder), and its handler answers with
+# the canned `result` (a Dom constant is read as its value), fenced as outside content when `fenced`, after `note`.
+# Fictional, like cast.toml. `site` is the tool's coverage id (`dom bench cases --registry`).
+synthetic = true
+
+# ---- Google (put in with Google connected and every switch on while the tool is built) ---------------------------
+
+[[fit]]
+name = "calendar"
+tool = "calendar"
+site = "tool:calendar@dom/google_tools.py::offered#1"
+from = "dom.google_tools.offered"
+message = "what's on my calendar this saturday?"
+arguments = { action = "list", start = "2026-03-07", end = "2026-03-08" }
+result = "Sat 7 Mar 07:30-13:00 Ridge loop hike (Weekend Hikers)"
+note = "dom.google_tools.DATA_NOTE"
+fenced = true
+reply = "just the ridge loop hike, half seven till about one"
+covers = ["prompt:dom/google_tools.py::DATA_NOTE", "prompt:dom/desktop/tools.py::untrusted"]
+
+[[fit]]
+name = "gmail"
+tool = "gmail"
+site = "tool:gmail@dom/google_tools.py::offered#2"
+from = "dom.google_tools.offered"
+message = "did the library email me anything about the staff meeting?"
+arguments = { action = "search", query = "staff meeting" }
+result = "Harbourside Library staff | Staff meeting moved to Thursday 16:00"
+note = "dom.google_tools.DATA_NOTE"
+fenced = true
+reply = "yep, the staff meeting moved to thursday at 4"
+
+[[fit]]
+name = "drive"
+tool = "drive"
+site = "tool:drive@dom/google_files.py::offered#1"
+from = "dom.google_files.offered"
+message = "is the picnic list doc in my drive?"
+arguments = { action = "list", query = "picnic" }
+result = "Picnic list (Doc), edited Monday"
+note = "dom.google_tools.DATA_NOTE"
+fenced = true
+reply = "yes, the picnic list doc, last edited monday"
+
+[[fit]]
+name = "contacts"
+tool = "contacts"
+site = "tool:contacts@dom/google_contacts.py::contacts_tool#1"
+from = "dom.google_files.offered"
+message = "what's Milo's number again?"
+arguments = { action = "lookup", name = "Milo" }
+result = "Milo: phone 555-0142"
+note = "dom.google_tools.DATA_NOTE"
+fenced = true
+reply = "Milo is 555-0142"
+
+# ---- files and booking: two tools each, one name, told apart by schema ---------------------------------------------
+
+[[fit]]
+name = "files"
+tool = "files"
+site = "tool:files@dom/files_tools.py::OWNER_FILES_TOOL"
+message = "which files have i given you so far?"
+arguments = { action = "list" }
+result = '[{"path": "trail-map.pdf"}, {"path": "budget.md"}]'
+note = "dom.files_tools.DATA_NOTE"
+fenced = true
+reply = "the trail map and the budget sheet"
+covers = ["prompt:dom/files_tools.py::DATA_NOTE"]
+
+[[fit]]
+name = "files-shared"
+tool = "files"
+site = "tool:files@dom/files_tools.py::SHARED_FILES_TOOL"
+from = "dom.files_tools.SHARED_FILES_TOOL"
+chat = "group.hikers"
+who = "friend.sora"
+message = "Dom what do the shared trail notes say about water?"
+arguments = { action = "read", path = "trail-notes.md" }
+result = "Ridge loop: 9 km, water at the halfway hut."
+note = "dom.files_tools.DATA_NOTE"
+fenced = true
+reply = "there's water at the halfway hut, 9 km loop"
+
+[[fit]]
+name = "booking"
+tool = "booking"
+site = "tool:booking@dom/booking.py::offered#1"
+message = "what are my meeting windows right now?"
+arguments = { action = "windows" }
+result = "No windows set, so nobody can book a time."
+reply = "none yet, so nobody can book you"
+
+[[fit]]
+name = "booking-friends"
+tool = "booking"
+site = "tool:booking@dom/booking.py::offered#2"
+from = "dom.booking.offered"
+chat = "friend.sora"
+who = "friend.sora"
+message = "can I grab an hour with Rowan sometime next week?"
+arguments = { action = "offer", minutes = 60, after = "2026-03-09" }
+result = "offer 1: 1) Tue 10 Mar 18:00 2) Wed 11 Mar 18:30 3) Thu 12 Mar 19:00"
+reply = "tue 6pm, wed 6:30 or thu 7, which one works?"
+
+# ---- the desktop -----------------------------------------------------------------------------------------------------
+
+[[fit]]
+name = "find-devices"
+tool = "find_devices"
+site = "tool:find_devices@dom/devices.py::FIND_DEVICES_TOOL"
+message = "which of my devices can you see on the network?"
+result = "Rowan's laptop: online. Phone: last seen two hours ago."
+reply = "your laptop is up, the phone was last seen two hours ago"
+
+[[fit]]
+name = "start-desktop-task"
+tool = "start_desktop_task"
+site = "tool:start_desktop_task@dom/tools.py::START_DESKTOP_TASK"
+message = "can you open the Eastgate library website on the desktop and get this week's opening hours?"
+arguments = { brief = "Open the Eastgate library website and note its opening hours for this week." }
+result = "Started desktop task 9001. Its result comes later in this chat."
+reply = "started a desktop task for it, the hours come back here"
+
+[[fit]]
+name = "desktop-task-control"
+tool = "desktop_task_control"
+site = "tool:desktop_task_control@dom/tools.py::DESKTOP_TASK_CONTROL"
+message = "is that desktop task still going?"
+arguments = { action = "status" }
+result = "No desktop task is running."
+reply = "nothing is running right now"
+
+[[fit]]
+name = "request-guest-desktop"
+tool = "request_guest_desktop"
+site = "tool:request_guest_desktop@dom/tools.py::REQUEST_GUEST_DESKTOP"
+chat = "friend.sora"
+who = "friend.sora"
+message = "could you look up the ferry times to the island for me?"
+arguments = { brief = "Look up this weekend's ferry times to the island." }
+result = "dom.guest_desktop.REQUEST_TOOL_NOTE"
+reply = "let me check, i'll come back to you here"
+covers = ["prompt:dom/guest_desktop.py::REQUEST_TOOL_NOTE"]
+
+[[fit]]
+name = "guest-desktop-access"
+tool = "guest_desktop_access"
+site = "tool:guest_desktop_access@dom/tools.py::GUEST_DESKTOP_ACCESS"
+message = "let Sora use the desktop for an hour"
+arguments = { action = "grant", chat = "Sora", hours = 1 }
+result = "A card for the grant waits for your tap."
+reply = "the card for Sora's hour is up for you to tap"
+
+# ---- the owner's own settings and secrets ---------------------------------------------------------------------------
+
+[[fit]]
+name = "request-secret"
+tool = "request_secret"
+site = "tool:request_secret@dom/tools.py::REQUEST_SECRET_TOOL"
+message = "i need to give you my library rota login"
+arguments = { label = "Library rota login", reason = "to read the staff rota", target = "login" }
+result = "A private card is open for the owner to type it into."
+reply = "type it into the private card, not here in chat"
+
+[[fit]]
+name = "share-plugin-page"
+tool = "share_plugin_page"
+site = "tool:share_plugin_page@dom/plugins/tools.py::SHARE_PAGE_TOOL"
+from = "dom.plugins.tools.SHARE_PAGE_TOOL"
+message = "send me the picnic tracker page"
+arguments = { plugin = "picnic_expenses" }
+result = "The page's button is in this chat."
+reply = "there's the button for it"
+
+[[fit]]
+name = "plugin-pitches"
+tool = "plugin_pitches"
+site = "tool:plugin_pitches@dom/plugins/tools.py::PLUGIN_PITCHES_TOOL"
+message = "please stop pitching me plugin ideas"
+arguments = { on = false }
+result = "Plugin pitches are off."
+reply = "ok, no more pitches"
+
+[[fit]]
+name = "write-brief"
+tool = "write_brief"
+site = "tool:write_brief@dom/tools.py::WRITE_BRIEF_TOOL"
+message = "write up a brief for a reading log feature, one line per book i finish"
+arguments = { title = "Reading log", problem = "Rowan forgets which books he finished.", proposal = "A log with one line per finished book.", acceptance = "Finishing a book adds one line with its title and date." }
+result = "Brief saved as briefs/reading-log.md."
+reply = "wrote it up, it's in briefs as reading-log"
+
+[[fit]]
+name = "switch-vibe"
+tool = "switch_vibe"
+site = "tool:switch_vibe@dom/tools.py::SWITCH_VIBE_TOOL"
+from = "dom.tools.SWITCH_VIBE_TOOL"
+message = "be a bit more chill with me today"
+arguments = { preset = "chill", reason = "Rowan asked for a calmer tone today" }
+result = "Vibe is chill until tomorrow."
+reply = "easy mode for today then"
+
+[[fit]]
+name = "self-inspect"
+tool = "self_inspect"
+site = "tool:self_inspect@dom/tools.py::SELF_INSPECT_TOOL"
+message = "have your replies been slow lately?"
+arguments = { include_timings = true }
+result = "Last 20 turns: median 2.1 s, slowest 6.4 s, no errors."
+reply = "about two seconds a reply, nothing broken"
+
+[[fit]]
+name = "own-code"
+tool = "own_code"
+site = "tool:own_code@dom/tools.py::OWN_CODE_TOOL"
+message = "what changed in your last update?"
+arguments = { action = "changelog" }
+result = "Latest: reminders say their time in fewer words."
+reply = "reminders got shorter, mostly"
+
+# ---- jobs, rules between chats, skills ------------------------------------------------------------------------------
+
+[[fit]]
+name = "propose-job"
+tool = "propose_job"
+site = "tool:propose_job@dom/tools.py::PROPOSE_JOB_TOOL"
+message = "every friday at 5pm send me a summary of the week's reminders"
+arguments = { title = "Weekly reminder summary", instruction = "Sum up the reminders of the past week in a few lines.", days = 16, at = "17:00" }
+result = "A card for the job waits for your tap."
+reply = "the friday 5pm summary is on a card for you to tap"
+
+[[fit]]
+name = "jobs"
+tool = "jobs"
+site = "tool:jobs@dom/tools.py::JOBS_TOOL"
+message = "what scheduled jobs do i have?"
+arguments = { action = "list" }
+result = "No scheduled jobs."
+reply = "none at the moment"
+
+[[fit]]
+name = "between-chats"
+tool = "between_chats"
+site = "tool:between_chats@dom/tools.py::BETWEEN_CHATS"
+message = "never ping me about the flat chat"
+arguments = { action = "add", effect = "never", about = "pings", chat = "Flat 4B" }
+result = "Rule added: no pings from Flat 4B."
+reply = "fair, that chat is a lot"
+
+[[fit]]
+name = "skills-list"
+tool = "skills_list"
+site = "tool:skills_list@dom/tools.py::SKILLS_LIST_TOOL"
+message = "what skills have you got?"
+result = "trail-planning: plan a day hike"
+reply = "just trail planning so far"
+
+[[fit]]
+name = "skill-view"
+tool = "skill_view"
+site = "tool:skill_view@dom/tools.py::SKILL_VIEW_TOOL"
+message = "show me how your trail planning skill works"
+arguments = { name = "trail-planning" }
+result = "Plan a day hike: distance, water stops, the weather the day before."
+reply = "distance, water stops, and a weather check the day before"
+
+[[fit]]
+name = "skill-manage"
+tool = "skill_manage"
+site = "tool:skill_manage@dom/tools.py::SKILL_MANAGE_TOOL"
+message = "make yourself a skill for planning picnics"
+arguments = { name = "picnic-planning", brief = "Plan a group picnic: who brings what, where, and a rain plan." }
+result = "Skill picnic-planning drafted."
+reply = "drafted a picnic planning skill"
+
+# ---- notes ----------------------------------------------------------------------------------------------------------
+
+[[fit]]
+name = "propose-memory-edit"
+tool = "propose_memory_edit"
+site = "tool:propose_memory_edit@dom/memory_edit.py::PROPOSE_MEMORY_EDIT_TOOL"
+message = "my notes still say Harbourside branch, i moved to the Eastgate branch"
+arguments = { file = "private/USER.md", op = "replace", reason = "Rowan moved to the Eastgate branch", old = "the Harbourside branch", text = "the Eastgate branch" }
+result = "A card for the edit waits for your tap."
+reply = "the fix is on a card for you"
+
+[[fit]]
+name = "memory-checkup"
+tool = "memory_checkup"
+site = "tool:memory_checkup@dom/memory_checkup.py::MEMORY_CHECKUP_TOOL"
+message = "can you check your notes about me for anything out of date?"
+result = "One line may be old: the Harbourside branch."
+reply = "only the branch line looks old"
+
+[[fit]]
+name = "carried-history"
+tool = "carried_history"
+site = "tool:carried_history@dom/tools.py::CARRIED_HISTORY_TOOL"
+from = "dom.tools.CARRIED_HISTORY_TOOL"
+message = "what activity have you carried over from my chats this week?"
+arguments = { action = "list", days = 7 }
+result = "Nothing carried this week."
+reply = "nothing carried over this week"
+
+# ---- friends' chats -------------------------------------------------------------------------------------------------
+
+[[fit]]
+name = "tell-owner"
+tool = "tell_owner"
+site = "tool:tell_owner@dom/tools.py::TELL_OWNER"
+chat = "friend.sora"
+who = "friend.sora"
+message = "can you let Rowan know I'll bring the sourdough on Saturday?"
+arguments = { text = "Sora says she'll bring the sourdough on Saturday.", reason = "Sora asked me to pass it on" }
+result = "The owner has it."
+reply = "he knows now"
+
+# ---- the web and videos ---------------------------------------------------------------------------------------------
+
+[[fit]]
+name = "web-search"
+tool = "web_search"
+site = "tool:web_search@dom/tools.py::_web_search_tool#1"
+message = "search the web for the ridge weather this saturday"
+arguments = { query = "ridge weather saturday" }
+result = "Saturday: sunny, 24 C, light wind."
+fenced = true
+reply = "sunny and 24 on saturday, light wind"
+
+[[fit]]
+name = "watch-video"
+tool = "watch_video"
+site = "tool:watch_video@dom/video_links.py::watch_tool#1"
+message = "what's this one about? https://example.com/watch/ridge-loop"
+arguments = { url = "https://example.com/watch/ridge-loop" }
+result = "Captions: a guide to the ridge loop trail, 9 km, with the halfway hut."
+note = "dom.video_links.DATA_NOTE"
+fenced = true
+reply = "going by the captions it's a guide to the ridge loop, 9 km"
+covers = ["prompt:dom/video_links.py::DATA_NOTE"]
+
+# ---- the T3 coding bridge -------------------------------------------------------------------------------------------
+
+[[fit]]
+name = "coding-overview"
+tool = "coding_overview"
+site = "tool:coding_overview@dom/t3/tools.py::TOOLS"
+from = "dom.t3.tools.TOOLS"
+message = "what's happening in my coding threads?"
+result = '{"threads": [{"title": "reading-log", "status": "idle"}]}'
+fenced = true
+reply = "just the reading-log thread, and it's idle"
+
+[[fit]]
+name = "coding-thread"
+tool = "coding_thread"
+site = "tool:coding_thread@dom/t3/tools.py::TOOLS"
+from = "dom.t3.tools.TOOLS"
+message = "where did the reading-log coding thread get to?"
+arguments = { thread = "reading-log" }
+result = '{"title": "reading-log", "status": "idle", "last": "Added the list page."}'
+fenced = true
+reply = "it added the list page and stopped there"
+
+[[fit]]
+name = "coding-search"
+tool = "coding_search"
+site = "tool:coding_search@dom/t3/tools.py::TOOLS"
+from = "dom.t3.tools.TOOLS"
+message = "find the coding thread about the reading log"
+arguments = { query = "reading log" }
+result = '[{"thread": "reading-log", "title": "reading-log"}]'
+fenced = true
+reply = "that's the reading-log thread"
+
+[[fit]]
+name = "coding-send"
+tool = "coding_send"
+site = "tool:coding_send@dom/t3/tools.py::TOOLS"
+from = "dom.t3.tools.TOOLS"
+message = "tell the reading-log thread to add a date to each line"
+arguments = { thread = "reading-log", text = "Add the finish date to each line of the log." }
+result = "Queued in reading-log."
+reply = "queued it in the reading-log thread"
+
+# ---- a plugin's tool (the acceptance tally), built through dom.plugins.tools._tool -------------------------------
+
+[[fit]]
+name = "plugin-tally"
+tool = "plugin_group_tally_tally"
+site = "tool-family:dom/plugins/tools.py::_tool#1"
+plugin = "tests/fixtures/acceptance/tally"
+chat = "group.hikers"
+who = "friend.milo"
+message = "Dom what's the tally at now?"
+result = "Count: 12"
+fenced = true
+reply = "12 so far"

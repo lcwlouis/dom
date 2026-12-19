@@ -37,6 +37,10 @@ EXTRA_CALLS = {
     "Action promise put back": "action promise put back",
     "Media nudge put back": "media nudge put back",
 }
+# The step names Dom writes into a turn's trace when a turn sends nothing on purpose, and how this report calls them.
+QUIET_STEPS = {
+    "Opener dropped: nothing real": "opener dropped by Jev: nothing real to say",
+}
 JEV_KINDS = ("triage", "guard")
 MODEL_TIMINGS = ("model", "fallback_model")
 TIMING = re.compile(r"^([a-z_]+)@(\d+)$")
@@ -160,6 +164,7 @@ def build_report(conn: sqlite3.Connection, *, days: int, now: datetime, all_chat
         out.extend(_first_useful(turns, has_calls=has_calls))
         out.extend(_effort(replied))
         out.extend(_extra_calls(replied))
+        out.extend(_quiet([turn for turn in turns if not turn.replied]))
     out.extend(_database(conn, missing))
     out.extend(f"\nnote: {line}" for line in dict.fromkeys(missing))
     return "\n".join(out) + "\n"
@@ -427,6 +432,16 @@ def _extra_calls(replied: list[Turn]) -> list[str]:
         steps = {step for step, name in EXTRA_CALLS.items() if name == label}
         count = sum(1 for turn in replied if steps & turn.steps)
         lines.append(f"  {label}: {count} of {plural(len(replied), 'turn')} ({count / len(replied):.0%})")
+    return lines
+
+
+def _quiet(quiet: list[Turn]) -> list[str]:
+    if not quiet:
+        return []
+    lines = ["", "Quiet on purpose"]
+    for step, label in QUIET_STEPS.items():
+        count = sum(1 for turn in quiet if step in turn.steps)
+        lines.append(f"  {label}: {count} of {plural(len(quiet), 'turn')} that sent nothing")
     return lines
 
 

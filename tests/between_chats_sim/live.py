@@ -3,7 +3,8 @@
 The simulator's transport (`transport.py`) asks one answerer per request. In a live run that is `PolicyAnswerer`, which
 sends each request one of three ways (spec §3.6, §3.7):
 
-- scripted: the reference Dom of CI mode, for the calls a scenario does not test;
+- scripted: the reference Dom of CI mode, for the calls a scenario does not test (and every Jev call when the run's
+  `Routes.jev` is "scripted");
 - replayed: a recorded exchange for the very same request body and repeat (`check` runs only);
 - live: the home chat model on the LAN or Jev on OpenRouter, recorded as it goes. The home model is asked one request at a
   time, retried once after a pause, and never fails over: a gate with another model's words in it would not measure Dom.
@@ -246,10 +247,11 @@ class PolicyAnswerer:
     mode: str  # check | gate
     repeat: int
     counts: dict[str, int] = field(default_factory=dict)
+    jev: str = "live"  # "scripted": Jev's calls are the script's too (`Routes.jev`)
 
     async def __call__(self, call: ModelCall, request: httpx.Request) -> Answer:
         kind = classify(call)
-        if not live_by_policy(kind, self.scenario):
+        if not live_by_policy(kind, self.scenario) or kind == "jev" and self.jev == "scripted":
             self._count("scripted")
             return await self.scripted(call, request)
         if self.mode == "check":

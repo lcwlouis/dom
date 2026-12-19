@@ -839,6 +839,7 @@ class OwnerError(Exception):
 
 MAX_SOUL_TURNS = 20  # messages in one soul conversation, the owner's and Dom's together
 MAX_SOUL_CHAT = 16_000  # characters in the whole conversation sent with one request
+SOUL_CHAT_SECONDS = 30  # one soul-conversation answer, and its one retry, each within this long
 def edit_dropped(file: str) -> str:
     """What Dom adds to his reply when the edit he had in mind can't be filed."""
     return f"I had a change in mind, but I couldn't pin it to one exact place in {file}. Ask me again and I'll quote it exactly."
@@ -924,7 +925,7 @@ async def soul_chat(app: App, turns: list[tuple[str, str]]) -> tuple[str, dict |
         return raw, reply.strip(), None if edit is None else _well_formed(edit)  # a malformed edit is no edit
 
     try:
-        async with asyncio.timeout(30):
+        async with asyncio.timeout(SOUL_CHAT_SECONDS):
             raw, reply, edit = await ask(messages)
     except ValueError as exc:
         error = str(exc) if not isinstance(exc, json.JSONDecodeError) else "Dom didn't answer clearly. Try again."
@@ -942,7 +943,7 @@ async def soul_chat(app: App, turns: list[tuple[str, str]]) -> tuple[str, dict |
         fixed = None
         if not problem.endswith("is unavailable"):
             try:
-                async with asyncio.timeout(30):
+                async with asyncio.timeout(SOUL_CHAT_SECONDS):
                     _, second_reply, second_edit = await ask(retry)
                 if second_edit is not None and _edit_problem(app, second_edit) is None:
                     fixed = second_reply, second_edit

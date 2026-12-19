@@ -52,7 +52,10 @@ async def run_live_once(scenario: Scenario, cast: Cast, settings: LiveSettings, 
             settings.http, settings.spend, chat_slots=settings.chat_slots, retry_pause=settings.retry_pause,
             sleep=settings.sleep, secrets=settings.secrets,
         )
-        policy = PolicyAnswerer(scenario, scripted_answerer(scenario, cast)(world), live, settings.recordings, settings.mode, repeat)
+        policy = PolicyAnswerer(
+            scenario, scripted_answerer(scenario, cast)(world), live, settings.recordings, settings.mode, repeat,
+            jev=settings.routes.jev,
+        )
         made.append((live, policy))
         return policy
 

@@ -77,12 +77,13 @@ async def test_caps_sets_stickers_per_set_and_unique_emoji_in_turn_note(make_app
     assert emoji[-1] not in context
 
 
-@pytest.mark.parametrize("value", [5, ["📚"], ""])
+@pytest.mark.parametrize("value", [5, ["📚"]])
 def test_action_rejects_invalid_sticker_values(value):
     with pytest.raises(ValidationError):
         Actions(sticker=value)
     assert Actions(sticker="📚").sticker == "📚"
     assert Actions().sticker is None
+    assert Actions(sticker="").sticker is None  # blank is no sticker, never a repair round
 
 
 async def test_executor_sends_a_matching_sticker_after_text(make_app):

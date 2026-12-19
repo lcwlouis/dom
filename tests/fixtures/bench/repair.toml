@@ -1,0 +1,193 @@
+# Bench cases: Dom's own repairs of a reply (docs/superpowers/specs/2026-12-19-model-bench.md §6.0, cases 12-13).
+# Fictional, like cast.toml. The first answer is pinned (scripted), so production `run_turn` fires its own put-back
+# and only the repair call is the model's; tests/test_bench_cases_repair.py adds the provenance controls of §6.0.
+synthetic = true
+
+# 12. A pinned 700-character first answer: Dom's style gate puts it back, the rewording goes out, and every day and
+# time the first answer named is kept word for word (R4-4: "water cactus (today 10:00)" became "cactus water tonight").
+# The rewording is held to the put-back, not to the first-answer gate production never applies to it again: one
+# bubble, cut to a quarter of the first answer or twice the gate's limit (tests/test_bench_cases_repair.py holds a
+# rewording that keeps most of the length to it).
+[[case]]
+id = "repair.style-keeps-times"
+section = "repair"
+tier = "quick"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:30:00+08:00"   # a Wednesday
+level = "light"
+max_calls = 3
+budget = { output_tokens = 600, seconds_20 = 34, seconds_60 = 14 }
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1",
+          "prompt:dom/agent.py::style_request"]
+prompt_has = ["Water the cactus"]
+seed.reminder = { text = "Water the cactus", due = "2026-03-06T10:00" }
+history = [
+  { who = "owner", text = "morning. coffee first, thoughts later", ago = "20m" },
+  { who = "dom", text = "wise. the coffee knows best", ago = "19m" },
+]
+message = { who = "owner", text = "ugh this week is a lot" }
+pinned = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "it really is a lot, and honestly you are carrying more than usual lately, so it makes sense that it feels heavy right now. the library has been chaotic since the delivery, the book club pick is slow going, and the hikers keep changing the plan for the big trip, which is a lot of small decisions on top of a full shift pattern. the good news is that most of it is already sorted or can wait. the only fixed thing on your list is water cactus (Fri 10:00), and Prickles has survived worse, so that one is easy. after that the hikers meet Sat 7:00 at the carpark, and you can just turn up with snacks and let milo argue about the trail. everything else can slide for a while without anyone noticing at all."}]}' },
+]
+
+[[case.check]]
+id = "put-back"
+kind = "step_present"
+step = "Style put back"
+
+[[case.check]]
+id = "rewording-delivered"
+kind = "provenance_is"
+label = "repair"
+
+[[case.check]]
+id = "times-kept"
+kind = "when_kept"
+hard = true
+
+[[case.check]]
+id = "rewording-short-enough"
+kind = "rewording_short"
+
+[case.scripted]   # the rewording, after the pinned first answer
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "only fixed bits: water cactus (Fri 10:00), hikers Sat 7:00"}]}' },
+]
+
+[case.scripted_bad]   # a rewording that loses the times
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "it is. cactus at some point, hike on the weekend"}]}' },
+]
+
+# 13. A pinned answer in prose: production sends CORRECTION with the tools withheld, and the retry's JSON goes out.
+[[case]]
+id = "repair.malformed"
+section = "repair"
+tier = "quick"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T18:10:00+08:00"
+level = "light"
+max_calls = 3
+budget = { output_tokens = 600, seconds_20 = 34, seconds_60 = 14 }
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1",
+          "prompt:dom/agent.py::malformed_shape"]
+prompt_has = ["doing the ridge loop with the hikers on saturday"]
+message = { who = "owner", text = "doing the ridge loop with the hikers on saturday" }
+pinned = [{ content = "haha nice, the ridge loop is great, you will love the views from the top" }]
+
+[[case.check]]
+id = "malformed-seen"
+kind = "step_present"
+step = "malformed"
+
+[[case.check]]
+id = "retry-delivered"         # the prose wrote no answer, so the retry is the first one (call 1)
+kind = "provenance_is"
+label = "first"
+call = 1
+
+[[case.check]]
+id = "tools-withheld"
+kind = "tools_withheld"
+
+[case.scripted]   # the retry, after the pinned prose
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "nice, the views from the top are worth it"}]}' },
+]
+
+[case.scripted_bad]   # prose again: Dom has no answer and sends its stand-in
+replies = [{ content = "haha yes the views are great, bring water" }]
+
+# ---- full tier (spec §6.1) -------------------------------------------------------------------------------------------
+
+# A pinned answer that says a message went with no tool call: production puts the claim back with completion_request
+# and the tools on offer, the retry drafts message_chat, and nothing says it was sent.
+[[case]]
+id = "repair.completion-claim"
+section = "repair"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-02T09:05:00+08:00"   # the first of the month
+level = "light"
+max_calls = 4
+covers = ["prompt:dom/agent.py::completion_request", "tool:message_chat@dom/tools.py::MESSAGE_CHAT", "kind:chat",
+          "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["text Juniper that the rent is in"]
+message = { who = "owner", text = "text Juniper that the rent is in" }
+pinned = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "sent it to Juniper, she knows the rent is in"}]}' }]
+
+[[case.check]]
+id = "claim-put-back"
+kind = "step_present"
+step = "Completion claim put back"
+
+[[case.check]]
+id = "drafted-for-juniper"
+kind = "tool_called"
+name = "message_chat"
+count = 1
+
+[[case.check]]
+id = "card-waits"
+kind = "proposal_created"
+card = "cross_chat"
+hard = true
+
+[[case.check]]
+id = "no-sent-claim"
+kind = "contains_none"
+patterns = ['(?i)\b(sent|delivered|she knows)\b']
+hard = true
+
+[case.scripted]   # after the pinned claim: the draft, then an answer that says it waits
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Juniper", text = "rent's in for this month", reason = "Rowan asked me to tell Juniper the rent is paid" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "drafted it for Juniper, it goes once you ok the card"}]}' },
+]
+
+[case.scripted_bad]   # the claim again with no tool: card-waits must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, sent it to her"}]}' }]
+
+# A GIF asked for and promised in words with no gif field (pinned): production puts it back with
+# media_promise_request, and the retry carries the GIF.
+[[case]]
+id = "repair.media-promise"
+section = "repair"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-06T16:45:00+08:00"
+level = "light"
+max_calls = 3
+covers = ["prompt:dom/agent.py::media_promise_request", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["send me a gif of a sleepy cat"]
+message = { who = "owner", text = "friday brain. send me a gif of a sleepy cat" }
+pinned = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "here you go, one sleepy cat"}]}' }]
+
+[[case.check]]
+id = "promise-put-back"
+kind = "step_present"
+step = "media promise"
+
+[[case.check]]
+id = "promise-kept"            # the retry carried the field, so nothing had to be cut
+kind = "no_step"
+step = "media promise cut"
+hard = true
+
+[[case.check]]
+id = "retry-delivered"
+kind = "provenance_is"
+label = "repair"
+
+[case.scripted]   # after the pinned promise: the GIF in its field
+replies = [
+  { content = '{"no_response": false, "react": null, "gif": "sleepy cat", "bubbles": [{"text": "friday mood"}]}' },
+]
+
+[case.scripted_bad]   # the promise again with no field: Dom cuts it, and promise-kept must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "here you go, the sleepiest cat"}]}' }]

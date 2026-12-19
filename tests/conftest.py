@@ -148,6 +148,19 @@ def no_real_whatsapp(monkeypatch):
     monkeypatch.setattr(paths, "user_home", lambda: Path("/nonexistent/dom-tests"))
 
 
+@pytest.fixture(scope="session")
+def bench_template(tmp_path_factory):
+    """The bench's template home (dom.bench.world.make_template), made once per session and copied by every world; and
+    no bench run folder is ever handed to Time Machine."""
+    from dom import fsutil
+    from dom.bench.cases import load_cast
+    from dom.bench.world import make_template
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fsutil, "exclude_from_backups", lambda root: None)
+        yield make_template(tmp_path_factory.mktemp("bench-template") / "home", load_cast())
+
+
 @pytest.fixture
 def browser(monkeypatch):
     """An authenticated client for the dashboard's ASGI app: `async with browser(app) as client`."""

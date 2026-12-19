@@ -583,19 +583,29 @@ class Actions(BaseModel):
         a repair round."""
         return value if isinstance(value, str) or value is None else None
 
+    @field_validator("gif", "sticker", "voice", "image", "outfit", mode="before")
+    @classmethod
+    def _blank_media_is_none(cls, value: object) -> object:
+        """A blank media field is no media, not a malformed answer (bench baseline: `"gif": ""` beside a goodnight cost
+        a repair round, which came back with no bubbles)."""
+        return None if isinstance(value, str) and not value.strip() else value
+
     @model_validator(mode="before")
     @classmethod
     def _blank_bubbles_beside_more(cls, data: object) -> object:
         """A blank bubble beside a sticker, other media, a reaction or another bubble carries nothing: it is dropped,
         not a malformed answer (R4-3: `{"bubbles": [{"text": ""}], "sticker": "🫥29"}` was put back twice, and the
-        sticker lost on the way). A blank answer with nothing else is still malformed."""
+        sticker lost on the way). A blank answer with nothing else, blank media included, is still malformed."""
         if not isinstance(data, dict) or not isinstance(data.get("bubbles"), list):
             return data
         kept = [b for b in data["bubbles"]
                 if not (isinstance(b, dict) and isinstance(b.get("text"), str) and not b["text"].strip())]
         if len(kept) == len(data["bubbles"]):
             return data
-        if kept or any(data.get(field) for field in (*MEDIA_FIELDS, "react")):
+        if kept or any(
+            (value := data.get(field)) and not (isinstance(value, str) and not value.strip())
+            for field in (*MEDIA_FIELDS, "react")
+        ):
             return {**data, "bubbles": kept}
         return data
 

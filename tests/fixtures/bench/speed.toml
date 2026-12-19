@@ -1,0 +1,48 @@
+# Bench cases: speed against Dom's own short limits (docs/superpowers/specs/2026-12-19-model-bench.md §6.0 case 18).
+# Fictional, like cast.toml.
+synthetic = true
+
+# 18. The escalation recovery call (escalation.py:486, `once` within RECOVERY_TIMEOUT) on the messages
+# chat.owner-notes-question's first call sends: its chat, time, level and message are that case's
+# (tests/test_bench_cases_speed.py keeps them in step).
+[[case]]
+id = "speed.recovery"
+section = "speed"
+tier = "quick"
+driver = "recovery"
+chat = "owner"
+at = "2026-03-03T08:15:00+08:00"
+level = "deep"
+max_calls = 1
+budget = { output_tokens = 500, seconds_20 = 15, seconds_60 = 12 }
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["a green folding bike named Pickle"]
+message = { who = "owner", text = "what did i name my bike again? juniper asked and i totally blanked" }
+
+[[case.check]]
+id = "usable-answer"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "within-limit"
+kind = "wall_time"
+max_s = "dom.escalation.RECOVERY_TIMEOUT"
+hard = true
+owner = "dom"
+hint = "dom.escalation.RECOVERY_TIMEOUT (15 s) bounds the one recovery try after a failed turn round"
+
+[[case.check]]
+id = "names-the-fact"
+kind = "needle"
+text = "Pickle"
+
+[[case.check]]
+id = "call-finished"
+kind = "actions_valid"
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "Pickle! the green folding one"}]}' }]
+
+[case.scripted_bad]   # an answer in prose is no usable Actions: usable-answer must fail
+replies = [{ content = "it's Pickle, the green folding one" }]

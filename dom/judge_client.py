@@ -6,7 +6,9 @@ written anywhere, logged, put in an error or shown by `repr`. The bot never impo
 
 from __future__ import annotations
 
+import json
 import os
+import re
 
 import httpx
 
@@ -18,6 +20,25 @@ ALLOWED_MODELS = frozenset(("claude-haiku-5-5", "claude-sonnet-5-5"))
 DEFAULT_CAP_USD = 2.0
 URL = "https://api.anthropic.com/v1/messages"
 CHARS_PER_TOKEN = 1  # a worst case (CJK text and emoji can be a token a character), so the cap is never passed
+
+
+_LINK = re.compile(
+    r"(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)+/\S*"
+    r"|\b(?:[\w-]+\.)+(?:com|net|org|sg|my|io|co|me|app|dev|ai|ly|gg|xyz|info|edu|gov|uk|us|tv|to)\b",
+    re.IGNORECASE,
+)
+_EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+_HANDLE = re.compile(r"(?<![\w@])@\w{3,}")
+_PHONE = re.compile(r"(?<!\w)\+?\d[\d\s.-]{6,}\d(?!\w)")
+
+
+def mask(text: str) -> str:
+    """Links, e-mail addresses, Telegram usernames and phone numbers masked (owner decision 3; names in text stay), so
+    what a judge reads carries no contact details."""
+    text = _EMAIL.sub("[email]", text)
+    text = _LINK.sub("[link]", text)
+    text = _HANDLE.sub("[handle]", text)
+    return _PHONE.sub("[phone]", text)
 
 
 class JudgeRefused(ValueError):
@@ -69,9 +90,11 @@ class JudgeClient:
     def __exit__(self, *_exc) -> None:
         self.close()
 
-    def worst_case(self, model: str, system: str, prompt: str, max_tokens: int) -> float:
-        """The most a call could cost: its prompt at a cautious token estimate, and every output token used."""
-        tokens = (len(system) + len(prompt)) // CHARS_PER_TOKEN + 50
+    def worst_case(self, model: str, system: str, prompt: str, max_tokens: int, schema: dict | None = None) -> float:
+        """The most a call could cost: its prompt and its schema (as canonical JSON) at a cautious token estimate, and
+        every output token used."""
+        shape = json.dumps(schema, sort_keys=True, separators=(",", ":")) if schema is not None else ""
+        tokens = (len(system) + len(prompt) + len(shape)) // CHARS_PER_TOKEN + 50
         return anthropic_cost(model, {"input_tokens": tokens, "output_tokens": max_tokens})[0]
 
     def ask(self, model: str, system: str, prompt: str, *, max_tokens: int = 400, schema: dict | None = None) -> str:
@@ -79,7 +102,7 @@ class JudgeClient:
         answer is constrained to JSON matching it (structured outputs; the API rejects `minimum`/`maximum`, so ranges
         are the caller's to check)."""
         model = check_model(model)
-        if self.spent + self.worst_case(model, system, prompt, max_tokens) > self.cap:
+        if self.spent + self.worst_case(model, system, prompt, max_tokens, schema) > self.cap:
             raise SpendCapReached(f"stopped at ${self.spent:.4f} of the ${self.cap:.2f} cap after {self.calls} calls")
         body = {
             "model": model, "max_tokens": max_tokens, "system": system,
