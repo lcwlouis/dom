@@ -1,0 +1,83 @@
+"""Present long plugin page contracts as streamable text on local chat servers."""
+
+import json
+
+OBJECT_GUIDANCE = "Use a nested object, never quoted JSON, including on rebuilds. "
+
+# A small worked example shows the two units and the three distinct cases. The actual
+# allowed fields (including custom lists and counters) come from the offered tool.
+_EXAMPLE = (
+    'Only for a requested money total: set records.list_total to the exact money field name from the request. '
+    'Keep the requested field names and order. In records.create, edit and other give distinct inputs and rows '
+    'with different data for the other group. Type decimals in input and store whole cents in values. '
+    'Examples of those three entries for a two-column list (adapt to the requested fields): '
+    '{"create":{"input":["Soap","2.40"],"values":["Soap","240"],"row":"Soap 2.40"},'
+    '"edit":{"input":["Soap","2.60"],"values":["Soap","260"],"row":"Soap 2.60"},'
+    '"other":{"input":["Ink","1.80"],"values":["Ink","180"],"row":"Ink 1.80"}}'
+)
+
+
+def prepare(body: dict) -> bool:
+    """Replace the offered draft schema on this wire request only. The original may be reused on fallback."""
+    tools = body.get("tools") or []
+    for index, tool in enumerate(tools):
+        streamed = streamable(tool)
+        if streamed is not tool:
+            body["tools"] = [*tools[:index], streamed, *tools[index + 1:]]
+            return True
+    return False
+
+
+def streamable(tool: dict) -> dict:
+    """vLLM's Qwen parser holds object parameters until the closing tag. Strings stream as generated."""
+    fn = tool.get("function") or {}
+    if fn.get("name") != "draft_plugin":
+        return tool
+    parameters = fn.get("parameters") or {}
+    props = parameters.get("properties") or {}
+    page = props.get("page") or {}
+    if page.get("type") != "object" or not page.get("properties"):
+        return tool
+    description = page.get("description", "").removeprefix(OBJECT_GUIDANCE)
+    keys = json.dumps(page["properties"], separators=(",", ":"))
+    text = {"type": "string", "description": (
+        f"One JSON object as text, no markdown. {description} Available keys and their schemas: {keys} {_EXAMPLE}")}
+    schema = {**parameters, "properties": {**props, "page": text}}
+    return {**tool, "function": {**fn, "parameters": schema}}
+
+
+def _unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
+
+
+def decode_page(text: str, *, wire: bool = False) -> dict:
+    """Decode one page contract. Only the explicit string wire format can declare no page."""
+    text = text.strip()
+    if len(text) <= 65536:
+        page, end = json.JSONDecoder(object_pairs_hook=_unique_keys).raw_decode(text)
+        tail = text[end:].strip()
+        if isinstance(page, dict):
+            if wire and not tail and len(page) == 1 and page.get("none") is True:
+                return page
+            # Some tool calls close the nested object twice. Never ignore any other trailing data.
+            if tail in ("", "}") and "scope" in page and "shared_state" in page:
+                return page
+    raise ValueError("expected one page object")
+
+
+def restore_pages(message: dict) -> None:
+    """Undo the wire representation only after assembly. Leave malformed input for normal tool errors."""
+    for call in message.get("tool_calls") or ():
+        fn = call.get("function") if isinstance(call, dict) else None
+        if not isinstance(fn, dict) or fn.get("name") != "draft_plugin":
+            continue
+        try:
+            args = json.loads(fn["arguments"], object_pairs_hook=_unique_keys)
+            text = args.get("page") if isinstance(args, dict) else None
+            if isinstance(text, str):
+                fn["arguments"] = json.dumps({**args, "page": decode_page(text, wire=True)}, allow_nan=False)
+        except (KeyError, ValueError, TypeError, RecursionError):
+            continue
