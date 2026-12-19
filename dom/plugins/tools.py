@@ -14,7 +14,7 @@ from dom.desktop.tools import untrusted
 from dom import guard, projects
 from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
-from dom.plugins import secrets as plugin_secrets, template
+from dom.plugins import draft_stream, secrets as plugin_secrets, template
 from dom.plugins.manifest import Plugin, ToolManifest
 from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError, PluginsUnavailable, storage_partition
 from dom.tools import Tool, TurnCtx, _start_desktop_task
@@ -46,23 +46,11 @@ def draft_plugin_unavailable(app: App) -> str | None:
 
 def _page_object(text: str) -> dict:
     """Accept one double-encoded page from a tool call, never a saved contract or a no-page sentinel."""
-    def unique(pairs):
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError("duplicate key")
-        return result
-
-    text = text.strip()
     try:
-        if len(text) <= 65536:
-            page, end = json.JSONDecoder(object_pairs_hook=unique).raw_decode(text)
-            # Some tool calls close the nested object twice. Never ignore any other trailing data.
-            if (text[end:].strip() in ("", "}") and isinstance(page, dict)
-                    and "scope" in page and "shared_state" in page):
-                return page
+        return draft_stream.decode_page(text)
     except (ValueError, RecursionError):
-        pass
-    raise projects.ProjectError("send page as a nested JSON object with scope and shared_state, not quoted text")
+        raise projects.ProjectError(
+            "send page as a nested JSON object with scope and shared_state, not quoted text") from None
 
 
 def draft_page_spec(value: object) -> dict | None:
@@ -349,7 +337,7 @@ DRAFT_PLUGIN_TOOL = Tool(
             "page": {
                 "type": "object",
                 "description": (
-                    "Use a nested object, never quoted JSON, including on rebuilds. Leave it out (or give {\"none\": true}) only for a plugin with "
+                    draft_stream.OBJECT_GUIDANCE + "Leave it out (or give {\"none\": true}) only for a plugin with "
                     "no page. When the plugin has or gets a page people open in the chat (a Mini App): what the owner "
                     "asked it to do, from his request, never from what you expect the build "
                     "to make. A page that keeps state is never ready without it. Dom's acceptance run holds "
