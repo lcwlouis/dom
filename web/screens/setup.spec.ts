@@ -68,6 +68,8 @@ test("the checklist shows the last self-test in one line, and what failed on tap
   await test.getByText("1 of 19 checks failed").click();
   await expect(page.getByText("Picture descriptions: the media model answered 404")).toBeVisible();
   await expect(page.getByText("Voice notes: no speech-to-text is set up")).toBeVisible();
+  // Let the background checklist read finish before closing the intercepted route.
+  await expect(page.getByRole("button", { name: "Check Plugins" })).toBeVisible();
 });
 
 test("set-up and optional parts are one line that opens on a tap; parts that need you stay open", async ({ page }) => {
