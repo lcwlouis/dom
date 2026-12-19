@@ -9,37 +9,48 @@ for (const theme of ["light", "dark"] as const) {
     await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
     await page.goto("/app/system");
     await expect(page.locator('[aria-controls="chat-details"]')).toBeVisible();
-    const geometry = () => page.evaluate(() => {
-      const root = document.documentElement;
-      const thumb = getComputedStyle(root, "::-webkit-scrollbar-thumb");
-      return {
-        width: window.innerWidth - root.clientWidth,
-        border: thumb.borderLeftWidth,
-        fill: thumb.backgroundColor,
-        track: getComputedStyle(root, "::-webkit-scrollbar-track").backgroundColor,
-      };
-    });
+    // Chromium can report a different pseudo-element state from the one it paints.
+    // Sample the native gutter through the middle of the thumb, away from its rounded ends.
+    const gutter = () => page.evaluate(() => innerWidth - document.documentElement.clientWidth);
+    const paintedRow = async () => {
+      const png = await page.screenshot({clip: {x: 1264, y: 48, width: 16, height: 1}});
+      return page.evaluate(async data => {
+        const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], {type: "image/png"}));
+        const ctx = new OffscreenCanvas(16, 1).getContext("2d")!;
+        ctx.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        const pixels = ctx.getImageData(0, 0, 16, 1).data;
+        return Array.from({length: 16}, (_, i) => `rgb(${pixels.slice(i * 4, i * 4 + 3).join(", ")})`);
+      }, png.toString("base64"));
+    };
     const canvas = await page.locator(".dashboard-new").evaluate(el => getComputedStyle(el).backgroundColor);
     await expect(page.locator("html")).toHaveCSS("background-color", canvas);
-    const normal = await geometry();
-    expect(normal).toEqual({
-      width: 16, border: "5px", fill: theme === "light" ? "rgb(110, 135, 123)" : "rgb(121, 162, 142)",
-      track: "rgba(0, 0, 0, 0)",
-    });
+    const normal = theme === "light" ? "rgb(110, 135, 123)" : "rgb(121, 162, 142)";
+    const active = theme === "light" ? "rgb(36, 96, 74)" : "rgb(167, 225, 190)";
+    const row = (border: number, fill: string) =>
+      Array.from({length: 16}, (_, i) => i < border || i >= 16 - border ? canvas : fill);
+    await page.mouse.move(640, 48);
+    expect(await gutter()).toBe(16);
+    expect(await paintedRow()).toEqual(row(5, normal));
+    const track = await page.evaluate(() => getComputedStyle(document.documentElement, "::-webkit-scrollbar-track").backgroundColor);
+    expect(track).toBe("rgba(0, 0, 0, 0)");
     if (process.env.DOM_SHOTS_DIR) await page.screenshot({path:process.env.DOM_SHOTS_DIR + "/" + theme + ".png"});
     await page.mouse.move(1272, 48);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    expect((await geometry()).width).toBe(normal.width);
+    expect(await gutter()).toBe(16);
+    expect(await paintedRow()).toEqual(row(3, active));
     if (process.env.DOM_SHOTS_DIR) await page.screenshot({path:process.env.DOM_SHOTS_DIR + "/" + theme + "-hover.png"});
     await page.mouse.down();
     await page.mouse.move(1272, 168, {steps:6});
     await page.mouse.up();
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
 
+    await page.mouse.move(640, 48);
     await page.goto("/app");
     const messages = page.getByRole("log");
     await expect(messages).toBeVisible();
-    await expect.poll(() => messages.evaluate(el => getComputedStyle(el, "::-webkit-scrollbar-thumb").backgroundColor)).toBe(normal.fill);
+    await expect.poll(() => messages.evaluate(el => getComputedStyle(el, "::-webkit-scrollbar-thumb").backgroundColor)).toBe(normal);
     await page.emulateMedia({forcedColors:"active"});
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--scroll-thumb"))).toBe("");
   });
