@@ -15,6 +15,8 @@ and `sim_runner`, as they pass `http_factory` for the cases.
 
 from __future__ import annotations
 
+import traceback
+
 import asyncio
 import json
 import os
@@ -75,7 +77,8 @@ async def run_components(settings: Settings, *, nav: bool, sim: bool, nav_runner
             raise
         except Exception as exc:
             found["errors"][part] = type(exc).__name__
-            print(f"{part}: not run ({type(exc).__name__})")
+            print(f"{part}: not run ({type(exc).__name__}: {str(exc)[:300]})")
+            traceback.print_exc()
             continue
         found["results"][part] = result if part == "nav" else sim_summary(result)
         found["ran"][part] = True

@@ -107,7 +107,7 @@ def test_no_nav_and_no_sim_skip_them_and_a_component_that_cannot_run_is_recorded
     assert code == 0 and [name for name, _ in parts.calls] == ["nav"]
     assert manifest["components"]["nav"] is False and manifest["components"]["sim"] is False
     assert manifest["component_errors"] == {"nav": "NavUnavailable"} and "nav" not in manifest
-    assert "nav: not run (NavUnavailable)" in capsys.readouterr().out
+    assert "nav: not run (NavUnavailable" in capsys.readouterr().out
 
 
 def test_a_route_violation_in_a_component_is_a_bench_bug(tmp_path, capsys):

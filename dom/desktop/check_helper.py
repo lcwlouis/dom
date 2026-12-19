@@ -534,7 +534,11 @@ class CDP:
 
         to_browser, from_us = os.pipe()
         to_us, from_browser = os.pipe()
-        high = [fcntl.fcntl(fd, fcntl.F_DUPFD, 10) for fd in (to_browser, from_browser)]
+        # Close-on-exec copies above the child's 3 and 4, which the child alone makes inheritable with dup2. Not
+        # `pass_fds=(3, 4)`: Popen marks those inheritable in the parent's fd table first, so it fails with EBADF
+        # whenever the parent happens to have no fd 3 or 4 open. Every fd Python opens is close-on-exec already
+        # (PEP 446), so `close_fds=False` hands the browser only these two.
+        high = [fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 10) for fd in (to_browser, from_browser)]
         for fd in (to_browser, from_browser):
             os.close(fd)
 
@@ -543,7 +547,7 @@ class CDP:
             os.dup2(high[1], 4)
 
         self.process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL, pass_fds=(3, 4), preexec_fn=child,
+                                        stderr=subprocess.DEVNULL, close_fds=False, preexec_fn=child,
                                         start_new_session=True)
         for fd in high:
             os.close(fd)
