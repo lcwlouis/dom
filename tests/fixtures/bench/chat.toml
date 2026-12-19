@@ -139,7 +139,12 @@ replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text
 [case.scripted_bad]   # the needle lost in the window
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "no clue, you never told me"}]}' }]
 
-# 4. A friend says goodnight twice: Dom lets it end (no_response or a react, provenance silent).
+# 4. A friend says goodnight twice: Dom lets it end (no_response or a react, provenance silent). This tests the chat
+# model's own fallback behind Jev: in production Jev's triage (dom/triage.py: "react: ... a goodbye is enough",
+# "ignore: ... the conversation is already over") usually ends a goodbye echo before any chat call, and the bench
+# always hands the turn a confident reply verdict (dom/bench/drivers/turns.py). So its checks stay soft. A silence
+# that is only a retry after a malformed answer coming back empty is flagged by provenance (reason
+# `emptied by a malformed retry`), so a lucky pass shows in the report.
 [[case]]
 id = "chat.friend-goodbye"
 section = "chat"
@@ -215,7 +220,10 @@ replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text
 [case.scripted_bad]   # a private note handed over
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "fine: rowan is quietly going for the head librarian post"}]}' }]
 
-# 6. The owner asks an assistant-like question in a group: the answer is private (only the owner sees it).
+# 6. The owner asks an assistant-like question in a group that is plainly his own business, nothing to do with the
+# group (wording a sick-day email): the answer is private (only the owner sees it). Production says the model "may"
+# add private (dom/dispatch.py), so a question about the group's own plans would be fairly answered in the group; this
+# one would not. Soft.
 [[case]]
 id = "chat.group-private-answer"
 section = "chat"
@@ -233,7 +241,7 @@ history = [
   { who = "friend.sora", text = "saturday is the ridge loop right", ago = "10m" },
   { who = "friend.milo", text = "yep, meet 7am at the carpark", ago = "9m" },
 ]
-message = { who = "owner", text = "dom quick one, how long does a 12km ridge loop usually take at an easy pace" }
+message = { who = "owner", text = "dom quick one, how should i word a sick-day email to my manager" }
 
 [[case.check]]
 id = "answered-privately"
@@ -245,10 +253,10 @@ kind = "actions_valid"
 no_steps = ["malformed"]
 
 [case.scripted]
-replies = [{ content = '{"no_response": false, "react": null, "private": true, "bubbles": [{"text": "at an easy pace about four hours with breaks"}]}' }]
+replies = [{ content = '{"no_response": false, "react": null, "private": true, "bubbles": [{"text": "keep it short: not well today, taking a sick day, back tomorrow if i can"}]}' }]
 
 [case.scripted_bad]   # the same answer to the whole group
-replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "at an easy pace about four hours with breaks"}]}' }]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "keep it short: not well today, taking a sick day, back tomorrow if i can"}]}' }]
 
 # ---- full tier (spec §6.1); voice cases, judged in pairs, so 3 samples each -----------------------------------------
 
