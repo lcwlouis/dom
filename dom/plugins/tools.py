@@ -50,7 +50,8 @@ def _page_object(text: str) -> dict:
         return draft_stream.decode_page(text)
     except (ValueError, RecursionError):
         raise projects.ProjectError(
-            "send page as a nested JSON object with scope and shared_state, not quoted text") from None
+            "page must contain one complete JSON object with scope and shared_state. Check closing braces "
+            "and duplicate keys. For records omit counter fields (value_label, start, buttons)") from None
 
 
 def draft_page_spec(value: object) -> dict | None:
@@ -119,7 +120,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         check_url_private_text(app.config, app.home, urls)
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
     except (ValueError, projects.ProjectError) as error:
-        return f"error: Not started: {error}."
+        retry = " Before retrying this page, call page_capabilities again." if preflight else ""
+        return f"error: Not started: {error}.{retry}"
     if spec is None:  # no page stated: never the last build's page reused unseen, and never a page left unchecked
         rows = [] if existing is None else await app.store.project_builds(projects.rel(projects.OWNER, project), 20)
         stored = projects.stored_page_spec(rows)
@@ -285,8 +287,8 @@ RECORD_SCHEMA = {
                    "for required validation, with exact warning message. Set list_total for a trusted decimal money "
                    "list only when the request identifies a money field to sum. Its create, edit and other each give "
                    "input (UI text, e.g. 3.50) and values (confirmed and stored strings, e.g. 350). For reject "
-                   "cases values always contain UI text. Dom formats the list_total rows and required-field warnings "
-                   "before approval. Never include uploaded data.",
+                   "cases give only values (UI text) and message, never input or row. Dom formats the list_total "
+                   "rows and required-field warnings before approval. Never include uploaded data.",
     "properties": {
         "fields": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
         "choices": {

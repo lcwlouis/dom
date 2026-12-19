@@ -10,10 +10,12 @@ _EXAMPLE = (
     'Only for a requested money total: set records.list_total to the exact money field name from the request. '
     'Keep the requested field names and order. In records.create, edit and other give distinct inputs and rows '
     'with different data for the other group. Type decimals in input and store whole cents in values. '
-    'Examples of those three entries for a two-column list (adapt to the requested fields): '
+    'Omit counter fields (value_label, start, buttons). Example entries inside records, including a rejected '
+    'input (adapt to the requested fields): '
     '{"create":{"input":["Soap","2.40"],"values":["Soap","240"],"row":"Soap 2.40"},'
     '"edit":{"input":["Soap","2.60"],"values":["Soap","260"],"row":"Soap 2.60"},'
-    '"other":{"input":["Ink","1.80"],"values":["Ink","180"],"row":"Ink 1.80"}}'
+    '"other":{"input":["Ink","1.80"],"values":["Ink","180"],"row":"Ink 1.80"},'
+    '"reject":[{"values":["","2.40"],"message":"Item is required"}]}'
 )
 
 

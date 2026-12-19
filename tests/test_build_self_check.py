@@ -697,6 +697,30 @@ def test_draft_page_unwraps_only_one_unambiguous_object():
         projects.check_page_spec(encoded)
 
 
+def test_draft_retry_keeps_decimal_inputs_and_corrects_only_the_invalid_example():
+    from test_plugin_acceptance import EXPENSES
+
+    invalid = {"input": ["", "1.25"], "message": "Item is required"}
+    records = {**EXPENSES["records"], "reject": [invalid]}
+    page = {**EXPENSES, "records": records}
+    with pytest.raises(projects.ProjectError, match="one complete JSON object") as exc:
+        plugin_tools.draft_page_spec(json.dumps(page) + ',"value_label":"Total"}')
+    assert "not quoted" not in str(exc.value)
+    with pytest.raises(projects.ProjectError, match="without counter fields"):
+        plugin_tools.draft_page_spec({**page, "value_label": "Total"})
+    with pytest.raises(projects.ProjectError, match=r"records\.reject\[0\]") as exc:
+        plugin_tools.draft_page_spec(json.dumps(page))
+    assert "values" in str(exc.value) and "keep input" in str(exc.value)
+    records["reject"] = [{"values": invalid["input"], "message": invalid["message"]}]
+    fixed = plugin_tools.draft_page_spec(json.dumps(page))["records"]
+    assert fixed["reject"][0]["values"] == ["", "1.25"]
+    assert fixed["edit"]["input"] == ["Tea", "3.75"]
+    assert fixed["edit"]["values"] == ["Tea", "375"]
+    records["edit"] = {"values": ["Tea", "375"], "row": "Tea 3.75"}
+    with pytest.raises(projects.ProjectError, match=r"records\.edit .*input"):
+        plugin_tools.draft_page_spec(page)
+
+
 @pytest.mark.parametrize("encoded", [False, True])
 async def test_record_draft_requires_fresh_matching_preflight(make_app, encoded):
     from test_plugin_acceptance import RECORDS
@@ -717,6 +741,12 @@ async def test_record_draft_requires_fresh_matching_preflight(make_app, encoded)
 
     needs = {"scope": "group", "state": "records", "image_intake": "none"}
     check = plugin_tools.PAGE_CAPABILITIES_TOOL.handler
+    await check(needs, turn)
+    malformed = json.dumps(RECORDS) + ',"value_label":"Total"}'
+    error = await DRAFT_PLUGIN_TOOL.handler({**args, "page": malformed}, turn)
+    assert "Not started" in error and "call page_capabilities again" in error
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert started == []
     for changed in ({"scope": "group", "shared_state": False}, {**PAGE, "scope": "group"},
                     {**RECORDS, "image_intake": "picker"}, {"none": True}):
         await check(needs, turn)

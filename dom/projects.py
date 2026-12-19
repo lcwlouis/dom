@@ -1109,13 +1109,16 @@ def check_records(data: object) -> dict:
     if "list_total" in data and total_field not in fields:
         raise ProjectError("records list_total must name one of the fields")
 
-    def example(item, key):
+    def example(item, key, path):
         keys = {"values", key}
         if total_field and key == "row":
             keys.add("input")
         if not isinstance(item, dict) or set(item) != keys:
             if "input" in keys:
-                raise ProjectError("each list_total record example needs input, values and row")
+                raise ProjectError(f"{path} needs input (decimal UI text), values (whole cents) and row for list_total")
+            if key == "message":
+                keep = ". For list_total keep input on create, edit and other" if total_field else ""
+                raise ProjectError(f"{path} needs only values (UI text) and message, omit input and row{keep}")
             if isinstance(item, dict) and "input" in item and "input" not in keys:
                 raise ProjectError(f"omit input here. Give only values (one string per field) and {key}")
             raise ProjectError(f"each record example needs values and {key}")
@@ -1140,8 +1143,8 @@ def check_records(data: object) -> dict:
             case["input"] = list(entry)
         return case
 
-    cases = {key: example(data.get(key), "row") for key in ("create", "edit", "other")}
-    invalid = [example(item, "message") for item in reject]
+    cases = {key: example(data.get(key), "row", f"records.{key}") for key in ("create", "edit", "other")}
+    invalid = [example(item, "message", f"records.reject[{i}]") for i, item in enumerate(reject)]
     examples = [*cases.values(), *invalid]
     if (len({case["row"] for case in cases.values()}) != 3
             or len({tuple(case.get("input", case["values"])) for case in examples}) != len(examples)):
