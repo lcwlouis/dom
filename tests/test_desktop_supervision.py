@@ -215,3 +215,28 @@ async def test_fix_round_receipt_tracks_the_current_attempt(make_app, monkeypatc
     assert evidence["retired_short"] == evidence["retired_long"] == 1
     assert evidence["short"] is evidence["long"] is None
     assert evidence["revisions"] == 0
+
+
+@pytest.mark.parametrize("period", [5, 6])
+def test_three_full_repetitions_and_no_cross_boundary_match(period):
+    shadow = BuildShadow()
+    for step in range(1, 3 * period):
+        shadow.observe(step, ("read", step % period, "", b""), {})
+    assert shadow.long is None
+    shadow.window.clear()  # genuine wait
+    for step in range(3 * period, 6 * period):
+        shadow.observe(step, ("read", step % period, "", b""), {})
+    assert shadow.evidence()["long"] == {"kind": f"cycle={period}", "step": 6 * period - 1, "later_pass": None}
+    assert shadow.evidence()["sustained"] is True
+    shadow.measured_progress(6 * period, {"project tests": (6 * period, True)})
+    assert shadow.evidence()["sustained"] is False
+    assert shadow.evidence()["long"]["later_pass"] == 6 * period
+    shadow.revised()
+    assert shadow.evidence()["long"] is None
+
+
+def test_two_different_short_loops_are_not_one_sustained_loop():
+    shadow = BuildShadow()
+    for step in range(12):
+        shadow.observe(step + 1, ("read", (step // 6, step % 2), "", b""), {})
+    assert shadow.short and shadow.long is None

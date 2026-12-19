@@ -88,6 +88,7 @@ async def test_long_success_needs_distinct_owner_cards_despite_a_real_pass(make_
     assert list(cards) == [150, 200]
     assert (row["steps"], row["auto_extra_steps"], row["extra_steps"]) == (202, 75, 175)
     assert projects.summary(receipt)["tests"] == "pass" and receipt["outcome"] == "done"
+    assert receipt["shadow"]["sustained"] is False
     assert receipt["shadow"]["short"] == {"kind": "cycle=2", "step": 91, "later_pass": 100}
     assert receipt["shadow"]["long"] == {"kind": "cycle=2", "step": 97, "later_pass": 100}
 
@@ -132,11 +133,14 @@ async def test_recent_window_boundary_with_short_warning_only(make_app, monkeypa
     assert receipt["shadow"]["long"] is None
 
 
-@pytest.mark.parametrize("period", [4, 5])
+@pytest.mark.parametrize("period", [4, 5, 6, 7])
 async def test_stall_after_renewal_needs_new_consent_even_without_a_warning(make_app, monkeypatch, period):
     steps = [*reads(150, period)]
     row, receipt, cards = await replay(make_app, monkeypatch, steps, approve=(100,))
     assert list(cards) == [100, 150] and row["steps"] == 150
     assert row["auto_extra_steps"] == 50 and receipt["outcome"] == "partial"
     assert receipt["shadow"]["short"] is None
-    assert receipt["shadow"]["long"] == ({"kind": "cycle=4", "step": 12, "later_pass": None} if period == 4 else None)
+    assert receipt["shadow"]["long"] == (
+        {"kind": f"cycle={period}", "step": period * 3, "later_pass": None} if period <= 6 else None
+    )
+    assert receipt["shadow"]["sustained"] is (period <= 6)

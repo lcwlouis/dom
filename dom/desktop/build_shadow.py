@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 WINDOW = 6
+MAX_PERIOD = 6
 
 
 @dataclass
@@ -41,7 +42,7 @@ def _pattern(window: list[tuple[bytes, set[str]]]) -> str:
 
 class BuildShadow:
     def __init__(self) -> None:
-        self.window: deque[tuple[bytes, set[str]]] = deque(maxlen=2 * WINDOW)
+        self.window: deque[tuple[bytes, set[str]]] = deque(maxlen=3 * MAX_PERIOD)
         self.passed: set[str] = set()
         self.short: _Alert | None = None
         self.long: _Alert | None = None
@@ -57,6 +58,8 @@ class BuildShadow:
         return {
             "revisions": self.revisions, "retired_short": self.retired_short, "retired_long": self.retired_long,
             "short": asdict(self.short) if self.short else None,
+            # A later check clears the suspicion. Retain the historical pair for evaluation.
+            "sustained": self.long is not None and self.long.later_pass is None,
             "long": asdict(self.long) if self.long else None,
         }
 
@@ -100,14 +103,21 @@ class BuildShadow:
         if kind and not self.short:
             self.short = _Alert(kind, step)
 
-        # Compare with a second rule in parallel. Two adjacent windows must agree,
-        # or the same four-action path must occur three times without progress.
-        if not self.long and len(window) == 2 * WINDOW:
+        # Two different paths of the same length are not one loop. Require an
+        # exact repeating path over at least twelve steps and three full cycles.
+        if not self.long and len(window) >= 2 * WINDOW:
             keys = [key for key, _ in window]
-            if kind and kind == _pattern(window[:WINDOW]):
-                self.long = _Alert(kind, step)
-            elif keys[4:] == keys[:-4]:
-                self.long = _Alert("cycle=4", step)
+            for period in range(1, MAX_PERIOD + 1):
+                size = max(2 * WINDOW, 3 * period)
+                if len(keys) >= size and keys[-size + period:] == keys[-size:-period]:
+                    self.long = _Alert(f"cycle={period}", step)
+                    break
+            else:
+                if kind == "repeated_unconfirmed" and _pattern(window[-2 * WINDOW:-WINDOW]) == kind:
+                    first = Counter(label for _, labels in window[-2 * WINDOW:-WINDOW] for label in labels)
+                    last = Counter(label for _, labels in window[-WINDOW:] for label in labels)
+                    if any(first[label] >= 3 and last[label] >= 3 for label in first):
+                        self.long = _Alert(kind, step)
 
     @contextmanager
     def reporting(self, run: Run, progress: Progress):
