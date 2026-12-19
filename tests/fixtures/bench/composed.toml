@@ -15,7 +15,8 @@ chat = "owner"
 at = "2026-03-05T15:30:00+08:00"   # a Thursday afternoon, six hours after the last message
 max_calls = 2
 budget = { output_tokens = 1200, seconds_20 = 63, seconds_60 = 23 }
-covers = ["kind:chat", "call:dom/openers.py::Openers._maybe#1", "prompt:dom/openers.py::NOTE"]
+covers = ["kind:chat", "call:dom/openers.py::Openers._maybe#1", "call:dom/dispatch.py::Dispatcher._compose_turn#1",
+          "prompt:dom/openers.py::NOTE"]
 prompt_has = ["made it in, the bus was packed again"]
 seed.entry = "opener"
 history = [
@@ -51,7 +52,7 @@ at = "2026-03-06T08:05:00+08:00"   # a Friday, five minutes after the 08:00 morn
 max_calls = 2
 budget = { output_tokens = 1500, seconds_20 = 78, seconds_60 = 28 }
 covers = ["kind:assistant", "call:dom/scheduled_send.py::compose_and_deliver#1",
-          "prompt:dom/assistant.py::INSTRUCTIONS", "prompt:dom/assistant.py::FORMAT"]
+          "call:dom/dispatch.py::Dispatcher._compose_turn#1"]
 prompt_has = ["Dentist check-up at the Harbourside clinic", "Call Juniper about the ferry refund"]
 seed.entry = "morning"
 seed.reminders = [
