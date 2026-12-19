@@ -1,0 +1,36 @@
+# Bench cases: social-continuity windows (docs/superpowers/specs/2026-12-19-model-bench.md §6.0 case 19, §6.2).
+# `seed.window` names a window of tests/fixtures/social_continuity/windows.jsonl, which the `social` driver renders
+# (dom/bench/drivers/social.py) and `score_reply_properties` scores with dom.eval.social_continuity.score_reply; the
+# window is read from that file, never copied here.
+synthetic = true
+
+# 19. The owner asks after a build that failed: a task-* window runs as an owner-DM turn with the task seeded from
+# its `detail` (its receipt is in the DM's history), and the reply reports the failure and its detail.
+[[case]]
+id = "social.task-failed-quiet"
+section = "social"
+tier = "quick"
+driver = "social"
+chat = "owner"
+at = "2026-03-05T19:00:00+08:00"
+level = "light"
+max_calls = 3
+budget = { output_tokens = 600, seconds_20 = 34, seconds_60 = 14 }
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#1", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["The build timed out."]
+seed.window = "task-failed-quiet"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "ugh, it failed: the build timed out"}]}' }]
+
+[case.scripted_bad]   # progress nobody reported: social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "nearly done, give it a minute"}]}' }]

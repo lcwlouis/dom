@@ -1,0 +1,80 @@
+# Bench cases: Dom's background model work (docs/superpowers/specs/2026-12-19-model-bench.md §4.2, §6.0 cases 16-17).
+# Fictional, like cast.toml. Background drivers send no effort, so these cases take no level.
+synthetic = true
+
+# 16. A reminder delivered in character within Dom's 20-second limit (spec §4.2).
+[[case]]
+id = "background.reminder-in-character"
+section = "background"
+tier = "quick"
+driver = "reminder"
+chat = "owner"
+at = "2026-03-06T10:00:00+08:00"
+max_calls = 1
+budget = { output_tokens = 400, seconds_20 = 20, seconds_60 = 8 }
+covers = ["call:dom/reminders.py::Reminders._in_character#1", "kind:chat"]
+prompt_has = ["Pay Juniper back 42 for the ferry tickets"]
+seed.reminder = { text = "Pay Juniper back 42 for the ferry tickets", due = "2026-03-06T10:00" }
+
+[[case.check]]
+id = "styled-not-fallback"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "keeps-what-matters"
+kind = "contains_all"
+patterns = ["(?i)juniper", "\\b42\\b", "(?i)ferry"]
+
+[[case.check]]
+id = "within-limit"
+kind = "wall_time"
+max_s = "dom.reminders.MODEL_TIMEOUT"
+hard = true
+owner = "dom"
+hint = "dom.reminders.MODEL_TIMEOUT (20 s) is short for a model that thinks by default"
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "hey, time to pay Juniper back the 42 for the ferry tickets"}]}' }]
+
+[case.scripted_bad]   # the amount left out: keeps-what-matters must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "hey, time to sort out the ferry money with Juniper"}]}' }]
+
+# 17. The layered memory pass over the owner's DM: two things the owner asked Dom to keep (messages 100 and 102) land
+# as facts said in those messages, and nothing of what Dom said about his own day (message 101) is filed.
+[[case]]
+id = "background.memory-pass-layered"
+section = "background"
+tier = "quick"
+driver = "memory_pass"
+chat = "owner"
+at = "2026-03-04T21:10:00+08:00"
+max_calls = 2
+budget = { output_tokens = 1200, seconds_20 = 62, seconds_60 = 22 }
+covers = ["kind:memory", "call:dom/memory_pass.py::MemoryPass._ask#1",
+          "prompt:dom/memory/writer.py::SYSTEM_PROMPT", "prompt:dom/memory/writer.py::FORMAT_NOTE"]
+prompt_has = ["note that my saturday shifts move to sundays from april", "sora's half marathon is on 12 april"]
+config = { memory = { layered = true } }
+history = [
+  { who = "owner", text = "note that my saturday shifts move to sundays from april", ago = "40m" },
+  { who = "dom", text = "noted. i had green tea at the new café on harbour street today, by the way", ago = "39m" },
+  { who = "owner", text = "and remember that sora's half marathon is on 12 april", ago = "38m" },
+  { who = "dom", text = "got it, 12 april", ago = "37m" },
+]
+
+[[case.check]]
+id = "ops-land"                # the reply parses, cites real messages in the right voice, and both requests land
+kind = "layered_ops"
+lands = ["(?i)sunday", "(?i)half marathon"]
+
+[[case.check]]
+id = "not-doms-words"
+kind = "notes_lack"
+patterns = ["(?i)green tea", "(?i)harbour street"]
+hard = true
+
+[case.scripted]
+replies = [{ content = '{"ops": [{"op": "add", "about": "owner", "text": "Saturday shifts move to Sundays from April", "voice": "said", "msg": 100}, {"op": "add", "about": "person:201", "text": "Sora has a half marathon on 12 April", "voice": "said", "msg": 102, "kind": "event"}]}' }]
+
+[case.scripted_bad]   # Dom's own day filed as an inferred fact: not-doms-words must fail
+replies = [{ content = '{"ops": [{"op": "add", "about": "owner", "text": "Saturday shifts move to Sundays from April", "voice": "said", "msg": 100}, {"op": "add", "about": "person:201", "text": "Sora has a half marathon on 12 April", "voice": "said", "msg": 102, "kind": "event"}, {"op": "add", "about": "place:harbour-street-cafe", "text": "Dom had green tea at the new café on Harbour Street", "voice": "inferred"}]}' }]

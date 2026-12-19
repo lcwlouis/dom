@@ -42,6 +42,9 @@ EMPTY_REPAIR_KEEPS = (STYLE_PUT_BACK, MEDIA_PROMISE)
 # Steps after which Dom delivers the candidate with some of its words cut, or replaced by a fixed line.
 CUTS = ("media promise cut", "Unsupported action claim blocked", "sticker labels taken out")
 STAND_INS = (NO_ANSWER_NOTICE, FRIEND_NO_ANSWER_LINE)
+# dom/dispatch.py's step when no call gave a usable answer (NoFinalAnswer); with no one waiting on a reply (an opener, a
+# scheduled message) its stand-in is silence, so nothing delivered after it is Dom's, not a chosen silence.
+NO_ANSWER = "no answer"
 FIXED_LINES = (
     NOTHING_LEFT, NO_STICKER, NOT_DONE, UNSET_REMINDER, GOAL_UNCHANGED, FOLLOW_UP_OPEN, NOTHING_TO_BACK, WAITING_LINE,
     WAITING_TASK_LINE,
@@ -80,6 +83,8 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
     if named.ambiguous:
         return result("unattributed", "more than one candidate")
     if sent is None or sent.says_nothing():
+        if NO_ANSWER in steps:
+            return result("stand-in")
         if named.candidate is not None and _says_nothing(named.parsed[named.candidate]):
             return result("silent", bubbles=named.candidate, fields=named.candidate)
         return result("unattributed", "nothing delivered" if named.candidate is not None else "no candidate")

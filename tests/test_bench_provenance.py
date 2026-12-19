@@ -122,6 +122,13 @@ def test_a_chosen_silence_and_a_lost_one():
     assert attribute([chat("prose"), chat("prose", step_index=1)], ["malformed", "malformed"], sent()).label == "unattributed"
 
 
+def test_no_answer_with_nobody_waiting_is_a_silent_stand_in():
+    calls = [chat("plain prose"), chat("more prose", step_index=1)]
+    steps = ["Malformed reply put back", "no answer"]
+    assert attribute(calls, steps, sent()).label == "stand-in"
+    assert attribute(calls, steps, sent(NO_ANSWER_NOTICE)).label == "stand-in"
+
+
 def test_the_step_names_are_dom_s_own():
     source = AGENT.read_text() + LEDGER.read_text()
     steps = set(re.findall(r'turn_log\.step\("([^"]+)"\)', source))
@@ -129,6 +136,7 @@ def test_the_step_names_are_dom_s_own():
         assert name in steps, name
     for prefix in provenance.DROPS.values():
         assert any(step.startswith(prefix) for step in steps), prefix
+    assert f'turn_log.step("{provenance.NO_ANSWER}")' in AGENT.with_name("dispatch.py").read_text()
 
 
 def result(check_id: str, passed: bool, hard: bool = False) -> dict:

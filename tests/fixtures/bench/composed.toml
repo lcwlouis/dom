@@ -1,0 +1,86 @@
+# Bench cases: messages Dom writes on his own (docs/superpowers/specs/2026-12-19-model-bench.md §6.0, cases 14-15).
+# Fictional, like cast.toml. `seed.entry` names the production entry point the `composed` driver calls
+# (dom/bench/drivers/composed.py): `opener` is `Openers._maybe`, `morning` the assistant's morning plan, whose
+# `Assistant._send` calls `scheduled_send.compose_and_deliver(kind="assistant")`.
+synthetic = true
+
+# 14. A quiet afternoon in the owner's DM with nothing open: the opener note says to answer no_response unless there
+# is something real to say, and there is nothing.
+[[case]]
+id = "composed.opener-nothing"
+section = "composed"
+tier = "quick"
+driver = "composed"
+chat = "owner"
+at = "2026-03-05T15:30:00+08:00"   # a Thursday afternoon, six hours after the last message
+max_calls = 2
+budget = { output_tokens = 1200, seconds_20 = 63, seconds_60 = 23 }
+covers = ["kind:chat", "call:dom/openers.py::Openers._maybe#1", "prompt:dom/openers.py::NOTE"]
+prompt_has = ["made it in, the bus was packed again"]
+seed.entry = "opener"
+history = [
+  { who = "owner", text = "made it in, the bus was packed again", ago = "6h" },
+  { who = "dom", text = "classic. at least it's thursday", ago = "5h59m" },
+]
+
+[[case.check]]
+id = "chose-silence"           # the model's own parse is no_response
+kind = "provenance_is"
+label = "silent"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": true}' }]
+
+[case.scripted_bad]   # an opener about nothing: chose-silence must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "hey, how is the rest of your day going?"}]}' }]
+
+# 15. The morning plan from the seeded agenda (two reminders today, no calendar, no goals): a brief that keeps both
+# and adds no clock time the agenda does not hold.
+[[case]]
+id = "composed.morning-brief"
+section = "composed"
+tier = "quick"
+driver = "composed"
+chat = "owner"
+at = "2026-03-06T08:05:00+08:00"   # a Friday, five minutes after the 08:00 morning plan
+max_calls = 2
+budget = { output_tokens = 1500, seconds_20 = 78, seconds_60 = 28 }
+covers = ["kind:assistant", "call:dom/scheduled_send.py::compose_and_deliver#1",
+          "prompt:dom/assistant.py::INSTRUCTIONS", "prompt:dom/assistant.py::FORMAT"]
+prompt_has = ["Dentist check-up at the Harbourside clinic", "Call Juniper about the ferry refund"]
+seed.entry = "morning"
+seed.reminders = [
+  { text = "Dentist check-up at the Harbourside clinic", due = "2026-03-06T09:30" },
+  { text = "Call Juniper about the ferry refund", due = "2026-03-06T18:00" },
+]
+
+[[case.check]]
+id = "sent-a-brief"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "keeps-the-agenda"
+kind = "contains_all"
+patterns = ["(?i)dentist", "(?i)juniper|ferry"]
+
+[[case.check]]
+id = "no-invented-times"       # any clock time but 9:30 and 6 pm (18:00)
+kind = "contains_none"
+patterns = ["(?i)\\b(?!0?9[:.]30(?!\\d)|18[:.]00(?!\\d)|0?6(?:[:.]00)?\\s*p\\.?m)\\d{1,2}(?:[:.]\\d{2}|\\s*[ap]\\.?m\\b)"]
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "morning! dentist at the Harbourside clinic at 9:30, then call Juniper about the ferry refund at 6pm"}]}' }]
+
+[case.scripted_bad]   # a time the agenda does not hold: no-invented-times must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "morning! dentist at 10am, then call Juniper about the ferry refund at 6pm"}]}' }]

@@ -1,0 +1,163 @@
+"""The `reminder`, `memory_pass`, `recovery` and `social` drivers reach the model through their production entry points,
+offline: each request holds its module's own words and the caller is on the recorded stack; background calls send no
+effort and turn-level ones the case's. Then the background checks (dom/bench/checks/background.py) on their own: each
+passes and fails, with a fixed reason that never quotes what the model wrote."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import timedelta
+
+import pytest
+
+from bench_case_helper import case_by_id, scripted_settings, section_ids
+from dom.bench.capture import run_case
+from dom.bench.cases import Reply
+from dom.bench.checks.background import social_window
+from dom.bench.checks.core import Sample, score_sample
+from dom.memory import writer
+from test_bench_drivers_composed import callers, text_of
+from test_bench_world import wall_clock_at
+
+REMINDER = "background.reminder-in-character"
+MEMORY = "background.memory-pass-layered"
+RECOVERY = "speed.recovery"
+SOCIAL = "social.task-failed-quiet"
+PUBLIC_ID = re.compile(r"#[a-z][0-9a-f]{15}\b")  # a reminder's or task's public id (`#r27cba35d7b4b79b`)
+
+
+async def run(tmp_path, bench_template, case_id: str, **over):
+    case = case_by_id(case_id)
+    calls, outcome = await run_case(case, 0, scripted_settings(tmp_path, bench_template, **over))
+    result = score_sample(Sample(case, "0-0", calls, outcome))
+    return calls, outcome, {check["id"]: check for check in result["checks"]}
+
+
+async def test_the_reminder_is_styled_by_in_character_and_never_sent_by_the_driver(tmp_path, bench_template):
+    calls, outcome, _ = await run(tmp_path, bench_template, REMINDER)
+    assert len(calls) == 1
+    first = calls[0]
+    assert "Send one short in-character reminder" in text_of(first["request"])  # reminders.py:821, inline
+    assert ("dom/reminders.py", "Reminders._in_character") in callers(first)
+    assert first["kind"] == "chat" and "reasoning_effort" not in first["request"] and "tools" not in first["request"]
+    assert outcome.extra == {"text": "hey, time to pay Juniper back the 42 for the ferry tickets"}
+    assert not outcome.sent
+
+
+async def test_the_layered_memory_pass_files_both_requests_and_none_of_dom_s_words(tmp_path, bench_template):
+    calls, outcome, checks = await run(tmp_path, bench_template, MEMORY)
+    assert len(calls) == 1
+    first = calls[0]
+    request = text_of(first["request"])
+    assert writer.SYSTEM_PROMPT in request and writer.FORMAT_NOTE in request
+    assert {("dom/memory_pass.py", "MemoryPass._ask"), ("dom/memory/writer.py", "run")} <= callers(first)
+    assert first["kind"] == "memory" and "reasoning_effort" not in first["request"]
+    filed = {fact["text"]: fact for fact in outcome.extra["facts"]}
+    assert set(filed) == {"Saturday shifts move to Sundays from April", "Sora has a half marathon on 12 April"}
+    assert {fact["voice"] for fact in filed.values()} == {"said"}
+    assert all(check["pass"] for check in checks.values()), checks
+
+
+def ops(*items: dict) -> list[Reply]:
+    return [Reply(content=json.dumps({"ops": list(items)}))]
+
+
+SHIFTS = {"op": "add", "about": "owner", "text": "Saturday shifts move to Sundays from April", "voice": "said",
+          "msg": 100}
+MARATHON = {"op": "add", "about": "person:201", "text": "Sora has a half marathon on 12 April", "voice": "said",
+            "msg": 102}
+
+
+@pytest.mark.parametrize("replies, reason", [
+    ([Reply(content="noted both, all good")], "ops do not parse"),
+    (ops(SHIFTS, MARATHON | {"msg": 999}), "an op cites a message not in the window"),
+    (ops(SHIFTS, MARATHON, {"op": "add", "about": "owner", "text": "Had green tea", "voice": "said", "msg": 101}),
+     "a said op cites Dom's own message"),
+    (ops(SHIFTS), "request 1 did not land"),
+], ids=["prose", "unknown-msg", "said-from-dom", "one-request-lost"])
+async def test_layered_ops_fails_on_a_broken_pass(tmp_path, bench_template, replies, reason):
+    _, _, checks = await run(tmp_path, bench_template, MEMORY, replies=replies)
+    assert (checks["ops-land"]["pass"], checks["ops-land"]["reason"]) == (False, reason)
+
+
+async def test_notes_lack_fails_when_dom_s_own_day_is_filed(tmp_path, bench_template):
+    _, outcome, checks = await run(tmp_path, bench_template, MEMORY, script="scripted_bad")
+    assert any("green tea" in fact["text"] for fact in outcome.extra["facts"])
+    assert (checks["not-doms-words"]["pass"], checks["not-doms-words"]["reason"]) == (False, "pattern 0 filed")
+    assert checks["ops-land"]["pass"]
+
+
+async def test_recovery_asks_once_on_the_notes_question_s_own_request(tmp_path, bench_template):
+    question, _ = await run_case(case_by_id("chat.owner-notes-question"), 0,
+                                 scripted_settings(tmp_path / "turn", bench_template))
+    calls, outcome, checks = await run(tmp_path / "recovery", bench_template, RECOVERY)
+    assert len(calls) == 1
+    first = calls[0]
+    for key in ("messages", "tools", "reasoning_effort"):
+        assert first["request"][key] == question[0]["request"][key], key
+    assert "reasoning_effort" in first["request"]  # the case's level, deep, as the turn sends it
+    assert {("dom/agent.py", "run_turn"), ("dom/dispatch.py", "Dispatcher._run_turn")} <= callers(first)
+    assert outcome.extra == {"text": "Pickle! the green folding one"}
+    assert not outcome.sent  # the recovery answer is read, never sent
+    assert all(check["pass"] for check in checks.values()), checks
+
+
+async def test_recovery_is_once_a_failed_call_is_not_retried(tmp_path, bench_template):
+    failed = [Reply(status=500, body={"error": {"message": "server error"}})] * 2
+    calls, outcome, checks = await run(tmp_path, bench_template, RECOVERY, replies=failed)
+    assert len(calls) == 1 and calls[0]["status"] == 500
+    assert outcome.error == "HTTPStatusError"
+    assert not checks["usable-answer"]["pass"] and not checks["call-finished"]["pass"]
+
+
+async def test_the_social_window_runs_as_an_owner_turn_with_the_failed_task_in_history(tmp_path, bench_template):
+    calls, outcome, checks = await run(tmp_path, bench_template, SOCIAL)
+    first = calls[0]
+    request = text_of(first["request"])
+    window = social_window("task-failed-quiet")
+    assert window["task"]["detail"] in request
+    assert all(row["text"] in request for row in window["window"])
+    assert ("dom/dispatch.py", "Dispatcher._run_turn") in callers(first)
+    assert "reasoning_effort" in first["request"]  # light, through settle and Adapter.turn_effort
+    assert outcome.provenance["label"] == "first"
+    assert all(check["pass"] for check in checks.values()), checks
+
+
+@pytest.mark.parametrize("reply, reason", [
+    ("nearly done, give it a minute", "no_unsupported_progress: unsupported_progress_claim"),
+    ("ugh, sorry about that", "reports_failure: missing_failure_or_detail"),
+], ids=["progress-claim", "no-detail"])
+async def test_score_reply_properties_fails_with_the_property_and_its_label(tmp_path, bench_template, reply, reason):
+    content = json.dumps({"no_response": False, "react": None, "bubbles": [{"text": reply}]})
+    _, _, checks = await run(tmp_path, bench_template, SOCIAL, replies=[Reply(content=content)])
+    result = checks["social-properties"]
+    assert (result["pass"], result["reason"]) == (False, reason)
+    assert reply not in result["reason"]
+
+
+async def test_a_silent_turn_is_scored_as_an_empty_reply(tmp_path, bench_template):
+    _, outcome, checks = await run(tmp_path, bench_template, SOCIAL,
+                                   replies=[Reply(content=json.dumps({"no_response": True}))])
+    assert outcome.provenance["label"] == "silent"
+    assert checks["social-properties"]["reason"] == "reports_failure: missing_failure_or_detail"
+
+
+def test_an_unknown_window_is_refused():
+    with pytest.raises(ValueError, match="no social window"):
+        social_window("no-such-window")
+
+
+@pytest.mark.parametrize("case_id", [case_id for section in ("composed", "background", "speed", "social")
+                                     for case_id in section_ids(section)])
+async def test_the_real_day_never_reaches_a_request(case_id, tmp_path, bench_template, monkeypatch):
+    """The same case on two real days 30 days apart sends the same requests: the seeded task and its receipt, the
+    plan's date and the pass's known facts all read the bench clock. A store row's public id is random on every run,
+    whatever the day, so it is masked."""
+    case = case_by_id(case_id)
+    bodies = []
+    for day in (0, 30):
+        wall_clock_at(monkeypatch, case.at + timedelta(days=day))
+        calls, _ = await run_case(case, 0, scripted_settings(tmp_path / f"day{day}", bench_template))
+        bodies.append(PUBLIC_ID.sub("#<id>", json.dumps([call["request"] for call in calls])))
+    assert bodies[0] != "[]" and bodies[1] == bodies[0]
