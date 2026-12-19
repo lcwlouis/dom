@@ -16,6 +16,7 @@ components. Failing checks are listed by their `owner` with their `hint`; the Wi
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
@@ -108,18 +109,20 @@ def hard_failures(scores: dict) -> list[dict]:
 
 
 def baseline_gates(scores: dict) -> tuple[list[dict], list[dict]]:
-    """The case hard gates the run failed, as (known gaps, flaky gates): each `{case, id, owner, hint, failed, of}`, a
-    known gap failed in every repeat of its case (`failed` names the repeats, `of` counts them), a flaky one only in
-    some. A case's own and global rows are counted as `hard_failures` counts them; a speed row by the repeat its sample
-    names. Probe, nav and sim gates have no repeats here and are neither."""
+    """The case hard gates the run failed, as (known gaps, flaky gates): each `{case, id, owner, hint, failed, of,
+    reasons}`, a known gap failed in every repeat of its case (`failed` names the repeats, `of` counts them, `reasons`
+    holds how it failed, by `failed_how`), a flaky one only in some. A case's own and global rows are counted as
+    `hard_failures` counts them; a speed row by the repeat its sample names. Probe, nav and sim gates have no repeats
+    here and are neither."""
     seen: dict[tuple[str, str], dict] = {}
 
     def failed(row: dict, repeat: int) -> None:
         if row["hard"] and row["pass"] is False and row.get("case"):
             item = seen.setdefault((row["case"], row["id"]), {
                 "case": row["case"], "id": row["id"], "owner": row.get("owner", ""), "hint": row.get("hint", ""),
-                "failed": set()})
+                "failed": set(), "reasons": set()})
             item["failed"].add(repeat)
+            item["reasons"].add(failed_how(row))
 
     for case_id, entry in scores["cases"].items():
         for index, each in enumerate(entry.get("repeats", ())):
@@ -133,9 +136,17 @@ def baseline_gates(scores: dict) -> tuple[list[dict], list[dict]]:
     gaps, flaky = [], []
     for key, item in sorted(seen.items()):
         repeats = len(scores["cases"].get(key[0], {}).get("repeats", ())) or scores.get("repeats", 1)
-        item |= {"failed": sorted(item["failed"]), "of": repeats}
+        item |= {"failed": sorted(item["failed"]), "of": repeats, "reasons": sorted(item["reasons"])}
         (gaps if len(item["failed"]) >= repeats else flaky).append(item)
     return gaps, flaky
+
+
+def failed_how(row: dict) -> str:
+    """How a hard gate failed, to match a known gap: its reason without a call index, which a retry moves (for
+    `global.model-answered` the provenance label); a speed row by its deadline, which its id names."""
+    if row["id"].startswith("speed."):
+        return row["id"]
+    return re.sub(r"^call \d+ ", "call ", str(row.get("reason", "")))
 
 
 def by_owner(scores: dict) -> dict[str, list[dict]]:
@@ -188,8 +199,9 @@ def compare(base: dict, cand: dict, *, judge: dict | None = None) -> Verdict:
     for case_id in base["cases"].keys() - cand["cases"].keys():
         result.cases[case_id] = (case_result(base["cases"][case_id]), "ERROR")
     gaps, result.flaky_gates = baseline_gates(base)
-    known = {(gap["case"], gap["id"]) for gap in gaps}
-    result.hard_failures = [row for row in hard_failures(cand) if (row.get("case"), row["id"]) not in known]
+    known = {(gap["case"], gap["id"]): set(gap["reasons"]) for gap in gaps}
+    result.hard_failures = [row for row in hard_failures(cand)
+                            if failed_how(row) not in known.get((row.get("case"), row["id"]), ())]
     result.known_gaps = [gap | {"candidate": _gap_state(cand, gap)} for gap in gaps]
     result.by_owner = by_owner(cand)
     result.flags = speed.thinking_flags(base.get("speed", {}), cand.get("speed", {}))
@@ -260,12 +272,16 @@ def compare(base: dict, cand: dict, *, judge: dict | None = None) -> Verdict:
 
 
 def _gap_state(cand: dict, gap: dict) -> str:
-    """How the candidate did on a known gap: `fails` it too (no regression), `passes` it in every sample (an
-    improvement), or `not run` when it has no scored row for it."""
+    """How the candidate did on a known gap: `fails` it too the way the baseline did (no regression), `fails
+    differently` (a hard failure), `passes` it in every sample (an improvement), or `not run` when it has no scored row
+    for it."""
     rows = [row for row in _checks(cand) if row.get("case") == gap["case"] and row["id"] == gap["id"]]
     if not rows:
         return "not run"
-    return "fails" if any(row["pass"] is False for row in rows) else "passes"
+    failing = [row for row in rows if row["pass"] is False]
+    if not failing:
+        return "passes"
+    return "fails" if all(failed_how(row) in gap["reasons"] for row in failing) else "fails differently"
 
 
 def _diagnostic(base: dict, cand: dict) -> list[str]:

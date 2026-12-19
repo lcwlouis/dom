@@ -635,7 +635,10 @@ time. A baseline case that is FAIL is a **baseline gap** (listed, excluded from 
 A case's hard gate (its own, a global one or a speed check, by case and check id) that the baseline fails **in every
 repeat** is a **known baseline gap**: a failure of the home model as it is today (a server stall, a Dom limit),
 not of the comparison. It does not make the comparison ineligible. The candidate failing the same gate on the same
-case is not a regression and not a hard-gate failure; passing it in every sample is reported as an improvement.
+case **the same way** is not a regression and not a hard-gate failure; passing it in every sample is reported as an
+improvement. The way is the failed row's reason (for `global.model-answered`, the provenance label), without a call
+index, and a speed row's deadline: a baseline that stalled on the server (`call-failed`) excuses no `stand-in` reply,
+which stays a hard failure (`fails differently`).
 Known gaps are listed at the top of `report.md` and `verdict.md`, each with its owner and hint and the candidate's
 result. The baseline must still pass every other hard gate: one it fails only in some repeats is a **flaky
 baseline** (listed with the repeats it failed), and a probe, nav or sim hard gate it fails is miscalibration too; both

@@ -136,8 +136,10 @@ def _gaps(gaps: list[dict], flaky: list[dict], *, intro: str) -> list[str]:
         for gap in gaps:
             state = gap.get("candidate")
             after = {"passes": "; candidate passes: an improvement", "fails": "; candidate fails it too",
+                     "fails differently": "; candidate fails it another way: a hard failure",
                      "not run": "; candidate has no result for it"}.get(state, "")
-            lines.append(f"- `{gap['id']}` ({gap['case']}): {gap['owner']}, {gap['hint'] or 'no hint'}{after}")
+            how = f" (failed: {', '.join(gap['reasons'])})" if gap.get("reasons") else ""
+            lines.append(f"- `{gap['id']}` ({gap['case']}): {gap['owner']}, {gap['hint'] or 'no hint'}{how}{after}")
     if flaky:
         lines += ["", "Hard gates failed only in some repeats (a flaky baseline: no verdict until fixed):", ""]
         lines += [f"- `{each['id']}` ({each['case']}): repeats {', '.join(map(str, each['failed']))} of {each['of']}"

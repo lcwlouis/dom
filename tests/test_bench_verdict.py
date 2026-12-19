@@ -217,6 +217,39 @@ def test_a_candidate_that_passes_a_known_gap_is_an_improvement():
     assert "passes: an improvement" in verdict_report("base", "cand", result, no_judge=False)
 
 
+def test_a_candidate_that_fails_a_known_gap_another_way_is_no_go():
+    """A baseline that stalled on the server excuses no stand-in reply: the gate must fail the same way."""
+    def answered(index, label):
+        failing = row("global.model-answered", ok=False, hard=True, case=GAP, sample=f"{index}-0") | {"reason": label}
+        return {"result": "FAIL", "samples": [{"sample": f"{index}-0", "label": label, "checks": [failing]}]}
+
+    def case(*labels):
+        repeats = [answered(index, label) for index, label in enumerate(labels)]
+        return {"section": "tools", "driver": "turn", "repeats": repeats}
+
+    base = stable() | {GAP: case("call-failed", "call-failed")}
+    result = compare(base, {key: entry("PASS") for key in stable()} | {GAP: case("stand-in")})
+    assert result.outcome == "NO-GO"
+    assert [(each["id"], each["reason"]) for each in result.hard_failures] == [("global.model-answered", "stand-in")]
+    assert [each["candidate"] for each in result.known_gaps] == ["fails differently"]
+    assert "(failed: call-failed); candidate fails it another way" in verdict_report("base", "cand", result,
+                                                                                   no_judge=False)
+    assert verdict.baseline_gates(scores(base))[0][0]["reasons"] == ["call-failed"]
+    same = compare(base, {key: entry("PASS") for key in stable()} | {GAP: case("call-failed")})
+    assert same.outcome == "GO" and [each["candidate"] for each in same.known_gaps] == ["fails"]
+
+
+def test_a_known_speed_gap_matches_on_its_deadline_not_the_call_index():
+    def first_token(sample, call):
+        return row("speed.first-token", ok=False, hard=True, case="chat.case-0", sample=sample) | {
+            "reason": f"call {call} hit first_byte"}
+
+    base = scores(stable(), speed_checks=[first_token("0-0", 0), first_token("1-0", 2)])
+    cand = scores({key: entry("PASS") for key in stable()}, repeats=1, speed_checks=[first_token("0-0", 1)])
+    result = verdict.compare(base, cand)
+    assert result.hard_failures == [] and [each["candidate"] for each in result.known_gaps] == ["fails"]
+
+
 def test_another_hard_gate_on_a_gap_case_is_still_no_go():
     base = stable() | {GAP: gated(True, True)}
     other = row("records", ok=False, hard=True, case=GAP, sample="0-0")
