@@ -23,7 +23,7 @@ MARKUP = ("<tool_call", "<|", "<function", "</think>")
 _ANALYSIS = re.compile(r"(?:^|\n)\s*analysis(?=[A-Z\n])|assistantfinal")
 _REFUSED_STEP = re.compile(r"effort (\S+) refused")  # dom.llm.ChatClient._post's step for a refused level
 MIN_ECHO = 20  # a reasoning text this long found in the content was echoed there
-LEVELLED = ("turn", "social", "recovery")  # the drivers that run a turn inside its level (dom.bench.drivers.turns)
+LEVELLED = ("turn", "tool_fit", "social", "recovery")  # the drivers that run a turn inside its level (drivers.turns)
 
 
 def _content(call: dict) -> str:

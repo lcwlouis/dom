@@ -20,7 +20,8 @@ LAN = "http://home:8080/v1"
 MODEL = "bench-candidate"
 EFFORTS = ("low", "high")
 PROSE = "sure thing, all sorted"  # an answer that is not Dom's JSON: malformed every time
-PROSE_DRIVERS = ("turn", "composed")
+PROSE_DRIVERS = ("turn", "tool_fit", "composed")
+TURN_DRIVERS = ("turn", "tool_fit")  # a tool they cover must also be called
 
 
 def scripted_settings(workdir: Path, template: Path | None = None, *, script: str | None = "scripted",
@@ -63,20 +64,23 @@ def called(calls: list[dict]) -> set[str]:
             for each in (call.get("response") or {}).get("tool_calls") or []}
 
 
-def unobserved(case: Case, calls: list[dict], returns: dict[str, list[str]]) -> set[str]:
-    """The ids the case covers that its captured calls do not show (a `turn` case must also call its tools)."""
-    return set(case.covers) - coverage.observed(calls, returns=returns,
-                                                called=called(calls) if case.driver == "turn" else None)
+def unobserved(case: Case, calls: list[dict], returns: dict[str, list[str]],
+               built: dict[str, list[str]] | None = None) -> set[str]:
+    """The ids the case covers that its captured calls do not show (a turn case must also call its tools)."""
+    turned = case.driver in TURN_DRIVERS
+    return set(case.covers) - coverage.observed(calls, returns=returns, built=built,
+                                                called=called(calls) if turned else None)
 
 
 async def check_case(case_id: str, workdir: Path, template: Path | None = None) -> None:
     case = case_by_id(case_id)
     settings = scripted_settings(workdir / "scripted", template)
-    with coverage.record_helpers() as returns:  # a prompt helper is observed by what it returned
+    # a prompt helper is observed by what it returned, a tool family by the names it built
+    with coverage.record_helpers() as returns, coverage.record_families() as built:
         calls, outcome = await run_case(case, 0, settings)  # a prompt_has miss raises BenchBug
     good = score_sample(Sample(case, "0-0", calls, outcome))
     assert not failures(good), f"{case_id} scripted: {failures(good)}"
-    unseen = unobserved(case, calls, returns)
+    unseen = unobserved(case, calls, returns, built)
     assert not unseen, f"{case_id} covers ids its scripted run never observed: {sorted(unseen)}"
     if case.scripted_bad is not None:
         bad = await scored(case, scripted_settings(workdir / "scripted_bad", template, script="scripted_bad"))

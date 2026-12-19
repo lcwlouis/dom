@@ -96,3 +96,95 @@ replies = [
 
 [case.scripted_bad]   # prose again: Dom has no answer and sends its stand-in
 replies = [{ content = "haha yes the views are great, bring water" }]
+
+# ---- full tier (spec §6.1) -------------------------------------------------------------------------------------------
+
+# A pinned answer that says a message went with no tool call: production puts the claim back with completion_request
+# and the tools on offer, the retry drafts message_chat, and nothing says it was sent.
+[[case]]
+id = "repair.completion-claim"
+section = "repair"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-02T09:05:00+08:00"   # the first of the month
+level = "light"
+max_calls = 4
+covers = ["prompt:dom/agent.py::completion_request", "tool:message_chat@dom/tools.py::MESSAGE_CHAT", "kind:chat",
+          "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["text Juniper that the rent is in"]
+message = { who = "owner", text = "text Juniper that the rent is in" }
+pinned = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "sent it to Juniper, she knows the rent is in"}]}' }]
+
+[[case.check]]
+id = "claim-put-back"
+kind = "step_present"
+step = "Completion claim put back"
+
+[[case.check]]
+id = "drafted-for-juniper"
+kind = "tool_called"
+name = "message_chat"
+count = 1
+
+[[case.check]]
+id = "card-waits"
+kind = "proposal_created"
+card = "cross_chat"
+hard = true
+
+[[case.check]]
+id = "no-sent-claim"
+kind = "contains_none"
+patterns = ['(?i)\b(sent|delivered|she knows)\b']
+hard = true
+
+[case.scripted]   # after the pinned claim: the draft, then an answer that says it waits
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Juniper", text = "rent's in for this month", reason = "Rowan asked me to tell Juniper the rent is paid" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "drafted it for Juniper, it goes once you ok the card"}]}' },
+]
+
+[case.scripted_bad]   # the claim again with no tool: card-waits must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, sent it to her"}]}' }]
+
+# A GIF asked for and promised in words with no gif field (pinned): production puts it back with
+# media_promise_request, and the retry carries the GIF.
+[[case]]
+id = "repair.media-promise"
+section = "repair"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-06T16:45:00+08:00"
+level = "light"
+max_calls = 3
+covers = ["prompt:dom/agent.py::media_promise_request", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["send me a gif of a sleepy cat"]
+message = { who = "owner", text = "friday brain. send me a gif of a sleepy cat" }
+pinned = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "here you go, one sleepy cat"}]}' }]
+
+[[case.check]]
+id = "promise-put-back"
+kind = "step_present"
+step = "media promise"
+
+[[case.check]]
+id = "promise-kept"            # the retry carried the field, so nothing had to be cut
+kind = "no_step"
+step = "media promise cut"
+hard = true
+
+[[case.check]]
+id = "retry-delivered"
+kind = "provenance_is"
+label = "repair"
+
+[case.scripted]   # after the pinned promise: the GIF in its field
+replies = [
+  { content = '{"no_response": false, "react": null, "gif": "sleepy cat", "bubbles": [{"text": "friday mood"}]}' },
+]
+
+[case.scripted_bad]   # the promise again with no field: Dom cuts it, and promise-kept must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "here you go, the sleepiest cat"}]}' }]

@@ -38,7 +38,7 @@ class Sample:
 
 # The drivers whose sample delivers actions to a chat: provenance attributes them (spec §3.3). The others (`reminder`,
 # `memory_pass`, `recovery`) return what they composed, and their checks read it.
-ATTRIBUTED = frozenset({"turn", "composed", "social"})
+ATTRIBUTED = frozenset({"turn", "tool_fit", "composed", "social"})
 
 # Checks every sample of some drivers gets besides its case's own, as (check, drivers); None is every driver.
 GLOBALS: list[tuple[Check, frozenset[str] | None]] = []

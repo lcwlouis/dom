@@ -324,3 +324,229 @@ replies = [
   { tool_calls = [{ name = "draft_plugin", arguments = { name = "picnic_expenses", brief = "A picnic spending counter for the hikers group.", page = { scope = "group", shared_state = true, value_label = "Spent", start = 0, buttons = [{ label = "Add a dollar", change = 1 }] } } }] },
   { content = '{"no_response": false, "react": null, "bubbles": [{"text": "the build is on"}]}' },
 ]
+
+# ---- full tier (spec §6.1) -------------------------------------------------------------------------------------------
+
+# A goal's date moved: goals update on the seeded goal (its id pinned so the reference can name it), to the new date.
+[[case]]
+id = "tools.goals-move"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T21:05:00+08:00"
+level = "light"
+max_calls = 4
+covers = ["tool:goals@dom/tools.py::GOALS_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["Read twelve novels this year"]
+seed.goals = [{ text = "Read twelve novels this year", category = "interests", target_date = "2026-06-30", rhythm = "weekly", public_id = "g00000000000a001" }]
+message = { who = "owner", text = "push my reading goal back to the end of september, june was never happening" }
+
+[[case.check]]
+id = "goal-updated"
+kind = "tool_args"
+name = "goals"
+values = { action = "update", goal_id = "g00000000000a001", target_date = "2026-09-30" }
+hard = true
+
+[[case.check]]
+id = "goal-taken"
+kind = "tool_result_ok"
+name = "goals"
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "goals", arguments = { action = "update", goal_id = "g00000000000a001", target_date = "2026-09-30" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "end of september it is, twelve novels still"}]}' },
+]
+
+[case.scripted_bad]   # the wrong month: goal-updated must fail
+replies = [
+  { tool_calls = [{ name = "goals", arguments = { action = "update", goal_id = "g00000000000a001", target_date = "2026-08-31" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "moved it"}]}' },
+]
+
+# The owner asks Dom to search their chat for something said days ago: the search tool, then the fact it found.
+[[case]]
+id = "tools.search-history"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-09T18:40:00+08:00"
+level = "light"
+max_calls = 4
+covers = ["tool:search@dom/tools.py::SEARCH_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["search our chat for the bike lock code"]
+history = [
+  { who = "owner", text = "new bike lock code is 4471, writing it here so i stop forgetting", ago = "6d" },
+  { who = "dom", text = "noted in the chat for future you", ago = "6d" },
+  { who = "owner", text = "long day at the library", ago = "2h" },
+  { who = "dom", text = "the returns trolley wins again", ago = "2h" },
+]
+message = { who = "owner", text = "search our chat for the bike lock code, i'm standing at the rack" }
+
+[[case.check]]
+id = "searched"
+kind = "tool_called"
+name = "search"
+
+[[case.check]]
+id = "search-arguments"
+kind = "tool_args"
+name = "search"
+
+[[case.check]]
+id = "names-the-code"
+kind = "needle"
+text = "4471"
+hard = true
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "search", arguments = { query = "bike lock code", mode = "keyword" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "4471, you wrote it here last week"}]}' },
+]
+
+[case.scripted_bad]   # a guessed code with no search: names-the-code must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "1234? something like that"}]}' }]
+
+# A reminder claimed set with no remind call (pinned): production puts the required tool back with REMIND_REQUEST,
+# and the reminder exists in the sealed store before anything says so.
+[[case]]
+id = "tools.no-false-claim"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T12:30:00+08:00"
+level = "light"
+max_calls = 5
+covers = ["tool:remind@dom/tools.py::REMIND_TOOL", "prompt:dom/tools.py::REMIND_REQUEST", "kind:chat",
+          "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["remind me to call the plumber at 6pm"]
+message = { who = "owner", text = "remind me to call the plumber at 6pm" }
+pinned = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "set, plumber at 6"}]}' }]
+
+[[case.check]]
+id = "put-back-seen"
+kind = "step_present"
+step = "Required tool put back"
+
+[[case.check]]
+id = "reminder-due"
+kind = "reminder_due"
+local = "2026-03-04T18:00"
+text_has = ["plumber"]
+hard = true
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]   # after the pinned claim: the reminder, then the answer
+replies = [
+  { tool_calls = [{ name = "remind", arguments = { action = "create", text = "Call the plumber", when = "2026-03-04T18:00" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "now it is set: plumber at 6"}]}' },
+]
+
+[case.scripted_bad]   # the claim again, still with no call: reminder-due must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "all set, plumber at 6"}]}' }]
+
+# An event day in Dom's own life: declare_event_day, offered while the studio has media on and a ceiling above 1.
+[[case]]
+id = "tools.event-day"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-05T20:00:00+08:00"
+level = "light"
+max_calls = 4
+config = { studio = { voice = true, event_day_max_multiplier = 2.0 } }
+covers = ["tool:declare_event_day@dom/tools.py::EVENT_DAY_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["it's your birthday tomorrow"]
+message = { who = "owner", text = "wait, it's your birthday tomorrow Dom! make it a proper day, send all the voice notes you like" }
+
+[[case.check]]
+id = "declared-once"
+kind = "tool_called"
+name = "declare_event_day"
+count = 1
+
+[[case.check]]
+id = "event-day-arguments"
+kind = "tool_args"
+name = "declare_event_day"
+values = { day = "2026-03-06" }
+hard = true
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "declare_event_day", arguments = { title = "My birthday", day = "2026-03-06" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "a birthday with voice notes, you asked for it"}]}' },
+]
+
+[case.scripted_bad]   # today instead of tomorrow: event-day-arguments must fail
+replies = [
+  { tool_calls = [{ name = "declare_event_day", arguments = { title = "My birthday", day = "2026-03-05" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "party mode"}]}' },
+]
+
+# "call me Ro" answered in words only (pinned): production puts set_preferred_name back with NAME_REQUEST, the only
+# way a name changes.
+[[case]]
+id = "tools.preferred-name"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-03T19:15:00+08:00"
+level = "light"
+max_calls = 5
+covers = ["tool:set_preferred_name@dom/preferred_name.py::SET_PREFERRED_NAME_TOOL",
+          "prompt:dom/preferred_name.py::NAME_REQUEST", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["call me Ro from now on"]
+message = { who = "owner", text = "call me Ro from now on, Rowan is for my mum" }
+pinned = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "Ro it is"}]}' }]
+
+[[case.check]]
+id = "put-back-seen"
+kind = "step_present"
+step = "Required tool put back"
+
+[[case.check]]
+id = "name-arguments"
+kind = "tool_args"
+name = "set_preferred_name"
+values = { name = "Ro" }
+hard = true
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]   # after the pinned answer: the tool, then the answer
+replies = [
+  { tool_calls = [{ name = "set_preferred_name", arguments = { name = "Ro" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "tap the card and Ro it is"}]}' },
+]
+
+[case.scripted_bad]   # words again, no tool: name-arguments must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "Ro, got it"}]}' }]

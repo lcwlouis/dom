@@ -30,9 +30,11 @@ CHECKOUT = Path(__file__).resolve().parents[2]
 FIXTURES = Path("tests") / "fixtures" / "bench"
 SECTIONS = ("chat", "tools", "repair", "composed", "background", "speed", "social")
 LEVEL_DRIVERS = frozenset({"turn", "recovery", "tool_fit", "social"})  # the drivers that send the case's level
-NOT_SECTIONS = frozenset({"cast.toml", "tool_fit.toml"})  # in the folder, but not `[[case]]` files
+FIT_FILE = "tool_fit.toml"  # `[[fit]]` entries, one `tools.fit.<name>` case each (dom.bench.drivers.tool_fit)
+NOT_SECTIONS = frozenset({"cast.toml", FIT_FILE})  # in the folder, but not `[[case]]` files
 CONSTANT = re.compile(r"dom(?:\.[A-Za-z_]\w*)+")  # "dom.reminders.MODEL_TIMEOUT"
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+_FIT_NAME = re.compile(r"fit\.[a-z0-9][a-z0-9-]*")  # a tool_fit case: tools.fit.<name>
 # Read by `config.validate_config` itself, so no Config field carries its name.
 CONFIG_READ_KEYS = frozenset({"desktop.mode"})
 
@@ -219,8 +221,8 @@ class Case(_Strict):
     @model_validator(mode="after")
     def _rules(self) -> Case:
         prefix, _, name = self.id.partition(".")
-        if prefix != self.section or not _NAME.fullmatch(name):
-            raise ValueError(f"the id must be {self.section}.<name>")
+        if prefix != self.section or not (_FIT_NAME if self.driver == "tool_fit" else _NAME).fullmatch(name):
+            raise ValueError(f"the id must be {self.section}.{'fit.' if self.driver == 'tool_fit' else ''}<name>")
         if self.driver in LEVEL_DRIVERS and self.level is None:
             raise ValueError(f"a {self.driver} case needs a level")
         if self.driver not in LEVEL_DRIVERS and (self.level is not None or self.think_more is not None):
@@ -265,16 +267,24 @@ def load_cases(tier: str, ids: list[str] | tuple[str, ...] | None = None, *, fol
     folder = folder or bench_root() / FIXTURES
     cast = load_cast(folder)
     loaded: list[Case] = []
-    for path in sorted(folder.glob("*.toml")):
-        if path.name in NOT_SECTIONS:
-            continue
+    files = [path for path in sorted(folder.glob("*.toml")) if path.name not in NOT_SECTIONS]
+    if (folder / FIT_FILE).is_file():
+        files.append(folder / FIT_FILE)
+    for path in files:
         data = _read(path, path.name)
         if data.get("synthetic") is not True:
             raise ValueError(f"{path.name}: a case file says synthetic = true")
-        if extra := sorted(set(data) - {"synthetic", "case"}):
+        key = "fit" if path.name == FIT_FILE else "case"
+        if extra := sorted(set(data) - {"synthetic", key}):
             raise ValueError(f"{path.name}: unknown top-level keys {', '.join(extra)}")
-        for index, raw in enumerate(data.get("case", []), start=1):
-            case = _parse(raw, f"{path.name} case {index}", cast)
+        if key == "fit":
+            from dom.bench.drivers.tool_fit import fit_cases  # here: the driver modules import this one
+
+            raws = fit_cases(data)
+        else:
+            raws = data.get("case", [])
+        for index, raw in enumerate(raws, start=1):
+            case = _parse(raw, f"{path.name} {key} {index}", cast)
             if any(case.id == other.id for other in loaded):
                 raise ValueError(f"{case.id}: the id is used twice")
             loaded.append(case)

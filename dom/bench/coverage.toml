@@ -2,72 +2,11 @@
 # (dom/bench/coverage.py, `dom bench cases --registry`) that no bench case covers, each with why. Generated from the
 # registries minus what the quick cases and the probes cover, then reviewed down to the §9.3 policy.
 #
-# Ids that only full-tier cases will reach carry the reason "covered by full tier, lands in task A4" (or A5). The task
-# deletes its own when its cases land: an id both covered and exempt fails the gate as stale. After plan task C1, only
-# those deletions touch this file.
+# Ids that only full-tier cases will reach carry the reason "covered by full tier, lands in task A5". The task deletes
+# its own when its cases land: an id both covered and exempt fails the gate as stale. After plan task C1, only those
+# deletions touch this file (task A4 has deleted its own).
 
 # ---- pending: the full tier ----------------------------------------------------------------------------------------
-
-[[exempt]]
-reason = "covered by full tier, lands in task A4"
-ids = [
-  # tools.fit.<tool>, goals-move, search-history, event-day, preferred-name (spec §6.1)
-  "tool:between_chats@dom/tools.py::BETWEEN_CHATS",
-  "tool:booking@dom/booking.py::offered#1",
-  "tool:booking@dom/booking.py::offered#2",
-  "tool:calendar@dom/google_tools.py::offered#1",
-  "tool:carried_history@dom/tools.py::CARRIED_HISTORY_TOOL",
-  "tool:coding_overview@dom/t3/tools.py::TOOLS",
-  "tool:coding_search@dom/t3/tools.py::TOOLS",
-  "tool:coding_send@dom/t3/tools.py::TOOLS",
-  "tool:coding_thread@dom/t3/tools.py::TOOLS",
-  "tool:contacts@dom/google_contacts.py::contacts_tool#1",
-  "tool:declare_event_day@dom/tools.py::EVENT_DAY_TOOL",
-  "tool:desktop_task_control@dom/tools.py::DESKTOP_TASK_CONTROL",
-  "tool:drive@dom/google_files.py::offered#1",
-  "tool:files@dom/files_tools.py::OWNER_FILES_TOOL",
-  "tool:files@dom/files_tools.py::SHARED_FILES_TOOL",
-  "tool:find_devices@dom/devices.py::FIND_DEVICES_TOOL",
-  "tool:gmail@dom/google_tools.py::offered#2",
-  "tool:goals@dom/tools.py::GOALS_TOOL",
-  "tool:guest_desktop_access@dom/tools.py::GUEST_DESKTOP_ACCESS",
-  "tool:jobs@dom/tools.py::JOBS_TOOL",
-  "tool:memory_checkup@dom/memory_checkup.py::MEMORY_CHECKUP_TOOL",
-  "tool:own_code@dom/tools.py::OWN_CODE_TOOL",
-  "tool:plugin_pitches@dom/plugins/tools.py::PLUGIN_PITCHES_TOOL",
-  "tool:propose_job@dom/tools.py::PROPOSE_JOB_TOOL",
-  "tool:propose_memory_edit@dom/memory_edit.py::PROPOSE_MEMORY_EDIT_TOOL",
-  "tool:request_guest_desktop@dom/tools.py::REQUEST_GUEST_DESKTOP",
-  "tool:request_secret@dom/tools.py::REQUEST_SECRET_TOOL",
-  "tool:search@dom/tools.py::SEARCH_TOOL",
-  "tool:self_inspect@dom/tools.py::SELF_INSPECT_TOOL",
-  "tool:set_preferred_name@dom/preferred_name.py::SET_PREFERRED_NAME_TOOL",
-  "tool:share_plugin_page@dom/plugins/tools.py::SHARE_PAGE_TOOL",
-  "tool:skill_manage@dom/tools.py::SKILL_MANAGE_TOOL",
-  "tool:skill_view@dom/tools.py::SKILL_VIEW_TOOL",
-  "tool:skills_list@dom/tools.py::SKILLS_LIST_TOOL",
-  "tool:start_desktop_task@dom/tools.py::START_DESKTOP_TASK",
-  "tool:switch_vibe@dom/tools.py::SWITCH_VIBE_TOOL",
-  "tool:tell_owner@dom/tools.py::TELL_OWNER",
-  "tool:watch_video@dom/video_links.py::watch_tool#1",
-  "tool:web_search@dom/tools.py::_web_search_tool#1",
-  "tool:write_brief@dom/tools.py::WRITE_BRIEF_TOOL",
-  "tool-family:dom/plugins/tools.py::_tool#1",  # the acceptance tally plugin's tool
-  # what those tools' results and required-tool put-backs say
-  "prompt:dom/desktop/tools.py::untrusted",
-  "prompt:dom/files_tools.py::DATA_NOTE",
-  "prompt:dom/google_tools.py::DATA_NOTE",
-  "prompt:dom/video_links.py::DATA_NOTE",
-  "prompt:dom/guest_desktop.py::REQUEST_TOOL_NOTE",
-  "prompt:dom/preferred_name.py::NAME_REQUEST",
-  "prompt:dom/tools.py::REMIND_REQUEST",
-  # repair.completion-claim, repair.media-promise, chat.owner-think-now
-  "prompt:dom/agent.py::completion_request",
-  "prompt:dom/agent.py::media_promise_request",
-  "prompt:dom/think_more.py::NOW_NOTE",
-  # the Markdown-notes chat frame: the bench world runs layered memory, so the quick cases observe FRAME_LAYERED
-  "prompt:dom/prompt.py::FRAME",
-]
 
 [[exempt]]
 reason = "covered by full tier, lands in task A5"

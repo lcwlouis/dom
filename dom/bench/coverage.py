@@ -550,10 +550,11 @@ def offered(captured: Iterable[dict]) -> set[tuple[str, str]]:
 
 
 def observed(captured: list[dict], *, returns: dict[str, list[str]] | None = None, called: set[str] | None = None,
-             registries: tuple[dict, dict, dict] | None = None) -> set[str]:
+             registries: tuple[dict, dict, dict] | None = None, built: dict[str, list[str]] | None = None) -> set[str]:
     """The registry ids a case's captured calls show: call ids on a recorded stack, the kinds, the tools offered (and
-    called, when `called` is given: a turn case), the prompt texts whose segments all reached one message, and the
-    prompt helpers (`returns`, from `record_helpers`) one of whose returns did."""
+    called, when `called` is given: a turn case), a tool family by the names its builder returned (`built`, from
+    `record_families`), the prompt texts whose segments all reached one message, and the prompt helpers (`returns`,
+    from `record_helpers`) one of whose returns did."""
     known_calls, known_tools, known_prompts = registries or (calls(), tools(), prompts())
     found: set[str] = set()
     for call in captured:
@@ -565,9 +566,10 @@ def observed(captured: list[dict], *, returns: dict[str, list[str]] | None = Non
                 found.add(f"kind:{kind}")
     shown = offered(captured)
     for site in known_tools.values():
-        if not site.name or (called is not None and site.name not in called):
-            continue
-        if any(name == site.name and site.schema_hash in (None, digest) for name, digest in shown):
+        names = {site.name} if site.name else set((built or {}).get(site.id, ()))
+        if called is not None:
+            names &= called
+        if any(name in names and site.schema_hash in (None, digest) for name, digest in shown):
             found.add(site.id)
     texts = sent_messages(captured)
     for prompt in known_prompts.values():
@@ -591,16 +593,57 @@ def record_helpers(registered: dict[str, Prompt] | None = None) -> Iterator[dict
             continue
         module_name, _, name = prompt.helper.rpartition(".")
         original = getattr(importlib.import_module(module_name), name)
-        wrapper = _recording(original, returns.setdefault(prompt.id, []))
-        for module in list(sys.modules.values()):
-            if getattr(module, "__name__", "").split(".")[0] == "dom" and getattr(module, name, None) is original:
-                patched.append((module, name, original))
-                setattr(module, name, wrapper)
+        _patch(name, original, _recording(original, returns.setdefault(prompt.id, [])), patched)
     try:
         yield returns
     finally:
-        for module, name, original in reversed(patched):
-            setattr(module, name, original)
+        _unpatch(patched)
+
+
+@contextmanager
+def record_families(registered: dict[str, ToolSite] | None = None) -> Iterator[dict[str, list[str]]]:
+    """Wrap the module function holding each tool-family site, wherever `dom` bound it, to record the names of the
+    tools it built while the block runs: {family id: [names]}. A family has no name of its own, so `observed` matches
+    it by these."""
+    built: dict[str, list[str]] = {}
+    patched: list[tuple[Any, str, Any]] = []
+    for site in (registered or tools()).values():
+        if site.name:
+            continue
+        path, _, place = site.id.removeprefix("tool-family:").partition("::")
+        name = place.partition("#")[0]
+        original = getattr(importlib.import_module(_module(path)), name, None) if "." not in name else None
+        if callable(original):
+            _patch(name, original, _building(original, built.setdefault(site.id, [])), patched)
+    try:
+        yield built
+    finally:
+        _unpatch(patched)
+
+
+def _patch(name: str, original: Any, wrapper: Any, patched: list[tuple[Any, str, Any]]) -> None:
+    """Bind `wrapper` in place of `original` under `name` in every `dom` module that holds it."""
+    for module in list(sys.modules.values()):
+        if getattr(module, "__name__", "").split(".")[0] == "dom" and getattr(module, name, None) is original:
+            patched.append((module, name, original))
+            setattr(module, name, wrapper)
+
+
+def _unpatch(patched: list[tuple[Any, str, Any]]) -> None:
+    for module, name, original in reversed(patched):
+        setattr(module, name, original)
+
+
+def _building(original: Any, into: list[str]) -> Any:
+    @functools.wraps(original)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        value = original(*args, **kwargs)
+        for tool in value if isinstance(value, list | tuple) else [value]:
+            if isinstance(getattr(tool, "name", None), str):
+                into.append(tool.name)
+        return value
+
+    return wrapper
 
 
 def _recording(original: Any, into: list[str]) -> Any:

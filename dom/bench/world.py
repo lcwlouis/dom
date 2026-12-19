@@ -17,7 +17,7 @@ import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -31,11 +31,14 @@ from dom.bench.cases import CHECKOUT, Case, Cast, Line
 from dom.bench.stubs import StubFleet
 from dom.config import AUTO_EFFORT, validate_config
 from dom.dispatch import Dispatcher
+from dom.escalation import RETRY_OFFER_SECONDS
 from dom.gifs import GifSearch
+from dom.goals import MAX_ACTIVE as MAX_GOALS
 from dom.home import Home, init_home
 from dom.llm import ChatClient, FallbackClient, routed_client
 from dom.media import MediaDescriber
 from dom.memory import service as memory_service
+from dom.memory_edit import CHAT_SOURCE as MEMORY_EDIT_SOURCE
 from dom.models import IncomingMessage, StoredMessage
 from dom.presence import Presence
 from dom.reminders import MAX_ACTIVE as MAX_REMINDERS
@@ -350,5 +353,53 @@ async def _seed_reminders(world: World, value: Any) -> None:
         )
 
 
+async def _seed_goals(world: World, value: Any) -> None:
+    """`seed.goals = [{text, category, target_date, rhythm, public_id}]`: active goals, written by the store's own
+    insert. `public_id` replaces the random id the database gave the row, so a scripted reference can name it; a live
+    model reads it from the turn's goal block as production shows it."""
+    store = world.app.store
+    for row in value:
+        goal = await store.create_goal(
+            row["text"], row.get("category", ""), row.get("target_date"), row.get("rhythm", ""),
+            world.clock().isoformat(), MAX_GOALS,
+        )
+        if goal is not None and (public := row.get("public_id")):
+            def pin(goal_id=goal["id"], public=public) -> None:
+                with store._tx() as conn:
+                    conn.execute("UPDATE goals SET public_id = ? WHERE id = ?", (public, goal_id))
+
+            await store._run(pin)
+
+
+async def _seed_journal(world: World, value: Any) -> None:
+    """`seed.journal = [{day, text}]`: Dom's own diary entries, written as his journal writes them."""
+    for row in value:
+        world.app.home.append_journal(date.fromisoformat(row["day"]), row["text"])
+
+
+async def _seed_model_offer(world: World, value: Any) -> None:
+    """`seed.model_offer = {model, state}`: the owner was just offered a switch to `model` on a card, as
+    `EscalationTurn.remember` records it, still within its retry window."""
+    escalation = world.app.dispatch.escalation
+    escalation.last_card = (world.app.owner_id, value["model"], value["state"],
+                            escalation.clock() + RETRY_OFFER_SECONDS)
+
+
+async def _seed_desktop_task(world: World, value: Any) -> None:
+    """`seed.desktop_task = {brief, build}`: an active desktop task of the owner's, a build of `build` ({kind, name})
+    when given, queued by the store's own insert."""
+    app = world.app
+    await app.store.enqueue_desktop_task(app.owner_id, value["brief"], build=value.get("build"))
+
+
+async def _seed_memory_edit(world: World, value: Any) -> None:
+    """`seed.memory_edit = {file, op, old, text, reason}`: a note edit waiting for the owner's OK, filed as Dom's
+    `propose_memory_edit` files one (on a structured fact when memory is layered), without the card's message."""
+    await world.app.proposals.create("memory_edit", "", dict(value), MEMORY_EDIT_SOURCE, notify=False)
+
+
 # The `seed` keys the world writes; a driver seeds any other key it reads itself.
-SEEDERS = {"reminder": _seed_reminders, "reminders": _seed_reminders}
+SEEDERS = {
+    "reminder": _seed_reminders, "reminders": _seed_reminders, "goals": _seed_goals, "journal": _seed_journal,
+    "model_offer": _seed_model_offer, "desktop_task": _seed_desktop_task, "memory_edit": _seed_memory_edit,
+}
