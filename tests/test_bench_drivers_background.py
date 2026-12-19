@@ -5,6 +5,7 @@ passes and fails, with a fixed reason that never quotes what the model wrote."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from datetime import timedelta
@@ -16,7 +17,9 @@ from dom.bench.capture import run_case
 from dom.bench.cases import Reply
 from dom.bench.checks.background import social_window
 from dom.bench.checks.core import Sample, score_sample
+from dom.escalation import RECOVERY_TIMEOUT
 from dom.memory import writer
+from dom.reminders import MODEL_TIMEOUT
 from test_bench_drivers_composed import callers, text_of
 from test_bench_world import wall_clock_at
 
@@ -41,7 +44,8 @@ async def test_the_reminder_is_styled_by_in_character_and_never_sent_by_the_driv
     assert "Send one short in-character reminder" in text_of(first["request"])  # reminders.py:821, inline
     assert ("dom/reminders.py", "Reminders._in_character") in callers(first)
     assert first["kind"] == "chat" and "reasoning_effort" not in first["request"] and "tools" not in first["request"]
-    assert outcome.extra == {"text": "hey, time to pay Juniper back the 42 for the ferry tickets"}
+    assert outcome.extra == {"text": "hey, time to pay Juniper back the 42 for the ferry tickets",
+                             "timed_s": outcome.extra["timed_s"]}
     assert not outcome.sent
 
 
@@ -53,6 +57,8 @@ async def test_the_layered_memory_pass_files_both_requests_and_none_of_dom_s_wor
     assert writer.SYSTEM_PROMPT in request and writer.FORMAT_NOTE in request
     assert {("dom/memory_pass.py", "MemoryPass._ask"), ("dom/memory/writer.py", "run")} <= callers(first)
     assert first["kind"] == "memory" and "reasoning_effort" not in first["request"]
+    # joined with Dom's own trace entry, though a memory call is not a Turn log call: the speed rows read its deadline
+    assert first["trace"] is not None and first["trace"]["kind"] == "memory" and first["trace"]["status"] == 200
     filed = {fact["text"]: fact for fact in outcome.extra["facts"]}
     assert set(filed) == {"Saturday shifts move to Sundays from April", "Sora has a half marathon on 12 April"}
     assert {fact["voice"] for fact in filed.values()} == {"said"}
@@ -98,9 +104,23 @@ async def test_recovery_asks_once_on_the_notes_question_s_own_request(tmp_path, 
         assert first["request"][key] == question[0]["request"][key], key
     assert "reasoning_effort" in first["request"]  # the case's level, deep, as the turn sends it
     assert {("dom/agent.py", "run_turn"), ("dom/dispatch.py", "Dispatcher._run_turn")} <= callers(first)
-    assert outcome.extra == {"text": "Pickle! the green folding one"}
+    assert outcome.extra == {"text": "Pickle! the green folding one", "timed_s": outcome.extra["timed_s"]}
     assert not outcome.sent  # the recovery answer is read, never sent
     assert all(check["pass"] for check in checks.values()), checks
+
+
+@pytest.mark.parametrize(("case_id", "limit"), [(RECOVERY, RECOVERY_TIMEOUT), (REMINDER, MODEL_TIMEOUT)])
+async def test_within_limit_times_dom_s_own_limited_call_not_the_driver(case_id, limit, tmp_path, bench_template):
+    _, outcome, checks = await run(tmp_path, bench_template, case_id)
+    assert 0 <= outcome.extra["timed_s"] <= outcome.wall_s and checks["within-limit"]["pass"]
+
+    def within(**over):
+        changed = dataclasses.replace(outcome, **over)
+        result = score_sample(Sample(case_by_id(case_id), "0-0", [], changed))
+        return next(check for check in result["checks"] if check["id"] == "within-limit")["pass"]
+
+    assert within(wall_s=limit + 1)  # the turn or lookup around the call: harness time, not Dom's limit
+    assert not within(extra={**outcome.extra, "timed_s": limit + 0.5})
 
 
 async def test_recovery_is_once_a_failed_call_is_not_retried(tmp_path, bench_template):

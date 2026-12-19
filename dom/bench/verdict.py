@@ -22,6 +22,7 @@ from dom.bench import speed
 from dom.bench.cases import Case
 from dom.bench.checks.compat import hard_failures as probe_failures
 from dom.bench.checks.core import CaseResult, Sample, collapse_repeats, collapse_samples, score_sample
+from dom.bench.checks.global_ import CALL_CHECKS
 
 Outcome = Literal["GO", "NO-GO", "INCONCLUSIVE", "DIAGNOSTIC"]
 EXIT_CODES: dict[str, int] = {"GO": 0, "NO-GO": 1, "INCONCLUSIVE": 2, "DIAGNOSTIC": 3}
@@ -33,6 +34,7 @@ VOICE_MIN_PAIRS = 20
 VOICE_MIN_RATE = 0.40
 WILSON_Z = 1.6449  # a 90% interval
 COMPONENTS = ("judge", "nav", "sim")  # mandatory for a full GO
+CALL_CHECK_IDS = frozenset(check.id for check in CALL_CHECKS)  # kept on an unattributed sample: they need no answer
 
 
 # ---- scores ---------------------------------------------------------------------------------------------------------
@@ -79,14 +81,15 @@ def check_rows(scores: dict) -> list[dict]:
 
 
 def _checks(scores: dict) -> list[dict]:
-    """The check rows besides the probes'. An unattributed sample's are left out: it is a harness error, its case is
-    ERROR (spec §8.1), and nothing in it is scored as the model's failure."""
+    """The check rows besides the probes'. An unattributed sample's are left out but for the call checks
+    (`CALL_CHECKS`, read from what the server sent, not from the answer provenance attributes): it is a harness error,
+    its case is ERROR (spec §8.1), and nothing that rests on its attribution is scored as the model's failure."""
     rows = [*scores.get("probe_checks", ()), *scores.get("speed_checks", ())]
     for entry in scores["cases"].values():
         for each in entry.get("repeats", ()):
             for sample in each["samples"]:
-                if sample.get("label") != "unattributed":
-                    rows.extend(sample["checks"])
+                attributed = sample.get("label") != "unattributed"
+                rows.extend(row for row in sample["checks"] if attributed or row["id"] in CALL_CHECK_IDS)
     return rows
 
 

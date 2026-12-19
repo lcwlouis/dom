@@ -3,10 +3,13 @@
 `reminder` styles the case's one seeded reminder with `Reminders._in_character(owner, text, due_at)`, as
 `Reminders._deliver` calls it before sending (20 s, `once`); the styled text is returned, not sent. `memory_pass` runs
 `MemoryPass.run(chat_id)` over the seeded window (layered memory: `memory/writer.run`) and returns the facts the pass
-filed. Neither runs inside a turn's effort, so a route at auto sends none.
+filed. Neither runs inside a turn's effort, so a route at auto sends none. `reminder` also returns `timed_s`, the span
+of `_in_character` alone, which its `within-limit` check reads.
 """
 
 from __future__ import annotations
+
+from time import monotonic
 
 from dom.bench.drivers import register_driver
 from dom.memory import db
@@ -20,8 +23,10 @@ async def reminder(world) -> dict:
     if len(rows) != 1:
         raise ValueError(f"{world.case.id}: a reminder case seeds one reminder")
     row = rows[0]
+    started = monotonic()
     styled = await app.dispatch.reminders._in_character(app.owner_id, row["text"], row["due_at"])
-    return {"text": styled} if styled else {}
+    timed = round(monotonic() - started, 3)
+    return {"text": styled, "timed_s": timed} if styled else {"timed_s": timed}
 
 
 @register_driver("memory_pass")

@@ -4,6 +4,7 @@ to `tmp_path`, scanned with the same functions the gate uses, then changed the w
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from dom.bench import coverage
 
@@ -74,6 +75,11 @@ def registries(root: Path) -> tuple[dict, dict, dict]:
             coverage.scan_prompts(root, imports=False))
 
 
+def covering(*ids: str) -> list:
+    """One case that claims `ids`."""
+    return [SimpleNamespace(covers=list(ids))]
+
+
 def said(*texts: str, tools: list[dict] | None = None, frames: list | None = None) -> dict:
     """A captured call whose request sent `texts` as messages."""
     request = {"messages": [{"role": "user", "content": text} for text in texts], "tools": tools or []}
@@ -87,7 +93,8 @@ def test_a_second_complete_in_a_covered_function_is_a_new_uncovered_call(tmp_pat
 
     after = coverage.scan_calls(tree(tmp_path, chatty=COMPLETE_TWO))
     assert set(after) == {"call:dom/chatty.py::go#1", "call:dom/chatty.py::go#2"}
-    assert set(after) - {"call:dom/chatty.py::go#1"} == {"call:dom/chatty.py::go#2"}  # reported uncovered
+    assert coverage.uncovered(covering("call:dom/chatty.py::go#1"), {}, registries=(after, {}, {})) == {
+        "call:dom/chatty.py::go#2"}  # reported uncovered
     seen = coverage.observed([said(frames=[["dom/chatty.py", "go", first.start]])],
                              registries=(after, {}, {}))
     assert seen == {"call:dom/chatty.py::go#1", "kind:chat"}  # the case still observes #1, and only #1
@@ -97,6 +104,7 @@ def test_a_second_inline_message_is_a_new_uncovered_prompt(tmp_path):
     before = coverage.scan_prompts(tree(tmp_path, chatty=COMPLETE_ONE), imports=False)
     after = coverage.scan_prompts(tree(tmp_path, chatty=COMPLETE_TWO), imports=False)
     assert set(after) - set(before) == {"prompt:dom/chatty.py::go#2"}
+    assert coverage.uncovered(covering(*before), {}, registries=({}, {}, after)) == {"prompt:dom/chatty.py::go#2"}
     assert after["prompt:dom/chatty.py::go#2"].segments == ("Now answer in one line.",)
 
 
@@ -109,6 +117,8 @@ def test_a_new_prompt_helper_is_a_new_uncovered_prompt_however_it_reaches_the_co
         "prompt:dom/chatty.py::flavour",  # through a local variable
     }
     assert found["prompt:dom/chatty.py::flavour"].helper == "dom.chatty.flavour"
+    claims = covering("prompt:dom/chatty.py::tone_note")
+    assert coverage.uncovered(claims, {}, registries=({}, {}, found)) == helpers - {"prompt:dom/chatty.py::tone_note"}
 
 
 def test_a_helper_is_observed_by_what_it_returned(tmp_path):
@@ -155,6 +165,14 @@ def test_same_name_tools_are_told_apart_by_schema(tmp_path):
     assert small.id in seen and big.id not in seen
     assert small.id not in coverage.observed([said("hi", tools=offered)], called={"remind"},
                                              registries=({}, found, {}))  # a turn case must call it too
+
+
+def test_same_name_tools_with_no_readable_schema_are_indistinct(tmp_path):
+    unread = TOOLS.replace('schema={"type": "object", "properties": {"path"', 'schema={"type": KIND, "properties": {"path"')
+    unread = unread.replace('schema={"type": "object", "properties": {"folder"',
+                            'schema={"type": KIND, "properties": {"folder"')
+    found = coverage.scan_tools(tree(tmp_path, kit=unread), imports=False)
+    assert coverage.indistinct(found) == [["tool:files@dom/kit.py::BIG_FILES", "tool:files@dom/kit.py::SMALL_FILES"]]
 
 
 def test_new_tools_are_reported_by_keyword_or_position(tmp_path):

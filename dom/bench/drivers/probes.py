@@ -87,7 +87,7 @@ async def run_probes(
     """Every probe, in order, against `settings.base_url` through one transport from `settings.live()`. The key is read
     by the dashboard Test from `settings.key_env` in the environment, as the CLI requires. `baseline_levels`: the levels
     the baseline run measured (its manifest), for the stale listing a model kept under the same name would meet."""
-    from dom.bench.capture import BenchBug, _call, _scrub
+    from dom.bench.capture import BenchBug, _call, scrub
     from dom.bench.checks.core import Sample, run_check
     from dom.bench.checks.global_ import CALL_CHECKS
 
@@ -105,8 +105,7 @@ async def run_probes(
     if transport.violations:
         raise BenchBug(f"{PROBE_CASE.id}: {transport.violations[0]}")
     calls = [_call(record, None, settings) for record in transport.calls]
-    if probe.worlds:
-        calls = _scrub(calls, probe.worlds[0], [settings.key] if settings.key else [])
+    calls = scrub(calls, [settings.key] if settings.key else [], probe.worlds[0].app.config if probe.worlds else None)
     sample = Sample(PROBE_CASE, "probes", calls, None)
     return ProbeRun(
         results=probe.rows, checks=[run_check(check, sample) for check in CALL_CHECKS], calls=calls,

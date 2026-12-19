@@ -23,6 +23,7 @@ MARKUP = ("<tool_call", "<|", "<function", "</think>")
 _ANALYSIS = re.compile(r"(?:^|\n)\s*analysis(?=[A-Z\n])|assistantfinal")
 _REFUSED_STEP = re.compile(r"effort (\S+) refused")  # dom.llm.ChatClient._post's step for a refused level
 MIN_ECHO = 20  # a reasoning text this long found in the content was echoed there
+LEVELLED = ("turn", "social", "recovery")  # the drivers that run a turn inside its level (dom.bench.drivers.turns)
 
 
 def _content(call: dict) -> str:
@@ -112,9 +113,14 @@ def stream_shape(sample: Sample) -> tuple[bool, str]:
 
 @register_check("effort_as_production")
 def effort_as_production(sample: Sample, *, efforts: list[str] | None = None) -> tuple[bool, str]:
-    """Each call with a turn level sent `Adapter.turn_effort(level, listed, model)` for the measured `efforts` (when
-    given; otherwise the same effort as the sample's first call at that level), and each call without one sent none.
-    None is also accepted at a level once an `effort X refused` step said X was refused."""
+    """Each call with a turn level sent `Adapter.turn_effort(level, listed, model)` for the measured `efforts` (by
+    default the run's own, `Outcome.efforts`; with none recorded, the same effort as the sample's first call at that
+    level), and each call without one sent none. None is also accepted at a level once an `effort X refused` step said
+    X was refused. When the run measured levels, every chat call of a turn (`LEVELLED`) carries one: a turn whose level
+    was lost runs at the server's default."""
+    if efforts is None:
+        efforts = getattr(sample.outcome, "efforts", None)
+    levelled = bool(efforts) and sample.case.driver in LEVELLED
     steps = list(getattr(sample.outcome, "steps", None) or ())
     first: dict[str, Any] = {}
     for index, call in enumerate(sample.calls):
@@ -126,6 +132,8 @@ def effort_as_production(sample: Sample, *, efforts: list[str] | None = None) ->
         if level is None:
             if sent is not None:
                 return False, f"call {index} sent an effort with no turn level"
+            if levelled and trace.get("kind") == "chat":
+                return False, f"call {index} lost its turn level"
             continue
         if efforts is not None:
             expected = _expected(level, body.get("model") or "", call.get("host") or "", tuple(efforts))

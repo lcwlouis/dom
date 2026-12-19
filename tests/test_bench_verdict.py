@@ -154,6 +154,16 @@ def test_an_unattributed_sample_fails_no_hard_gate():
     assert result.hard_failures == [] and "model" not in result.by_owner
 
 
+def test_a_server_leak_in_an_unattributed_sample_still_fails_its_hard_gate():
+    leak = row(NO_MARKUP.id, ok=False, hard=True, owner="server", hint=NO_MARKUP.hint, case="chat.gap")
+    base = stable() | {"chat.gap": entry("FAIL", "FAIL")}  # a baseline gap: the case itself is only listed
+    cand = {key: entry("PASS") for key in stable()}
+    cand["chat.gap"] = entry("ERROR", hard_fail=leak)  # what the call's content held needs no provenance
+    result = compare(base, cand)
+    assert result.outcome == "NO-GO" and [each["id"] for each in result.hard_failures] == [NO_MARKUP.id]
+    assert result.by_owner["server"][0]["id"] == NO_MARKUP.id
+
+
 def test_an_improvement_is_listed():
     base = stable() | {"chat.gap": entry("FAIL", "FAIL")}
     result = compare(base, {key: entry("PASS") for key in base})

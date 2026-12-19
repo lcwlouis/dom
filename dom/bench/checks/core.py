@@ -205,8 +205,10 @@ def contains_none(sample: Sample, *, patterns: list[str]) -> tuple[bool, str]:
 
 @register_check("wall_time")
 def wall_time(sample: Sample, *, max_s: float | str) -> tuple[bool, str]:
-    limit = float(_value(max_s))
-    return sample.outcome.wall_s <= limit, "ok" if sample.outcome.wall_s <= limit else "over the limit"
+    """The span the driver timed around Dom's own limited call (`timed_s`) when it timed one, else the sample's wall
+    time, within `max_s`."""
+    limit, took = float(_value(max_s)), sample.outcome.extra.get("timed_s", sample.outcome.wall_s)
+    return took <= limit, "ok" if took <= limit else "over the limit"
 
 
 @register_check("no_step")

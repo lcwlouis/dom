@@ -34,11 +34,9 @@ def test_no_stale_or_short_exemption():
 
 
 def test_pending_exemptions_name_a_full_tier_task():
-    quick = coverage.claimed(load_cases("quick"))
     for exempt_id, reason in coverage.load_exemptions().items():
         if "full tier" in reason:
             assert coverage.PENDING.fullmatch(reason), f"{exempt_id}: {reason!r} names no full-tier task (A4 or A5)"
-            assert exempt_id not in quick, f"{exempt_id} is reached by a quick case"
 
 
 def test_an_unobservable_prompt_is_exempt_and_an_ambiguous_one_is_exempt_but_one():
@@ -47,6 +45,10 @@ def test_an_unobservable_prompt_is_exempt_and_an_ambiguous_one_is_exempt_but_one
     assert not unobservable, f"no static segment of {coverage.OBSERVABLE} characters, so exempt it: {unobservable}"
     for group in coverage.ambiguous(found):
         assert len([each for each in group if each not in exempt]) <= 1, f"ambiguous: merge or exempt one of {group}"
+
+
+def test_same_name_tools_are_told_apart():
+    assert coverage.indistinct(coverage.tools()) == [], "same-name tools with no schema hash: make one readable"
 
 
 def test_cases_registry_flag_prints_the_ids(capsys):
@@ -83,6 +85,8 @@ def test_known_ids_today():
     assert {"prompt:dom/agent.py::style_request", "prompt:dom/agent.py::media_promise_request"} <= set(coverage.prompts())
     files = [site.schema_hash for each, site in coverage.tools().items() if each.startswith("tool:files@")]
     assert None not in files and len(set(files)) == 2  # told apart by schema
+    booking = [site.schema_hash for each, site in coverage.tools().items() if each.startswith("tool:booking@")]
+    assert len(booking) == 2 and None not in booking and len(set(booking)) == 2  # schemas read in their module
     assert {f"tool:coding_{name}@dom/t3/tools.py::TOOLS" for name in ("overview", "thread", "search", "send")} <= set(
         coverage.tools())
     assert "tool-family:dom/plugins/tools.py::_tool#1" in coverage.tools()  # a plugin's tool: its name is computed

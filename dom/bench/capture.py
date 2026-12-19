@@ -40,6 +40,7 @@ from dom.bench.drivers import DRIVERS
 from dom.bench.provenance import attribute
 from dom.bench.transport import BenchTransport, CallRecord
 from dom.bench.world import World, bench_clock, build_world, close_world
+from dom.config import Config
 from dom.secrets import redact_secrets
 from dom.telegram import executor
 from dom.usage import provider_address
@@ -92,6 +93,7 @@ class Outcome:
     error: str = ""  # the driver's exception type
     extra: dict = field(default_factory=dict)  # what the driver returned (e.g. `text` it composed without sending)
     provenance: dict | None = None
+    efforts: list[str] | None = None  # the levels the run measured (`Settings.efforts`), which turn efforts map from
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -143,9 +145,10 @@ async def run_case(case: Case, sample: int, settings: Settings, *, repeat: int =
     records = transport.calls[first:]
     _check_prompt(case, records)
     secrets = [settings.key] if settings.key else []
-    calls = _scrub([_call(record, entry, settings) for record, entry in _joined(records, trace)], world, secrets)
-    outcome = Outcome.from_json(_scrub(outcome.to_json(), world, secrets))
-    outcome.tools = _tools(calls)
+    config = world.app.config
+    calls = scrub([_call(record, entry, settings) for record, entry in _joined(records, trace)], secrets, config)
+    outcome = Outcome.from_json(scrub(outcome.to_json(), secrets, config))
+    outcome.tools, outcome.efforts = _tools(calls), list(settings.efforts)
     if case.driver in ATTRIBUTED:
         outcome.provenance = attribute(calls, outcome.steps, outcome).to_json()
     if settings.run is not None:
@@ -273,9 +276,10 @@ def _strings(value: Any) -> Iterator[str]:
 
 
 def _joined(records: list[CallRecord], trace: turn_log.TurnTrace) -> Iterator[tuple[CallRecord, turn_log.ModelCall | None]]:
-    """Each transport record with the trace's `ModelCall` for the same request (matched by body, in order)."""
-    requests = {id(event["call"]): event.get("request") for event in trace.events if event.get("type") == "model_call"}
-    entries = [(call, _plain(requests.get(id(call)))) for call in trace.model_calls]
+    """Each transport record with the trace's `ModelCall` for the same request (matched by body, in order). Every call
+    has a `model_call` event, also the kinds outside `turn_log.TURN_KINDS` (memory), which `model_calls` leaves out."""
+    entries = [(event["call"], _plain(event.get("request"))) for event in trace.events
+               if event.get("type") == "model_call"]
     used: set[int] = set()
     for record in records:
         body = _plain(record.body)
@@ -389,7 +393,8 @@ def _sent(call: tuple) -> dict:
     return {"kind": kind, "chat_id": chat_id, "text": text}
 
 
-def _scrub(value: Any, world: World, secrets: list[str]) -> Any:
-    """`value` with the instance's secrets and the run's key redacted everywhere (`dom.secrets.redact_secrets`)."""
+def scrub(value: Any, secrets: list[str], config: Config | None = None) -> Any:
+    """`value` with `secrets` (the run's key) and, given a world's `config`, the instance's secrets redacted everywhere
+    (`dom.secrets.redact_secrets`), each as it is escaped inside the JSON text."""
     text = json.dumps(value, default=str)
-    return json.loads(redact_secrets(text, world.app.config, extra=[json.dumps(s)[1:-1] for s in secrets]))
+    return json.loads(redact_secrets(text, config, extra=[json.dumps(s)[1:-1] for s in secrets]))

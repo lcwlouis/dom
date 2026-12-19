@@ -331,7 +331,7 @@ async def _execute(job: Job) -> None:
 
 async def _end_fingerprint(settings) -> dict:
     from dom.bench import fingerprint, rundir
-    from dom.bench.capture import BenchBug, _call
+    from dom.bench.capture import BenchBug, _call, scrub
     from dom.bench.drivers import probes
     from dom.bench.transport import BenchTransport
     from dom.usage import provider_address
@@ -346,7 +346,7 @@ async def _end_fingerprint(settings) -> dict:
     if transport.violations:
         raise BenchBug(f"{probes.PROBE_CASE.id}: {transport.violations[0]}")
     calls = [_call(record, None, settings) for record in transport.calls]
-    rundir.write_calls(settings.run, "compat.fingerprint", "end", _scrubbed(calls, settings.key))
+    rundir.write_calls(settings.run, "compat.fingerprint", "end", scrub(calls, [settings.key] if settings.key else []))
     return fingerprint.model_fingerprint(served, reply, settings.model)
 
 
@@ -356,7 +356,7 @@ async def _pilot(settings) -> dict:
     quick run predicted at them."""
     from dom import turn_log
     from dom.bench import budget, rundir
-    from dom.bench.capture import BenchBug, _call
+    from dom.bench.capture import BenchBug, _call, scrub
     from dom.bench.cases import load_cases
     from dom.bench.drivers import probes
     from dom.bench.transport import BenchTransport
@@ -389,7 +389,7 @@ async def _pilot(settings) -> dict:
     if transport.violations:
         raise BenchBug(f"compat.pilot: {transport.violations[0]}")
     calls = [_call(record, None, settings) for record in transport.calls]
-    rundir.write_calls(settings.run, "compat.pilot", "pilot", _scrubbed(calls, settings.key))
+    rundir.write_calls(settings.run, "compat.pilot", "pilot", scrub(calls, [settings.key] if settings.key else []))
     prefill, decode = pilot_rates(trace.model_calls[-1] if trace.model_calls else None)
     rates = budget.Rates(prefill or budget.ASSUMED_PREFILL, decode or budget.Rates().decode)
     return {"prefill": prefill, "decode": decode, "error": error,
@@ -437,12 +437,6 @@ def _write_error(run: Path, key: str) -> None:
     from dom.secrets import redact_secrets
 
     fsutil.replace_private(run / "error.txt", redact_secrets(traceback.format_exc(), None, extra=[key]).encode())
-
-
-def _scrubbed(value: Any, key: str | None) -> Any:
-    from dom.secrets import redact_secrets
-
-    return json.loads(redact_secrets(json.dumps(value), None, extra=[key] if key else []))
 
 
 def _rate(value: float | None) -> str:

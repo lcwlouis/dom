@@ -226,7 +226,7 @@ def scan_tools(root: Path = DOM, *, imports: bool = True) -> dict[str, ToolSite]
                 family = f"tool-family:{path}::{place}"
                 found[family] = ToolSite(family, "", None)
                 continue
-            digest = _literal_hash(node)
+            digest = _literal_hash(node, path, module if imports else None)
             if digest is None and symbol is not None and imports:
                 digest = schema_hash(getattr(importlib.import_module(module), symbol).schema)
             tool_id = f"tool:{name}@{path}::{place}"
@@ -257,14 +257,30 @@ def _tool_name(node: ast.Call, module: str | None) -> str | None:
     return None
 
 
-def _literal_hash(node: ast.Call) -> str | None:
+def _literal_hash(node: ast.Call, path: str, module: str | None) -> str | None:
+    """The hash of a `Tool(...)`'s schema: a literal, or, with `module`, an expression of that module's constants
+    (`dom/booking.py` builds its schemas from `_WINDOW` and the like); None when it needs a function's locals."""
     given = next((kw.value for kw in node.keywords if kw.arg == "schema"), node.args[2] if len(node.args) > 2 else None)
     if given is None:
         return None
     try:
         return schema_hash(ast.literal_eval(given))
     except ValueError:
+        if module is None:
+            return None
+    try:
+        return schema_hash(eval(compile(ast.Expression(given), path, "eval"), vars(importlib.import_module(module))))
+    except Exception:  # a schema built from the function's own arguments or locals: only its name is known
         return None
+
+
+def indistinct(found: dict[str, ToolSite]) -> list[list[str]]:
+    """Groups of same-name tools with no schema hash: an offered schema would observe them all at once."""
+    by_name: dict[str, list[str]] = {}
+    for site in found.values():
+        if site.name and site.schema_hash is None:
+            by_name.setdefault(site.name, []).append(site.id)
+    return [sorted(ids) for ids in by_name.values() if len(ids) > 1]
 
 
 # ---- prompt texts -------------------------------------------------------------------------------------------------
@@ -300,17 +316,13 @@ def segments(parts: list[str | None]) -> tuple[str, ...]:
     return tuple(run for run in runs if run)
 
 
-def _imports(tree: ast.Module, module: str) -> dict[str, str]:
-    """Local name → dotted target, for the module's top-level imports from `dom`."""
+def _imports(tree: ast.Module) -> dict[str, str]:
+    """Local name → dotted target, for the module's top-level imports from `dom` (`dom/` has no relative imports)."""
     names: dict[str, str] = {}
-    package = module.rpartition(".")[0]
     for stmt in tree.body:
-        if isinstance(stmt, ast.ImportFrom):
-            base = stmt.module or ""
-            if stmt.level:
-                base = ".".join([*package.split(".")[: len(package.split(".")) - stmt.level + 1], *filter(None, [base])])
+        if isinstance(stmt, ast.ImportFrom) and not stmt.level:
             for alias in stmt.names:
-                names[alias.asname or alias.name] = f"{base}.{alias.name}"
+                names[alias.asname or alias.name] = f"{stmt.module}.{alias.name}"
         elif isinstance(stmt, ast.Import):
             for alias in stmt.names:
                 if alias.asname:
@@ -407,7 +419,7 @@ def scan_prompts(root: Path = DOM, *, imports: bool = True) -> dict[str, Prompt]
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and HELPER_NAME.fullmatch(stmt.name):
                 if isinstance(stmt.returns, ast.Name) and stmt.returns.id == "str":
                     add_helper(_module(path), stmt.name)
-        local = _imports(tree, _module(path))
+        local = _imports(tree)
         counts: dict[str, int] = {}
         for node, content, owner in sorted(_messages(tree), key=lambda item: (item[0].lineno, item[0].col_offset)):
             if (parts := _parts(content)) is not None and (pieces := segments(parts)):
@@ -461,8 +473,11 @@ def prompts() -> dict[str, Prompt]:
     return scan_prompts()
 
 
-def registry() -> list[str]:
-    """Every registry id, sorted."""
+def registry(registries: tuple[dict, dict, dict] | None = None) -> list[str]:
+    """Every registry id, sorted; with `registries` (calls, tools and prompts scanned from another root, as `observed`
+    takes them), only theirs."""
+    if registries is not None:
+        return sorted({each for found in registries for each in found})
     return sorted({*calls(), *tools(), *desktop_tools(), *kinds(), *prompts()})
 
 
@@ -487,8 +502,9 @@ def claimed(cases: Iterable) -> set[str]:
     return {*PROBE_COVERS, *(claim for case in cases for claim in case.covers)}
 
 
-def uncovered(cases: Iterable, exemptions: dict[str, str]) -> set[str]:
-    return set(registry()) - claimed(cases) - set(exemptions)
+def uncovered(cases: Iterable, exemptions: dict[str, str], *,
+              registries: tuple[dict, dict, dict] | None = None) -> set[str]:
+    return set(registry(registries)) - claimed(cases) - set(exemptions)
 
 
 # ---- what a case observed -----------------------------------------------------------------------------------------

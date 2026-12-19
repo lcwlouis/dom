@@ -34,12 +34,12 @@ def call(content=None, *, tool_calls=None, level=None, effort=None, step_index=0
     }
 
 
-def sample(*calls, steps=()):
-    return Sample(case_by_id("tools.remind-weekday"), "0-0", list(calls), SimpleNamespace(steps=list(steps)))
+def sample(*calls, steps=(), efforts=None, case="tools.remind-weekday"):
+    return Sample(case_by_id(case), "0-0", list(calls), SimpleNamespace(steps=list(steps), efforts=efforts))
 
 
-def check(kind, *calls, steps=(), **args):
-    return CHECKS[kind](sample(*calls, steps=steps), **args)
+def check(kind, *calls, steps=(), efforts_run=None, case="tools.remind-weekday", **args):
+    return CHECKS[kind](sample(*calls, steps=steps, efforts=efforts_run, case=case), **args)
 
 
 def test_the_globals_apply_to_every_driver():
@@ -133,3 +133,21 @@ def test_an_effort_production_would_not_send_fails():
     mixed = [call("a", level="light", effort=light), call("b", level="light", effort="high")]
     assert check("effort_as_production", *mixed)[0] is False
     assert check("effort_as_production", call("bg"))[0]  # background: no level, nothing sent
+
+
+def test_the_run_s_measured_levels_are_what_the_effort_is_checked_against():
+    light = map_level("light", EFFORTS, False)
+    assert check("effort_as_production", call("ok", level="light", effort=light), efforts_run=list(EFFORTS))[0]
+    # one call at a level is its own "first", so only the run's levels catch a wrong mapping
+    assert check("effort_as_production", call("ok", level="light", effort="high"), efforts_run=list(EFFORTS)) == (
+        False, "call 0 sent another effort than production maps")
+    assert check("effort_as_production", call("ok", level="light", effort=light), efforts_run=[])[0] is False
+
+
+def test_a_turn_chat_call_that_lost_its_level_fails_when_the_run_measured_levels():
+    lost = call("ok")  # no level, so no effort: the turn ran at the server's default
+    assert check("effort_as_production", lost, efforts_run=list(EFFORTS)) == (False, "call 0 lost its turn level")
+    assert check("effort_as_production", lost, efforts_run=[])[0]  # nothing measured: production sends none either
+    assert check("effort_as_production", lost)[0]  # an older run that did not record its levels
+    background = "background.reminder-in-character"  # outside a turn: no level, nothing sent
+    assert check("effort_as_production", lost, efforts_run=list(EFFORTS), case=background)[0]

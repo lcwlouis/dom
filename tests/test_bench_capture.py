@@ -16,7 +16,7 @@ from bench_case_helper import PROSE, case_by_id, scored, scripted_settings
 from dom.adapters import map_level
 from dom import fsutil
 from dom.bench import rundir
-from dom.bench.capture import BenchBug, Outcome, Reruns, run_case, run_pass
+from dom.bench.capture import BenchBug, Outcome, Reruns, run_case, run_pass, scrub
 from dom.bench.cases import Check, Reply
 from dom.bench.checks import core
 from dom.bench.drivers import DRIVERS
@@ -60,6 +60,7 @@ async def test_remind_case_records_the_production_request(tmp_path, bench_templa
     assert [item["text"] for item in outcome.sent] == ["done, friday 10am"]
     assert outcome.provenance["label"] == "first" and outcome.provenance["bubbles_from"] == 1
     assert outcome.error == "" and "remind" in outcome.steps
+    assert outcome.efforts == ["low", "high"]  # the run's levels, so global.effort-as-production checks the mapping
 
 
 async def test_prose_twice_is_a_stand_in_and_fails_model_answered(tmp_path, bench_template):
@@ -128,6 +129,12 @@ async def test_files_hold_no_key(tmp_path, bench_template, run_folder):
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert "[redacted]" in (run_folder / "outcomes" / "tools.remind-weekday" / "0-0.json").read_text()
     assert stat.S_IMODE(os.stat(run_folder / "calls").st_mode) == 0o700
+
+
+def test_a_key_with_json_escapes_is_scrubbed():
+    key = 'bench\\key"value-123'  # a backslash and a quote: escaped inside the JSON text that is redacted
+    scrubbed = scrub({"response": {"content": "echo " + key}}, [key])
+    assert scrubbed == {"response": {"content": "echo [redacted]"}}
 
 
 async def test_pinned_replies_come_before_the_live_ones(tmp_path, bench_template):
