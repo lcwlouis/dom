@@ -605,8 +605,10 @@ class Run:
         elapsed = max(0, self.work_seconds + self.added_seconds - (self.deadline - asyncio.get_running_loop().time()))
         minutes, seconds = divmod(int(elapsed), 60)
         passed = {name: step for name, step in self.build.first_pass.items() if step}
-        remaining = [name for name in self.build.required_checks() if name not in passed]
         recent = max(passed.values(), default=0)
+        # A repair can restore a pass without earning another automatic grant.
+        passed.update((name, step) for name, (step, ok) in self.build.last_checks.items() if ok)
+        remaining = [name for name in self.build.required_checks() if name not in passed]
         return [
             f"{steps} steps used · {minutes}m {seconds:02d}s working · estimated ${spent:.3f} spent",
             f"The draft passed {', '.join(passed)}." if passed else "No verified draft checks yet.",
