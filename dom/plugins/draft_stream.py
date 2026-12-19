@@ -62,6 +62,14 @@ def _unique_keys(pairs):
     return result
 
 
+class TrailingRecordData(ValueError):
+    """Expose only the records for diagnostics. The page itself is invalid."""
+
+    def __init__(self, records: object):
+        super().__init__("unexpected data after records page")
+        self.records = records
+
+
 def decode_page(text: str, *, wire: bool = False) -> dict:
     """Decode one page contract. Only the explicit string wire format can declare no page."""
     text = text.strip()
@@ -72,8 +80,11 @@ def decode_page(text: str, *, wire: bool = False) -> dict:
             if wire and not tail and len(page) == 1 and page.get("none") is True:
                 return page
             # Some tool calls close the nested object twice. Never ignore any other trailing data.
-            if tail in ("", "}") and "scope" in page and "shared_state" in page:
-                return page
+            if "scope" in page and "shared_state" in page:
+                if tail in ("", "}"):
+                    return page
+                if "records" in page:
+                    raise TrailingRecordData(page["records"])
     raise ValueError("expected one page object")
 
 

@@ -44,10 +44,23 @@ def draft_plugin_unavailable(app: App) -> str | None:
     return desktop.owner_task_unavailable(build=True)
 
 
+def _record_error(reason: str, records: object) -> projects.ProjectError:
+    """Report the next example error alongside the page refusal, without repairing or accepting it."""
+    reason += ". Omit value_label, start and buttons"
+    try:
+        projects.check_records(records)
+    except projects.ProjectError as error:
+        reason += f". {error}"
+    return projects.ProjectError(reason)
+
+
 def _page_object(text: str) -> dict:
     """Accept one double-encoded page from a tool call, never a saved contract or a no-page sentinel."""
     try:
         return draft_stream.decode_page(text)
+    except draft_stream.TrailingRecordData as error:
+        raise _record_error("page must contain one complete JSON object. Extra data follows the records page",
+                            error.records) from None
     except (ValueError, RecursionError):
         raise projects.ProjectError(
             "page must contain one complete JSON object with scope and shared_state. Check closing braces "
@@ -56,7 +69,14 @@ def _page_object(text: str) -> dict:
 
 def draft_page_spec(value: object) -> dict | None:
     """Compile fixed template copy before approval. Never rewrite a saved contract during acceptance."""
-    spec = projects.check_page_spec(_page_object(value) if isinstance(value, str) else value)
+    if isinstance(value, str):
+        value = _page_object(value)
+    try:
+        spec = projects.check_page_spec(value)
+    except projects.ProjectError as error:
+        if isinstance(value, dict) and "records" in value and value.keys() & {"value_label", "start", "buttons"}:
+            raise _record_error(str(error), value["records"]) from None
+        raise
     records = (spec or {}).get("records")
     if not records or not (total := records.get("list_total")):
         return spec
@@ -120,7 +140,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         check_url_private_text(app.config, app.home, urls)
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
     except (ValueError, projects.ProjectError) as error:
-        retry = " Before retrying this page, call page_capabilities again." if preflight else ""
+        page_requested = preflight is not None or args.get("page") not in (None, False, projects.NO_PAGE)
+        retry = " Before retrying this page, call page_capabilities again." if page_requested else ""
         return f"error: Not started: {error}.{retry}"
     if spec is None:  # no page stated: never the last build's page reused unseen, and never a page left unchecked
         rows = [] if existing is None else await app.store.project_builds(projects.rel(projects.OWNER, project), 20)

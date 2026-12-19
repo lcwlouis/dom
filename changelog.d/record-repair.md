@@ -1,0 +1,1 @@
+- **Shared list drafts.** When a draft mixes a list with counter settings or adds text after the page, Dom can spot a problem in the example records in the same check. A corrected draft still needs a fresh capability check before the build starts.
