@@ -92,15 +92,16 @@ class Ledger:
         when the ledger's total plus `usd` would pass the cap. The read, the check and the append are one locked step."""
         entry = uuid.uuid4().hex
         with self._locked(fcntl.LOCK_EX) as file:
-            total = _total(file.read())
+            text = file.read()
+            total = _total(text)
             if total + usd > self.cap + 1e-12:
                 raise SpendCapReached(f"stopped at ${total:.4f} of the ${self.cap:.2f} cap")
-            _append(file, {"id": entry, "reserve": usd, "what": what})
+            _append(file, text, {"id": entry, "reserve": usd, "what": what})
         return entry
 
     def settle(self, entry: str, usd: float) -> None:
         with self._locked(fcntl.LOCK_EX) as file:
-            _append(file, {"id": entry, "settle": usd})
+            _append(file, file.read(), {"id": entry, "settle": usd})
 
     def _locked(self, how: int):
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
@@ -112,8 +113,9 @@ class Ledger:
 
 
 def _total(text: str) -> float:
-    """Settled entries at what they cost, unsettled ones at their reservation. A torn last line (a crash while it was
-    written) is skipped: its call was never made."""
+    """Settled entries at what they cost, unsettled ones at their reservation, and a settlement whose reservation is
+    lost at what it cost. A torn line (a crash while it was written) is skipped: its call was never made, and `_append`
+    starts the next row on a line of its own."""
     reserved: dict[str, float] = {}
     settled: dict[str, float] = {}
     for line in text.splitlines():
@@ -125,11 +127,13 @@ def _total(text: str) -> float:
             reserved[row["id"]] = float(row["reserve"])
         elif "settle" in row:
             settled[row["id"]] = float(row["settle"])
-    return sum(settled.get(entry, usd) for entry, usd in reserved.items())
+    return sum(settled.get(entry, usd) for entry, usd in reserved.items()) + sum(
+        usd for entry, usd in settled.items() if entry not in reserved)
 
 
-def _append(file, row: dict) -> None:
-    file.write(json.dumps(row) + "\n")
+def _append(file, text: str, row: dict) -> None:
+    """Append `row` to the ledger whose content is `text`, after a newline when a torn last line lacks one."""
+    file.write(("\n" if text and not text.endswith("\n") else "") + json.dumps(row) + "\n")
     file.flush()
     os.fsync(file.fileno())
 

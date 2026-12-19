@@ -31,6 +31,7 @@ from between_chats_sim.report import measure
 from between_chats_sim.schema import Scenario
 from between_chats_sim.world import Routes
 from dom.adapters import KNOWN_EFFORTS
+from dom.fsutil import replace_private
 
 ROOT = Path(__file__).resolve().parents[2]
 JUDGE_MARK = "\n## Judge\n"
@@ -186,7 +187,8 @@ async def run_live(args: argparse.Namespace, mode: str, *, http: httpx.AsyncClie
         if owned:
             await http.aclose()
     metrics = measure(result.outcomes)
-    (out / METRICS_FILE).write_text(json.dumps({**metrics.values(), "runs": metrics.runs, "incomplete": metrics.incomplete}))
+    values = {**metrics.values(), "runs": metrics.runs, "incomplete": metrics.incomplete}
+    replace_private(out / METRICS_FILE, json.dumps(values).encode())  # 0600, as every file of a bench run folder
     print(f"report: {out / 'report.md'}")
     print(dict(metrics.values()), f"incomplete={metrics.incomplete}", f"dom=${live.spend.total:.4f}")
     print("as written (reference):", dict(measure(result.outcomes, as_written=True).values()))

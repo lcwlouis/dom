@@ -26,14 +26,14 @@ import httpx
 import pytest
 
 from dom import fsutil
-from dom.bench import capture, cli, coverage, fingerprint, judge, verdict
+from dom.bench import capture, cli, fingerprint, judge, verdict
 from dom.bench.cases import Reply, load_cases
 from dom.bench.drivers import DRIVERS
 from dom.bench.provenance import Provenance
 from dom.bench.transport import BenchTransport
 from dom.usage import provider_address
 from test_bench_cli import KEY, KEY_ENV, URL, Lab, manifest_of, only_run
-from test_bench_full import Components
+from test_bench_full import Components, compare
 from test_bench_judge import FakeAnthropic
 
 QUICK = load_cases("quick")
@@ -108,12 +108,6 @@ def quick(root: Path, label: str, lab: Rehearsal, *, model: str, repeat: int = 1
 def candidate(root: Path, *faults: str, repeat: int = 1, cases=None) -> tuple[int, Path]:
     lab = Rehearsal((CAND_MODEL,), candidate_replies(*faults))
     return quick(root, "cand", lab, model=CAND_MODEL, repeat=repeat, cases=cases)
-
-
-def compare(base: Path, cand: Path, *extra: str, **kwargs) -> tuple[int, dict]:
-    code = cli.main(["bench", "compare", str(base), str(cand), *extra], **kwargs)
-    folder = cand.parent / f"compare-{base.name}-vs-{cand.name}"
-    return code, json.loads((folder / "verdict.json").read_text())
 
 
 @pytest.fixture(scope="module")
@@ -332,7 +326,3 @@ def test_a_judge_pair_failing_twice_is_inconclusive(full_runs, tmp_path):
     assert result["full"]["voice"]["outcome"] == "INCONCLUSIVE" and result["full"]["missing"] == []
     assert "voice: 1 required judgment(s) missing" in result["reasons"]
 
-
-def test_the_coverage_gate_holds_no_pending_full_tier_exemption():
-    text = coverage.EXEMPTIONS.read_text()
-    assert "covered by full tier" not in text and not coverage.PENDING.search(text)

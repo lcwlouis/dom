@@ -142,6 +142,22 @@ def test_a_crash_between_reservation_and_settlement_counts_the_reservation(tmp_p
     assert Ledger(tmp_path / "ledger.jsonl").total() == pytest.approx(0.40)  # a later process still counts it
 
 
+def test_rows_after_a_torn_line_still_count(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    path.write_text(json.dumps({"id": "old", "reserve": 0.1}) + "\n" + '{"id": "torn", "rese')  # a crash mid-write
+    ledger = Ledger(path, cap_usd=1.0)
+    entry = ledger.reserve(0.30, "after the crash")
+    assert ledger.total() == pytest.approx(0.40)
+    ledger.settle(entry, 0.20)
+    assert ledger.total() == pytest.approx(0.30)
+
+
+def test_a_settlement_without_its_reservation_still_counts(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    path.write_text(json.dumps({"id": "lost", "settle": 0.25}) + "\n")
+    assert Ledger(path).total() == pytest.approx(0.25)
+
+
 def test_two_clients_on_one_ledger_share_one_total(tmp_path):
     fake = FakeAnthropic()
     ledger = Ledger(tmp_path / "ledger.jsonl", cap_usd=0.02)

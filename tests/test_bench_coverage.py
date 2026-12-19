@@ -1,6 +1,6 @@
 """The coverage gate (spec §9.2): every model-facing surface of `dom/` is covered by a bench case or exempt with a
-reason; no claim or exemption names an id that does not exist, and none is stale; the pending exemptions name the
-full-tier task that removes them; and the registries find what the code holds today. Each case's claims are checked
+reason; no claim or exemption names an id that does not exist, and none is stale; none is still pending on the full
+tier, which covers what it claims; and the registries find what the code holds today. Each case's claims are checked
 as observed by its section's sync test (tests/bench_case_helper.py), the probes' claims here."""
 
 from __future__ import annotations
@@ -33,10 +33,9 @@ def test_no_stale_or_short_exemption():
     assert not short, f"an exemption needs a reason of {coverage.MIN_REASON} characters: {short}"
 
 
-def test_pending_exemptions_name_a_full_tier_task():
-    for exempt_id, reason in coverage.load_exemptions().items():
-        if "full tier" in reason:
-            assert coverage.PENDING.fullmatch(reason), f"{exempt_id}: {reason!r} names no full-tier task (A4 or A5)"
+def test_no_exemption_is_pending_on_the_full_tier():
+    pending = sorted(each for each, reason in coverage.load_exemptions().items() if "full tier" in reason)
+    assert not pending, f"the full tier is built: cover these with a case or give a lasting reason: {pending}"
 
 
 def test_an_unobservable_prompt_is_exempt_and_an_ambiguous_one_is_exempt_but_one():

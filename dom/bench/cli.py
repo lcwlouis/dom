@@ -195,6 +195,8 @@ def _prepare(args: argparse.Namespace, tier: str, factory: Factory) -> Job:
     repeats = getattr(args, "repeat", 1)
     if repeats < 1:
         raise Refused("--repeat is at least 1")
+    if getattr(args, "samples", None) is not None and args.samples < 1:
+        raise Refused("--samples is at least 1")
     baseline = None
     if args.baseline is not None:
         try:
@@ -234,11 +236,21 @@ def _fields(job: Job, identity: dict, minutes: float | None) -> dict:
         "bench_version": fingerprint.BENCH_VERSION, "selection": cases.selection_manifest(job.selected),
         "components": {"probes": True, "cases": job.tier != "probe", "nav": False, "sim": False},  # set as they run
         "requested": requested,
-        "sample_policy": {"samples": args.samples if full else None, "reruns": capture.MAX_RERUNS},
+        "sample_policy": {"samples": _samples(job), "reruns": capture.MAX_RERUNS},
         "base_url": args.base_url, "model": args.model, "production_name": args.production_name,
         "key_env": args.key_env, "baseline": args.baseline.name if args.baseline else None,
         "budget": {"predicted_minutes": minutes, "overall_cap_s": _cap(job)},
     }
+
+
+def _samples(job: Job) -> int | None:
+    """`full --samples`, or None when it changes no selected case's count (so equal sampling is one policy)."""
+    from dom.bench import capture
+
+    wanted = job.args.samples if job.tier == "full" else None
+    changed = any(capture.sample_count(case, "full", wanted) != capture.sample_count(case, "full")
+                  for case in job.selected)
+    return wanted if changed else None
 
 
 def _cap(job: Job) -> float:
@@ -307,7 +319,7 @@ async def _execute(job: Job) -> None:
         settings = capture.Settings(
             cast=job.cast, workdir=work / "worlds", base_url=args.base_url, model=args.model, key_env=args.key_env,
             key=job.key, template=make_template(work / "template", job.cast), live=job.factory, run=run,
-            tier="full" if job.tier == "full" else "quick",
+            tier="full" if job.tier == "full" else "quick", samples=_samples(job),
         )
         levels = tuple((job.baseline or {}).get("efforts") or ()) or None
         try:

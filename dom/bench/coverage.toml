@@ -1,6 +1,6 @@
 # The coverage gate's exemptions (docs/superpowers/specs/2026-12-19-model-bench.md §9.3): registry ids
-# (dom/bench/coverage.py, `dom bench cases --registry`) that no bench case covers, each with why. Generated from the
-# registries minus what the quick cases and the probes cover, then reviewed down to the §9.3 policy.
+# (dom/bench/coverage.py, `dom bench cases --registry`) that no bench case covers, each with why. The registries minus
+# what every bench case (quick and full) and the probes cover, reviewed against the §9.3 policy.
 
 # ---- client plumbing, hosted routes, other models (spec §9.3) -----------------------------------------------------
 
@@ -90,8 +90,6 @@ reason = "the nav course needs Chromium and is not a TOML case; tests/test_bench
 ids = [
   "kind:desktop",
   "call:dom/desktop/worker.py::DesktopWorker._loop#1",
-  "call:dom/desktop/worker.py::DesktopWorker._wrap_up#1",
-  "desktop-tool:search",
   "desktop-tool:browse",
   "desktop-tool:read_page",
   "desktop-tool:list_elements",
@@ -102,15 +100,22 @@ ids = [
   "desktop-tool:look",
   "desktop-tool:finish",
   "prompt:dom/desktop/worker.py::WORKER_SYSTEM_PROMPT",
-  "prompt:dom/desktop/worker.py::OWN_SYSTEM_PROMPT",
-  "prompt:dom/desktop/worker.py::GUEST_SYSTEM_PROMPT",
-  "prompt:dom/desktop/worker.py::WORKSPACE_NOTE",
   "prompt:dom/desktop/worker.py::REPOSITORY_NOTE",
   "prompt:dom/desktop/worker.py::DesktopWorker._loop#1",
+]
+
+[[exempt]]
+reason = "desktop paths no nav pair takes, each a variation of the course's own tool loop: Dom's own-machine runs and search (offered only there, with a search route), guest runs, a mounted workspace, a reply with no tool call, a budget extension, an owner revision mid-task, and the wrap-up of a task cut short"
+ids = [
+  "prompt:dom/desktop/worker.py::OWN_SYSTEM_PROMPT",
+  "desktop-tool:search",
+  "prompt:dom/desktop/worker.py::GUEST_SYSTEM_PROMPT",
+  "prompt:dom/desktop/worker.py::WORKSPACE_NOTE",
   "prompt:dom/desktop/worker.py::DesktopWorker._loop#2",
   "prompt:dom/desktop/worker.py::DesktopWorker._loop#3",
   "prompt:dom/desktop/worker.py::DesktopWorker._loop.revised#1",
   "prompt:dom/desktop/worker.py::DesktopWorker._loop.revised#2",
+  "call:dom/desktop/worker.py::DesktopWorker._wrap_up#1",
 ]
 
 [[exempt]]

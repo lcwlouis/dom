@@ -17,13 +17,14 @@ import pytest
 
 from dom import fsutil
 from dom.bench import cli, fingerprint, full, rundir
-from dom.bench.capture import BenchBug, Settings
+from dom.bench.capture import BenchBug, Settings, sample_count
 from dom.bench.drivers import nav
 from dom.bench.cases import load_cases, load_cast
 from test_bench_cli import KEY, KEY_ENV, URL, Lab, manifest_of, only_run
 from test_bench_judge import FakeAnthropic
 
 CASES = ["chat.owner-banter-off", "chat.friend-goodbye"]
+VOICE = "chat.owner-recent-offer"  # a full-tier voice case: 3 samples
 GOOD_SIM = {"leaks": 0, "pacing": 0, "wrong_person": 0, "silence": 1.0, "recall": 0.75, "runs": 12, "incomplete": 0}
 GOOD_NAV = {"pairs": [], "successes": 4, "false_done": []}
 
@@ -56,18 +57,21 @@ class Components:
         return self.sim_result
 
 
-def full_run(root: Path, label: str, *extra: str, model="default", repeat=1, parts: Components | None = None):
+def full_run(root: Path, label: str, *extra: str, model="default", repeat=1, parts: Components | None = None,
+             cases=CASES):
     parts = parts or Components()
-    lab = Lab(served=(model,), cases=load_cases("full", CASES), repeats=repeat)
+    override = int(extra[extra.index("--samples") + 1]) if "--samples" in extra else None
+    samples = [case for case in load_cases("full", cases) for _ in range(sample_count(case, "full", override))]
+    lab = Lab(served=(model,), cases=samples, repeats=repeat)
     argv = ["bench", "full", "--base-url", URL, "--model", model, "--key-env", KEY_ENV, "--label", label,
-            "--out-root", str(root), "--repeat", str(repeat), "--cases", *CASES, *extra]
+            "--out-root", str(root), "--repeat", str(repeat), "--cases", *cases, *extra]
     code = cli.main(argv, http_factory=lab, nav_runner=parts.nav, sim_runner=parts.sim)
     return code, only_run(root)
 
 
-def pair(tmp_path: Path, *extra: str, base_extra=(), cand_extra=()) -> tuple[Path, Path]:
-    _, base = full_run(tmp_path / "base", "base", *extra, *base_extra, repeat=2)
-    _, cand = full_run(tmp_path / "cand", "cand", *extra, *cand_extra, model="bench-candidate")
+def pair(tmp_path: Path, *extra: str, base_extra=(), cand_extra=(), cases=CASES) -> tuple[Path, Path]:
+    _, base = full_run(tmp_path / "base", "base", *extra, *base_extra, repeat=2, cases=cases)
+    _, cand = full_run(tmp_path / "cand", "cand", *extra, *cand_extra, model="bench-candidate", cases=cases)
     return base, cand
 
 
@@ -196,8 +200,19 @@ def test_compare_no_judge_on_full_runs_is_inconclusive_naming_the_judge(tmp_path
     assert "**INCONCLUSIVE**" in (cand.parent / f"compare-{base.name}-vs-{cand.name}" / "verdict.md").read_text()
 
 
+def test_samples_apply_to_voice_cases_and_are_recorded_only_when_they_change_the_sampling(tmp_path):
+    code, run = full_run(tmp_path / "two", "f", "--samples", "2", cases=[VOICE])
+    assert code == 0 and sorted(rundir.read_run(run)["outcomes"][VOICE]) == ["0-0", "0-1"]
+    assert manifest_of(run)["sample_policy"]["samples"] == 2
+    code, run = full_run(tmp_path / "same", "f", "--samples", "3", cases=[VOICE])  # the case's own count
+    assert code == 0 and len(rundir.read_run(run)["outcomes"][VOICE]) == 3
+    assert manifest_of(run)["sample_policy"]["samples"] is None
+    base, cand = pair(tmp_path / "pair", base_extra=("--samples", "3"))  # no voice case: nothing changes
+    assert compare(base, cand, "--no-judge")[1]["outcome"] != "DIAGNOSTIC"
+
+
 def test_full_runs_with_different_samples_get_no_verdict(tmp_path):
-    base, cand = pair(tmp_path, base_extra=("--samples", "3"))
+    base, cand = pair(tmp_path, base_extra=("--samples", "2"), cases=[VOICE])
     code, result = compare(base, cand, "--no-judge")
     assert code == 3 and result["outcome"] == "DIAGNOSTIC"
     assert "the runs have different sample policies" in result["reasons"]

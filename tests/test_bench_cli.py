@@ -176,7 +176,7 @@ def test_full_records_its_flags_and_the_components_that_ran(tmp_path):
 
     assert cli.main(argv, http_factory=lab, nav_runner=nav, sim_runner=None) == 0
     manifest = manifest_of(only_run(tmp_path))
-    assert manifest["tier"] == "full" and manifest["sample_policy"]["samples"] == 3
+    assert manifest["tier"] == "full" and manifest["sample_policy"]["samples"] is None  # ONE takes no samples
     assert manifest["requested"] == {"nav": True, "sim": False}
     assert (manifest["components"]["nav"], manifest["components"]["sim"]) == (True, False)
 
@@ -246,6 +246,15 @@ def test_out_root_inside_the_repo_is_refused(capsys):
                      "--out-root", str(inside)], http_factory=Lab())
     assert code == 3 and not inside.exists()
     assert "--out-root" in capsys.readouterr().out
+
+
+def test_full_samples_below_one_is_refused(tmp_path, capsys):
+    lab = Lab()
+    code = cli.main(["bench", "full", "--base-url", URL, "--model", "default", "--key-env", KEY_ENV, "--label", "a",
+                     "--out-root", str(tmp_path), "--cases", ONE, "--samples", "0", "--no-nav", "--no-sim"],
+                    http_factory=lab)
+    assert code == 3 and lab.made == 0 and not list(tmp_path.iterdir())
+    assert "--samples is at least 1" in capsys.readouterr().out
 
 
 def test_an_empty_key_or_a_set_no_key_variable_is_refused(tmp_path, monkeypatch, capsys):

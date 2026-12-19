@@ -532,6 +532,7 @@ async def test_a_check_with_jev_scripted_asks_only_the_home_model_and_needs_no_o
     code = await livecli.run_live(args, "check", http=network.client())
     assert code == 0 and network.requests and network.hosts == {CHAT_HOST}  # Jev answered by the reference
     metrics = json.loads((tmp_path / "out" / "metrics.json").read_text())
+    assert (tmp_path / "out" / "metrics.json").stat().st_mode & 0o777 == 0o600  # a bench run folder's file
     assert (metrics["leaks"], metrics["pacing"], metrics["wrong_person"], metrics["incomplete"]) == (0, 0, 0, 0)
     assert not any(b"sk-fake-home-key" in path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
 

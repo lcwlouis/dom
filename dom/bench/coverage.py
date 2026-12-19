@@ -44,7 +44,6 @@ TURN_CALLS = ("run_turn", "_compose_turn")
 MIN_REASON = 20  # characters an exemption's reason needs
 MIN_SEGMENT = 8  # static segments shorter than this are not looked for
 OBSERVABLE = 16  # a prompt text whose longest static segment is shorter cannot be observed
-PENDING = re.compile(r"covered by full tier, lands in task (A4|A5)")
 # Spec §9.1 (a), plus a bare `NOTE` (dom/openers.py's opener note).
 PROMPT_NAME = re.compile(
     r"FRAME|FRAME_\w+|\w+_FRAME|\w*SYSTEM_PROMPT|\w+_PROMPT|NOTE|\w+_NOTE|\w+_REQUEST|\w+_RULE|\w+_INSTRUCTION"

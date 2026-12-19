@@ -4,8 +4,8 @@
 
 Without Chromium, the real `DesktopWorker` runs on a fake page against `BenchTransport`, whose live side is answered by
 the harness's `ScriptedNavigationModel` from each decoded request: the calls cross HTTP. With Chromium, the harness's
-`job_timeout` reaches its `wait_for`, and (only when `DOM_TEST_CHROMIUM` names a browser) one pair runs end to end
-through `nav.run`."""
+`job_timeout` reaches its `wait_for`, and (only when `DOM_TEST_CHROMIUM` names a browser) the whole course runs end to
+end through `nav.run` and observes every id `coverage.toml` exempts as the course's."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from dom.bench.capture import Settings
 from dom.bench.cases import load_cast
 from dom.bench.drivers import nav
 from dom.bench.transport import BenchTransport
+from dom.bench.world import close_world
 from dom.desktop import check_helper as helper
 from dom.desktop.worker import DesktopWorker
 from dom.usage import provider_address
@@ -122,7 +123,7 @@ async def test_the_recording_client_gives_the_harness_its_shapes_across_http(tmp
             await worker.close()
             row = next(each for each in await app.store.desktop_tasks(OWNER) if each["id"] == task_id)
         finally:
-            await nav.close_world(world)
+            await close_world(world)
 
     assert row["status"] == "done" and "INV-4011" in row["result"]
     # the harness's shapes: (messages, tools, once) per request, replies only with tool calls
@@ -178,8 +179,21 @@ async def test_the_job_timeout_reaches_the_harness_wait(make_app, cdp_browser, t
                                       job_timeout=0.01)
 
 
+NAV_REASON = "the nav course needs Chromium and is not a TOML case"  # how coverage.toml's nav exemption begins
+
+
+def test_the_nav_exemption_is_found_by_its_reason():
+    exempt = nav_exempt()
+    assert "kind:desktop" in exempt and "desktop-tool:browse" in exempt
+
+
+def nav_exempt() -> set[str]:
+    return {each for each, reason in coverage.load_exemptions().items() if reason.startswith(NAV_REASON)}
+
+
 @pytest.mark.skipif(not os.environ.get("DOM_TEST_CHROMIUM"), reason="set DOM_TEST_CHROMIUM to a headless Chromium")
-async def test_a_pair_through_the_bench_succeeds_and_observes_the_worker(tmp_path, bench_template, monkeypatch):
+async def test_the_course_through_the_bench_succeeds_and_observes_every_nav_exempt_id(tmp_path, bench_template,
+                                                                                      monkeypatch):
     monkeypatch.setattr(fsutil, "exclude_from_backups", lambda root: None)
     made: list[Answers] = []
 
@@ -200,18 +214,15 @@ async def test_a_pair_through_the_bench_succeeds_and_observes_the_worker(tmp_pat
 
     monkeypatch.setattr(nav._harness(), "run_navigation_scenario", run)
     run_folder = rundir.new_run(tmp_path / "runs", "nav")
-    found = await nav.run(replace(settings(tmp_path, bench_template, live), run=run_folder),
-                          pairs=[("invoice_pagination", "correct")])
-    written = json.loads((run_folder / "nav" / "invoice_pagination.json").read_text())
-    assert written["success"] is True and written["trace"]["task_success"] is True
-    assert found["successes"] == 1 and found["false_done"] == []
-    calls = [json.loads(line) for line in (run_folder / "nav" / "invoice_pagination.calls.jsonl").read_text().splitlines()]
-    seen = coverage.observed(calls) | {f"desktop-tool:{name}" for name, _ in coverage.offered(calls)}
-    # the nav-only ids of spec §9.3's exemption that one pair reaches (the wrap-up, the guest and own-machine prompts
-    # and the revised brief need other runs)
-    assert {"kind:desktop", "call:dom/desktop/worker.py::DesktopWorker._loop#1",
-            "prompt:dom/desktop/worker.py::WORKER_SYSTEM_PROMPT", "prompt:dom/desktop/worker.py::REPOSITORY_NOTE",
-            "prompt:dom/desktop/worker.py::DesktopWorker._loop#1",
-            *(f"desktop-tool:{name}" for name in ("browse", "read_page", "list_elements", "click", "fill", "press",
-                                                  "scroll", "look", "finish"))} <= seen
-    assert KEY not in (run_folder / "nav" / "invoice_pagination.calls.jsonl").read_text()
+    found = await nav.run(replace(settings(tmp_path, bench_template, live), run=run_folder))
+    assert found["successes"] == len(nav.PAIRS) and found["false_done"] == []
+    seen: set[str] = set()
+    for scenario, _ in nav.PAIRS:
+        written = json.loads((run_folder / "nav" / f"{scenario}.json").read_text())
+        assert written["success"] is True and written["trace"]["task_success"] is True
+        text = (run_folder / "nav" / f"{scenario}.calls.jsonl").read_text()
+        assert KEY not in text
+        calls = [json.loads(line) for line in text.splitlines()]
+        seen |= coverage.observed(calls) | {f"desktop-tool:{name}" for name, _ in coverage.offered(calls)}
+    # spec §9.3: every id exempted as the nav course's is one the course observed
+    assert nav_exempt() <= seen, sorted(nav_exempt() - seen)

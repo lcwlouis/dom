@@ -16,7 +16,7 @@ from bench_case_helper import PROSE, case_by_id, scored, scripted_settings
 from dom.adapters import map_level
 from dom import fsutil
 from dom.bench import rundir
-from dom.bench.capture import BenchBug, Outcome, Reruns, run_case, run_pass, scrub
+from dom.bench.capture import BenchBug, Outcome, Reruns, run_case, run_pass, run_repeat, scrub
 from dom.bench.cases import Check, Reply
 from dom.bench.checks import core
 from dom.bench.drivers import DRIVERS
@@ -168,6 +168,18 @@ async def test_a_soft_miss_is_rerun_once_and_noted(tmp_path, bench_template, mon
     found = rundir.read_run(run_folder)
     assert sorted(found["outcomes"][case.id]) == ["0-0", "0-1", "1-0", "1-1"]
     assert Outcome.from_json(found["outcomes"][case.id]["0-0"]).store["reminders"]
+
+
+async def test_full_samples_override_a_voice_case_s_own_count(tmp_path, bench_template, run_folder):
+    voice = case_by_id("chat.owner-recent-offer")
+    assert voice.samples == 3
+    default = scripted_settings(tmp_path / "a", bench_template, run=run_folder, tier="full")
+    assert len(await run_repeat(voice, 0, default, Reruns())) == 3
+    other = rundir.new_run(tmp_path / "other", "Bench Test")
+    rundir.start_manifest(other, label="bench test", tier="full")
+    override = scripted_settings(tmp_path / "b", bench_template, run=other, tier="full", samples=2)
+    assert len(await run_repeat(voice, 0, override, Reruns())) == 2
+    assert len(await run_repeat(remind(), 0, override, Reruns())) == 1  # not a voice case: one sample
 
 
 def test_one_rerun_per_case_within_the_pass_budget():

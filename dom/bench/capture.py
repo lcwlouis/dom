@@ -74,6 +74,7 @@ class Settings:
     live: Callable[[], httpx.AsyncBaseTransport] = httpx.AsyncHTTPTransport
     run: Path | None = None  # the run folder the captured files go to
     tier: str = "quick"
+    samples: int | None = None  # `full --samples`: replaces every voice case's own count
 
 
 @dataclass
@@ -172,10 +173,15 @@ class Reruns:
         return True
 
 
+def sample_count(case: Case, tier: str, override: int | None = None) -> int:
+    """Samples of `case` in one repeat: a voice case's own count (or `override`) in the full tier, otherwise one."""
+    return (override or case.samples) if tier == "full" and case.samples else 1
+
+
 async def run_repeat(case: Case, repeat: int, settings: Settings, reruns: Reruns) -> list[dict]:
     """Every sample of `case` in one repeat, scored (`score_sample` rows), with a soft-miss rerun when the samples
     missed only soft checks and the pass has reruns left."""
-    count = case.samples if settings.tier == "full" and case.samples else 1
+    count = sample_count(case, settings.tier, settings.samples)
     scored = [await _scored(case, n, settings, repeat) for n in range(count)]
     missed = any(soft_failed(each) for each in scored) and not any(hard_failed(each) for each in scored)
     if missed and all(each["label"] != "unattributed" for each in scored) and reruns.take(case.id):
