@@ -69,6 +69,8 @@ def _title_pattern(title: str) -> re.Pattern[str]:
 
 
 CHAT_GONE = re.compile(r"chat not found|kicked|not a member|not enough rights|have no rights", re.IGNORECASE)
+NAMELESS_GROUP = "a group with no name"
+PARTIAL_MIN = 3  # letters a query needs before part of a title may name a chat
 
 
 def chat_name(row: dict) -> str:
@@ -76,7 +78,7 @@ def chat_name(row: dict) -> str:
     if row["title"]:
         return row["title"]
     if int(row["chat_id"]) < 0:
-        return "a group with no name"
+        return NAMELESS_GROUP
     return row["peer_name"] or row["chat_id"]
 
 
@@ -262,7 +264,8 @@ class CrossChat:
         return "Sent to the owner."
 
     async def resolve_chat(self, query: object) -> tuple[int, str]:
-        """The one approved chat (never the owner's DM) a title or ID names: (chat ID, title); ValueError says which."""
+        """The one approved chat (never the owner's DM) a title, an ID, or part of only one title names: (chat ID,
+        title); ValueError says which."""
         if not isinstance(query, str) and type(query) is not int:
             raise ValueError("Give a chat title or ID.")
         chats = [
@@ -290,7 +293,13 @@ class CrossChat:
         exact = [(chat, title) for chat, title in chats if key == title.casefold()]
         if len(exact) == 1:
             return exact[0]
-        matches = exact or [(chat, title) for chat, title in chats if key and key in title.casefold()] or chats
+        partial = [(chat, title) for chat, title in chats if key and key in title.casefold()]
+        # One approved chat whose real title holds the words is that chat ("hikers" -> Weekend Hikers): the owner's
+        # card or undo notice names it in full before anything goes. A nameless group's stand-in names nothing.
+        named = [(chat, title) for chat, title in partial if title != NAMELESS_GROUP]
+        if not exact and len(key) >= PARTIAL_MIN and len(named) == 1:
+            return named[0]
+        matches = exact or partial or chats
         choices = ", ".join(f"{title} ({chat})" for chat, title in matches) or "none"
         raise ValueError(f"Choose a single approved chat by ID. Available matches: {choices}.")
 
