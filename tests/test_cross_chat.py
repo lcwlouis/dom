@@ -57,8 +57,9 @@ async def test_a_unique_part_of_a_title_names_that_chat(make_app):
     app = make_app()
     await approve_chat(app, GROUP, "Weekend Hikers")
     await approve_chat(app, GROUP - 1, "Book club")
-    assert await app.dispatch.cross_chat.resolve_chat("hikers") == (GROUP, "Weekend Hikers")
-    assert await app.dispatch.cross_chat.resolve_chat(" HIKERS ") == (GROUP, "Weekend Hikers")
+    resolve = app.dispatch.cross_chat.resolve_chat
+    assert await resolve("hikers", partial=True) == (GROUP, "Weekend Hikers")
+    assert await resolve(" HIKERS ", partial=True) == (GROUP, "Weekend Hikers")
     reply = await draft(app, chat="hikers", text="10 min late")
     assert "Waiting for the owner's OK" in reply
     [proposal] = await app.proposals.pending()
@@ -74,7 +75,7 @@ async def test_two_partial_matches_still_refuse_and_an_exact_title_wins(make_app
     assert refused.startswith("error:") and "Weekend Hikers" in refused and "Night Hikers" in refused
     assert await app.store.cross_chat_items() == []
     await approve_chat(app, GROUP - 2, "Hikers")
-    assert await app.dispatch.cross_chat.resolve_chat("hikers") == (GROUP - 2, "Hikers")
+    assert await app.dispatch.cross_chat.resolve_chat("hikers", partial=True) == (GROUP - 2, "Hikers")
 
 
 async def test_a_partial_match_needs_a_real_title_and_a_few_letters(make_app):
@@ -84,8 +85,22 @@ async def test_a_partial_match_needs_a_real_title_and_a_few_letters(make_app):
     await approve_chat(app, GROUP - 1, "Book club")
     for query in ("group", "bo"):
         with pytest.raises(ValueError, match="Choose a single approved chat"):
-            await app.dispatch.cross_chat.resolve_chat(query)
-    assert await app.dispatch.cross_chat.resolve_chat("book") == (GROUP - 1, "Book club")
+            await app.dispatch.cross_chat.resolve_chat(query, partial=True)
+    assert await app.dispatch.cross_chat.resolve_chat("book", partial=True) == (GROUP - 1, "Book club")
+
+
+async def test_only_a_drafted_message_takes_part_of_a_title(make_app):
+    """Review: a desktop pass or a between-chats rule goes with no card that names the chat, so "work" must not grant
+    Homework Help a pass. Only message_chat, whose card or undo notice shows the full title, matches part of one."""
+    app = make_app()
+    await approve_chat(app, GROUP, "Weekend Hikers")
+    with pytest.raises(ValueError, match="Choose a single approved chat"):
+        await app.dispatch.cross_chat.resolve_chat("hikers")
+    app.guest_desktop.available = lambda: True  # offered: a host that can run a guest container
+    granted = await call_tool(app, "owner_dm", OWNER, "guest_desktop_access", action="grant", chat="hikers")
+    assert granted.startswith("error:") and "Choose a single approved chat" in granted
+    ruled = await call_tool(app, "owner_dm", OWNER, "between_chats", action="add", effect="never", chat="hikers")
+    assert "Choose a single approved chat" in ruled and await app.store.mind_rules() == []
 
 
 async def test_message_chat_lists_the_approved_chats_by_title(make_app):

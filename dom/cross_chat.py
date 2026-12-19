@@ -263,9 +263,9 @@ class CrossChat:
         self._wake.set()
         return "Sent to the owner."
 
-    async def resolve_chat(self, query: object) -> tuple[int, str]:
-        """The one approved chat (never the owner's DM) a title, an ID, or part of only one title names: (chat ID,
-        title); ValueError says which."""
+    async def resolve_chat(self, query: object, *, partial: bool = False) -> tuple[int, str]:
+        """The one approved chat (never the owner's DM) a title or an ID names, or with `partial` part of only one
+        title: (chat ID, title); ValueError says which."""
         if not isinstance(query, str) and type(query) is not int:
             raise ValueError("Give a chat title or ID.")
         chats = [
@@ -293,13 +293,14 @@ class CrossChat:
         exact = [(chat, title) for chat, title in chats if key == title.casefold()]
         if len(exact) == 1:
             return exact[0]
-        partial = [(chat, title) for chat, title in chats if key and key in title.casefold()]
-        # One approved chat whose real title holds the words is that chat ("hikers" -> Weekend Hikers): the owner's
-        # card or undo notice names it in full before anything goes. A nameless group's stand-in names nothing.
-        named = [(chat, title) for chat, title in partial if title != NAMELESS_GROUP]
-        if not exact and len(key) >= PARTIAL_MIN and len(named) == 1:
+        holding = [(chat, title) for chat, title in chats if key and key in title.casefold()]
+        # For a drafted message only, one approved chat whose real title holds the words is that chat ("hikers" ->
+        # Weekend Hikers): the owner's card or undo notice names it in full before anything goes. A desktop pass or a
+        # rule goes with no such notice, so it takes the exact title. A nameless group's stand-in names nothing.
+        named = [(chat, title) for chat, title in holding if title != NAMELESS_GROUP]
+        if partial and not exact and len(key) >= PARTIAL_MIN and len(named) == 1:
             return named[0]
-        matches = exact or partial or chats
+        matches = exact or holding or chats
         choices = ", ".join(f"{title} ({chat})" for chat, title in matches) or "none"
         raise ValueError(f"Choose a single approved chat by ID. Available matches: {choices}.")
 
@@ -517,7 +518,7 @@ class CrossChat:
         clean_scene = " ".join(str(scene or "").split())[:200] if video_note else ""
         if video_note and len(text) > 200:
             raise ValueError("Write a video note script of up to 200 characters.")
-        target, title = await self.resolve_chat(chat)
+        target, title = await self.resolve_chat(chat, partial=True)
         mind_id = await self._answer_for(ask, target) if ask is not None else None
         config = self.app.config
         asked = None
