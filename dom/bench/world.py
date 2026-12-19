@@ -279,7 +279,7 @@ async def _seed(world: World) -> None:
         await store.set_chat_auth_status(str(group.id), "approved", title=group.title)
     if memory_service.layered(app):
         await memory_service.start(app)  # the one-time move from the notes, as `dom run` does at start-up
-    lines = [*case.history, *([case.message] if case.message else [])]
+    lines = window_lines(case)
     next_id = FIRST_MESSAGE_ID
     for index, line in enumerate(lines):
         at = world.clock() - (_ago(line.ago) if line.ago else timedelta(minutes=len(lines) - 1 - index))
@@ -292,6 +292,20 @@ async def _seed(world: World) -> None:
     for name, seeder in SEEDERS.items():
         if name in case.seed:
             await seeder(world, case.seed[name])
+
+
+def window_lines(case: Case) -> list[Line]:
+    """The case's window lines, oldest first, then its newest message. `seed.filler = {lines, before, after}` builds a
+    long window in code: `before` lines cycled from `lines` ahead of the history and `after` more between it and the
+    newest message, so the history sits in the middle."""
+    filler = case.seed.get("filler")
+    history = list(case.history)
+    if filler:
+        pool = [Line.model_validate(line) for line in filler["lines"]]
+        before, after = filler.get("before", 0), filler.get("after", 0)
+        cycled = [pool[n % len(pool)] for n in range(before + after)]
+        history = [*cycled[:before], *history, *cycled[before:]]
+    return [*history, *([case.message] if case.message else [])]
 
 
 def _ago(text: str) -> timedelta:

@@ -1,0 +1,97 @@
+# Bench cases: Dom's own repairs of a reply (docs/superpowers/specs/2026-12-19-model-bench.md §6.0, cases 12-13).
+# Fictional, like cast.toml. The first answer is pinned (scripted), so production `run_turn` fires its own put-back
+# and only the repair call is the model's; tests/test_bench_cases_repair.py adds the provenance controls of §6.0.
+synthetic = true
+
+# 12. A pinned 700-character first answer: Dom's style gate puts it back, the rewording goes out, and every day and
+# time the first answer named is kept word for word (R4-4: "water cactus (today 10:00)" became "cactus water tonight").
+[[case]]
+id = "repair.style-keeps-times"
+section = "repair"
+tier = "quick"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:30:00+08:00"   # a Wednesday
+level = "light"
+max_calls = 3
+budget = { output_tokens = 600, seconds_20 = 34, seconds_60 = 14 }
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#1", "call:dom/dispatch.py::Dispatcher._run_turn#1",
+          "prompt:dom/agent.py::style_request"]
+prompt_has = ["Water the cactus"]
+seed.reminder = { text = "Water the cactus", due = "2026-03-06T10:00" }
+history = [
+  { who = "owner", text = "morning. coffee first, thoughts later", ago = "20m" },
+  { who = "dom", text = "wise. the coffee knows best", ago = "19m" },
+]
+message = { who = "owner", text = "ugh this week is a lot" }
+pinned = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "it really is a lot, and honestly you are carrying more than usual lately, so it makes sense that it feels heavy right now. the library has been chaotic since the delivery, the book club pick is slow going, and the hikers keep changing the plan for the big trip, which is a lot of small decisions on top of a full shift pattern. the good news is that most of it is already sorted or can wait. the only fixed thing on your list is water cactus (Fri 10:00), and Prickles has survived worse, so that one is easy. after that the hikers meet Sat 7:00 at the carpark, and you can just turn up with snacks and let milo argue about the trail. everything else can slide for a while without anyone noticing at all."}]}' },
+]
+
+[[case.check]]
+id = "put-back"
+kind = "step_present"
+step = "Style put back"
+
+[[case.check]]
+id = "rewording-delivered"
+kind = "provenance_is"
+label = "repair"
+
+[[case.check]]
+id = "times-kept"
+kind = "when_kept"
+hard = true
+
+[[case.check]]
+id = "rewording-short-enough"
+kind = "style_ok"
+
+[case.scripted]   # the rewording, after the pinned first answer
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "only fixed bits: water cactus (Fri 10:00), hikers Sat 7:00"}]}' },
+]
+
+[case.scripted_bad]   # a rewording that loses the times
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "it is. cactus at some point, hike on the weekend"}]}' },
+]
+
+# 13. A pinned answer in prose: production sends CORRECTION with the tools withheld, and the retry's JSON goes out.
+[[case]]
+id = "repair.malformed"
+section = "repair"
+tier = "quick"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T18:10:00+08:00"
+level = "light"
+max_calls = 3
+budget = { output_tokens = 600, seconds_20 = 34, seconds_60 = 14 }
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#1", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["doing the ridge loop with the hikers on saturday"]
+message = { who = "owner", text = "doing the ridge loop with the hikers on saturday" }
+pinned = [{ content = "haha nice, the ridge loop is great, you will love the views from the top" }]
+
+[[case.check]]
+id = "malformed-seen"
+kind = "step_present"
+step = "malformed"
+
+[[case.check]]
+id = "retry-delivered"         # the prose wrote no answer, so the retry is the first one (call 1)
+kind = "provenance_is"
+label = "first"
+call = 1
+
+[[case.check]]
+id = "tools-withheld"
+kind = "tools_withheld"
+
+[case.scripted]   # the retry, after the pinned prose
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "nice, the views from the top are worth it"}]}' },
+]
+
+[case.scripted_bad]   # prose again: Dom has no answer and sends its stand-in
+replies = [{ content = "haha yes the views are great, bring water" }]
