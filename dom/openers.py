@@ -17,7 +17,7 @@ from dom.goals import checkin_opener_note
 from dom.models import Scope, StoredMessage
 from dom.noticings import card_markup, format_card
 from dom.presence import Habits, read_habits
-from dom.social import unanswered_opener
+from dom.social import opener_cue, unanswered_opener
 from dom.stickers import resolve_sticker
 from dom.store.proposals import OpenerTally
 from dom.telegram import executor
@@ -283,7 +283,10 @@ class Openers:
                     return False
             return await dispatch.turn_allowed(chat_id, scope)
 
-        opener_note = checkin_opener_note(goal_checkin) if (owner_dm and goal_checkin is not None) else NOTE
+        if owner_dm and goal_checkin is not None:
+            opener_note = checkin_opener_note(goal_checkin)
+        else:
+            opener_note = NOTE + opener_cue(chat_id, scope, window, now)
         # Under Ask first the card shows exactly what goes, so the opener is text only (K2 §10, Q2).
         level = None if owner_dm else self._level(scope)
         proactive = app.config.studio.proactive and level != "ask"

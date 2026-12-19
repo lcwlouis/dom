@@ -44,6 +44,27 @@ def _recent(row: StoredMessage, now: datetime) -> bool:
     return timedelta() <= now - at <= _RECENT
 
 
+def opener_cue(chat_id: int, scope: Scope, window: Sequence[StoredMessage], now: datetime) -> str:
+    """Point the existing opener decision at the last DM exchange. Only the person can invite a return."""
+    if scope == "group":
+        return ""
+    for row in reversed(window[-_ROWS:]):
+        if row.role == "event":
+            continue
+        if (row.thread_id is not None or not _visible(row, chat_id, scope) or row.msg_id is None
+                or row.forwarded or row.is_edited or not _recent(row, now)):
+            return ""
+        if row.role == "assistant":
+            continue
+        if row.role != "user" or row.is_bot or row.sender_user_id != chat_id:
+            return ""
+        return (
+            f" Check their message {row.msg_id} for an explicitly invited follow-up that's still open. "
+            "Your own interest or their silence isn't an invitation."
+        )
+    return ""
+
+
 def conversation_cue(
     chat_id: int, scope: Scope, window: Sequence[StoredMessage], newest: StoredMessage, now: datetime, *, work_open: bool,
     reply_gap: int | None = None,
@@ -56,8 +77,8 @@ def conversation_cue(
     parts = []
     if work_open and scope == "owner_dm":
         parts.append(
-            "If they switch to everyday chat, follow them without a status recap. Answer work questions from "
-            "actual records and honour promised updates."
+            "If they switch to everyday chat, follow them without a status recap or a work aside. "
+            "Answer work questions from actual records and honour promised updates when due."
         )
     prior = None
     previous_user = None
@@ -76,15 +97,17 @@ def conversation_cue(
         # Only the immediate follow-up qualifies. A partial reply can sit between the two messages.
         if reply_gap is not None and row.msg_id != newest.msg_id:
             # Telegram's Reply can point at the part that arrived instead of the user's original question.
-            quotes_part = (
-                prior is not None and newest.reply_to_msg_id == prior.msg_id and prior.reply_to_msg_id == reply_gap
-                and not prior.is_edited and not prior.forwarded
-            )
+            part_id = None
+            if prior is not None and prior.reply_to_msg_id == reply_gap and not prior.is_edited and not prior.forwarded:
+                part_id = prior.msg_id
             if (row.msg_id == reply_gap and not row.is_edited
-                    and (newest.reply_to_msg_id in (None, reply_gap) or quotes_part)):
+                    and newest.reply_to_msg_id in (None, reply_gap, part_id)):
+                if part_id is not None:
+                    parts.append(f"Check what you already sent in your message {part_id}.")
                 parts.append(
                     f"Your reply to message {reply_gap} may be missing or incomplete. If they follow up, "
-                    "acknowledge that briefly. Answer from current evidence or say what you can't verify. "
+                    "acknowledge that briefly. A delivery problem says nothing about the result. "
+                    "Answer from current evidence or say what you can't verify. "
                     "Don't assume they saw it, blame them or guess what happened. Check receipts and never "
                     "repeat an action just because the reply was interrupted. If they moved on, follow them."
                 )
@@ -92,11 +115,15 @@ def conversation_cue(
             reply_gap = None
         if prior is None:  # the newest message and any preceding fragments of this same turn
             continue
+        if row.is_edited:
+            return " ".join(parts)
         previous_user = row.msg_id
         break
     # A DM opener can be the first visible message. In groups we need a speaker match either way.
-    if (prior is not None and (previous_user is not None or scope != "group")
-            and newest.reply_to_msg_id in (None, prior.msg_id) and prior.reply_to_msg_id in (None, previous_user)):
+    if (prior is not None and not prior.forwarded and not prior.is_edited
+            and (previous_user is not None or scope != "group")
+            and newest.reply_to_msg_id in (None, prior.msg_id, prior.reply_to_msg_id)
+            and prior.reply_to_msg_id in (None, previous_user)):
         if previous_user is not None:
             parts.append(f"Check their message {previous_user} and your message {prior.msg_id} for a question you still owe.")
         parts.append(

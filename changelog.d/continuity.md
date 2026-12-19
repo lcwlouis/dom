@@ -1,0 +1,1 @@
+- **Picking up a conversation.** When you reply to your original question, Dom can connect it to the part he already sent. During a build, he gets a cue to follow your change of subject. When considering a follow-up in a DM, he can check your recent message for an invitation.
