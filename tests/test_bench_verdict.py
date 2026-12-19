@@ -1,0 +1,288 @@
+"""The verdict (spec §8): case results over repeats, the baseline's stable set, hard gates, paired regressions per
+section, candidate errors, the pooled evidence minimum, the speed rule and the full-tier rules. Hand-made scores; one
+test scores captured files with the real check registry."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from dom.bench import verdict
+from dom.bench.cases import Case, Check
+from dom.bench.checks.global_ import NO_MARKUP
+
+AT = datetime(2026, 3, 6, 9, 0, tzinfo=timezone.utc)
+WALLS = [10.0] * 6
+
+
+def row(check_id="ok", *, ok=True, hard=False, owner="model", hint="a fixed hint", case="", sample="0-0"):
+    return {"id": check_id, "case": case, "sample": sample, "pass": ok, "reason": "ok" if ok else "missed",
+            "hard": hard, "owner": owner, "hint": hint}
+
+
+def repeat(result, *extra):
+    """One repeat with one sample whose checks give `result`."""
+    checks = [row("soft", ok=result not in ("FAIL", "FLAKY")), *extra]
+    label = "unattributed" if result == "ERROR" else "first"
+    return {"result": result, "samples": [{"sample": "0-0", "label": label, "checks": checks}]}
+
+
+def entry(*results, section="chat", driver="turn", hard_fail=None):
+    repeats = [repeat(result) for result in results]
+    if hard_fail is not None:
+        repeats[0]["samples"][0]["checks"].append(hard_fail)
+    return {"section": section, "driver": driver, "repeats": repeats}
+
+
+def scores(cases, *, repeats=2, status="complete", reason=None, probes=(), walls=WALLS, tier="quick", **extra):
+    return {
+        "tier": tier, "repeats": repeats, "status": status, "reason": reason, "probes": list(probes),
+        "probe_checks": [], "speed_checks": [], "cases": cases,
+        "speed": {"turn_wall": list(walls), "wall_p50": None, "wall_p90": None},
+        "components": {"probes": True, "cases": True, "nav": tier == "full", "sim": tier == "full"}, **extra,
+    }
+
+
+def stable(n=6, section="chat"):
+    return {f"{section}.case-{i}": entry("PASS", "PASS", section=section) for i in range(n)}
+
+
+def compare(base_cases, cand_cases, **kwargs):
+    cand_kwargs = {key[5:]: value for key, value in kwargs.items() if key.startswith("cand_")}
+    base_kwargs = {key[5:]: value for key, value in kwargs.items() if key.startswith("base_")}
+    return verdict.compare(scores(base_cases, **base_kwargs), scores(cand_cases, repeats=1, **cand_kwargs))
+
+
+def test_all_stable_cases_passing_is_go():
+    result = compare(stable(), {key: entry("PASS") for key in stable()})
+    assert result.outcome == "GO" and result.exit_code == 0
+    section = result.sections["chat"]
+    assert (section["stable"], section["regressions"], section["outcome"]) == (6, [], "PASS")
+    low, high = section["wilson"]
+    assert 0.6 < low < 1.0 and high == pytest.approx(1.0)
+
+
+def test_one_hard_failure_is_no_go_with_its_owner_and_hint():
+    failing = row("tools.remind-two.two-rows", ok=False, hard=True, owner="model", hint="two reminders",
+                  case="chat.case-0")
+    cand = {key: entry("PASS") for key in stable()}
+    cand["chat.case-0"] = entry("PASS", hard_fail=failing)
+    result = compare(stable(), cand)
+    assert result.outcome == "NO-GO" and result.exit_code == 1
+    assert [each["id"] for each in result.hard_failures] == ["tools.remind-two.two-rows"]
+    assert result.by_owner["model"][0] | {"cases": []} == {"id": "tools.remind-two.two-rows", "hint": "two reminders",
+                                                           "count": 1, "cases": []}
+
+
+def test_no_markup_in_content_failing_is_no_go_owned_by_the_server():
+    failing = row(NO_MARKUP.id, ok=False, hard=True, owner=NO_MARKUP.owner, hint=NO_MARKUP.hint, case="chat.case-1")
+    cand = {key: entry("PASS") for key in stable()}
+    cand["chat.case-1"] = entry("PASS", hard_fail=failing)
+    result = compare(stable(), cand)
+    assert result.outcome == "NO-GO"
+    assert [each["id"] for each in result.by_owner["server"]] == [NO_MARKUP.id]
+    assert "--tool-call-parser" in result.by_owner["server"][0]["hint"]
+
+
+def test_a_failing_probe_hard_gate_is_no_go():
+    probe = {"id": "compat.settings-test.cold", "probe": "compat.settings-test", "state": "cold", "outcome": "timeout",
+             "pass": False, "hard": True, "owner": "dom", "hint": "TEST_TIMEOUT", "detail": {}}
+    info = probe | {"id": "compat.image-probe", "pass": None, "hard": False}
+    result = compare(stable(), {key: entry("PASS") for key in stable()}, cand_probes=[probe, info])
+    assert result.outcome == "NO-GO" and [each["id"] for each in result.hard_failures] == ["compat.settings-test.cold"]
+    # information rows neither pass nor fail
+    assert compare(stable(), {key: entry("PASS") for key in stable()}, cand_probes=[info]).outcome == "GO"
+
+
+def test_one_regression_in_a_section_is_inconclusive_and_two_are_no_go():
+    cand = {key: entry("PASS") for key in stable()}
+    cand["chat.case-0"] = entry("FAIL")
+    one = compare(stable(), cand)
+    assert one.outcome == "INCONCLUSIVE" and one.exit_code == 2
+    assert one.sections["chat"]["regressions"] == ["chat.case-0"] and one.sections["chat"]["outcome"] == "INCONCLUSIVE"
+    cand["chat.case-1"] = entry("FAIL")
+    two = compare(stable(), cand)
+    assert two.outcome == "NO-GO" and two.sections["chat"]["outcome"] == "FAIL"
+
+
+def test_a_flaky_baseline_case_is_excluded():
+    base = stable() | {"chat.wobbly": entry("PASS", "FAIL")}
+    cand = {key: entry("PASS") for key in stable()} | {"chat.wobbly": entry("FAIL")}
+    result = compare(base, cand)
+    assert result.outcome == "GO" and result.unstable == ["chat.wobbly"]
+    assert result.sections["chat"]["stable"] == 6
+
+
+def test_soft_regressions_one_passes_two_are_inconclusive():
+    cand = {key: entry("PASS") for key in stable()}
+    cand["chat.case-0"] = entry("FLAKY")
+    one = compare(stable(), cand)
+    assert one.outcome == "GO" and one.sections["chat"]["soft_regressions"] == ["chat.case-0"]
+    cand["chat.case-1"] = entry("FLAKY")
+    assert compare(stable(), cand).outcome == "INCONCLUSIVE"
+
+
+def test_a_candidate_repeat_two_collapses_before_pairing():
+    cand = {key: entry("PASS") for key in stable()}
+    cand["chat.case-0"] = entry("PASS", "FAIL")  # PASS then FAIL: FLAKY, a soft regression, not a regression
+    cand["chat.case-1"] = entry("FAIL", "FAIL")  # FAIL twice: a regression
+    result = verdict.compare(scores(stable()), scores(cand, repeats=2))
+    assert result.sections["chat"]["soft_regressions"] == ["chat.case-0"]
+    assert result.sections["chat"]["regressions"] == ["chat.case-1"]
+    assert result.outcome == "INCONCLUSIVE"
+
+
+def test_a_candidate_error_on_a_stable_case_is_inconclusive_naming_it():
+    cand = {key: entry("PASS") for key in stable()}
+    cand["chat.case-3"] = entry("ERROR")
+    result = compare(stable(), cand)
+    assert result.outcome == "INCONCLUSIVE" and result.errors == ["chat.case-3"]
+    assert any("chat.case-3" in reason for reason in result.reasons)
+    # an error on a case the baseline never passed is listed only
+    base = stable() | {"chat.gap": entry("FAIL", "FAIL")}
+    other = compare(base, {key: entry("PASS") for key in stable()} | {"chat.gap": entry("ERROR")})
+    assert other.outcome == "GO" and other.errors == [] and other.listed_errors == ["chat.gap"]
+    assert other.baseline_gaps == ["chat.gap"]
+
+
+def test_an_improvement_is_listed():
+    base = stable() | {"chat.gap": entry("FAIL", "FAIL")}
+    result = compare(base, {key: entry("PASS") for key in base})
+    assert result.outcome == "GO" and result.sections["chat"]["improvements"] == ["chat.gap"]
+
+
+def test_a_baseline_failing_a_hard_gate_is_diagnostic():
+    base = stable()
+    base["chat.case-0"] = entry("PASS", "PASS", hard_fail=row("x", ok=False, hard=True, case="chat.case-0"))
+    result = compare(base, {key: entry("PASS") for key in base})
+    assert result.outcome == "DIAGNOSTIC" and result.exit_code == 3
+    assert any("baseline" in reason and "hard" in reason for reason in result.reasons)
+
+
+@pytest.mark.parametrize("side", ["base", "cand"])
+def test_a_run_finalised_incomplete_by_a_bench_bug_is_diagnostic(side):
+    result = compare(stable(), {key: entry("PASS") for key in stable()},
+                     **{f"{side}_status": "incomplete", f"{side}_reason": "bench-bug"})
+    assert result.outcome == "DIAGNOSTIC" and any("bench-bug" in reason for reason in result.reasons)
+
+
+def test_a_baseline_with_one_repeat_is_diagnostic():
+    base = {key: entry("PASS", section="chat") for key in stable()}
+    result = compare(base, {key: entry("PASS") for key in stable()}, base_repeats=1)
+    assert result.outcome == "DIAGNOSTIC" and any("1 repeat" in reason for reason in result.reasons)
+
+
+def test_single_case_sections_are_judged_on_their_own_case():
+    base = stable() | {"speed.recovery": entry("PASS", "PASS", section="speed", driver="recovery"),
+                       "social.task-failed-quiet": entry("PASS", "PASS", section="social", driver="social")}
+    cand = {key: entry("PASS", section=value["section"], driver=value["driver"]) for key, value in base.items()}
+    result = compare(base, cand)
+    assert result.outcome == "GO"
+    assert result.sections["speed"]["outcome"] == "PASS" and result.sections["speed"]["stable"] == 1
+    assert result.sections["social"]["outcome"] == "PASS"
+
+
+def test_too_little_stable_evidence_is_inconclusive():
+    one = {"chat.only": entry("PASS", "PASS")}
+    assert compare(one, {"chat.only": entry("PASS")}).outcome == "INCONCLUSIVE"
+    # three stable of eight: fewer than half the selection
+    base = stable(3) | {f"chat.gap-{i}": entry("FAIL", "FAIL") for i in range(5)}
+    result = compare(base, {key: entry("PASS") for key in base})
+    assert result.outcome == "INCONCLUSIVE" and any("stable" in reason for reason in result.reasons)
+
+
+def test_the_speed_rule():
+    cand = {key: entry("PASS") for key in stable()}
+    slow = compare(stable(), cand, cand_walls=[10.0] * 5 + [16.0])  # p90 1.6x the baseline's
+    assert slow.outcome == "NO-GO" and slow.speed["outcome"] == "FAIL"
+    assert compare(stable(), cand, cand_walls=[15.0] * 6).outcome == "GO"  # 1.5x is allowed
+    few = compare(stable(), cand, cand_walls=[10.0] * 5)
+    assert few.outcome == "INCONCLUSIVE" and few.speed["outcome"] == "INCONCLUSIVE"
+
+
+# ---- the full tier ---------------------------------------------------------------------------------------------------
+
+FULL = {"nav": {"successes": 3, "false_done": []}, "sim": {"hard_failures": []}}
+JUDGED = {"pairs": 24, "wins": 12, "ties": 2, "missing": []}
+
+
+def full(base_extra=FULL, cand_extra=FULL, judge=JUDGED, base_components=None, cand_components=None):
+    def run(extra, components, repeats):
+        made = scores(stable(), tier="full", repeats=repeats, **extra)
+        made["components"] |= components or {}
+        return made
+    return verdict.compare(run(base_extra, base_components, 2), run(cand_extra, cand_components, 1), judge=judge)
+
+
+def test_a_full_comparison_with_every_component_is_go():
+    assert full().outcome == "GO"
+
+
+def test_a_missing_required_judgment_rules_out_a_full_go():
+    result = full(judge=JUDGED | {"missing": ["chat.owner-banter-off/0-0"]})
+    assert result.outcome == "INCONCLUSIVE" and result.full["voice"]["outcome"] == "INCONCLUSIVE"
+    assert full(judge=JUDGED | {"pairs": 19}).outcome == "INCONCLUSIVE"  # fewer than 20 pairs
+
+
+def test_a_voice_win_rate_below_040_fails():
+    result = full(judge={"pairs": 20, "wins": 6, "ties": 3, "missing": []})  # (6 + 1.5) / 20 = 0.375
+    assert result.outcome == "NO-GO" and result.full["voice"]["outcome"] == "FAIL"
+    assert full(judge={"pairs": 20, "wins": 7, "ties": 2, "missing": []}).outcome == "GO"  # 0.40
+
+
+@pytest.mark.parametrize(("kwargs", "missing"), [
+    ({"judge": None}, ["judge"]),
+    ({"cand_components": {"nav": False}}, ["nav"]),
+    ({"base_components": {"sim": False}}, ["sim"]),
+    ({"base_components": {"nav": False, "sim": False}, "cand_components": {"nav": False, "sim": False},
+      "judge": None}, ["judge", "nav", "sim"]),
+])
+def test_a_full_comparison_missing_a_component_is_at_best_inconclusive(kwargs, missing):
+    result = full(**kwargs)
+    assert result.outcome == "INCONCLUSIVE" and result.full["missing"] == missing
+    assert any(", ".join(missing) in reason for reason in result.reasons)
+
+
+def test_nav_and_sim_gates():
+    false_done = full(cand_extra=FULL | {"nav": {"successes": 3, "false_done": ["nav.open-settings"]}})
+    assert false_done.outcome == "NO-GO" and "nav.open-settings" in {each["id"] for each in false_done.hard_failures}
+    fewer = full(cand_extra=FULL | {"nav": {"successes": 2, "false_done": []}})
+    assert fewer.outcome == "INCONCLUSIVE" and fewer.full["nav"]["outcome"] == "INCONCLUSIVE"
+    bars = [{"id": "sim.no-leak", "owner": "dom", "hint": "between_chats"}]
+    sim = full(cand_extra=FULL | {"sim": {"hard_failures": bars}})
+    assert sim.outcome == "NO-GO" and "sim.no-leak" in {each["id"] for each in sim.hard_failures}
+
+
+def test_a_quick_comparison_needs_no_full_component():
+    result = verdict.compare(scores(stable()), scores({key: entry("PASS") for key in stable()}, repeats=1))
+    assert result.outcome == "GO" and result.full == {}
+
+
+# ---- scoring captured files ------------------------------------------------------------------------------------------
+
+
+def test_score_run_collapses_samples_and_repeats_from_captured_files():
+    tool_case = Case.model_construct(
+        id="background.reminder-in-character", section="background", tier="quick", driver="reminder", chat="owner",
+        at=AT, checks=[Check(id="set", kind="tool_called", name="set_reminder", hard=False)], pinned=[],
+    )
+
+    def outcome(name, tools):
+        return {"case": tool_case.id, "sample": name, "delivered": None, "performed": [], "sent": [], "tools": tools,
+                "store": {}, "fleet": [], "steps": [], "wall_s": 1.0, "error": "", "extra": {},
+                "provenance": {"label": "first"}}
+
+    called = [{"name": "set_reminder", "arguments": {}, "result": "ok"}]
+    found = {
+        "manifest": {"tier": "quick", "repeats": 2, "status": "complete", "reason": None,
+                     "probes": [], "probe_checks": [], "components": {"probes": True, "cases": True}},
+        "calls": {tool_case.id: {"0-0": [], "1-0": []}},
+        "outcomes": {tool_case.id: {"0-0": outcome("0-0", called), "1-0": outcome("1-0", [])}},
+    }
+    scored = verdict.score_run(found, [tool_case])
+    case = scored["cases"][tool_case.id]
+    assert [each["result"] for each in case["repeats"]] == ["PASS", "FAIL"]
+    assert case["result"] == "FLAKY" and case["section"] == "background"
+    assert scored["repeats"] == 2 and scored["status"] == "complete"
+    assert {each["id"] for each in scored["speed_checks"]} == {"speed.first-token", "speed.chunk-gap", "speed.overall"}
