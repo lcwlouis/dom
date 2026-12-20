@@ -113,6 +113,7 @@ def test_the_workspace_is_created_owner_only(tmp_path):
 
 
 @pytest.mark.parametrize(("raw", "expected"), [
+    ("報告.pdf", "document.pdf"), ("📄.txt", "document.txt"), ("日本語.png", "document.png"),
     ("../../report.pdf", "report.pdf"), (None, "document"), ("...", "document"), (".env", "env"),
     ("résumé / data<1>.csv", "data_1_.csv"), ("a" * 300 + ".pdf", "a" * 116 + ".pdf"),
 ])
@@ -767,7 +768,7 @@ async def test_files_api_uploads_and_deletes_in_the_workspace_only(make_app, bro
         assert (await client.post(f"{PATHS}/upload", json={**body, "extra": 1}, headers=origin)).status_code == 422
         deleted = await client.post(f"{PATHS}/delete", json={"path": "uploads/a.txt"}, headers=origin)
         assert deleted.status_code == 200 and not (app.home.root / "workspace" / "uploads" / "a.txt").exists()
-        for path in ("../memory/MEMORY.md", "memory/MEMORY.md", "uploads/missing.txt"):
+        for path in ("../memory/MEMORY.md", "memory/MEMORY.md", "uploads/missing.txt", "./shared/"):
             assert (await client.post(f"{PATHS}/delete", json={"path": path}, headers=origin)).status_code in (404, 422)
         assert (app.home.root / "memory" / "MEMORY.md").read_text() == "facts"
 

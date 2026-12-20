@@ -724,3 +724,16 @@ async def test_money_list_in_real_shared_template(make_app, monkeypatch, working
     persisted = json.loads(app.store.read_plugin_storage("tally", row["hash"], chat=GROUP))
     assert [item["revision"] for item in persisted["records"]] == [1, 2]
     assert len(persisted["ops"]) == 3 and app.store.read_plugin_storage("tally", row["hash"], chat=OTHER) is None
+
+
+async def test_unsupported_files_do_not_use_the_successful_upload_allowance(make_app, monkeypatch):
+    _, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
+    async with client(state) as http:
+        _, config = await opened_share(http, init_data(group, FRIEND))
+        empty = await upload(http, config, b"")
+        assert "empty" in empty.json()["error"].lower()
+        for raw in (b"x", b"GIF89a", b"<svg>", b"invalid", png()[:16]):
+            assert (await upload(http, config, raw)).status_code == 415
+        for _ in range(plugin_pages.UPLOADS_PER_VIEWER):
+            assert (await upload(http, config, png())).status_code == 200
+        assert (await upload(http, config, png())).status_code == 429

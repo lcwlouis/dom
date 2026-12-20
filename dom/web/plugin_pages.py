@@ -84,6 +84,7 @@ LEAK_TEXT = 20_000  # characters of a file's text Jev reads; the private-text ch
 MEDIA_WAITING = 4  # files waiting to be checked (one at a time) before more are turned away as busy
 HELD_NOTICES_PER_HOUR = 3  # per chat: more held posts are logged, not each told to the owner
 UPLOADS_PER_VIEWER = 5  # an hour
+UPLOAD_CHECKS_PER_VIEWER = 2 * UPLOADS_PER_VIEWER  # bound decoding work even for rejected files
 UPLOAD_BODY_BYTES = uploads.FILE_BYTES * 4 // 3 + 1024  # base64
 UPLOAD_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 DOWNLOAD_SECONDS = 120
@@ -604,7 +605,9 @@ class Pages:
         except (binascii.Error, ValueError):
             return 400, {"ok": False, "error": "The file didn't arrive whole."}
         too_big = (413, {"ok": False, "error": f"Files can be at most {uploads.FILE_BYTES // (1024 * 1024)} MB."})
-        if not raw or len(raw) > uploads.FILE_BYTES:
+        if not raw:
+            return 400, {"ok": False, "error": "That file is empty. Choose another file."}
+        if len(raw) > uploads.FILE_BYTES:
             return too_big
         full = (413, {"ok": False, "error": f"This chat's uploads are full ({uploads.CHAT_BYTES // (1024 * 1024)} MB). "
                                             "Delete some first."})
@@ -612,8 +615,9 @@ class Pages:
         held = await self.app.store.plugin_uploads(session.plugin, session.chat_id)
         if sum(row["size"] for row in held) + len(raw) > uploads.CHAT_BYTES:  # before any decoding; save checks again
             return full
-        if self._over(("viewer uploads", session.plugin, session.viewer["id"]), UPLOADS_PER_VIEWER, 3600):
-            return 429, {"ok": False, "error": "That's a lot of uploads. Try again in an hour."}
+        viewer = (session.plugin, session.viewer["id"])
+        if self._over(("upload checks", *viewer), UPLOAD_CHECKS_PER_VIEWER, 3600):
+            return 429, {"ok": False, "error": "Too many upload attempts. Try again in an hour."}
         try:
             media = await self.checked(page_media.prepare_upload, raw)
         except ValueError as error:
@@ -622,6 +626,9 @@ class Pages:
             return 503, {"ok": False, "busy": True, "error": "Dom is busy checking other files. Try again soon."}
         if len(media.data) > uploads.FILE_BYTES:  # a rebuilt file can come out larger
             return too_big
+        # A valid upload reserves a slot before saving, without racing another viewer session.
+        if self._over(("viewer uploads", *viewer), UPLOADS_PER_VIEWER, 3600):
+            return 429, {"ok": False, "error": "That's a lot of uploads. Try again in an hour."}
         try:
             row = await uploads.save(self.app, session.plugin, session.chat_id, session.viewer["id"], media.kind,
                                      media.data)
