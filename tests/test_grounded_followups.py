@@ -68,6 +68,10 @@ async def test_report_observations_without_guessing_cause(make_app, result):
 @pytest.mark.parametrize("unit,field,expected", [
     ("dollars", "amount_usd", "amount"),
     ("$", "cost_sgd", "cost"),
+    ("US$", "cost_sgd", "cost"),
+    ("S$", "cost_sgd", "cost_sgd"),
+    ("US$", "amount_usd", "amount_usd"),
+    ("dollars using the cost_sgd field", "cost_sgd", "cost_sgd"),
     ("US dollars", "amount_usd", "amount_usd"),
     ("SGD", "cost_sgd", "cost_sgd"),
     ("dollars", "total_cost", "total_cost"),
@@ -114,3 +118,66 @@ async def test_fresh_worker_state_can_confirm_execution(make_app):
                   '{"status":"pending","id":"d123"}', ("draft_plugin", "{}", 1))
     ctx = replace(owner_ctx(make_app(), "Build a tracker"), work_now=work_now)
     assert await checked(ctx, ledger, "The build is running.") == "The build is running."
+
+
+def listed_digest(ledger):
+    ledger.record({"name": "jobs", "arguments": '{"action":"list"}'},
+                  json.dumps([{"id": "j1", "title": "Morning digest", "status": "active", "schedule": "daily 08:00"}]),
+                  ("jobs", "{}", 1))
+
+
+async def test_queue_receipt_is_about_the_requested_build_only(make_app):
+    ctx = replace(owner_ctx(make_app(), "Queue a pantry plugin too"),
+                  active_desktop_tasks=({"id": "d777", "status": "running", "project": "owner/plugin-garden"},))
+    ledger = TurnLedger()
+    ledger.record({"name": "draft_plugin", "arguments": '{"name":"pantry"}'},
+                  '{"status":"pending","id":"d123"}', ("draft_plugin", "{}", 1))
+    listed_digest(ledger)
+    for line in ("I've queued it. The garden build is still running.",
+                 "Queued. Your morning digest job is running daily at 8.",
+                 "Queued. Is the build running? Not yet."):
+        assert await checked(ctx, ledger, line) == line
+    for line in ("Both builds are running.", "The pantry build is running.", "I'm building it now.",
+                 "The plugin is being built.", "The worker is on it.", "It's running, want updates?"):
+        assert "queued" in await checked(ctx, ledger, line)
+
+
+async def test_old_queue_does_not_invent_a_new_action(make_app):
+    ctx = replace(owner_ctx(make_app(), "Status?"),
+                  active_desktop_tasks=({"id": "d123", "status": "queued", "project": "owner/plugin-garden"},))
+    ledger = TurnLedger()
+    listed_digest(ledger)
+    job = "Your morning digest job is running daily at 8."
+    assert await checked(ctx, ledger, job) == job
+    assert await checked(ctx, ledger, "The build is running.") == "It's queued. I haven't seen it start yet."
+
+
+async def test_only_delivered_reply_timings_and_no_duplicate_report(make_app):
+    ctx = owner_ctx(make_app(), "How fast were you, and where's the digest?")
+    ledger = TurnLedger()
+    rows = [{"duration_ms": n, "outcome": out} for n, out in [
+        (1000, "Replied in 1 bubble"), (9000, "Turn failed"), (5000, "No answer"), (60000, "error"),
+    ]]
+    ledger.record({"name": "self_inspect", "arguments": '{"include_timings":true}'},
+                  json.dumps({"recent_timings": rows}), ("self_inspect", "{}", 1))
+    location = "It's on Telegram, pinned in our chat."
+    assert await checked(ctx, ledger, location) == location
+    for line in ("Averaged 3s.", "Your connection is the issue.", "Likely your network.", "Telegram lags sometimes."):
+        out = await checked(ctx, ledger, line)
+        assert "only measured reply took 1 second." in out and line not in out
+    rows.append({"duration_ms": 3000, "outcome": "Replied privately"})
+    ledger.record({"name": "self_inspect", "arguments": '{"include_timings":true}'},
+                  json.dumps({"recent_timings": rows}), ("self_inspect", "{}", 2))
+    out = await checked(ctx, ledger, "The median was 2 seconds and the slowest was 3 seconds. Probably Telegram lag.")
+    assert out.count("2 seconds") == 1 and "3 seconds" in out and "Telegram" not in out
+
+
+def test_new_shorthand_keeps_currency_consistent_but_replay_keeps_identifiers():
+    from dom.plugins.tools import draft_page_spec
+
+    page = {"scope": "group", "shared_state": True,
+            "records": {"fields": ["item", "tip_usd", "total_usd"], "list_total": "total_usd"}}
+    for owner in ("Split dinner expenses", "Split between us $40 each", "Use ringgit"):
+        spec = draft_page_spec(page, owner_text=owner)
+        assert spec["records"]["fields"] == ["item", "tip", "total"]
+    assert draft_page_spec(page)["records"]["fields"] == page["records"]["fields"]

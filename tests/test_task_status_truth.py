@@ -348,7 +348,8 @@ async def test_a_held_card_approved_while_composing_is_no_longer_waiting():
     now = card("started", task={"id": QUEUED["id"], "project": PROJECT, "status": "queued"})
     held = dict(held_cards=CARD, card_now=now)
     assert await said("it's waiting on your OK before I start", HELD, **held) == [STARTED_LINE]
-    assert await said("I started the build", HELD, **held) == ["I started the build"]
+    # Approval put the build on the queue. The worker has not yet picked it up.
+    assert await said("I started the build", HELD, **held) == ["I've queued it. I'll let you know how it goes."]
     assert await said("the plugin is ready", HELD, **held) == [
         "I've queued it. I'll let you know how it goes."]
 
