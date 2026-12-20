@@ -28,6 +28,8 @@ def feedback(entry: Receipt) -> str:
         return "uncertain, verify before retrying, do not claim completion"
     if entry.outcome == "refused":
         return "refused, correct the input or explain the limit"
+    if entry.facts.get("timing_report"):
+        return "report measured timings, keep median distinct from mean, no client or network diagnosis"
     if entry.outcome == "pending":
         return "pending, do not repeat or claim completion"
     if entry.facts.get("hits") == 0:

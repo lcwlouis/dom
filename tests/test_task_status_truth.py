@@ -350,7 +350,7 @@ async def test_a_held_card_approved_while_composing_is_no_longer_waiting():
     assert await said("it's waiting on your OK before I start", HELD, **held) == [STARTED_LINE]
     assert await said("I started the build", HELD, **held) == ["I started the build"]
     assert await said("the plugin is ready", HELD, **held) == [
-        "it's still running, so nothing is built or tested yet. i'll tell you what my checks say when it's done."]
+        "I've queued it. I'll let you know how it goes."]
 
 
 async def test_a_held_build_whose_own_task_finished_while_composing_may_be_called_ready():
@@ -567,7 +567,8 @@ async def test_a_card_mid_start_is_starting_never_closed():
     held = dict(held_cards=CARD, card_now=card("starting"))
     assert await said("it's waiting on your OK before I start", HELD, **held) == [
         "you've approved it, so the score_board build is starting. i'll tell you what my checks say when it's done."]
-    assert await said("the plugin is ready", HELD, **held) == [RUNNING_LINE]
+    assert await said("the plugin is ready", HELD, **held) == [
+        "you've approved it, so the score_board build is starting. i'll tell you what my checks say when it's done."]
     assert (await said("it's waiting for you to approve", HELD, **held))[0].startswith("you've approved it")
     assert (await said("it needs a tap from you", HELD, **held))[0].startswith("you've approved it")
 

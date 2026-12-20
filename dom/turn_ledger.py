@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from statistics import median
 from typing import Literal
 
 from dom import projects, turn_log
@@ -103,6 +104,22 @@ class Receipt:
     mutation: bool
 
 
+def _timing_report(data: dict, result: str) -> str:
+    """Only timing measurements can justify a timing answer. No client telemetry is available."""
+    rows = data.get("recent_timings")
+    if isinstance(rows, list):
+        times = [r["duration_ms"] for r in rows if isinstance(r, dict)
+                 and type(r.get("duration_ms")) in (int, float) and 0 <= r["duration_ms"] < float("inf")]
+        if times:
+            return (f"Across {len(times)} measured replies, the median was {median(times)/1000:g} seconds "
+                    f"and the slowest was {max(times)/1000:g} seconds.")
+    # The compact timing report supplies aggregate seconds instead of turn rows.
+    match = re.search(r"\bmedian (\d+(?:\.\d+)?) s, slowest (\d+(?:\.\d+)?) s\b", result, re.I) if not data else None
+    if match:
+        return f"The median was {match[1]} seconds and the slowest was {match[2]} seconds."
+    return "I don't have enough timing data to tell."
+
+
 def receipt(function: dict, result: str) -> Receipt:
     name = function["name"]
     plugin_draft = name == "draft_plugin"
@@ -122,6 +139,8 @@ def receipt(function: dict, result: str) -> Receipt:
         parsed = None
     data = parsed if isinstance(parsed, dict) else {}
     facts = {key: data[key] for key in _RECEIPT_FIELDS if key in data}
+    if name == "self_inspect" and args.get("include_timings") is True:
+        facts["timing_report"] = _timing_report(data, result)
     if name == "goals" and isinstance(args.get("target_date"), str):
         facts["asked_date"] = args["target_date"]  # the date asked for, so a refused move's date can be recognised
     if name == "goals" and isinstance(args.get("goal_id"), str):
@@ -264,6 +283,7 @@ class TurnLedger:
                 outcome: Outcome = "done"
                 if now["state"] in ("started", "starting"):  # approved: running, or about to, so nothing is built yet
                     facts["id"] = (now.get("task") or {}).get("id")
+                    facts["status"] = (now.get("task") or {}).get("status", "pending")
                     outcome = "pending"
                 elif now["state"] == "finished":
                     facts["build"] = now["build"]
@@ -353,6 +373,19 @@ _PAGE_OPENED = re.compile(
     r"\b(?:opened|loaded|visited|navigated to|browsed to|pulled up)\s+"
     r"(?:(?:[\w'-]+)\s+){0,6}(?:website|webpage|site|page|url|link|https?://|[\w.-]+\.[a-z]{2,})\b"
     r"|\b(?:site|website|page|link) (?:is|was|has been) (?:now |already )?(?:open|opened|loaded)\b", re.I,
+)
+_RUNNING_NOW = re.compile(
+    r"\b(?:the |your )?(?:build|task|worker|job|it)(?:'s| is| has)? (?:already |now |currently |still )?"
+    r"(?:running|underway|in progress|started executing)\b", re.I,
+)
+_FUTURE_RUNNING = re.compile(_CONDITION + _RUNNING_NOW.pattern, re.I)
+_CLIENT = r"(?:telegram|(?:the |your )?(?:phone|network|connection|wi-?fi|device|app))"
+_TIMING_INFERENCE = re.compile(
+    r"\b(?:averaged?|averaging|mean time)(?=.{0,40}\b(?:s|ms|seconds?|minutes?|repl(?:y|ies)|turns?)\b)\b"
+    r"|\b(?:blame|due to|caused by|down to|fault of|delay is|problem is|lag is|that's on|it's on|"
+    r"that is on|it is on|probably|must be|because of)\s+" + _CLIENT + r"\b"
+    r"|\b" + _CLIENT + r"(?:'s| is| was| has been)? (?:slow|lagging|at fault|to blame|the bottleneck|"
+    r"caused|delayed|responsible)\b", re.I,
 )
 _STARTED = re.compile(r"\b(?:running|queued|started|launched|working on|checking now|pulled .* up)\b", re.I)
 _FIRED = re.compile(r"\b(?:fired|pinged|went off|sent)\b", re.I)
@@ -891,6 +924,8 @@ def _build_claim(clean: str, ledger: TurnLedger, ctx, owner_text: str = "") -> t
     named_running = [row for row in running if projects.named(clean, row.get("project"))]
     named_any = named_running or [item for item in receipts if projects.named(clean, item.get("project"))]
     if named_running or (running and not named_any):
+        if all(row.get("status") in ("pending", "queued") for row in named_running or running):
+            return False, "pending execution"
         return False, "build running"
     if projects.summary_backs(clean, receipts):
         return True, ""
@@ -920,7 +955,7 @@ def _active(ctx, ledger: TurnLedger, kind: str) -> list[dict]:
             elif entry.action in ("create", "update"):
                 by_id[entry.facts["id"]] = entry.facts
         elif kind == "desktop" and entry in ledger.queued_tasks():
-            by_id[entry.facts.get("id")] = entry.facts
+            by_id.setdefault(entry.facts.get("id"), entry.facts)
     return list(by_id.values())
 
 
@@ -1328,6 +1363,22 @@ def _verdict(
     # to a claim cannot supply evidence that the worker has already reached a site.
     if ledger.queued_tasks() and _claimed(_PAGE_OPENED, _OTHER_OPEN.sub("", clean)):
         return False, "desktop"
+    if _claimed(_RUNNING_NOW, _FUTURE_RUNNING.sub("", clean)):
+        # A queue acknowledgement and a different task's activity cannot establish execution.
+        active = _active(ctx, ledger, "desktop")
+        queued = ledger.queued_tasks()
+        if queued:
+            running_ids = {row.get("id") for row in active if row.get("status") == "running" and row.get("id")}
+            if any(item.facts.get("id") not in running_ids for item in queued):
+                return False, "pending execution"
+        elif active and all(row.get("status") in ("pending", "queued") for row in active) and (
+            _BUILD_TALK.search(clean) or _DESKTOP.search(clean) or _status_ask(owner_text)
+        ):
+            return False, "pending execution"
+    if _claimed(_TIMING_INFERENCE, clean) and any(
+        item.facts.get("timing_report") for item in ledger.match("self_inspect", "run")
+    ):
+        return False, "timing"
     if _is_question(clean):  # a question claims nothing, but "the plugin is ready, want to try it?" claims a build
         return _build_claim(clean, ledger, ctx, owner_text) or (True, "")
     # "no reminder on it", "no reminder unless you ask": about one goal or plan, not the owner's reminders (G-1)
@@ -1882,7 +1933,8 @@ async def verify(
         # A build may have started since the turn loaded its work state.
         status_ask = _status_ask(owner_text)
         if ledger.held_task() or any(
-            _WAITS_ON_OWNER.search(bubble.text) or _APPROVE_PROMPT.search(bubble.text)
+            _RUNNING_NOW.search(bubble.text.replace("’", "'"))
+            or _WAITS_ON_OWNER.search(bubble.text) or _APPROVE_PROMPT.search(bubble.text)
             or (
                 (claims := projects.claimed(bubble.text))
                 and (
@@ -1937,6 +1989,16 @@ async def verify(
         for b, bubble in enumerate(actions.bubbles)
         if (remainder := _without(bubble.text, parts[b], dropped[b]))
     ]
+    if "pending execution" in bad.values() and not any("queued" in b.text.lower() for b in kept):
+        starting = any(item.facts.get("moved_on") == "starting" for item in ledger.moved_on())
+        if starting:
+            kept.extend(Bubble(text=line) for line in moved_on_lines(ledger, ctx))
+        else:
+            kept.append(Bubble(text="I've queued it. I'll let you know how it goes."))
+    if "timing" in bad.values():
+        report = next(item.facts["timing_report"] for item in reversed(ledger.entries)
+                      if item.outcome == "done" and item.facts.get("timing_report"))
+        kept.append(Bubble(text=report + " I can't tell what caused a delay from those figures alone."))
     if "build receipt" in bad.values():
         cut = " ".join(sentences[b][s] for (b, s), reason in bad.items() if reason == "build receipt")
         if not ledger.awaits_approval() and not _approvable(ledger, ctx, cut):
