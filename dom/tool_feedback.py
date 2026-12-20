@@ -25,16 +25,16 @@ def feedback(entry: Receipt) -> str:
     # Only controlled vocabulary goes in the trusted note. In particular never
     # interpolate model-supplied names or arguments, or strings from outside.
     if entry.facts.get("uncertain"):
-        return "uncertain — verify before retrying, do not claim completion"
+        return "uncertain, verify before retrying, do not claim completion"
     if entry.outcome == "refused":
-        return "refused — correct the input or explain the limit"
+        return "refused, correct the input or explain the limit"
     if entry.outcome == "pending":
-        return "pending — do not repeat or claim completion"
+        return "pending, do not repeat or claim completion"
     if entry.facts.get("hits") == 0:
-        return "no matches — change the query or report none"
+        return "no matches, change the query or report none"
     if entry.mutation:
-        return "result — report only the change confirmed above"
-    return "result — use it if sufficient"
+        return "result, report only the change confirmed above"
+    return "result, use it if sufficient"
 
 
 @dataclass

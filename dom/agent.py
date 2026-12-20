@@ -1126,7 +1126,7 @@ async def run_turn(
                     # execution, effect checkpoint or entry in the action ledger.
                     messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": duplicate})
                     skipped += 1
-                    statuses.append("duplicate skipped — use earlier result")
+                    statuses.append("duplicate skipped, use earlier result")
                     turn_log.step("duplicate tool call skipped")
                     continue
                 else:
