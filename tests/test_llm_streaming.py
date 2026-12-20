@@ -528,3 +528,37 @@ async def test_page_translation_is_only_for_an_offered_local_draft_even_when_str
     assert local_qwen["tool_calls"][1]["function"]["arguments"] == args
     assert local_other["tool_calls"][0]["function"]["arguments"] == args
     assert hosted_qwen["tool_calls"][0]["function"]["arguments"] == withheld["tool_calls"][0]["function"]["arguments"] == args
+
+
+@pytest.mark.parametrize("mode", ["recover", "once", "after_tool", "fallback", "plain_failure"])
+async def test_local_tool_stream_recovery_is_bounded(quick, mode):
+    seen = []
+    def handler(request):
+        body = json.loads(request.content)
+        seen.append(body)
+        if request.url.host == "backup":
+            return httpx.Response(200, json=OK)
+        if len(seen) == 1:
+            return streaming(sse(chunk({"content": "checking"}), chunk(finish="stop")), {1: 5})
+        if mode == "plain_failure":
+            return httpx.Response(503)
+        return httpx.Response(200, json=OK)
+
+    local = client(handler)
+    chain = FallbackClient(local, client(handler, "backup") if mode == "fallback" else None)
+    messages = [{"role": "tool", "content": "done"}] if mode == "after_tool" else [{"role": "user", "content": "check"}]
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+    if mode in {"once", "after_tool"}:
+        with pytest.raises(httpx.ReadTimeout):
+            await chain.complete(messages, tools, once=mode == "once")
+        assert len(seen) == 1
+        return
+    if mode == "plain_failure":
+        with pytest.raises(httpx.HTTPStatusError):
+            await chain.complete(messages, tools)
+    else:
+        assert (await chain.complete(messages, tools))["content"] == "hi"
+    assert len(seen) == 2 and seen[1]["messages"] == seen[0]["messages"]
+    assert local.streams and seen[1]["tools"] == tools
+    if mode != "fallback":
+        assert not seen[1].get("stream")

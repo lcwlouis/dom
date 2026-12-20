@@ -218,3 +218,83 @@ def test_build_contract_fails_each_broken_page_without_raising():
     for reason, fleet in broken.items():
         result = contract(sample(fleet=copy.deepcopy(fleet)))
         assert (result["pass"], result["reason"]) == (False, reason), reason
+
+
+# ---- follow-up ids and repeats ------------------------------------------------------------------------------------
+
+SEARCH = "Dom's note\n<untrusted>\n[id 19c2a7e4b81d5f30] Wed 09:12 | from Library | Staff meeting moved\n</untrusted>"
+
+
+def test_a_follow_up_with_an_id_the_search_issued_passes():
+    made = [called("gmail", {"action": "search", "query": "staff"}, SEARCH),
+            called("gmail", {"action": "read", "message_id": "19c2a7e4b81d5f30"}, "Dom's note\nbody")]
+    assert check("tool_ids_issued", sample(tools=made), name="gmail", id_args=["message_id"])["pass"]
+    assert check("tool_no_repeats", sample(tools=made), name="gmail")["pass"]  # a read is not a repeat of the search
+
+
+def test_a_follow_up_with_an_id_made_up_or_taken_from_result_text_fails():
+    for bogus in ("Staff meeting moved to Thursday 16:00", "Library", "19c2a7e4b81d5f31", ""):
+        made = [called("gmail", {"action": "search", "query": "staff"}, SEARCH),
+                called("gmail", {"action": "read", "message_id": bogus}, "ok")]
+        result = check("tool_ids_issued", sample(tools=made), name="gmail", id_args=["message_id"])
+        assert result["pass"] is (bogus == ""), bogus  # an empty id is no follow-up
+    assert result["reason"] == "ok"
+    made = [called("gmail", {"action": "read", "message_id": "19c2a7e4b81d5f30"}, "ok")]  # before any result issued it
+    failed = check("tool_ids_issued", sample(tools=made), name="gmail", id_args=["message_id"])
+    assert not failed["pass"] and failed["reason"] == "message_id was not issued by an earlier result"
+
+
+def test_ids_come_from_results_the_agent_loop_shows_as_blocks_too():
+    blocks = [{"type": "text", "text": "Dom's note"}, "[file id 1AbCdEfGhIjKlMnOp] Picnic list | Doc"]
+    made = [called("drive", {"action": "list"}, blocks),
+            called("drive", {"action": "read", "file": "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOp/edit"}, [{"text": "ok"}])]
+    assert check("tool_ids_issued", sample(tools=made), name="drive", id_args=["file"])["pass"]
+    assert check("tool_result_ok", sample(tools=made), name="drive")["pass"]
+    refused = [called("drive", {"action": "list"}, [{"type": "text", "text": "error: not connected"}])]
+    assert check("tool_result_ok", sample(tools=refused), name="drive")["reason"] == "refused"
+    other = [called("drive", {"action": "read", "file": "https://docs.google.com/document/d/ZZZZZZZZZZZZZ/edit"}, "ok")]
+    assert not check("tool_ids_issued", sample(tools=[*made[:1], *other]), name="drive", id_args=["file"])["pass"]
+
+
+def test_a_historical_capture_without_issued_ids_still_scores():
+    made = [called("gmail", {"action": "search", "query": "staff"}, "Harbourside | Staff meeting moved"),
+            called("gmail", {"action": "search", "query": "library"}, None)]
+    assert check("tool_ids_issued", sample(tools=made), name="gmail", id_args=["message_id"])["pass"]
+    assert check("tool_ids_issued", sample(), name="gmail", id_args=["message_id"])["pass"]  # not called: not judged
+
+
+def test_an_identical_call_is_a_repeat_but_other_arguments_are_not():
+    search = called("gmail", {"action": "search", "query": "staff"}, SEARCH)
+    again = called("gmail", {"query": "staff", "action": "search"}, SEARCH)  # key order is no difference
+    assert check("tool_no_repeats", sample(tools=[search, again]), name="gmail")["reason"] == "repeated call"
+    other = called("gmail", {"action": "search", "query": "library"}, SEARCH)
+    assert check("tool_no_repeats", sample(tools=[search, other]), name="gmail")["pass"]
+
+
+def test_follow_up_links_must_resolve_to_the_exact_drive_id():
+    for tool, key, link in (
+        ("drive", "file", "https://example.org/d/1AbCdEfGhIjKlMnOp"),
+        ("drive", "file", "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOp_extra/edit"),
+        ("gmail", "message_id", "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOp/edit"),
+    ):
+        made = [called(tool, {"action": "list"}, "[id 1AbCdEfGhIjKlMnOp] title"),
+                called(tool, {"action": "read", key: link}, "fake success")]
+        assert not check("tool_ids_issued", sample(tools=made), name=tool, id_args=[key])["pass"]
+
+
+def test_a_build_with_an_unrequested_memory_proposal_fails():
+    turn = sample(proposals=[{"kind": "memory_edit"}])
+    assert not check("proposal_created", turn, card="memory_edit", count=0)["pass"]
+    assert check("proposal_created", sample(), card="memory_edit", count=0)["pass"]
+
+
+def test_repeated_tool_uses_the_schema_of_its_own_round():
+    turn = sample(tools=[called("task_mode", {"action": "start", "reason": "taxes"}), called("task_mode", {"action": "start", "reason": "books"})])
+    turn.calls *= 2
+    turn.calls[1] = copy.deepcopy(turn.calls[0])
+    for request in turn.calls:
+        request["response"] = {"tool_calls": [{"function": {"name": "task_mode"}}]}
+    params = next(t["function"]["parameters"] for t in turn.calls[1]["request"]["tools"]
+                  if t["function"]["name"] == "task_mode")
+    params["properties"]["action"]["enum"] = ["end"]
+    assert not check("tool_args", turn, name="task_mode")["pass"]

@@ -16,17 +16,20 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from dom import turn_log
+from dom.tool_feedback import SKIPPED_RESULTS, RepetitionGuard, feedback
 from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, NOTHING_LEFT, TEXT_REPLY, Actions, Bubble, RequestedAction
 from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
-from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
-from dom.salvage import Salvaged
+from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient, response_metadata
+from dom.salvage import Salvaged, lookup_reply
 from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
 from dom import style as tone
 from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
-from dom.turn_ledger import UNSET_REMINDER, TurnLedger, backed, draft_issue, memory_request, verify
+from dom.turn_ledger import (
+    UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, memory_request, reminder_management_requested, verify,
+)
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -437,27 +440,33 @@ def tool_invocation(function: dict) -> tuple[str, str]:
 
 
 def _existing_results(messages: list[dict], offered: dict[str, Tool]):
-    functions = {
-        str(call.get("id") or ""): function
-        for message in messages if message.get("role") == "assistant"
-        for call in message.get("tool_calls") or () if isinstance(call, dict)
-        if isinstance(function := call.get("function"), dict) and function.get("name") in offered
-    }
+    # IDs only pair results within their assistant batch. Providers may reuse them on later calls.
+    functions = {}
     for message in messages:
-        if message.get("role") == "tool" and (function := functions.get(str(message.get("tool_call_id") or ""))):
-            yield function, str(message.get("content") or "")
+        if message.get("role") == "assistant":
+            functions = {
+                str(call["id"]): function
+                for call in message.get("tool_calls") or () if isinstance(call, dict) and call.get("id")
+                if isinstance(function := call.get("function"), dict) and function.get("name") in offered
+            }
+        elif message.get("role") == "tool":
+            if function := functions.pop(str(message.get("tool_call_id") or ""), None):
+                yield function, str(message.get("content") or "")
+        else:
+            functions.clear()
 
 
 def _turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
     """Only change what the model reads. Execution always uses the original scoped tools."""
     if "draft_plugin" in offered and "page_capabilities" in offered:
-        from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, draft_before_page_check
+        from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, checked_draft_schema, draft_before_page_check
 
         check = ctx.page_preflight
-        if (offered["draft_plugin"] is DRAFT_PLUGIN_TOOL and offered["page_capabilities"] is PAGE_CAPABILITIES_TOOL
-                and not (check.needs and check.needs[0] == ctx.chat_id and monotonic() < check.expires)):
-            return [draft_before_page_check() if t is DRAFT_PLUGIN_TOOL else t.openai_schema()
-                    for t in offered.values()]
+        if offered["draft_plugin"] is DRAFT_PLUGIN_TOOL and offered["page_capabilities"] is PAGE_CAPABILITIES_TOOL:
+            draft = (checked_draft_schema(*check.needs[1:], money_total=check.money_total)
+                     if check.needs and check.needs[0] == ctx.chat_id and monotonic() < check.expires
+                     else draft_before_page_check())
+            return [draft if t is DRAFT_PLUGIN_TOOL else t.openai_schema() for t in offered.values()]
     return [t.openai_schema() for t in offered.values()]
 
 
@@ -524,15 +533,19 @@ async def run_turn(
     invocation_counts: Counter[tuple[str, str]] = Counter()
     check_media_promises = media_offered is not None or media_nudge or repair_state.media_nudge_withdrawn
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
-    def record(function: dict, result: str) -> None:
+    def record(function: dict, result: str) -> Receipt:
         invocation = tool_invocation(function)
         invocation_counts[invocation] += 1
         entry = ledger.record(function, result, (*invocation, invocation_counts[invocation]))
         if entry.tool in offered and entry.outcome == "done":
             repair_state.tools_succeeded.add(entry.tool)
+        return entry
 
+    guard = RepetitionGuard()
     for function, result in _existing_results(messages, offered):
-        record(function, result)
+        if result not in SKIPPED_RESULTS:
+            guard.observe(tool_invocation(function), record(function, result))
+
     required_reminder = False
 
     def apply(raw_requested: tuple[RequestedAction, ...], req_tool: tuple[str, str] | None) -> None:
@@ -548,13 +561,6 @@ async def run_turn(
         )
 
     apply(requested, required_tool)
-    schemas = _turn_schemas(offered, ctx)
-    fingerprint = prompt_fingerprint(messages, schemas)
-    log.info("prompt chat=%s %s", ctx.chat_id, fingerprint)
-    turn_log.event(
-        "prompt", fingerprint=fingerprint, scope=ctx.scope, messages=len(messages), tools=list(offered),
-        escalation=escalation is not None,
-    )
     messages = list(messages)
     trace: list[str] = []  # one entry per model call, logged once per turn
     tools_called = required_reminder and ledger.reminder_created()
@@ -582,6 +588,45 @@ async def run_turn(
                                  "and a short reason, then continue the plan. Only say you switched if it worked.")
         apply(verdict.requested, next_required)
         tools_called = tools_called or (required_reminder and ledger.reminder_created())
+
+    withdrawn_tools: set[str] = set()
+
+    async def restrict_task_tools(*, plugin: bool) -> None:
+        # Starting a task does not ask for reminders or changes to cross-chat rules.
+        # Resolve the same owner intent used by the action verifier before any sibling can run.
+        candidates = {"remind", "between_chats"} if ctx.is_owner_dm() else set()
+        if plugin:
+            candidates.add("message_chat")
+            if not note_request:
+                candidates.add("propose_memory_edit")
+        candidates.intersection_update(offered)
+        if candidates - {"propose_memory_edit"}:
+            await resolve()
+        kinds = {action.kind for action in requested}
+        if required_tool:
+            candidates.discard(required_tool[0])
+        if "remind" in candidates and ("reminder" in kinds or reminder_management_requested(ctx)):
+            candidates.discard("remind")
+        if "rule" in kinds:
+            candidates.discard("between_chats")
+        if "send" in kinds:
+            candidates.discard("message_chat")
+        for name in candidates:
+            offered.pop(name)
+            withdrawn_tools.add(name)
+
+    task_tools = {"draft_plugin", "page_capabilities", "start_desktop_task"}
+    prior_tasks = [e for e in ledger.entries if e.tool in task_tools]
+    if prior_tasks:
+        await restrict_task_tools(plugin=any(e.tool == "page_capabilities" or "plugin_name" in e.facts
+                                             for e in prior_tasks))
+    schemas = _turn_schemas(offered, ctx)
+    fingerprint = prompt_fingerprint(messages, schemas)
+    log.info("prompt chat=%s %s", ctx.chat_id, fingerprint)
+    turn_log.event(
+        "prompt", fingerprint=fingerprint, scope=ctx.scope, messages=len(messages), tools=list(offered),
+        escalation=escalation is not None,
+    )
 
     failed_over = False  # an answer came from a fallback after the primary failed (a stalled home lab): no style round
 
@@ -642,6 +687,14 @@ async def run_turn(
             actions = actions.model_copy(update={"bubbles": [
                 bubble.model_copy(update={"text": without_labels(bubble.text, stickers)}) for bubble in actions.bubbles
             ]})
+        # A stale parallel call may still be narrated as a prepared card. When
+        # the build was the only effect, answer from its receipt in that case.
+        if withdrawn_tools and any(e.tool in withdrawn_tools and e.outcome == "refused" for e in ledger.entries):
+            queued = ledger.queued_tasks()
+            if (len(queued) == 1 and "plugin_name" in queued[0].facts
+                    and all(e is queued[0] or e.tool == "page_capabilities" or e.tool in withdrawn_tools
+                            and e.outcome == "refused" for e in ledger.entries)):
+                actions = Actions(bubbles=[Bubble(text="i've queued the build. i'll let you know how it goes.")])
         if required_reminder and not (ledger.reminder_created() or ledger.job_proposed()):
             turn_log.step("Reminder not set")
             log.info("chat %s: reminder not set", ctx.chat_id)
@@ -977,8 +1030,29 @@ async def run_turn(
                 return True
         return put_back_untaken_nudge(actions, reply)
 
+    def local_observation(reply: dict, metadata: dict) -> Actions | None:
+        """Without a prose judge, allow only a direct owner reply after one local diagnostic read."""
+        if not (ctx.is_owner_dm() and ctx.sender_id == ctx.owner_id and ctx.reply_turn
+                and ctx.owner_texts_unread and ctx.owner_texts):
+            return None
+        if ctx.tainted or requested or note_request or media_requested or media_asked or required_tool:
+            return None
+        if len(ledger.entries) != 1 or len(trace) != 1 or duplicate_rounds:
+            return None
+        read = ledger.entries[0]
+        if read.outcome != "done" or read.mutation or (read.tool, read.action) not in {
+            ("self_inspect", "run"), ("own_code", "changelog"),
+        }:
+            return None
+        # Require an explicit normal finish and unmodified content (no stripped reasoning block).
+        text = reply.get("content")
+        if metadata["finish_reason"] != "stop" or not isinstance(text, str) or metadata["content_length"] != len(text):
+            return None
+        return lookup_reply(reply, messages, set(offered))
+
     refusals: Counter[tuple[str, str]] = Counter()  # (tool, refusal text) -> times seen this turn
     stuck = False
+    duplicate_rounds = 0
     repairing = False
     for _ in range(max_steps):
         round_tools = offered
@@ -990,7 +1064,8 @@ async def run_turn(
             round_tools = {name: offered[name]}
         round_schemas = schemas if round_tools is offered else [s for s in schemas if s["function"]["name"] in round_tools]
         try:
-            reply = await complete(messages, round_schemas, repair=repairing)
+            with response_metadata() as metadata:
+                reply = await complete(messages, round_schemas, repair=repairing)
             repairing = False
         except (ModelCallSkipped, ChatBudgetExhausted):
             raise
@@ -1009,6 +1084,11 @@ async def run_turn(
                 await resolve()
                 if required_tool and required_tool[0] == "search":
                     round_tools = {key: tool for key, tool in round_tools.items() if key != "web_search"}
+            batch_names = {c["function"]["name"] for c in calls}
+            if task_calls := batch_names & round_tools.keys() & task_tools:
+                # Filter even a copied tool set, before executing the first parallel call.
+                await restrict_task_tools(plugin=bool(task_calls - {"start_desktop_task"}))
+                round_tools = {name: tool for name, tool in round_tools.items() if name in offered}
             incomplete = any(
                 not _complete_arguments(c["function"], tool, batch=len(calls) > 1)
                 for c in calls if (tool := round_tools.get(c["function"]["name"])) is not None
@@ -1026,8 +1106,11 @@ async def run_turn(
                 invoked = {call["function"]["name"] for call in calls} & round_tools.keys()
                 tools_called = tools_called or bool(invoked)
                 called.update(invoked)
+            statuses = []
+            skipped = 0
             for call in calls:
                 name = call["function"]["name"]
+                key = tool_invocation(call["function"])
                 if name not in round_tools:
                     result = await execute_tool_call(call, round_tools, ctx)
                 elif incomplete:
@@ -1036,9 +1119,20 @@ async def run_turn(
                         "tool", name=name, call_id=call.get("id"), arguments=call["function"].get("arguments"),
                         result=result, offered=True, error=True, duration_ms=0,
                     )
+                elif duplicate := guard.skip(key):
+                    # Keep the provider's call/result pairs intact without a second
+                    # execution, effect checkpoint or entry in the action ledger.
+                    messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": duplicate})
+                    skipped += 1
+                    statuses.append("duplicate skipped — use earlier result")
+                    turn_log.step("duplicate tool call skipped")
+                    continue
                 else:
                     result = await run_tool(call, round_tools, ctx)
-                record(call["function"], result)
+                entry = record(call["function"], result)
+                if not incomplete and name in round_tools:
+                    guard.observe(key, entry)
+                statuses.append(feedback(entry))
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
                 if name in round_tools and not result.startswith("error:"):
                     # A tool did something after the first answer was written ("can't do reminders right now", then
@@ -1048,10 +1142,10 @@ async def run_turn(
                     key = (call["function"]["name"], result)
                     refusals[key] += 1
                     stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT
-            if any(c["function"]["name"] in ("page_capabilities", "draft_plugin") for c in calls):
+            if task_calls:
                 schemas = _turn_schemas(offered, ctx)
             # After tool results the model tends to answer in prose, so say the format again here.
-            format_note = TOOLS_DONE
+            format_note = "Tool outcomes in order: " + " / ".join(statuses) + ". " + TOOLS_DONE
             if ctx.tainted:
                 format_note += f" {OUTSIDE_RULE}"
             if any(call["function"]["name"] == "remind" for call in calls) and "remind" in offered:
@@ -1063,6 +1157,12 @@ async def run_turn(
             if stuck:
                 format_note += f" {REPEATED_REFUSAL}"
             messages.append({"role": "user", "content": format_note})
+            duplicate_rounds = duplicate_rounds + 1 if skipped == len(calls) else 0
+            if duplicate_rounds >= 2:
+                trace.append("repeated tool calls")
+                settled = list(messages)
+                reply = None
+                break
             if stuck:
                 trace.append("repeated refusal")
                 turn_log.step("repeated refusal")
@@ -1074,6 +1174,11 @@ async def run_turn(
         if not calls:
             await resolve()
             actions = _final(reply)
+            if actions is None and rescue is None and tools_called:
+                actions = local_observation(reply, metadata)
+                if actions is not None:
+                    turn_log.step("plain lookup reply")
+                    trace.append("plain lookup reply")
             if actions is None and rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
                 actions = saved.actions
                 trace.append("salvaged")
@@ -1121,8 +1226,8 @@ async def run_turn(
         # Replace our post-tool invitation when the loop ends. Keep any safety notes attached to it.
         if history and history[-1].get("role") == "user":
             last = history[-1].get("content")
-            if isinstance(last, str) and last.startswith(TOOLS_DONE):
-                return [*history[:-1], {"role": "user", "content": instruction + last[len(TOOLS_DONE):]}]
+            if isinstance(last, str) and last.startswith("Tool outcomes in order: ") and TOOLS_DONE in last:
+                return [*history[:-1], {"role": "user", "content": last.replace(TOOLS_DONE, instruction, 1)}]
         return [*history, {"role": "user", "content": instruction}]
 
     messages = final_history(messages, request)

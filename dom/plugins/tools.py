@@ -160,7 +160,9 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         return ("error: Not started: plugins are made by builds on the desktop, and builds are off here, so you can't "
                 "make one now. Tell the owner.")
     preflight, expires = ctx.page_preflight.needs, ctx.page_preflight.expires
+    money_total = ctx.page_preflight.money_total
     ctx.page_preflight.needs = None
+    ctx.page_preflight.money_total = False
     name, brief, why = args.get("name"), args.get("brief"), args.get("why")
     try:
         project = projects.plugin_project(projects.check_plugin(name))
@@ -171,6 +173,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         urls = projects.check_samples(args.get("sample_urls"))
         spec = draft_page_spec(args.get("page"))
         page = spec or {}
+        if money_total and preflight and not page.get("records", {}).get("list_total"):
+            raise ValueError("The checked money total is missing. Give the requested field as records.list_total")
         labels = [str(page.get("value_label") or ""),
                   *(str(button.get("label") or "") for button in page.get("buttons") or [] if isinstance(button, dict))]
         if records := page.get("records"):
@@ -185,6 +189,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
     except (ValueError, projects.ProjectError) as error:
         page_requested = args.get("page") not in (None, False, projects.NO_PAGE)
         retry = " Before retrying this page, call page_capabilities again." if page_requested else ""
+        if page_requested and preflight and preflight[1:] == ("group", "records", "none"):
+            retry += " For a money sum check with money_total=true, then send only fields and list_total in records."
         return f"error: Not started: {error}.{retry}"
     if spec is None:  # no page stated: never the last build's page reused unseen, and never a page left unchecked
         rows = [] if existing is None else await app.store.project_builds(projects.rel(projects.OWNER, project), 20)
@@ -286,17 +292,25 @@ QUEUED_NOTE = ("A build was queued; it has not run yet. No plugin card exists: o
 
 
 async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
-    """No draft, project or start card. The caller classifies the request using three small fields."""
+    """No draft, project or start card. The caller classifies the request before the matching schema is shown."""
     if not ctx.is_owner_dm():
         return "error: only available in the owner's DM"
     ctx.page_preflight.needs = None
+    ctx.page_preflight.money_total = False
     scope, state, image = (args.get(key) for key in ("scope", "state", "image_intake"))
     if scope not in projects.PAGE_SPEC_SCOPES or state not in STATE_TYPES or image not in IMAGE_TYPES:
         return "Give scope, state and image_intake from the request."
+    money_total = args.get("money_total", False)
+    if not isinstance(money_total, bool) or money_total and (scope, state, image) != ("group", "records", "none"):
+        return "error: money_total=true needs group scope, records and no image intake."
+    ctx.page_preflight.money_total = money_total
     ctx.page_preflight.needs = (ctx.chat_id, scope, state, image)
     ctx.page_preflight.expires = time.monotonic() + 300
     lines = [f"Shared state: {'required' if state != 'none' else 'not requested'}."]
-    if state == "records":
+    if money_total:
+        lines.append("Use group scope, shared_state=true and records with just fields (lowercase, in order) "
+                     "and list_total (the requested money field). Dom generates all examples.")
+    elif state == "records":
         lines.append("Editable records require group scope." if scope != "group" else
                      "Editable group records supported. Set shared_state=true and give page.records. "
                      "Omit value_label, start and buttons. For a requested money sum send only fields and list_total, e.g. "
@@ -339,7 +353,8 @@ PAGE_CAPABILITIES_TOOL = Tool(
     schema={"type": "object", "properties": {
         "scope": {"type": "string", "enum": list(projects.PAGE_SPEC_SCOPES)},
         "state": {"type": "string", "enum": STATE_TYPES},
-        "image_intake": {"type": "string", "enum": IMAGE_TYPES}},
+        "image_intake": {"type": "string", "enum": IMAGE_TYPES},
+        "money_total": {"type": "boolean", "description": "Set true for group records with a requested money sum."}},
         "required": ["scope", "state", "image_intake"]},
     handler=_page_capabilities,
     scopes={"owner_dm"},
@@ -433,6 +448,36 @@ DRAFT_PLUGIN_TOOL = Tool(
     scopes={"owner_dm"},
     live=True,
 )
+
+
+def checked_draft_schema(scope: str, state: str, image: str, *, money_total: bool = False) -> dict:
+    """Offer the checked page shape for this call only, leaving the full tool immutable."""
+    draft = DRAFT_PLUGIN_TOOL.openai_schema()
+    props = DRAFT_PLUGIN_TOOL.schema["properties"]
+    page = props["page"]
+    keys = {"scope", "shared_state"}
+    if state == "records":
+        keys.add("records")
+    elif state == "counter":
+        keys.update(("value_label", "start", "buttons"))
+    if image != "none":
+        keys.add("image_intake")
+    fields = {k: v for k, v in page["properties"].items() if k in keys}
+    fields["scope"] = {"type": "string", "enum": [scope]}
+    if money_total:
+        required = ["fields", "list_total"]
+        fields["records"] = {
+            "type": "object", "required": required, "additionalProperties": False,
+            "properties": {key: RECORD_SCHEMA["properties"][key] for key in required},
+        }
+    description = draft_stream.OBJECT_GUIDANCE + f"Checked {scope} page. Set shared_state={str(state != 'none').lower()}."
+    if state == "counter":
+        description += " Give value_label, start and buttons directly in page."
+    if image != "none":
+        fields["image_intake"] = {"type": "string", "enum": [image]}
+    shape = {**page, "description": description, "properties": fields}
+    draft["function"]["parameters"] = {**DRAFT_PLUGIN_TOOL.schema, "properties": {**props, "page": shape}}
+    return draft
 
 
 def draft_before_page_check() -> dict:

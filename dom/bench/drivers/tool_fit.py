@@ -14,6 +14,7 @@ outside content with `untrusted` when `fenced`, after the `note` constant Dom's 
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import tomllib
@@ -21,13 +22,16 @@ from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from dom import capabilities, dispatch
 from dom.bench.cases import CHECKOUT, CONSTANT, resolve
+from dom.bench.checks.tools import issued_ids, was_issued
 from dom.bench.drivers import register_driver
 from dom.bench.drivers.turns import turn
 from dom.desktop.tools import untrusted
 from dom.google import SWITCHES
+from dom.google_tools import _range, lookup_hint
 from dom.plugins import tools as plugin_tools
 from dom.plugins.manifest import validate_plugin
 from dom.tools import Tool
@@ -42,6 +46,12 @@ _GOOGLE_FIT = {
 FIT_BUDGET = {"output_tokens": 1000, "seconds_20": 55, "seconds_60": 21}
 # Every fit turn is the owner's (or a friend's) chat turn: the call ids every turn observes.
 FIT_COVERS = ("kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1")
+# The Google tools whose rows carry an id the model takes to a later call: the arguments that name one, how long Google's
+# own ids are, where one sits in a row (Gmail and Drive first, Calendar last), and where a bad one is told to come from.
+ID_ARGS = {"gmail": ("message_id",), "calendar": ("event_id",), "drive": ("file",)}
+_ID_LENGTH = {"gmail": 16, "calendar": 26, "drive": 33}
+_ROW_ID = {"gmail": "[id {id}] {row}", "calendar": "{row} [id {id}]", "drive": "[file id {id}] {row}"}
+_FROM = {"gmail": "a search", "calendar": "a calendar list", "drive": "a list"}
 REQUIRED_KEYS = frozenset({"name", "tool", "site", "message", "result", "reply"})
 ENTRY_KEYS = REQUIRED_KEYS | frozenset({
     "chat", "who", "at", "arguments", "note", "fenced", "from", "plugin", "covers",
@@ -65,6 +75,10 @@ def fit_cases(data: dict) -> list[dict]:
             raise ValueError(f"tools.fit.{entry['name']}: needs {', '.join(missing)}")
         tool = entry["tool"]
         fit = {key: entry[key] for key in ("tool", "result", "note", "fenced", "from", "plugin") if key in entry}
+        lookup_checks = []
+        if entry["name"] in {"calendar", "gmail", "drive", "booking", "self-inspect", "own-code"}:
+            lookup_checks.append({"id": "fit-lookup", "kind": "lookup_answer", "name": tool,
+                                  "action": entry["arguments"].get("action", ""), "hard": True})
         cases.append({
             "id": f"tools.fit.{entry['name']}", "section": "tools", "tier": "full", "driver": "tool_fit",
             "chat": entry.get("chat", "owner"), "at": entry.get("at", FIT_AT), "level": FIT_LEVEL,
@@ -76,6 +90,8 @@ def fit_cases(data: dict) -> list[dict]:
             "check": [
                 {"id": "fit-arguments", "kind": "tool_args", "name": tool, "hard": True},
                 {"id": "fit-result-read", "kind": "tool_result_ok", "name": tool},
+                *follow_up_checks(tool),
+                *lookup_checks,
                 {"id": "final-answer", "kind": "actions_valid", "no_steps": ["malformed"]},
             ],
             "scripted": {"replies": [
@@ -87,15 +103,72 @@ def fit_cases(data: dict) -> list[dict]:
     return cases
 
 
+def follow_up_checks(tool: str) -> list[dict]:
+    """A Google tool's follow-ups are held to the ids its results issued, and an identical call is not rewarded."""
+    if tool not in ID_ARGS:
+        return []
+    return [{"id": "fit-ids-issued", "kind": "tool_ids_issued", "name": tool, "id_args": list(ID_ARGS[tool]), "hard": True},
+            {"id": "fit-no-repeats", "kind": "tool_no_repeats", "name": tool}]
+
+
+def issue_ids(tool: str, text: str) -> str:
+    """The rows of `text` as the Google tool lists them, each with an id of Google's length worked out from the row (every
+    run issues the same). Rows that already carry an id, and a tool that has none to give, are left alone."""
+    if tool not in ID_ARGS or issued_ids(text):
+        return text
+    rows = []
+    for row in text.splitlines():
+        found = hashlib.sha1(f"{tool}:{row}".encode()).hexdigest()[:_ID_LENGTH[tool]]
+        rows.append(_ROW_ID[tool].format(id=found, row=row) if row.strip() else row)
+    return "\n".join(rows)
+
+
 def canned(fit: dict) -> str:
     """The entry's canned result, as Dom's own handler would shape it."""
     result = fit["result"]
     text = resolve(result) if CONSTANT.fullmatch(result) else result
+    text = issue_ids(fit["tool"], text)
     if fit.get("fenced"):
         text = untrusted(text)
     if note := fit.get("note"):
         text = f"{resolve(note)}\n{text}"
+    if fit["tool"] in ID_ARGS:
+        text += "\n" + lookup_hint(fit["tool"])
     return text
+
+
+def follow_up_handler(fit: dict, result: str):
+    """The fitted tool's handler: `result` for a call naming no id (a first lookup); for one that does, the row that issued
+    the id (a read) or the owner's approval (a calendar write), and an error when no result of this turn issued it, as
+    Google answers an id it never gave. What a follow-up issues is issued from then on."""
+    tool = fit["tool"]
+    issued: set[str] = set()
+    note = resolve(fit["note"]) + "\n" if fit.get("note") else ""
+
+    async def answered(args: dict, ctx) -> str:
+        named = [(key, args[key]) for key in ID_ARGS.get(tool, ()) if args.get(key) not in (None, "")]
+        if tool not in ID_ARGS:
+            return result
+        lookup = "search" if tool == "gmail" else "list"
+        if args.get("action") == lookup and not named:
+            if tool == "calendar":
+                try:
+                    _range(args, ZoneInfo(ctx.app.config.timezone if ctx else "UTC"))
+                except (ValueError, TypeError, OverflowError):
+                    return "error: invalid calendar range"
+            issued.update(issued_ids(result))
+            return result
+        if not named or args.get("action") not in (("move", "delete") if tool == "calendar" else ("read",)):
+            return f"error: expected {lookup} or a follow-up with a listed id."
+        for key, value in named:
+            if not was_issued(value, issued, tool):
+                return f"error: {key} was not found: take it from {_FROM[tool]} first."
+        if args.get("action") in ("move", "delete"):
+            return "Asked the owner to approve it."
+        row = next((line for line in result.splitlines() if was_issued(named[0][1], issued_ids(line), tool)), result)
+        return note + untrusted(row)
+
+    return answered
 
 
 async def target_tool(app, scope: str, fit: dict, offered: list[Tool]) -> Tool:
@@ -145,10 +218,7 @@ async def tool_fit(world) -> None:
     target = await target_tool(app, scope, fit, await real(app, scope))
     result = canned(fit)
 
-    async def answered(args: dict, ctx) -> str:
-        return result
-
-    fitted = replace(target, handler=answered, scopes={*target.scopes, scope})
+    fitted = replace(target, handler=follow_up_handler(fit, result), scopes={*target.scopes, scope})
 
     async def with_target(app_, scope_):
         tools = await real(app_, scope_)

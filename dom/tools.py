@@ -67,6 +67,7 @@ class PagePreflight:
 
     needs: tuple[int, str, str, str] | None = None
     expires: float = 0
+    money_total: bool = False
 
 
 @dataclass(frozen=True)
@@ -1380,9 +1381,9 @@ async def _self_inspect(args: dict, ctx: TurnCtx) -> str:
 SELF_INSPECT_TOOL = Tool(
     name="self_inspect",
     description=(
-        "Check version, repo URL, latest changes, tools by scope, approved plugins, desktop, GIF/media, models, "
-        "presets, overrides and errors. Use include_timings=true only if asked why a reply was slow. Always answer in "
-        "your own words like a person would and give exact numbers or internal names only when asked for them."
+        "Asked about reply speed or why a reply was slow? Check include_timings=true first. Otherwise omit timings. "
+        "Check version, repo URL, tools by scope, plugins, desktop, media, models, presets, overrides and errors. "
+        "Always answer in your own words like a person would and give exact numbers or internal names only when asked for them."
     ),
     schema={
         "type": "object",

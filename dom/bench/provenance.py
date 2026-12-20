@@ -25,6 +25,7 @@ from dom.actions import NOTHING_LEFT, Actions
 from dom.agent import HISTORY_EMPTY, HISTORY_UNVERIFIED, NO_STICKER, _actions, _objects, parse_actions, unfence
 from dom.bench.transport import OVER_BUDGET
 from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
+from dom.salvage import lookup_reply
 from dom.turn_ledger import (
     FOLLOW_UP_OPEN, GOAL_UNCHANGED, NOT_DONE, NOTHING_TO_BACK, UNSET_REMINDER, WAITING_LINE, WAITING_TASK_LINE,
 )
@@ -152,7 +153,7 @@ class _Named:
 def _named(calls: list[dict], steps: list[str]) -> _Named:
     """Walk the reply-writing calls and the steps between them in order, and keep the candidate the trace names."""
     writers = [index for index, call in enumerate(calls) if call.get("kind") in turn_log.MODEL_KINDS]
-    named = _Named({index: _final(calls[index]) for index in writers})
+    named = _Named({index: recorded_answer(calls, steps, index) for index in writers})
     stack: list[tuple[int, int, str | None]] = []  # (bubbles_from, fields_from, put-back kind), the current one last
     pending: str | None = None
     seen = 0
@@ -207,6 +208,21 @@ def _final(call: dict) -> Actions | None:
     if reply.get("tool_calls"):
         return None
     return parse_actions(reply.get("content"))
+
+
+def recorded_answer(calls: list[dict], steps: list[str], index: int) -> Actions | None:
+    """Only reconstruct prose Dom explicitly accepted on this complete, unambiguous call."""
+    call = calls[index]
+    parsed = _final(call)
+    start = call.get("step_index")
+    if parsed is not None or type(start) is not int or not 0 <= start < len(steps) or steps[start] != "plain lookup reply":
+        return parsed
+    writers = [c for c in calls if c.get("step_index") == start and c.get("kind") in turn_log.MODEL_KINDS]
+    if call.get("state") != "complete" or len(writers) != 1:
+        return None
+    request = call.get("request") or {}
+    names = {tool["function"]["name"] for tool in request.get("tools") or []}
+    return lookup_reply(_response(call), request.get("messages") or [], names)
 
 
 def raw_bubbles(call: dict) -> int | None:

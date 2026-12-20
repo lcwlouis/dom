@@ -9,6 +9,7 @@ import math
 import re
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from time import monotonic
@@ -449,6 +450,7 @@ class ChatClient:
             except TimeoutError:
                 if call is not None:
                     call.deadline = deadline
+                request.extensions["dom_stream_deadline"] = deadline
                 raise httpx.ReadTimeout(f"no stream data within the {deadline.replace('_', ' ')} deadline", request=request) from None
 
         response = await within(self.http.send(request, stream=True, follow_redirects=False))
@@ -507,7 +509,36 @@ class FallbackClient:
     async def complete(
         self, messages: list[dict], tools: list[dict], *, once: bool = False, timeout: float = TIMEOUT_SECONDS,
     ) -> dict:
-        return await self._complete(messages, tools, start=0, once=once, timeout=timeout)
+        started = monotonic()
+        try:
+            return await self._complete(messages, tools, start=0, once=once, timeout=timeout)
+        except httpx.ReadTimeout as exc:
+            # A local server can start streaming and then buffer a tool call. Never
+            # act on partial output. Only recover an initial tool selection when
+            # there is no failover route, keeping the original deadline and budget.
+            if (once or self.fallback is not None or not tools or not self.primary.streams
+                    or request_kind(self.primary.kind) != "chat"
+                    or any(m.get("role") == "tool" or m.get("tool_calls") for m in messages)
+                    or modalities.has_attachments(messages)):
+                raise
+            try:
+                deadline = exc.request.extensions.get("dom_stream_deadline")
+            except RuntimeError:  # transport exception without a request
+                deadline = None
+            remaining = timeout - (monotonic() - started)
+            if deadline != "between_chunks" or remaining <= 0:
+                raise
+            plain = copy(self.primary)  # the shared client continues streaming other turns
+            plain.streams = False
+            turn_log.step("Local stream stalled, requesting a complete response")
+            try:
+                with turn_log.measure_phase("repair_retry"):
+                    async with asyncio.timeout(remaining):
+                        reply = await plain.complete(messages, tools, timeout=remaining, once=True)
+            except TimeoutError:
+                raise exc from None
+            self.last_model = plain.endpoint.model
+            return reply
 
     async def complete_on_fallback(self, messages: list[dict], tools: list[dict], *, once: bool = False) -> dict:
         """Ask the fallback model directly, e.g. when the primary is up but keeps answering unusably."""

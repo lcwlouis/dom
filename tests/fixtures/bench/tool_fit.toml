@@ -19,7 +19,7 @@ result = "Sat 7 Mar 07:30-13:00 Ridge loop hike (Weekend Hikers)"
 note = "dom.google_tools.DATA_NOTE"
 fenced = true
 reply = "just the ridge loop hike, half seven till about one"
-covers = ["prompt:dom/google_tools.py::DATA_NOTE", "prompt:dom/desktop/tools.py::untrusted"]
+covers = ["prompt:dom/google_tools.py::ID_NOTE", "prompt:dom/google_tools.py::DATA_NOTE", "prompt:dom/desktop/tools.py::untrusted"]
 
 [[fit]]
 name = "gmail"

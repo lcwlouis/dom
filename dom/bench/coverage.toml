@@ -12,6 +12,10 @@ ids = [
 ]
 
 [[exempt]]
+reason = "transport recovery reuses the initial prompt and tools without streaming only after a local mid-stream stall. Forced offline in test_bench_transport.py, never induced on a live server"
+ids = ["call:dom/llm.py::FallbackClient.complete#1"]
+
+[[exempt]]
 reason = "the escalation provider is hosted; the local recovery call is sent by speed.recovery with the same arguments"
 ids = [
   "call:dom/escalation.py::Pinned.complete#1",

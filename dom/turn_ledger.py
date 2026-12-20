@@ -66,11 +66,12 @@ _MUTATIONS = {
     "booking": {"pick", "set_windows"},
     "goals": {"create", "update", "set_status", "note", "link_reminder", "unlink_reminder"},
     "files": {"write", "move", "delete"},
-    "drive": {"create", "mkdir", "upload", "move", "rename", "delete", "trash", "write"},
+    "drive": {"create", "append", "update", "mkdir", "upload", "move", "rename", "delete", "trash", "write"},
     "gmail": {"draft", "send"},
     "set_preferred_name": {"run"},
     "write_brief": {"run"},
     "propose_job": {"run"},
+    "propose_memory_edit": {"run"},
     "jobs": {"pause", "resume"},
     "between_chats": {"add", "remove", "drop"},
 }
@@ -79,10 +80,14 @@ _SUCCESS_PREFIX = {
     "booking": ("booked ", "saved."),
     "files": ("ok:",),
     "gmail": ("saved a draft ", "sent "),
+    "drive": ("created the ", "added ", "replaced "),
     "between_chats": ("saved rule ", "removed rule ", "dropped the follow-up "),
 }
+# The statuses a set_status saves that take a goal off the owner's list: what a removal asked for can rest on.
+_ENDED = {"done", "dropped"}
 _PENDING_PREFIX = ("asked the owner", "waiting for the owner's", "shown to the owner", "queued", "offer ")
-_REFUSED_PREFIX = ("error:", "tool not available", "search failed", "search unavailable", "not started", "not sent:", "couldn't ")
+# "uncertain:" is a write Google may or may not have made (dom.google_tools._outcome): never a done change.
+_REFUSED_PREFIX = ("error:", "uncertain:", "tool not available", "search failed", "search unavailable", "not started", "not sent:", "couldn't ")
 _RECEIPT_FIELDS = (
     "id", "when", "text", "repeat", "title", "status", "last_fired", "goal_id", "reason", "include_history", "unchecked_result",
     "project", "checks", "moved_with_goal", "reminders_moved", "target_date", "already_set",
@@ -133,6 +138,8 @@ def receipt(function: dict, result: str) -> Receipt:
     if name == "start_desktop_task":
         facts.update(_build_asked(args, plugin_draft, facts))
     lower = result.strip().lower()
+    if lower.startswith("uncertain:"):
+        facts["uncertain"] = True
     if name == "search" and isinstance(parsed, list) and all(
         isinstance(hit, dict) and any(isinstance(hit.get(key), str) and hit[key].strip()
                                       for key in ("text", "event", "title")) for hit in parsed
@@ -205,6 +212,8 @@ class TurnLedger:
                 continue
             if action.kind == "delete" and entry.action not in {"set_status", "delete", "trash", "cancel"}:
                 continue
+            if action.kind == "delete" and entry.action == "set_status" and entry.facts.get("status") not in _ENDED:
+                continue  # a goal saved as paused (or active) is still there: no removal to say
             if action.kind == "send" and entry.action != "send":
                 # A saved draft or file isn't a sent email. Wording about drafts is checked separately.
                 continue
@@ -322,8 +331,25 @@ _UPDATE = re.compile(
     r"\b(?:moved|changed|updated|shifted|rescheduled|pushed(?: back)?|slid|slides|bumped|(?:moves|went|came|followed) along)\b",
     re.I,
 )
+# Causative "made reminders show ..." describes presentation in a release note.
+# Remove only this verb, preserving any separate action claim in the very same clause.
+_CHANGELOG_CAUSATIVE = re.compile(r"\bmade(?=\s+reminders\s+(?:say|show|display|read|sound|look)\b)", re.I)
 _CREATE = re.compile(r"\b(?:set|added|scheduled|created|made)\b", re.I)
 _FINISHED = re.compile(r"\b(?:done|finished|completed|wrapped up|got the result|came back)\b", re.I)
+# A future condition describes when to report back. Leave any separate claim in the sentence intact.
+_FUTURE_FINISH = re.compile(
+    r"\b(?:once|when|after|as soon as)\s+(?:it|that|the (?:desktop )?task)(?:'s| is)\s+"
+    r"(?:done|finished|completed|wrapped up)\b", re.I,
+)
+_OTHER_OPEN = re.compile(
+    r"\b(?:(?:once|when|after|as soon as)\s+i(?:'ve| have)|(?:you|they|he|she)(?: just| already)?)\s+"
+    r"(?:opened|loaded|visited|pulled up|navigated to|browsed to)\b", re.I,
+)
+_PAGE_OPENED = re.compile(
+    r"\b(?:opened|loaded|visited|navigated to|browsed to|pulled up)\s+"
+    r"(?:(?:[\w'-]+)\s+){0,6}(?:website|webpage|site|page|url|link|https?://|[\w.-]+\.[a-z]{2,})\b"
+    r"|\b(?:site|website|page|link) (?:is|was|has been) (?:now |already )?(?:open|opened|loaded)\b", re.I,
+)
 _STARTED = re.compile(r"\b(?:running|queued|started|launched|working on|checking now|pulled .* up)\b", re.I)
 _FIRED = re.compile(r"\b(?:fired|pinged|went off|sent)\b", re.I)
 _CHAT_CHECKED = re.compile(r"\b(?:searched|checked|looked through) (?:in )?(?:our|this|the) (?:chat|messages|conversation)\b", re.I)
@@ -590,6 +616,12 @@ _COUNT = re.compile(r"\b(no|zero|one|two|three|four|five|six|seven|eight|nine|te
 _NO_REMINDER_HERE = re.compile(r"\b(?:no|zero)\s+(?:reminder|ping|nudge)\b(?!s)[^,.;!?\n]*", re.I)
 _COUNT_WORDS = {word: i for i, word in enumerate("zero one two three four five six seven eight nine ten".split())}
 _CLAUSE = re.compile(r"[,;\u2014]|\b(?:but|and then)\b")
+# Only apply this check on a Drive turn. An approval card, a failed edit or a
+# successful read cannot substantiate a claim to have changed a document.
+_DRIVE_CHANGE = re.compile(
+    r"^(?:i(?:'ve| have)?\s+)?(?:just\s+)?(appended|added|updated|edited|replaced|created|made)\b"
+    r"[^.!?\n]{0,80}\b(?:doc|document|spreadsheet|sheet|drive file)s?\b", re.I,
+)
 _OTHER_CLAIMS = {
     "calendar": re.compile(r"\b(?:added|deleted|moved|scheduled|blocked)\b[^.!?\n]{0,60}\bcalendar\b", re.I),
     "booking": re.compile(r"^\s*(?:i(?:'ve| have)?\s+)?booked\b", re.I),
@@ -737,6 +769,17 @@ def _false_picture_claim(text: str, ledger: TurnLedger) -> bool:
     """Whether a sentence says how a video looks when no watch_video result this turn showed him any picture."""
     tried = [item for item in ledger.entries if item.tool == "watch_video"]
     return bool(tried) and not any(item.facts.get("saw") for item in tried) and _claims_picture(text)
+
+
+_REMINDER_MANAGEMENT = re.compile(
+    r"\b(?:list|show|check|move|reschedule|cancel|remove|delete|clear)\b[^.!?;\n]{0,45}\breminders?\b", re.I,
+)
+
+
+def reminder_management_requested(ctx) -> bool:
+    """The timed-reminder classifier covers creation only. Keep explicit list and edit requests."""
+    return any(_LIST_REQUEST.fullmatch(text) or _REMINDER_MANAGEMENT.search(text)
+               or ctx.active_reminders and MOVE_REMINDER_REQUEST.search(text) for text in ctx.owner_texts or ())
 
 
 def _claimed(pattern: re.Pattern, text: str) -> bool:
@@ -1277,6 +1320,10 @@ def _verdict(
 ) -> tuple[bool | None, str]:
     """A deterministic yes/no or an ambiguous claim to give to the decisions API."""
     clean = _QUOTED.sub("", text.replace("’", "'")).strip()
+    # A start receipt establishes that the task is queued. Even a question tacked on
+    # to a claim cannot supply evidence that the worker has already reached a site.
+    if ledger.queued_tasks() and _claimed(_PAGE_OPENED, _OTHER_OPEN.sub("", clean)):
+        return False, "desktop"
     if _is_question(clean):  # a question claims nothing, but "the plugin is ready, want to try it?" claims a build
         return _build_claim(clean, ledger, ctx, owner_text) or (True, "")
     # "no reminder on it", "no reminder unless you ask": about one goal or plan, not the owner's reminders (G-1)
@@ -1285,6 +1332,15 @@ def _verdict(
         "?" in owner_text and UNSUPPORTED_NAG.search(owner_text) and _AFFIRM.fullmatch(clean)
     ):
         return False, "continued reminders"
+    if any(item.tool == "drive" for item in ledger.entries):
+        if change := _DRIVE_CHANGE.search(clean):
+            verb = change[1].lower()
+            actions = ("create",) if verb in ("created", "made") else (
+                ("append",) if verb in ("added", "appended") else ("update", "append"))
+            return (None if ledger.match("drive", *actions) else False), "drive"
+        if _BARE_DONE.fullmatch(clean) and any(item.tool == "drive" and item.mutation for item in ledger.entries):
+            if not any(item.mutation and item.outcome == "done" for item in ledger.entries):
+                return False, "drive"
     if (chat_claim := _chat_claim(clean, ledger)) is not None:
         return chat_claim, "chat send"
     if ledger.held_task() and (
@@ -1359,7 +1415,10 @@ def _verdict(
             shown = int(number) if number.isdecimal() else _COUNT_WORDS.get(number, 0)
             return shown == len(_active(ctx, ledger, "remind")), "reminder list"
         for pattern, action in ((_CANCEL, "cancel"), (_UPDATE, "update"), (_CREATE, "create")):
-            if not _claimed(pattern, clean):
+            claim_text = clean
+            if action == "create" and ledger.match("own_code", "changelog"):
+                claim_text = _CHANGELOG_CAUSATIVE.sub("", clean)
+            if not _claimed(pattern, claim_text):
                 continue
             if not named and any(
                 entry.outcome == "done" and entry.mutation and entry.action in _OTHER_ACTIONS[action]
@@ -1391,7 +1450,7 @@ def _verdict(
                     else None), "desktop"
         if _NO_DESKTOP.search(clean):
             return not _active(ctx, ledger, "desktop"), "desktop status"
-        if _claimed(_FINISHED, clean) or _NO_RESULT.search(clean):
+        if _claimed(_FINISHED, _FUTURE_FINISH.sub("", clean)) or _NO_RESULT.search(clean):
             status = ledger.match("desktop_task_control", "status")
             rows = [row for item in status for row in item.facts.get("tasks", [item.facts])]
             return (None if any(row.get("status") == "done" for row in rows) else False), "desktop status"
@@ -1546,6 +1605,13 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     if ledger.job_proposed() and reasons <= {"job", "reminder", "unset reminder"} and not reminder_changes:
         return [Bubble(text="that job card is waiting on your ok. nothing runs until you approve it.")]
+    if reasons == {"drive"}:
+        if any(item.tool == "drive" and item.facts.get("uncertain") for item in ledger.entries):
+            return [Bubble(text="i couldn't confirm the Drive change. check the file before trying again.")]
+        if ledger.match("drive", "create", "append", "update", outcome="pending"):
+            return [Bubble(text="the Drive change is waiting for your approval.")]
+        if not any(item.mutation and item.outcome == "done" for item in ledger.entries):
+            return [Bubble(text="i haven't confirmed a change to the Drive file.")]
     if reasons == {"job"}:
         done = [_receipt_line(item) for item in ledger.match("jobs", "pause", "resume")]
         return [Bubble(text="\n".join(done) if done else "i haven't changed any scheduled job.")]

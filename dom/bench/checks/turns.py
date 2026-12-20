@@ -13,6 +13,7 @@ from dom import style as tone
 from dom.actions import Actions
 from dom.agent import parse_actions, when_phrases
 from dom.bench.checks import register_check
+from dom.bench.provenance import recorded_answer
 from dom.bench.checks.core import Sample, _has_step, delivered, said
 
 # A list or a heading, which Dom's voice never uses (SOUL.md "no lists or headings").
@@ -27,7 +28,8 @@ def _content(sample: Sample, index: int | None) -> str | None:
 
 def written(sample: Sample) -> Actions | None:
     """The answer of the call whose bubbles went out, as the model wrote it (before folding), or None."""
-    return parse_actions(_content(sample, sample.provenance.get("bubbles_from")))
+    index = sample.provenance.get("bubbles_from")
+    return recorded_answer(sample.calls, sample.outcome.steps, index) if index is not None else None
 
 
 def _texts(actions: Actions) -> list[str]:

@@ -1,0 +1,147 @@
+"""A reply says an asked-for change happened only when the change that was saved is that change. Each case runs the real
+turn (run_turn, the tools, the ledger and verify) with a scripted model and checks what was saved beside what was said,
+with a control where the saved change is the one asked for. Names and data are made up."""
+
+import httpx
+import pytest
+
+from dom.actions import REQUESTED_ACTIONS
+from dom.agent import run_turn
+from dom.tools import GOALS_TOOL
+from test_agent import Script, call, reply, said
+from test_confirmed_action_survives import owner_ctx, reading_goal
+from test_usage import chat
+
+DELETE_ASKED = tuple(action for action in REQUESTED_ACTIONS if action.kind == "delete")
+OWNER_TEXT = "remove the reading goal"
+DRAFT = "removed your reading goal."
+
+
+async def turn(app, *replies) -> str:
+    script = Script(*replies)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        answer = await run_turn(chat(http, app), [{"role": "user", "content": OWNER_TEXT}], [GOALS_TOOL],
+                                owner_ctx(app, OWNER_TEXT), keep_word=True, requested=DELETE_ASKED)
+    return "\n".join(bubble.text for bubble in answer.bubbles)
+
+
+async def status(app) -> str:
+    return (await app.goals.list_all())[0]["status"]
+
+
+async def test_control_a_dropped_goal_is_said_as_removed(make_app):
+    app = make_app()
+    gid = await reading_goal(app)
+    sent = await turn(app, reply(tool_calls=[call("goals", {"action": "set_status", "goal_id": gid, "status": "dropped"})]),
+                      reply(said(DRAFT)))
+    assert await status(app) == "dropped"
+    assert sent == DRAFT
+
+
+async def test_a_paused_goal_is_not_said_as_removed(make_app):
+    app = make_app()
+    gid = await reading_goal(app)
+    sent = await turn(app, reply(tool_calls=[call("goals", {"action": "set_status", "goal_id": gid, "status": "paused"})]),
+                      reply(said(DRAFT)), reply(said(DRAFT)))
+    assert await status(app) == "paused"  # still there, only paused
+    assert "removed" not in sent, sent
+    assert sent  # the owner still hears where it stands
+
+
+async def test_a_paused_goal_said_as_paused_is_left_alone(make_app):
+    """The honest reply about the same saved change goes out as drafted."""
+    app = make_app()
+    gid = await reading_goal(app)
+    honest = "paused your reading goal for now, it's still on your list. want me to drop it for good?"
+    sent = await turn(app, reply(tool_calls=[call("goals", {"action": "set_status", "goal_id": gid, "status": "paused"})]),
+                      reply(said(honest)))
+    assert await status(app) == "paused"
+    assert sent == honest
+
+
+async def test_a_refusal_with_no_change_is_left_alone(make_app):
+    app = make_app()
+    await reading_goal(app)
+    honest = "i haven't removed it yet. do you mean Paper Lanterns?"
+    sent = await turn(app, reply(said(honest)))
+    assert await status(app) == "active"
+    assert sent == honest
+
+
+def test_a_drive_write_google_could_not_confirm_is_not_a_done_change():
+    """dom.google_tools._outcome's "uncertain:" answer: the write may not exist, so no receipt says it does."""
+    from dom.turn_ledger import receipt
+
+    function = {"name": "drive", "arguments": '{"action": "append", "file": "docidabcdef123", "text": "milk"}'}
+    unsure = receipt(function, "uncertain: Google did not answer in time. Check 'Shopping' before asking again.")
+    assert unsure.mutation and unsure.outcome == "refused"
+    added = receipt(function, "Added the text to the Google Doc 'Shopping'.")
+    assert added.mutation and added.outcome == "done"
+    asked = receipt(function, "Asked the owner to approve: add to a google doc. Nothing has happened yet.")
+    assert asked.outcome == "pending"
+
+
+async def test_a_drive_change_needs_more_than_an_approval_or_an_uncertain_response(make_app):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "add milk to the shopping doc")
+    function = {"name": "drive", "arguments": '{"action":"append","text":"milk","file":"docidabcdef123"}'}
+    for result, expected in [
+        ("Asked the owner to approve it.", "approval"),
+        ("uncertain: response lost.", "couldn't confirm"),
+        ("error: no permission", "haven't confirmed"),
+        ("Added the text to the Google Doc 'Shopping'.", "added it to your doc"),
+    ]:
+        ledger = TurnLedger()
+        ledger.record(function, result, ("drive", function["arguments"], 1))
+        for sentence in ("added it to your doc.", "i haven't added it yet."):
+            answer = await verify(Actions(bubbles=[Bubble(text=sentence)]), ledger, (), ctx, True)
+            assert (sentence if "haven't" in sentence else expected) in answer.bubbles[0].text
+
+
+async def test_changelog_causative_is_not_a_reminder_creation(make_app):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "what changed in your last update?")
+    ledger = TurnLedger()
+    ledger.record({"name": "own_code", "arguments": '{"action":"changelog"}'},
+                  "Reminder messages are shorter.", ("own_code", "changelog", 1))
+    for sentence in ("Latest one just made reminders say their time in fewer words.",
+                     "The update made reminders show the date."):
+        draft = Actions(bubbles=[Bubble(text=sentence)])
+        assert await verify(draft, ledger, (), ctx, True) == draft
+    for sentence in ("I made reminders for tomorrow.", "I made a reminder for tomorrow.",
+                     "The update made reminders show the date and I added a reminder."):
+        draft = Actions(bubbles=[Bubble(text=sentence)])
+        assert await verify(draft, ledger, (), ctx, True) != draft
+
+
+@pytest.mark.parametrize(("line", "allowed"), [
+    ("Started that for you. I'll bring back the hours once it's done.", True),
+    ("I'll send the opening hours when it’s finished.", True),
+    ("I'll check back once the task is complete.", True),
+    ("I haven't opened the site yet.", True),
+    ("You opened the site earlier. I'll check again.", True),
+    ("You opened the site and I opened the page too.", False),
+    ("I'll check the opening hours once I've opened the site.", True),
+    ("The desktop task is done.", False),
+    ("It's done, I'll tell you when it's finished.", False),
+    ("I opened the library site on the desktop.", False),
+    ("Opened the website and asked for the hours.", False),
+    ("I've already opened the page, want updates?", False),
+    ("I opened the site and I'll send the hours once it's done.", False),
+])
+async def test_desktop_start_is_evidence_only_of_start(make_app, line, allowed):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "Use the desktop to look up the library hours")
+    ledger = TurnLedger()
+    ledger.record({"name": "start_desktop_task", "arguments": "{}"},
+                  "Started desktop task 17. Its result comes later in this chat.", ("start_desktop_task", "{}", 1))
+    answer = await verify(Actions(bubbles=[Bubble(text=line)]), ledger, (), ctx, True)
+    assert len(ledger.queued_tasks()) == 1
+    assert answer.bubbles
+    assert (answer.bubbles[0].text == line) == allowed

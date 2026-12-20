@@ -233,3 +233,17 @@ async def test_request_hash_follows_the_simulator_algorithm():
     [record] = bench.calls
     assert record.seq == 0 and record.body == {"model": "glimmer"}
     assert record.request_hash == hash_request("chat", b'{"model":"glimmer"}')
+
+
+async def test_only_a_complete_tool_selection_can_survive_a_stream_gap():
+    partial = Reply(tool_calls=[{"name": "wrong", "arguments": {}}], stream=True, delays_ms=[0, 900])
+    lookup = Reply(tool_calls=[{"name": "lookup", "arguments": {}}])
+    bench = BenchTransport.scripted({HOME}, [partial, lookup])
+    chain = llm.FallbackClient(chat_client(bench), None)
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+    result, trace = await traced(lambda: chain.complete(MESSAGES, tools))
+    assert [c["function"]["name"] for c in result["tool_calls"]] == ["lookup"]
+    assert [c.state for c in bench.calls] == ["partial", "complete"]
+    assert trace.model_calls[0].deadline == "between_chunks"
+    assert bench.sent == 2 and not bench.violations
+    assert not bench.calls[1].body.get("stream")

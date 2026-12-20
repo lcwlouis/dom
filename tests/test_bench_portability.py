@@ -562,3 +562,13 @@ def test_catalogue_size_counts_utf8_without_retaining_descriptions():
     diff = portability.compare_portability(base, other)
     assert diff["catalogue"]["status"] == "different"
     assert "catalogue.bytes" in "\n".join(report._portability_diff(diff))
+
+
+def test_checked_draft_schemas_keep_their_actual_wire_format_and_identity():
+    from dom.plugins.tools import checked_draft_schema
+
+    tools = [checked_draft_schema("group", state, "none") for state in ("counter", "records")]
+    calls = [_call_with_tool(wire) for tool in tools for wire in (tool, streamable(tool))]
+    formats = portability.draft_plugin_wire(_run_with_calls("tools.draft-plugin-records", calls))["formats"]
+    assert {f["format"] for f in formats} == {"object_checked", "streamed_string_checked"}
+    assert len({f["schema_hash"] for f in formats}) == 4

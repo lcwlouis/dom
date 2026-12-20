@@ -15,7 +15,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from dom.bench.coverage import schema_hash
+from dom.bench.coverage import draft_wire_formats, schema_hash
 
 SAFE_SERVER = re.compile(r"[A-Za-z][A-Za-z0-9._+-]{0,63}(?:/[A-Za-z0-9][A-Za-z0-9._+-]{0,31})?")
 SAFE_TOKEN = re.compile(r"[A-Za-z0-9._:+\-/]{1,80}")
@@ -67,20 +67,9 @@ def extract_listing_metadata(entry: dict, headers: Mapping[str, str] | None = No
 # ---- draft_plugin wire format ---------------------------------------------------------------------------------------
 
 
-def _draft_reference_hashes() -> dict[str, str]:
-    from dom.plugins.draft_stream import streamable
-    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, draft_before_page_check
-
-    formats = {}
-    for suffix, tool in (("", DRAFT_PLUGIN_TOOL.openai_schema()), ("_preview", draft_before_page_check())):
-        formats[schema_hash(tool["function"]["parameters"])] = "object" + suffix
-        formats[schema_hash(streamable(tool)["function"]["parameters"])] = "streamed_string" + suffix
-    return formats
-
-
 def draft_plugin_wire(found: dict) -> dict:
     """Actual offered `draft_plugin` wire formats in `found["calls"]`, without schema-hash aliasing."""
-    reference = _draft_reference_hashes()
+    reference = draft_wire_formats()
     buckets: dict[tuple, dict[str, Any]] = {}
     by_case: dict[str, set[tuple[str, str | None, str, bool, bool]]] = {}
     for case_id, by_sample in sorted((found.get("calls") or {}).items()):

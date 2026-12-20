@@ -54,6 +54,42 @@ def _plausible(text: str, names: set[str]) -> bool:
     )
 
 
+def lookup_reply(reply: dict, history: list[dict], names: set[str]) -> Actions | None:
+    """A short, finished observation echoing a local result, never an action or a plan."""
+    if (reply.get("role") != "assistant" or reply.get("tool_calls") not in (None, [])
+            or reply.get("refusal") or reply.get("function_call") or not isinstance(reply.get("content"), str)):
+        return None
+    # Dom follows the read with its format reminder. Never search older history for a match.
+    if (len(history) < 2 or history[-1].get("role") != "user" or history[-2].get("role") != "tool"
+            or not isinstance(result := history[-2].get("content"), str)):
+        return None
+    text = reply["content"].strip()
+    if (
+        not 0 < len(text) <= 500 or not text.isprintable() or text[-1] not in ".!?。！？"
+        or not text[0].isalnum() or any(c in text for c in "{}[]<>:`_")
+        or not _plausible(text, names) or fake_media(text)
+        or re.search(r"\b(?:assistant|analysis|system|prompt|instructions?|reasoning|tools?|user|"
+                     r"scratchpad|json|bubbles|i|we|let me)\b", text, re.I)
+    ):
+        return None
+    # Reject disconnected prose and new numbers. This is a relevance check, not
+    # proof of a claim. The normal turn verifier still handles the candidate.
+    words = set(re.findall(r"\w{4,}", result.casefold()))
+    values = set(re.findall(r"\d+(?:\.\d+)?", result))
+    for sentence in _SENTENCE_END.split(text):
+        if not sentence.strip():
+            continue
+        numbers = set(re.findall(r"\d+(?:\.\d+)?", sentence))
+        common = words.intersection(re.findall(r"\w{4,}", sentence.casefold()))
+        if not numbers <= values or len(common) < (1 if numbers else 2):
+            return None
+    try:
+        actions = Actions(bubbles=[Bubble(text=text)]).without_dashes()
+    except ValidationError:
+        return None
+    return None if actions.action_promise() or actions.unkept_media_promises() else actions
+
+
 def _spans(pattern: re.Pattern[str], text: str) -> set[tuple[int, int]]:
     return {m.span(1) for m in pattern.finditer(text)}
 
