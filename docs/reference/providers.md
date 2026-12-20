@@ -93,6 +93,12 @@ checks. Hosted calls, including fallback calls, keep the nested object schema. O
 `stream_draft_page = true` to opt in for an opaque model alias (such as `default`) or `false` to opt out for a
 Qwen-named model. Hosted and non-chat routes ignore it. The deadlines above still apply.
 
+With just one local chat provider, Dom can retry once without streaming if the initial request offers tools
+and stalls between events. Dom discards the partial response and gives the retry only the time remaining
+on the original call. This recovery skips requests with attachments, previous tool calls or tool results,
+and requests limited to a single attempt. If the interrupted stream never reported token usage, the usage
+record for the retry alone can understate the work the server did.
+
 A server that ignores `stream` and answers with a plain body is read whole under the overall limit once its headers
 arrive, and so is an error status (retries and failover are unchanged). A stream that ends before a finish reason,
 carries an error event or has a malformed event fails over too, instead of Dom guessing at a half reply; if it had
