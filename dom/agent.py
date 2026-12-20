@@ -42,6 +42,7 @@ CORRECTION = f"Your last reply was not the required JSON object. {FINAL_REQUEST}
 TOOLS_DONE = f"(Use another tool if needed. {FINAL_FORMAT})"
 HISTORY_UNVERIFIED = "i couldn't verify that with a chat search."
 HISTORY_EMPTY = "i searched our chat but didn't find a match."
+QUEUED_BUILD = "i've queued the build. i'll let you know how it goes."
 # A tool that refuses the same way this many times in one turn will not stop on its own, so the loop ends and the
 # model answers from what it has instead of burning every step.
 # A tool that puts something in the chat itself (`Tool.speaks_here`), called on an opener that may not post there by
@@ -694,7 +695,8 @@ async def run_turn(
             if (len(queued) == 1 and "plugin_name" in queued[0].facts
                     and all(e is queued[0] or e.tool == "page_capabilities" or e.tool in withdrawn_tools
                             and e.outcome == "refused" for e in ledger.entries)):
-                actions = Actions(bubbles=[Bubble(text="i've queued the build. i'll let you know how it goes.")])
+                turn_log.step("Queued build receipt")
+                actions = Actions(bubbles=[Bubble(text=QUEUED_BUILD)])
         if required_reminder and not (ledger.reminder_created() or ledger.job_proposed()):
             turn_log.step("Reminder not set")
             log.info("chat %s: reminder not set", ctx.chat_id)

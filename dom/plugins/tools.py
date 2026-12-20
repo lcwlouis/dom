@@ -164,6 +164,7 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
     ctx.page_preflight.needs = None
     ctx.page_preflight.money_total = False
     name, brief, why = args.get("name"), args.get("brief"), args.get("why")
+    requested_page = args.get("page")
     try:
         project = projects.plugin_project(projects.check_plugin(name))
         if not isinstance(brief, str) or not brief.strip() or len(brief) > BRIEF_LIMIT:
@@ -171,7 +172,9 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         if why is not None and not isinstance(why, str):
             raise ValueError("why must be text")
         urls = projects.check_samples(args.get("sample_urls"))
-        spec = draft_page_spec(args.get("page"))
+        if isinstance(requested_page, str):
+            requested_page = _page_object(requested_page)
+        spec = draft_page_spec(requested_page)
         page = spec or {}
         if money_total and preflight and not page.get("records", {}).get("list_total"):
             raise ValueError("The checked money total is missing. Give the requested field as records.list_total")
@@ -190,7 +193,11 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         page_requested = args.get("page") not in (None, False, projects.NO_PAGE)
         retry = " Before retrying this page, call page_capabilities again." if page_requested else ""
         if page_requested and preflight and preflight[1:] == ("group", "records", "none"):
-            retry += " For a money sum check with money_total=true, then send only fields and list_total in records."
+            attempted = requested_page.get("records") if isinstance(requested_page, dict) else None
+            if money_total or (isinstance(attempted, dict) and "list_total" in attempted):
+                retry += " For a money sum check with money_total=true, then send only fields and list_total in records."
+            else:
+                retry += " Include distinct synthetic create, edit and other examples with values and row."
         return f"error: Not started: {error}.{retry}"
     if spec is None:  # no page stated: never the last build's page reused unseen, and never a page left unchecked
         rows = [] if existing is None else await app.store.project_builds(projects.rel(projects.OWNER, project), 20)

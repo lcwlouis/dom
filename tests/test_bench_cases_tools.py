@@ -68,6 +68,8 @@ async def test_build_for_a_group_creates_no_announcement(tmp_path, bench_templat
     text = " ".join(bubble["text"] for bubble in outcome.delivered["bubbles"])
     assert "queued" in text and "note ready" not in text
     assert checks["no-announcement"]["pass"]
+    assert outcome.provenance["label"] == "stand-in"
+    assert not checks["global.model-answered"]["pass"]
 
 
 async def test_after_outside_content_the_build_waits_on_its_card_and_still_holds(tmp_path, bench_template,

@@ -126,6 +126,14 @@ async def test_changelog_causative_is_not_a_reminder_creation(make_app):
     ("You opened the site earlier. I'll check again.", True),
     ("You opened the site and I opened the page too.", False),
     ("I'll check the opening hours once I've opened the site.", True),
+    ("I'll message you once it has opened the site.", True),
+    ("It'll report back once the page is loaded.", True),
+    ("Queued it, I'll tell you when it's opened the page.", True),
+    ("Once the worker has visited example.com I'll report back.", True),
+    ("I'll tell you if the site is open.", True),
+    ("Queued it. I'll tell you once the task has finished.", True),
+    ("I'll tell you once the page is loaded, but I've opened the site.", False),
+    ("The site is open now.", False),
     ("The desktop task is done.", False),
     ("It's done, I'll tell you when it's finished.", False),
     ("I opened the library site on the desktop.", False),
@@ -145,3 +153,21 @@ async def test_desktop_start_is_evidence_only_of_start(make_app, line, allowed):
     assert len(ledger.queued_tasks()) == 1
     assert answer.bubbles
     assert (answer.bubbles[0].text == line) == allowed
+
+
+@pytest.mark.parametrize("queued", [True, False])
+async def test_unset_reminder_preserves_a_real_build_receipt(make_app, queued):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import UNSET_REMINDER, TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "Build a tracker and remind me to check it tomorrow")
+    ledger = TurnLedger()
+    ledger.record({"name": "draft_plugin", "arguments": '{"name":"tracker"}'},
+                  "Started desktop task 7." if queued else "error: builds off", ("draft_plugin", "{}", 1))
+    ledger.record({"name": "remind", "arguments": '{"action":"create"}'},
+                  "error: missing time", ("remind", "{}", 1))
+    draft = Actions(bubbles=[Bubble(text="Your plugin build is queued.")])
+    answer = await verify(draft, ledger, (), ctx, True, required_reminder=True)
+    text = " ".join(b.text for b in answer.bubbles)
+    assert ("queued" in text) == queued
+    assert UNSET_REMINDER in text

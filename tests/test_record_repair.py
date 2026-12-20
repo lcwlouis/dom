@@ -183,3 +183,25 @@ def test_counter_draft_only_unwraps_an_unambiguous_counter():
                 {"counter": {**counter, "buttons": [{"label": "Point", "change": 0}]}}):
         with pytest.raises(projects.ProjectError):
             draft_page_spec({**page, **bad})
+
+
+@pytest.mark.parametrize("checked,declared", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize("encoded", [False, True])
+async def test_record_retry_keeps_the_requested_list_kind(make_app, checked, declared, encoded):
+    app = make_app()
+    await worker_for(app)
+    turn = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, desktop=app.desktop_worker, app=app)
+    await PAGE_CAPABILITIES_TOOL.handler({"scope": "group", "state": "records", "image_intake": "none", "money_total": checked}, turn)
+    records = {"fields": ["item", "amount" if checked or declared else "status"]}
+    if declared:
+        records["list_total"] = "missing"
+    page = {"scope": "group", "shared_state": True, "records": records}
+    error = await DRAFT_PLUGIN_TOOL.handler({
+        "name": "supplies", "brief": "Track supplies", "page": json.dumps(page) if encoded else page,
+    }, turn)
+    assert error.startswith("error: Not started") and "call page_capabilities again" in error
+    assert turn.page_preflight.needs is None
+    if checked or declared:
+        assert "money_total=true" in error
+    else:
+        assert "money_total" not in error and "create, edit and other" in error

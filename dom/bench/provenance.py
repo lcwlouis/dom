@@ -21,8 +21,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from dom import turn_log
-from dom.actions import NOTHING_LEFT, Actions
-from dom.agent import HISTORY_EMPTY, HISTORY_UNVERIFIED, NO_STICKER, _actions, _objects, parse_actions, unfence
+from dom.actions import NOTHING_LEFT, Actions, Bubble
+from dom.agent import HISTORY_EMPTY, HISTORY_UNVERIFIED, NO_STICKER, QUEUED_BUILD, _actions, _objects, parse_actions, unfence
 from dom.bench.transport import OVER_BUDGET
 from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
 from dom.salvage import lookup_reply
@@ -116,6 +116,10 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
             return result("over-call-budget", "past max_calls")
         return result("unattributed", "nothing delivered" if named.candidate is not None else "no candidate")
     text = _text(sent)
+    # Dom replaced the entire reply after a stale call. Never credit the model
+    # for this receipt, even if it happened to propose the same words.
+    if "Queued build receipt" in steps and sent == Actions(bubbles=[Bubble(text=QUEUED_BUILD)]):
+        return result("stand-in", "queued build receipt")
     if len(sent.bubbles) == 1 and sent.bubbles[0].text in STAND_INS:
         return result("stand-in")
     if named.candidate is None:

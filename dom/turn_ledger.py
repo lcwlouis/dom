@@ -337,13 +337,17 @@ _CHANGELOG_CAUSATIVE = re.compile(r"\bmade(?=\s+reminders\s+(?:say|show|display|
 _CREATE = re.compile(r"\b(?:set|added|scheduled|created|made)\b", re.I)
 _FINISHED = re.compile(r"\b(?:done|finished|completed|wrapped up|got the result|came back)\b", re.I)
 # A future condition describes when to report back. Leave any separate claim in the sentence intact.
+_CONDITION = r"\b(?:once|when|after|as soon as|if|until)\s+"
+_WORKER = r"(?:it|that|the (?:desktop )?(?:worker|task))"
 _FUTURE_FINISH = re.compile(
-    r"\b(?:once|when|after|as soon as)\s+(?:it|that|the (?:desktop )?task)(?:'s| is)\s+"
+    _CONDITION + _WORKER + r"(?:'s| is| has)\s+"
     r"(?:done|finished|completed|wrapped up)\b", re.I,
 )
 _OTHER_OPEN = re.compile(
-    r"\b(?:(?:once|when|after|as soon as)\s+i(?:'ve| have)|(?:you|they|he|she)(?: just| already)?)\s+"
-    r"(?:opened|loaded|visited|pulled up|navigated to|browsed to)\b", re.I,
+    _CONDITION + r"(?:the )?(?:site|website|page|link) (?:is|has been) (?:open|opened|loaded)\b"
+    r"|(?:" + _CONDITION + r"(?:i(?:'ve| have)|" + _WORKER + r"(?:'s| has))"
+    r"|\b(?:you|they|he|she)(?: just| already)?)\s+(?:opened|loaded|visited|pulled up|navigated to|browsed to)\b",
+    re.I,
 )
 _PAGE_OPENED = re.compile(
     r"\b(?:opened|loaded|visited|navigated to|browsed to|pulled up)\s+"
@@ -1596,6 +1600,7 @@ async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger,
 
 NOT_DONE = "nah, i haven't got that done."
 UNSET_REMINDER = "i haven't set that reminder yet."
+BUILD_QUEUED_LINE = "i've queued the build."
 GOAL_UNCHANGED = "i haven't changed that goal."
 FOLLOW_UP_OPEN = "i haven't dropped that follow-up."
 NOTHING_TO_BACK = "i can't say that for sure from what i've got here."
@@ -1956,6 +1961,15 @@ async def verify(
         # Nothing was asked for this turn (a question, G-5): no denial of an action nobody asked for
         fallback = [Bubble(text=NOTHING_TO_BACK)]
     if not kept:
+        # A reminder refusal can cause the whole mixed reply to be withheld
+        # when the intent judge is unavailable. Report both receipts ourselves.
+        if (required_reminder and ledger.match("remind", "create", outcome="refused")
+                and not ledger.reminder_created() and not ledger.job_proposed()):
+            queued = ledger.queued_tasks()
+            if len(queued) == 1 and "plugin_name" in queued[0].facts and fallback == [Bubble(text=UNSET_REMINDER)]:
+                fallback = [Bubble(text=f"{BUILD_QUEUED_LINE}\n{UNSET_REMINDER}")]
+            elif ledger.asked_builds() and not queued and UNSET_REMINDER not in fallback[-1].text:
+                fallback.append(Bubble(text=UNSET_REMINDER))
         # A fallback about the cut claim ("i haven't changed the notes") never hides what did go through. Its words are
         # Dom's own: a change is said there only by its own receipt line.
         said = " ".join(bubble.text for bubble in fallback)
