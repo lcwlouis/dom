@@ -641,3 +641,34 @@ def test_recorder_allows_acceptance_reasons_including_i152():
     }
     assert reasons <= inspect_events.REASONS
     assert all(inspect_events.describe_observation("accept", "accept", "failed", reason=reason)[3] for reason in reasons)
+
+
+async def test_failed_self_check_names_repeated_cause(tmp_path):
+    store = _make_store(tmp_path)
+    try:
+        task_id = await store.enqueue_desktop_task(OWNER, "Build a book list")
+        async def record(kind, phase, outcome, reason=None):
+            await inspect_events.record(store, chat_id=OWNER, task_id=task_id, attempt=1,
+                                        kind=kind, phase=phase, outcome=outcome, reason=reason)
+        for _ in range(3):
+            await record("edit", "edit", "unknown")
+            await record("run_tests", "unit_tests", "ok")
+            await record("accept", "accept", "failed", "validation")
+            await record("run_check", "check", "failed", "self_check_failed")
+        obs = await inspect_events.recent(store, task_id, 1)
+        summary = inspect_events.build_inspect_summary(obs, attempt=1)
+        assert "3" in summary["headline"] and "validation" in summary["headline"].lower()
+        assert "Project tests passed" in summary["summary"]
+        assert "3" in summary["summary"]
+        await record("edit", "edit", "unknown")
+        editing = inspect_events.build_inspect_summary(await inspect_events.recent(store, task_id, 1), attempt=1)
+        assert "unconfirmed" in editing["summary"].lower() and "3" in editing["summary"]
+        assert "Project tests passed" not in editing["summary"]
+        await record("run_tests", "unit_tests", "ok")
+        retrying = inspect_events.build_inspect_summary(await inspect_events.recent(store, task_id, 1), attempt=1)
+        assert "Project tests passed" in retrying["summary"] and "3" in retrying["summary"]
+        await record("accept", "accept", "ok")
+        after = await inspect_events.recent(store, task_id, 1)
+        assert "validation" not in inspect_events.build_inspect_summary(after, attempt=1)["summary"].lower()
+    finally:
+        store.close()

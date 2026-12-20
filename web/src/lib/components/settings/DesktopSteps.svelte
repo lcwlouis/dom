@@ -51,7 +51,7 @@
 <SettingCard
   id="desktop-steps-card"
   title="Desktop tasks"
-  description="How many steps a desktop task you ask for may take. A task that runs out of steps or time is extended once by itself; after that Dom asks you in your DM whether to keep going (up to three times this, 150 at most) or wrap up. Guest tasks for groups and friends follow it too, unless [desktop.guest] max_steps is set. Dom's own tasks keep the budgets he plans."
+  description="Your builds can continue at 100 steps if a new check passed in the last 20 steps. Otherwise Dom asks. After 150, approve each extra 50 steps in your DM. Spending limits stay in place. Other desktop tasks stop at 3× their starting budget or 150 steps, whichever comes first."
   form={{ onsubmit: save }}
   {footer}
 >

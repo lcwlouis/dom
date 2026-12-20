@@ -13,6 +13,7 @@
   import * as Card from "$lib/components/ui/card";
   import Confirm from "$lib/components/work/Confirm.svelte";
   import type { Destination, Tab } from "$lib/nav";
+  import { toast } from "$lib/toast.svelte";
   import { WorkPage } from "$lib/work.svelte";
 
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
@@ -31,18 +32,20 @@
   // A page opens on the apps origin with a single-use link. The tab is opened at the tap (so no popup blocker stops
   // it) and sent to the link once Dom gives it; it gets no handle back to the dashboard.
   let opening = $state("");
-  async function openPage(row: PluginRow) {
+  async function openPage(name: string, share_id?: string) {
     if (opening) return;
-    opening = row.name;
     const tab = window.open("about:blank", "_blank");
+    if (!tab) {
+      toast.show("error", "Allow this dashboard to open a new tab, then try again.");
+      return;
+    }
+    opening = share_id ?? name;
+    tab.opener = null;
     try {
-      const { url } = await send<{ url: string }>("/api/system/plugins/page-link", { name: row.name });
-      if (tab) {
-        tab.opener = null;
-        tab.location.replace(url);
-      }
+      const { url } = await send<{ url: string }>("/api/system/plugins/page-link", { name, share_id });
+      tab.location.replace(url);
     } catch {
-      tab?.close(); // send() already said why
+      tab.close(); // send() already said why
     } finally {
       opening = "";
     }
@@ -65,6 +68,31 @@
   <Skeleton shape="panels" />
 {:else}
   {@const data = page.data}
+  {#if data.shares.length}
+    <section aria-labelledby="shares" class="mb-6">
+      <h2 id="shares" class="mb-2 text-lg font-semibold">Shared pages</h2>
+      <ul class="divide-y rounded-2xl border bg-card" aria-label="Pages shared into chats">
+        {#each data.shares as share (share.id)}
+          {@const canOpen = data.pages_on && share.scope === "group" && data.plugins.some(row =>
+            row.name === share.plugin && row.available && row.group_page && row.status === "approved")}
+          <li class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div class="min-w-0 [overflow-wrap:anywhere]">
+              <div class="font-medium">{share.plugin} · {share.chat}</div>
+              <p class="text-xs text-muted-foreground">{canOpen ? "Edits are shared with the group. " : ""}Open until {until(share.expires_at)}</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              {#if canOpen}
+                <Button size="sm" disabled={page.busy || !!opening} aria-label={`Open ${share.plugin} in ${share.chat}`}
+                  onclick={() => openPage(share.plugin, share.id)}>{opening === share.id ? "Checking…" : "Open page"}</Button>
+              {/if}
+              <Button variant="outline" size="sm" disabled={page.busy || !!opening} aria-label={`Stop sharing ${share.plugin} in ${share.chat}`} onclick={() => (stopping = share)}>Stop sharing</Button>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
   {#if data.plugins.length === 0}
     <StatusNote title="No plugins are installed" detail="Ask Dom in your DM to write a plugin for something he does often. Review the code here before enabling it." />
   {:else}
@@ -82,12 +110,15 @@
             <Card.Content class="grid gap-3">
               <Notices network={row.network} storage={row.storage} notices={data.notices} />
               <TrialNote trial={row.test_run} pending={row.available && row.status !== "disabled"} />
+              {#if data.pages_on && row.group_page && row.available && row.status === "approved" && !data.shares.some(s => s.plugin === row.name && s.scope === "group")}
+                <p class="text-sm text-muted-foreground">Ask Dom to share this page in an approved group. You can then open it here as a group member.</p>
+              {/if}
               <div class="flex flex-wrap gap-2">
                 {#if row.available}
                   <Button href={`/app/system/plugins/${row.name}/${row.hash}`} variant="secondary" size="sm" aria-label={`Review code of ${row.name}`}>Review code</Button>
                 {/if}
                 {#if data.pages_on && row.page && row.status === "approved" && row.available}
-                  <Button variant="secondary" size="sm" aria-label={`Open the page of ${row.name}`} disabled={opening !== ""} onclick={() => openPage(row)}>Open page</Button>
+                  <Button variant="secondary" size="sm" aria-label={`Open the page of ${row.name}`} disabled={opening !== ""} onclick={() => openPage(row.name)}>Open page</Button>
                 {/if}
                 {#if row.status !== "disabled"}
                   <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Retire ${row.name}`} onclick={() => (retiring = row)}>Retire</Button>
@@ -104,20 +135,6 @@
         </li>
       {/each}
     </ul>
-  {/if}
-
-  {#if data.shares.length}
-    <section aria-labelledby="shares" class="mt-8">
-      <h2 id="shares" class="kicker mb-3">Shared pages</h2>
-      <ul class="grid gap-2" aria-label="Pages shared into chats">
-        {#each data.shares as share (share.id)}
-          <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-surface px-3 py-2">
-            <span><span class="font-mono">{share.plugin}</span> in {share.chat} · opens until {until(share.expires_at)}</span>
-            <Button variant="outline" size="sm" disabled={page.busy} aria-label={`Stop sharing ${share.plugin} in ${share.chat}`} onclick={() => (stopping = share)}>Stop sharing</Button>
-          </li>
-        {/each}
-      </ul>
-    </section>
   {/if}
 
   {#if data.panels.length}

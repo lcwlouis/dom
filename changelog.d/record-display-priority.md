@@ -1,0 +1,1 @@
+- **List order during builds.** Ask Dom to show a particular value first on a custom group list, such as unread books. Dom checks the order after edits and reopening the page while keeping saved records in their original order.

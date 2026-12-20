@@ -95,6 +95,8 @@ async def test_owner_consent_changes_only_later_rounds_and_expires(make_app, mon
         round_number = len(requests)
         if body["model"] == "cloud":
             assert body["provider"] == {"zdr": True}
+        if round_number == 6 and switch is None:
+            assert "/modelchoice" in json.dumps(body["messages"])
         if round_number == 1:
             now = 61
         if round_number == 2:
@@ -131,7 +133,10 @@ async def test_owner_consent_changes_only_later_rounds_and_expires(make_app, mon
         assert requests == ["local"] * 3 + expected
         assert len(cards(app)) == 1
         await handle_callback(app, tap_for(buttons[0], msg_id=card_id))
-        assert app.bot.of("answer")[-1][2] == "That task already finished"
+        assert "/modelchoice" in app.bot.of("answer")[-1][2]
+        if switch is None:
+            note = app.dispatch.escalation.recent_note(OWNER)
+            assert "cloud" in note and "/modelchoice" in note and "reply ended" in note
         escalation_rows = [row for row in usage_rows(app) if row[0] == "escalation"]
         if switch:
             assert escalation_rows == [("escalation", "cloud", "openrouter.ai", OWNER, 12, 4, 0.25, 0)] * 2
@@ -443,3 +448,88 @@ async def test_an_anthropic_escalation_card_shows_a_price_from_the_anthropic_tab
         estimate = await prices.estimate(sonnet, messages, [])
         assert estimate.startswith("Estimated $") and "input and 1,000 output tokens" in estimate
         assert await prices.estimate(unknown, messages, []) == "Estimated cost unavailable from the provider's price list."
+
+
+@pytest.mark.parametrize("switch", [True, False])
+async def test_modelchoice_offers_again_for_one_new_reply_only(make_app, switch):
+    app = make_app()
+    requests = []
+    offered = asyncio.Event()
+    send = app.bot.send_message
+
+    async def capture(*args, **kwargs):
+        sent = await send(*args, **kwargs)
+        if cards(app):
+            offered.set()
+        return sent
+
+    app.bot.send_message = capture
+
+    async def respond(request):
+        if request.method == "GET":
+            return price_list(request)
+        body = json.loads(request.content)
+        requests.append(body["model"])
+        return answer()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        wire(app, http)
+        await start(app, text="/modelchoice")
+        await drain_dispatch(app.dispatch)
+        assert not requests and not cards(app)
+        await start(app, msg_id=2, text="Give me a new name for the club.")
+        await asyncio.wait_for(offered.wait(), timeout=3)
+        assert not requests
+        card_id = app.bot._next_id
+        [buttons] = cards(app)[0][3]["reply_markup"].inline_keyboard
+        await handle_callback(app, tap_for(buttons[0], sender=FRIEND, msg_id=card_id))
+        assert not requests
+        await handle_callback(app, tap_for(buttons[0 if switch else 1], msg_id=card_id))
+        await drain_dispatch(app.dispatch)
+        assert requests == (["cloud"] if switch else ["local"])
+        assert "cloud" in app.dispatch.escalation.recent_note(OWNER)
+        assert not app.dispatch.escalation.recent_note(FRIEND)
+        await start(app, msg_id=3, text="Anything else?")
+        await drain_dispatch(app.dispatch)
+        assert len(cards(app)) == 1 and requests[-1] == "local"
+
+
+async def test_modelchoice_expires_without_replaying_or_switching(make_app):
+    app = make_app()
+    now = 0
+    app.dispatch.escalation.clock = lambda: now
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: price_list(r) if r.method == "GET" else answer())) as http:
+        wire(app, http)
+        await start(app, text="/modelchoice")
+        await drain_dispatch(app.dispatch)
+        now += 601
+        await start(app, msg_id=2)
+        await drain_dispatch(app.dispatch)
+        assert not cards(app)
+        assert not [row for row in usage_rows(app) if row[0] == "escalation"]
+
+
+async def test_requested_choice_timeout_and_a_late_tap_never_switch(make_app, monkeypatch):
+    app = make_app()
+    monkeypatch.setattr(escalation, "CHOICE_WAIT_SECONDS", 0)
+    models = []
+
+    async def respond(request):
+        if request.method == "GET":
+            return price_list(request)
+        models.append(json.loads(request.content)["model"])
+        return answer()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        wire(app, http)
+        await start(app, chat_id=GROUP, text="/modelchoice")
+        assert app.dispatch.escalation.requested is None
+        await start(app, text="/modelchoice")
+        await start(app, msg_id=2)
+        await drain_dispatch(app.dispatch)
+        [card] = cards(app)
+        switch = card[3]["reply_markup"].inline_keyboard[0][0]
+        await handle_callback(app, tap_for(switch))
+        assert "/modelchoice" in app.bot.of("answer")[-1][2]
+        assert models == ["local"]
+        assert not app.dispatch.escalation.pending

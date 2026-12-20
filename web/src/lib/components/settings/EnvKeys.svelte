@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MobileSetting from "./MobileSetting.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import KeyRound from "@lucide/svelte/icons/key-round";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
@@ -64,6 +65,8 @@
 </script>
 
 <section aria-labelledby="env-keys-title" class="mt-8">
+  <MobileSetting title="API keys (.env)" icon={KeyRound} warn={Boolean(failed)}
+    summary={failed ? "Couldn’t load keys" : value ? "Unsaved changes" : keys ? `${keys.filter(row => row.set).length} of ${keys.length} set` : "Loading…"}>
   <Card.Root>
     <Card.Header>
       <div class="flex items-center gap-2">
@@ -118,4 +121,5 @@
       </form>
     </Card.Content>
   </Card.Root>
+  </MobileSetting>
 </section>

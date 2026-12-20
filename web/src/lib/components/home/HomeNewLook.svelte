@@ -1,5 +1,6 @@
 <script lang="ts">
   import LookScope from "$lib/components/kit/LookScope.svelte";
+  import { lifecycleLabel } from "$lib/components/work/build-inspector";
   import CalendarSection from "$lib/components/work/CalendarSection.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Bell from "@lucide/svelte/icons/bell";
@@ -31,7 +32,7 @@
   import { needInput, queueSentence } from "$lib/queue";
   import { shell } from "$lib/shell.svelte";
 
-  // Today's Overview: the day at a glance, under Today's tabs (Tasks, Reminders, Own work).
+  // Today's Overview: the day at a glance, under Today's tabs (Tasks, Agenda, Own work).
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   const REFRESH_MS = 15_000; // the orbit follows Dom's activity this closely
@@ -155,53 +156,58 @@
     {/if}
     <!-- Each desktop column sizes its own cards. A long agenda must never stretch the empty queue. -->
     <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
-      <Card.Root aria-labelledby="waiting-title" class="gap-2 max-lg:order-first">
-        <Card.Header class="flex flex-wrap items-center justify-between">
-          <Card.Title id="waiting-title" class="text-lg">Waiting for you</Card.Title>
-          <Card.Action class="flex flex-wrap gap-1.5">
-            {#if home.waiting.decisions}<Badge variant="secondary">{needInput(home.waiting.decisions)}</Badge>{/if}
-            {#if home.waiting.automatic_sends}<Badge variant="outline" class="text-muted-foreground">{home.waiting.automatic_sends} automatic</Badge>{/if}
-          </Card.Action>
-        </Card.Header>
-        <Card.Content>
-          {#if home.waiting.automatic_sends}
-            <p class="mb-3 text-sm text-muted-foreground">{queueSentence(home.waiting.decisions, home.waiting.automatic_sends)}. Messages that send by themselves are never waiting for approval.</p>
-          {/if}
-          {#if home.waiting.items.length}
-            <ul class="divide-y border-t">
-              {#each home.waiting.items as item, index (index)}
-                <li>
-                  <a href={waitingTargetHref(item.target, home.waiting.href)}
-                    class="-mx-2 flex items-center gap-3 rounded-lg px-2 py-3 hover:bg-raised">
-                    <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true">
-                      <Inbox class="size-4" />
-                    </span>
-                    <span class="min-w-0 flex-1">
-                      <span class="block font-medium"><span class="sr-only">Open: </span>{item.label}</span>
-                      <span class="line-clamp-2 text-sm text-muted-foreground">{item.detail}</span>
-                    </span>
-                    <ChevronRight class="size-4 shrink-0 text-signal-strong" aria-hidden="true" />
-                  </a>
-                </li>
-              {/each}
-            </ul>
-            {#if home.waiting.count > home.waiting.items.length}
-              <a href={home.waiting.href} class="mt-2 inline-block text-sm font-medium text-signal-strong underline-offset-4 hover:underline">
-                See all {home.waiting.count}
-              </a>
+      {#if !home.waiting.count && !home.waiting.items.length && !home.waiting.automatic_sends}
+        <a href={home.waiting.href} aria-labelledby="waiting-title" class="flex items-center gap-2 rounded-xl border bg-surface px-4 py-3 text-sm hover:bg-tint max-lg:order-first">
+          <Inbox class="size-4 shrink-0 text-signal" aria-hidden="true" />
+          <span id="waiting-title" class="font-medium">Nothing waiting</span>
+          <ChevronRight class="ml-auto size-4" aria-hidden="true" />
+        </a>
+      {:else}
+        <Card.Root aria-labelledby="waiting-title" class="gap-2 max-lg:order-first">
+          <Card.Header class="flex flex-wrap items-center justify-between">
+            <Card.Title id="waiting-title" class="text-lg">Waiting for you</Card.Title>
+            <Card.Action class="flex flex-wrap gap-1.5">
+              {#if home.waiting.decisions}<Badge variant="secondary">{needInput(home.waiting.decisions)}</Badge>{/if}
+              {#if home.waiting.automatic_sends}<Badge variant="outline" class="text-muted-foreground">{home.waiting.automatic_sends} automatic</Badge>{/if}
+            </Card.Action>
+          </Card.Header>
+          <Card.Content>
+            {#if home.waiting.automatic_sends}
+              <p class="mb-3 text-sm text-muted-foreground">{queueSentence(home.waiting.decisions, home.waiting.automatic_sends)}. Messages that send by themselves are never waiting for approval.</p>
             {/if}
-          {:else}
-            <div class="flex items-center gap-3 py-2">
-              <span class="grid size-10 shrink-0 place-items-center rounded-full bg-raised text-signal"><Inbox class="size-5" aria-hidden="true" /></span>
-              <div><p class="font-medium">Nothing waiting</p><p class="text-sm text-muted-foreground">Proposals and approvals land here.</p></div>
-            </div>
-          {/if}
-        </Card.Content>
-      </Card.Root>
+            {#if home.waiting.items.length}
+              <ul class="divide-y border-t">
+                {#each home.waiting.items as item, index (index)}
+                  <li>
+                    <a href={waitingTargetHref(item.target, home.waiting.href)}
+                      class="-mx-2 flex items-center gap-3 rounded-lg px-2 py-3 hover:bg-raised">
+                      <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true">
+                        <Inbox class="size-4" />
+                      </span>
+                      <span class="min-w-0 flex-1">
+                        <span class="block font-medium"><span class="sr-only">Open: </span>{item.label}</span>
+                        <span class="line-clamp-2 text-sm text-muted-foreground">{item.detail}</span>
+                      </span>
+                      <ChevronRight class="size-4 shrink-0 text-signal-strong" aria-hidden="true" />
+                    </a>
+                  </li>
+                {/each}
+              </ul>
+              {#if home.waiting.count > home.waiting.items.length}
+                <a href={home.waiting.href} class="mt-2 inline-block text-sm font-medium text-signal-strong underline-offset-4 hover:underline">
+                  See all {home.waiting.count}
+                </a>
+              {/if}
+            {:else}
+              <a href={home.waiting.href} class="underline">Open waiting items</a>
+            {/if}
+          </Card.Content>
+        </Card.Root>
+      {/if}
 
       {#if home.desktop.task}
         <a href="/app/work" class="rounded-2xl border bg-surface p-4 hover:bg-tint max-lg:order-first">
-          <h2 class="font-semibold">Active task · {home.desktop.task.status.replaceAll("_", " ")}</h2>
+          <h2 class="font-semibold">Active task · {lifecycleLabel(home.desktop.task.status)}</h2>
           <p class="mt-1 line-clamp-2">{home.desktop.task.brief}</p>
         </a>
       {/if}
@@ -282,7 +288,7 @@
               {/if}
             </span>
             <a href="/app/work/reminders" class="inline-flex items-center gap-0.5 font-medium text-signal-strong underline-offset-4 hover:underline">
-              Reminders <ChevronRight class="size-4" aria-hidden="true" />
+              Agenda <ChevronRight class="size-4" aria-hidden="true" />
             </a>
           </div>
           {/if}

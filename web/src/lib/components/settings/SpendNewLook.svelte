@@ -35,7 +35,7 @@
   function show(loaded: SpendView) {
     view = loaded;
     conflict = false;
-    selected ??= loaded.daily.at(-1)?.date;
+    if (!loaded.daily.some(day => day.date === selected)) selected = loaded.daily.at(-1)?.date;
     draft = {
       daily: asText(loaded.today.cap),
       monthly: asText(loaded.month.cap),
@@ -183,9 +183,13 @@
     </Card.Header>
     <Card.Content class="min-w-0">
       {#if picked}
-        <p class="text-3xl font-semibold tracking-tight">{#if picked.estimated}<EstimateMark />{/if}{money(picked.spent)}</p>
+        <p class="font-mono text-3xl font-semibold tracking-tight">{#if estimates}<EstimateMark />{/if}{money(data.daily.reduce((sum, day) => sum + day.spent, 0))}</p>
         <div use:recent><DayBars days={bars} bind:selected label="Daily spend" /></div>
-        <ul class="mt-4 divide-y text-sm" aria-label={dayLabel(picked.date) + " by area"}>
+        <h3 class="mt-4 flex justify-between gap-2 border-b pb-2 text-sm font-semibold">
+          <span>{dayLabel(picked.date)}</span>
+          <span class="font-mono">{#if picked.estimated}<EstimateMark />{/if}{money(picked.spent)}</span>
+        </h3>
+        <ul class="divide-y text-sm" aria-label={dayLabel(picked.date) + " by area"}>
           {#each data.areas as area (area.area)}
             <li class="flex justify-between gap-3 py-2">
               {area.label} <span class="font-mono">{money(picked.areas[area.area] ?? 0)}</span>
@@ -231,7 +235,7 @@
     </Card.Header>
     <Card.Content>
       <form onsubmit={save} class="grid gap-5" novalidate>
-        <div class="grid gap-4 sm:grid-cols-2">
+        <div class="grid grid-cols-2 gap-3 max-[360px]:grid-cols-1 sm:gap-4">
           {@render capField("cap-daily", "Daily cap", data.help.daily_spend_cap_usd, () => draft!.daily, (text: string) => (draft!.daily = text), problems.daily)}
           {@render capField("cap-monthly", "Monthly cap", data.help.monthly_spend_cap_usd, () => draft!.monthly, (text: string) => (draft!.monthly = text), problems.monthly)}
         </div>
@@ -246,7 +250,7 @@
           <legend class="mb-2 flex items-center gap-1 text-sm font-medium">
             Monthly limit by area <InfoGlyph label="About area limits">{data.help.area_caps}</InfoGlyph>
           </legend>
-          <div class="grid gap-4 sm:grid-cols-2">
+          <div class="grid grid-cols-2 gap-3 max-[360px]:grid-cols-1 sm:gap-4">
             {#each data.areas as area (area.area)}
               {@render capField(`cap-area-${area.area}`, area.label, "", () => draft!.areas[area.area], (text: string) => (draft!.areas[area.area] = text), problems[area.area])}
             {/each}

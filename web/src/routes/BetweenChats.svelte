@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { look } from "$lib/look.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
   import { onMount } from "svelte";
@@ -84,7 +85,7 @@
 {:else}
   <p class="mb-3 text-sm text-muted-foreground" role="status">
     {MODES[page.data.pings] ?? ""} {FOLLOW_UPS[page.data.follow_ups] ?? ""} {PASS_ON[page.data.pass_on] ?? ""} Change them in
-    <a href="/app/system?section=permissions" class="text-signal-strong underline underline-offset-2 hover:decoration-2">Settings → What Dom may do</a>.
+    <a href="/app/system?section=permissions" class="text-signal-strong underline underline-offset-2 hover:decoration-2">Settings → {look.on ? "Permissions" : "What Dom may do"}</a>.
   </p>
   {#if rules.length > 0}
     <section class="mb-4" aria-labelledby="between-rules">

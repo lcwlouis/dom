@@ -131,8 +131,22 @@ def _file(home: Home, rel: str) -> str:
     return _format_file(rel, _read_note(home, rel))
 
 
+def _read_memory(home: Home, scope: Scope, chat_id: int) -> tuple[str, str]:
+    """Split one public MEMORY.md read into the shared prefix and this chat's tagged lines."""
+    raw = _read_raw(home.scoped(allow_private=False), "memory/MEMORY.md")
+    shared, scoped = [], []
+    for line in raw.split("\n"):
+        parsed = note_lines.parse_line(line)
+        if parsed.source in (None, note_lines.ANY):
+            shared.append(parsed.body)
+        elif scope == "owner_dm" or parsed.source == str(chat_id):
+            scoped.append(parsed.body)
+    return scrub_dashes("\n".join(shared)), scrub_dashes("\n".join(scoped).strip())
+
+
 def _read_chat_notes(
     home: Home, scope: Scope, chat_id: int, participant_ids: list[int], *, allow_private: bool = False,
+    scoped_memory: str | None = None,
 ) -> dict[str, str]:
     public = home.scoped(allow_private=False)
     notes: dict[str, str] = {}
@@ -145,13 +159,8 @@ def _read_chat_notes(
     notes[chat_rel] = _read_note(public, chat_rel, chat_id, everything=everything)
     # MEMORY.md in the shared system prefix holds only untagged/{any} lines so it stays cache-stable across chats.
     # Surface any chat-tagged lines from MEMORY.md here, in the per-chat notes, so they are not lost in every chat.
-    raw_memory = _read_raw(public, "memory/MEMORY.md")
-    scoped_memory = scrub_dashes("\n".join(
-        note_lines.parse_line(line).body
-        for line in raw_memory.split("\n")
-        if (src := note_lines.parse_line(line).source) not in (None, note_lines.ANY)
-        and (everything or src == str(chat_id))
-    ).strip())
+    if scoped_memory is None:
+        _, scoped_memory = _read_memory(public, scope, chat_id)
     if scoped_memory:
         notes["memory/MEMORY.md (chat-specific)"] = scoped_memory
     for uid in sorted(set(participant_ids)):
@@ -257,13 +266,12 @@ class PromptCache:
             snap.captured_at if snap is not None else None,
         )
 
-    def _memory_view(self, home: Home, now: datetime) -> tuple[_MemorySnap, str]:
-        """The held MEMORY.md snapshot (refreshed when it is due) and what the disk holds now."""
-        live = _read_note(home.scoped(allow_private=False), "memory/MEMORY.md")
+    def _memory_view(self, live: str, now: datetime) -> _MemorySnap:
+        """The held shared MEMORY.md snapshot, refreshed when due."""
         if (self._memory is None or now - self._memory.captured_at >= self.memory_interval
                 or layered_prompt.is_layered_prefix(self._memory.content)):
             self._memory = _MemorySnap(live, now)
-        return self._memory, live
+        return self._memory
 
     def _layered_memory_view(self, live: str, now: datetime) -> tuple[_MemorySnap, str]:
         """As `_memory_view`, for the shared Always in mind block. Switching between the notes and layered memory
@@ -276,7 +284,8 @@ class PromptCache:
 
     def memory_text(self, home: Home, now: datetime) -> str:
         """The cached MEMORY.md text."""
-        return self._memory_view(home, now)[0].content
+        live = _read_note(home.scoped(allow_private=False), "memory/MEMORY.md")
+        return self._memory_view(live, now).content
 
     def snapshot(
         self,
@@ -296,8 +305,11 @@ class PromptCache:
             memory, live_memory = self._layered_memory_view(layered.shared, now)
             live_notes = dict(layered.notes)
         else:
-            memory, live_memory = self._memory_view(home, now)
-            live_notes = _read_chat_notes(home, scope, chat_id, participant_ids, allow_private=allow_private)
+            live_memory, scoped_memory = _read_memory(home, scope, chat_id)
+            memory = self._memory_view(live_memory, now)
+            live_notes = _read_chat_notes(
+                home, scope, chat_id, participant_ids, allow_private=allow_private, scoped_memory=scoped_memory,
+            )
         key = (chat_id, scope)
         held = self._notes.get(key)
         if held is not None and (held.trim_seq != trim_seq or now - held.captured_at >= self.notes_interval):

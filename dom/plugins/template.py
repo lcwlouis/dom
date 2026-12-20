@@ -4,6 +4,13 @@ import base64
 import hashlib
 
 
+def field_warning(name: str, *, empty: bool) -> str:
+    """The draft and the trusted form use identical field-specific warnings."""
+    if empty:
+        return f"Enter a value for {name}."
+    return f"Enter {name} as a non-negative amount with up to two decimal places."
+
+
 SCRIPT = r"""(() => {
   "use strict";
   const byId = id => document.getElementById("dom-" + id);
@@ -158,9 +165,19 @@ SCRIPT = r"""(() => {
     for (const [i, input] of inputs.entries()) {
       const f = config.fields[i], v = input.value;
       let value = v;
+      if (config.list_total && !v.trim()) {
+        (sheet.open ? notice : status).textContent = config.warnings[i].empty;
+        input.focus();
+        return null;
+      }
       if (decimalMoney(f)) {
         const match = /^(0|[1-9][0-9]{0,6})(?:\.([0-9]{1,2}))?$/.exec(v);
-        value = match ? (match[1] + (match[2] || "").padEnd(2, "0")).replace(/^0+(?=[0-9])/, "") : "";
+        if (!match) {
+          (sheet.open ? notice : status).textContent = config.warnings[i].decimal;
+          input.focus();
+          return null;
+        }
+        value = (match[1] + (match[2] || "").padEnd(2, "0")).replace(/^0+(?=[0-9])/, "");
       }
       const ok = v.trim() && !/^(data|blob):/i.test(v.trim()) && !/[\p{C}\p{Zl}\p{Zp}]/u.test(v) &&
         (f.type === "text" ? v.length <= f.limit : /^(0|[1-9][0-9]{0,8})$/.test(value) && Number(value) <= f.limit);
@@ -242,7 +259,13 @@ SCRIPT = r"""(() => {
       pending = snapshot;
       snapshot = {...snapshot, retry:true};
       const answer = await api(config.call, {...body, confirmation:grant.confirmation});
-      const data = config.read ? JSON.parse(answer.result) : {};
+      let data = config.read ? JSON.parse(answer.result) : {};
+      if (config.read && data.message === "revision conflict" && !data.records) {
+        // Fetch the current rows without submitting the stale draft a second time.
+        pending = null;
+        const current = await api(config.call, {tool:config.read, args:{}});
+        data = {...JSON.parse(current.result), message:data.message};
+      }
       if (config.read) show(data);
       pending = null;
       if (data.message && local) {
@@ -298,15 +321,16 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-weight:60
 """
 
 
-def document(title, config):
-    """Both inputs are pre-escaped for HTML by shell_document."""
+def document(title, config, audience=""):
+    """Inputs are pre-escaped for HTML by shell_document."""
+    banner = f'<p id="dom-audience">Shared with {audience}</p>' if audience else ""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>{title}</title><link rel="icon" href="data:,"><style>{STYLE}</style>
 <style media="(prefers-color-scheme:dark)">
 :root {{ --paper:#102422; --ink:#edf7f5; --action:#9fe5d5; --on:#102422; --line:#8cbcb4 }}
 </style></head>
-<body><main id="dom-template"><h1>{title}</h1>
+<body><main id="dom-template"><h1>{title}</h1>{banner}
 <section><h2>Private image preview</h2><p>Manual entry only. Images stay on this device.</p>
 <label>Choose a JPEG, PNG or WebP up to 5 MB<input id="dom-upload" type="file" accept="image/jpeg,image/png,image/webp"></label></section>
 <p id="dom-status" role="status" data-message></p>

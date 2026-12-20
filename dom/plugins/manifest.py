@@ -52,6 +52,7 @@ PLUGIN_FORMAT = (
     "and up to 5 files directly under page/ (.html, .css, .js, .svg; 256 KB in all). Dom inlines the "
     "page's own CSS, JS and SVG files by name and shows it in a sandboxed frame with no network, no storage and no "
     "popups, and no frames, objects, embeds, declarative shadow roots or WebRTC: a page that names one is refused. "
+    "Form submission is disabled. Use type=button with a click handler for actions, including Save. "
     "Its only way out is `await dom.call(tool, args)`, which runs one of the plugin's own tools allowed in "
     "the viewer's chat and resolves to the tool's text (parse JSON yourself); `dom.viewer` holds scope, owner and id "
     "once the `dom:ready` event fires. With send = true in [page], `await dom.send(file, options)` (options may give caption and name) posts a PNG, "
@@ -106,7 +107,7 @@ MAX_PANELS = 5
 # Core slash commands, Telegram conventions and names core code reserves. Plugins may never use these.
 RESERVED_COMMANDS = frozenset({
     "start", "help", "settings", "claim", "desktop", "update", "status", "wake", "sleep", "pending", "chats",
-    "preset", "proposals", "plugins", "reminders", "skills", "ownwork", "t3", "tasks", "stickers", "import", "export",
+    "preset", "proposals", "plugins", "reminders", "skills", "ownwork", "t3", "tasks", "modelchoice", "stickers", "import", "export",
     "cancel", "stop", "studio", "fresh", "assistant", "relay", "setup", "side",
 })
 

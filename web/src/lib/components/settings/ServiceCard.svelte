@@ -15,6 +15,7 @@
 </script>
 
 <script lang="ts">
+  import MobileSetting from "./MobileSetting.svelte";
   import Activity from "@lucide/svelte/icons/activity";
   import { useLookScope } from "$lib/look.svelte";
   import Facts from "./Facts.svelte";
@@ -295,6 +296,9 @@
     <div class="flex flex-wrap items-center gap-2">{@render actions()}</div>
   </section>
 {:else}
+  <MobileSetting title={service.label} icon={look.icon}
+    summary={result?.ok === false ? "Test failed" : dirty ? "Unsaved changes" : look.label}
+    warn={service.state === "error" || service.state === "missing" || result?.ok === false}>
   <Card.Root role="region" aria-labelledby={`${id}-title`} class="h-full" data-service-card>
     <Card.Header data-service-head>
       {@render heading()}
@@ -313,4 +317,5 @@
     </Card.Content>
     <Card.Footer class="mt-auto flex-wrap gap-2" data-service-actions>{@render actions()}</Card.Footer>
   </Card.Root>
+  </MobileSetting>
 {/if}

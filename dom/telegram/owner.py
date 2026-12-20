@@ -80,6 +80,7 @@ OWNER_COMMANDS = [
     BotCommand(command="skills", description="List, retire, restore and delete skills"),
     BotCommand(command="reminders", description="List, cancel and delete reminders"),
     BotCommand(command="t3", description="View T3 sign-in, machines and audit history"),
+    BotCommand(command="modelchoice", description="Offer a model choice for the next chat reply"),
     BotCommand(command="tasks", description="List, cancel and delete desktop tasks"),
     BotCommand(command="ownwork", description="List, cancel and delete self-directed tasks"),
     BotCommand(command="assistant", description="Assistant mode: /assistant on, off or status"),

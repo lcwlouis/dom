@@ -348,6 +348,61 @@
        Overlay scrollbars (phones, a Mac's default) take no room either way. */
     overflow-y: scroll;
   }
+  /* Style native scrollbars throughout New look, including portalled drawers.
+     Touch and high-contrast users keep the system controls. */
+  @media (hover: hover) and (pointer: fine) and (forced-colors: none) and (prefers-contrast: no-preference) {
+    /* The viewport track shows the root background, outside the shell. */
+    html[data-theme="light"]:has(.dashboard-new) {
+      background-color: #faf8f2;
+      --scroll-thumb: #6e877b;
+      --scroll-active: #24604a;
+    }
+    html[data-theme="dark"]:has(.dashboard-new) {
+      background-color: #12241f;
+      --scroll-thumb: #79a28e;
+      --scroll-active: #a7e1be;
+    }
+    @supports selector(::-webkit-scrollbar) {
+      /* The transparent border grows the hit area. Only the ink changes
+         width on hover, so neither the content nor the gutter moves. */
+      html:has(.dashboard-new) {
+        &::-webkit-scrollbar, & *::-webkit-scrollbar {
+          width: 16px;
+          height: 16px;
+        }
+        &::-webkit-scrollbar-track, & *::-webkit-scrollbar-track,
+        &::-webkit-scrollbar-corner, & *::-webkit-scrollbar-corner {
+          background: transparent;
+        }
+        &::-webkit-scrollbar-button, & *::-webkit-scrollbar-button {
+          display: none;
+        }
+        &::-webkit-scrollbar-thumb, & *::-webkit-scrollbar-thumb {
+          background: var(--scroll-thumb) padding-box;
+          border: 5px solid transparent;
+          border-radius: 999px;
+        }
+        &::-webkit-scrollbar-thumb:hover, & *::-webkit-scrollbar-thumb:hover,
+        &::-webkit-scrollbar-thumb:active, & *::-webkit-scrollbar-thumb:active {
+          background-color: var(--scroll-active);
+          border-width: 3px;
+        }
+      }
+    }
+    @supports not selector(::-webkit-scrollbar) {
+      html:has(.dashboard-new), html:has(.dashboard-new) * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--scroll-thumb) transparent;
+      }
+    }
+  }
+  /* Keep the whole dashboard (including the rail) from bouncing at the ends of
+     a desktop scroll. Leave phone gestures and horizontal history swipes alone. */
+  @media (min-width: 64rem) and (pointer: fine) {
+    html:has(.dashboard-new) {
+      overscroll-behavior-y: none;
+    }
+  }
   body {
     @apply min-h-dvh;
   }
@@ -386,6 +441,16 @@
     background-size: 200% 100%;
     animation: skeleton-sweep 1.6s ease-in-out infinite;
   }
+  /* Reserve space immediately, but skip the flash of temporary cards on a
+     fast read. The live status is outside the decorative shapes. Reduced
+     motion keeps the same delay with no fade or sweep. */
+  .dashboard-new [data-skeleton] {
+    animation: skeleton-reveal var(--motion-quick) ease-out 220ms backwards;
+  }
+  .dashboard-new [data-skeleton] .skeleton {
+    animation: none;
+    background: var(--raised);
+  }
   @media (prefers-reduced-motion: reduce) {
     .skeleton {
       animation: none;
@@ -399,6 +464,11 @@
   .kicker {
     @apply font-mono text-[0.7rem] tracking-[0.16em] uppercase text-muted-foreground;
   }
+}
+
+@keyframes skeleton-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @keyframes skeleton-sweep {

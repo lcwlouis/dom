@@ -12,6 +12,7 @@
     activeTab = $bindable<InspectorTabId>("activity"),
     refreshError = "",
     onclose,
+    oninspect,
     now,
   }: {
     snapshot: InspectSnapshot | null;
@@ -19,8 +20,20 @@
     activeTab?: InspectorTabId;
     refreshError?: string;
     onclose?: () => void;
+    oninspect: (id: string, attempt: number) => void;
     now?: Date;
   } = $props();
+
+  function openCurrentAttempt() {
+    if (!snapshot) return;
+    const { taskId, activeAttempt } = snapshot;
+    oninspect(taskId, activeAttempt);
+    const url = new URL(location.href);
+    if (url.searchParams.get("task") === taskId) {
+      url.searchParams.set("attempt", String(activeAttempt));
+      history.replaceState(history.state, "", url);
+    }
+  }
 
   function focusPanel(button: HTMLButtonElement) {
     const opener = document.activeElement;
@@ -59,7 +72,7 @@
           </button>
         </div>
         <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          <BuildInspectorContent {snapshot} {title} bind:activeTab {refreshError} {now} />
+          <BuildInspectorContent {snapshot} {title} bind:activeTab {refreshError} oncurrent={openCurrentAttempt} {now} />
         </div>
       </aside>
     {/if}
@@ -73,7 +86,7 @@
       {kind}
       {title}
     >
-      <BuildInspectorContent {snapshot} {title} bind:activeTab {refreshError} {now} />
+      <BuildInspectorContent {snapshot} {title} bind:activeTab {refreshError} oncurrent={openCurrentAttempt} {now} />
     </Inspect>
   {/if}
 {/if}

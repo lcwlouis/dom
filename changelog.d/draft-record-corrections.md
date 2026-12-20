@@ -1,0 +1,1 @@
+- **Plugin drafts.** When a list example is invalid, Dom now identifies which example needs fixing and when to repeat the page capability check. Money lists keep decimal entries separate from stored cents.

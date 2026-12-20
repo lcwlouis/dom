@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { test } from "./classic";
+import { expect, type Page } from "@playwright/test";
 import type { PresenceItem, Upcoming } from "../src/lib/api";
 
 const now = new Date("2026-11-22T20:30:00Z");

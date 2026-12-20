@@ -22,7 +22,7 @@
   let detail = $state<FactDetail | null>(null);
   let draft = $state("");
   $effect(() => {
-    if (library && detail && draft !== detail.fact.text) return guardDraft();
+    if (library && open && detail && draft !== detail.fact.text) return guardDraft();
   });
   let busy = $state(false);
   let failed = $state("");
@@ -30,12 +30,15 @@
   let excludeMessages = $state(false);
   let open = $state(false);
 
+  function resetDetail() {
+    detail = null;
+    draft = "";
+    editing = false;
+    failed = "";
+  }
+
   $effect(() => {
-    if (library) {
-      detail = null;
-      editing = false;
-      failed = "";
-    }
+    if (library && factId !== null) resetDetail();
     open = factId !== null;
     forgetting = false;
     excludeMessages = false; // a choice made for one fact never carries over to the next
@@ -107,7 +110,10 @@
       await memory.forget(id, excludeMessages);
       toast.show("ok", "Forgotten.");
       forgetting = false;
-      if (!library || factId === id) factId = null;
+      if (!library || factId === id) {
+        if (library) resetDetail();
+        factId = null;
+      }
       onchanged();
     } catch {
       // `send` said why
@@ -117,7 +123,11 @@
   }
 </script>
 
-<Sheet.Root bind:open>
+<!-- Keep the current view intact during a normal slide-out. A new selection
+     clears it immediately, even if the previous animation was interrupted. -->
+<Sheet.Root bind:open onOpenChangeComplete={(shown) => {
+  if (library && !shown && factId === null) resetDetail();
+}}>
   <!-- Focus lands on the title, not the close button: there its tooltip opened on every drawer and ate the first Escape. -->
   <Sheet.Content class={library ? "w-[min(660px,100vw)] overflow-y-auto bg-overlay pb-[calc(1rem+env(safe-area-inset-bottom))] [overflow-wrap:anywhere]" : "w-[min(30rem,100vw)] overflow-y-auto bg-overlay"} onswipe={() => (open = false)}
     onOpenAutoFocus={(event) => { event.preventDefault(); document.getElementById("fact-title")?.focus(); }}>
@@ -262,7 +272,7 @@
           </AlertDialog.Root>
         </section>
       </div>
-    {:else}
+    {:else if open}
       <Skeleton shape="lines" count={5} class="m-4" />
     {/if}
   </Sheet.Content>

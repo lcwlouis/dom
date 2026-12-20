@@ -44,9 +44,12 @@ for (const colorScheme of ["light", "dark"] as const) {
 
 test("file shelves link to review, Classic keeps its workspace", async ({page}) => {
   await page.goto("/app/memory");
+  await expect(page.locator("[data-shelf-label]")).toHaveCount(3);
+  await page.evaluate(() => localStorage.setItem("dom-look", "classic"));
+  await page.reload();
   await expect(page.getByRole("button", {name:"Import memories"})).toBeVisible();
   await expect(page.locator("[data-shelf-label]")).toHaveCount(0);
-  await enable(page);
+  await page.evaluate(() => localStorage.removeItem("dom-look"));
   await page.reload();
   await expect(page.locator("[data-shelf-label]")).toHaveCount(3);
   await page.getByRole("region", {name:/Memory files/}).getByRole("link", {name:"Review"}).click();
@@ -77,9 +80,8 @@ test("a revoked media list clears the thumbnail, expanded photo and download", a
 test("journal starts blank and refuses the fictional entry", async ({page}) => {
   await enable(page);
   await page.goto(layered+"/dom");
-  const copy = page.getByRole("button",{name:/^Copy to my page/}).first();
-  const line = (await copy.getAttribute("aria-label"))!.replace("Copy to my page: ","");
-  await copy.click();
+  const line = await page.locator("main article p").first().innerText();
+  await page.getByRole("button", {name: "Write a fact"}).click();
   await expect(page.locator("#copy-text")).toHaveValue("");
   await page.locator("#copy-text").fill(line);
   await expect(page.getByRole("button",{name:"Save to my page"})).toBeDisabled();
@@ -304,4 +306,32 @@ test("Back protects fact wording and a conflicted drawer reloads the current fac
   await expect(page.locator("#fact-text")).toHaveValue("Private draft");
   await page.getByRole("button",{name:"Save wording"}).click();
   await expect(page.getByRole("dialog")).toContainText("Another tab edited this");
+});
+
+test("Dom's life has a shortcut past the journal to the life sheet and places", async ({page}) => {
+  await enable(page);
+  await page.goto(layered + "/dom");
+  await page.getByRole("button",{name:"Life sheet and places"}).click();
+  await expect(page.locator("#dom-world")).toBeFocused();
+  await expect(page.locator("#dom-world")).toBeInViewport();
+});
+
+test("closing a fact never paints a second loading state", async ({page}) => {
+  await enable(page);
+  await page.goto(layered);
+  const filter = page.getByRole("searchbox", {name:"Filter facts"});
+  await filter.fill("night shift");
+  await filter.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", {name:"Edit fact"})).toBeVisible();
+  const dialog = page.getByRole("dialog");
+  await dialog.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      if (el.querySelector("[data-skeleton]")) document.body.dataset.reloaded = "yes";
+    });
+    observer.observe(el, {childList:true, subtree:true});
+  });
+  await page.getByRole("button", {name:"Close the fact"}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.locator("body").getAttribute("data-reloaded")).toBeNull();
 });

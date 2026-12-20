@@ -290,3 +290,74 @@ def test_reasoning_effort_by_level(tmp_path):
     assert "  deep: 1 turn (sent: high 1)" in section
     assert "thinking tokens a turn: median 1000, most 1000" in section
     assert "light" not in section.split("\n", 1)[1]
+
+
+def test_first_useful_separates_builds_reactions_and_uncounted_turns(tmp_path):
+    path = tmp_path / "state.db"
+    migrate_database(path)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    for active, first, bubble in [(1, 300, None), (0, 1200, 1200), (0, None, None), (None, 8000, 8000)]:
+        phases = dict(first_useful_response_ms=first, queue_wait_ms=100, generation_ms=200,
+                      total_ms=9000, tool_calls=0, store_operations=23, hidden=CANARIES[0])
+        conn.execute(
+            "INSERT INTO turns (at, chat_id, scope, calls, trace, model, fallback, duration_ms, outcome, "
+            "first_bubble_ms, phase_timings, build_active, model_calls) "
+            "VALUES (?, ?, 'owner_dm', 1, '[]', '', 0, 9000, '', ?, ?, ?, ?)",
+            (NOW.isoformat(), SECRET_CHAT, bubble, json.dumps(phases), active, json.dumps([
+                call(fallback=bool(active)), call(kind="guard", model="guard-model"),
+            ])),
+        )
+    conn.execute(
+        "INSERT INTO turns (at, chat_id, scope, calls, trace, model, fallback, duration_ms, outcome, "
+        "phase_timings, build_active) VALUES (?, ?, 'owner_dm', 0, ?, '', 0, 61000, '', ?, 0)",
+        (NOW.isoformat(), SECRET_CHAT, '["away_wait@60000"]', '{"first_useful_response_ms":61000}'),
+    )
+    result = turn_report.build_report(conn, days=1, now=NOW)
+    conn.close()
+    assert "Build active (1 of 1 measured): median 0.3 s" in result
+    assert "With away wait (1 of 1 measured): median 61.0 s" in result
+    assert "No build (1 of 2 measured): median 1.2 s" in result
+    assert "Build state unknown (1 of 1 measured): median 8.0 s" in result
+    assert "queue wait 0.1 s" in result and "generation 0.2 s" in result
+    assert "First useful on vendor/cloud-model (fallback, n=1): median 0.3 s" in result
+    assert "First useful on vendor/cloud-model (primary, n=1): median 1.2 s" in result
+    assert "First useful on guard-model" not in result
+    assert all(item not in result for item in CANARIES)
+
+
+def test_first_text_separates_chat_calls_from_reactions_media_and_away_waits(tmp_path):
+    path = tmp_path / "state.db"
+    migrate_database(path)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    beat = "First beat: reaction"
+    for active, outcome, steps, calls, useful, bubble in (
+        (0, "Replied in 2 bubbles", [beat], [call(), call()], 300, 8100),
+        (0, "Replied in 1 bubble", [], [call(kind="triage"), call(after=True), call(status=429)], 2100, 2100),
+        (0, "Sent a GIF", [], [call()], 500, 500),
+        (0, CANARIES[0], [], [], 1000, None),
+        (0, "Replied in 1 bubble", ["away_wait@60000", beat], [call()], 61000, 68000),
+        (1, "Replied in 1 bubble", [], [call(fallback=True)], 800, 3400),
+        (1, "Replied in 1 bubble", [], [], 500, None),
+        (1, "Stayed quiet", [beat], [], 400, None),
+    ):
+        conn.execute(
+            "INSERT INTO turns (at, chat_id, scope, calls, trace, model, fallback, duration_ms, outcome, "
+            "first_bubble_ms, phase_timings, build_active, model_calls) "
+            "VALUES (?, ?, 'owner_dm', ?, ?, '', 0, 9000, ?, ?, ?, ?, ?)",
+            (NOW.isoformat(), SECRET_CHAT, len(calls), json.dumps(steps), outcome, bubble,
+             json.dumps({"first_useful_response_ms": useful}), active, json.dumps(calls)),
+        )
+    text = turn_report.build_report(conn, days=1, now=NOW)
+    conn.close()
+    idle, busy = text.split("No build (")[1].split("Build active (")
+    assert "First text (2 of 4 turns): median 5.1 s" in idle
+    assert "With successful chat call (n=1): median 8.1 s" in idle
+    assert "No successful chat call recorded (n=1): median 2.1 s" in idle
+    assert "First useful with a first-beat reaction (n=1): median 0.3 s" in idle
+    assert "First text (1 of 3 turns): median 3.4 s" in busy
+    assert "With successful chat call (n=1): median 3.4 s" in busy
+    assert "No successful chat call recorded" not in busy
+    assert "First useful with a first-beat reaction (n=1): median 0.4 s" in busy
+    assert all(item not in text for item in CANARIES)

@@ -17,6 +17,7 @@ from dom.goals import checkin_opener_note
 from dom.models import Scope, StoredMessage
 from dom.noticings import card_markup, format_card
 from dom.presence import Habits, read_habits
+from dom.social import opener_cue, unanswered_opener
 from dom.stickers import resolve_sticker
 from dom.store.proposals import OpenerTally
 from dom.telegram import executor
@@ -39,9 +40,10 @@ SENT_COUNT = "opener:sent"
 # `[between_chats] daily_budget` (cross-chat initiative §3.3)
 STARTED = "between_chats:started"
 NOTE = (
-    "Nobody has written for a while. If you have something real to say to your friend right now "
-    "(a morning text, a follow-up on something from your notes, something you looked up), say it. "
-    "Otherwise answer no_response."
+    "Nobody has written for a while. Only start a conversation if there's a real reason for this chat now "
+    "and something to offer even without a reply. A detail they invited you to come back to can be enough. "
+    "Respect a request for space. Never chase an unanswered invitation or make them feel they owe you a reply. "
+    "Otherwise choose no_response."
 )
 
 
@@ -209,24 +211,27 @@ class Openers:
             latest = await store.latest_chat_message(chat_id)
             if latest is None and not owner_dm:
                 return
-            if latest and (
-                now - _timestamp(latest[1]) < quiet or str(latest[0]) == await store.kv_get(message_key)
-            ):
+            if latest and now - _timestamp(latest[1]) < quiet:
+                return
+            last_opener = await store.kv_get(message_key) if latest else None
+            if latest and str(latest[0]) == last_opener:
                 return
             if (await store.get_unread(chat_id))[0] > 0:
                 return
             if self.rng.random() >= MINUTE_CHANCE:
                 return
+            window = await dispatch._window(chat_id)
+            noticing = await app.noticings.opener_due(now, pitch_only=pitch_only) if owner_dm else None
+            checkin = owner_dm and noticing is None and not pitch_only
+            goal_checkin = await app.goals.due_checkin(now) if checkin else None
+            if noticing is None and goal_checkin is None and unanswered_opener(chat_id, scope, window, last_opener):
+                return
             await store.kv_set(attempt_key, now.isoformat())
             mark_attempt()
-            window = await dispatch._window(chat_id)
             minutes = None  # the owner's session starts only once Dom really texts
             if until is None:
                 minutes = dispatch.presence.session_minutes(habits)
                 until = dispatch.now() + timedelta(minutes=minutes)
-            noticing = await app.noticings.opener_due(now, pitch_only=pitch_only) if owner_dm else None
-            checkin = owner_dm and noticing is None and not pitch_only
-            goal_checkin = await app.goals.due_checkin(now) if checkin else None
 
         if owner_dm and noticing is not None:
             async with dispatch._dispatch_slot(chat_id, wait_media=False):
@@ -278,7 +283,10 @@ class Openers:
                     return False
             return await dispatch.turn_allowed(chat_id, scope)
 
-        opener_note = checkin_opener_note(goal_checkin) if (owner_dm and goal_checkin is not None) else NOTE
+        if owner_dm and goal_checkin is not None:
+            opener_note = checkin_opener_note(goal_checkin)
+        else:
+            opener_note = NOTE + opener_cue(chat_id, scope, window, now)
         # Under Ask first the card shows exactly what goes, so the opener is text only (K2 §10, Q2).
         level = None if owner_dm else self._level(scope)
         proactive = app.config.studio.proactive and level != "ask"

@@ -573,7 +573,7 @@ def test_list_total_requires_one_declared_money_field_and_a_read_tool():
 MONEY_BROWSER = """
 import json, sys, tempfile
 from dom.desktop import check_helper as h
-browser, origin, first, second, reopened, isolated = sys.argv[1:]
+browser, origin, first, second, reopened, isolated, dashboard = sys.argv[1:]
 with tempfile.TemporaryDirectory() as work:
     cdp = h.open_browser({'browser': browser}, work)
     try:
@@ -633,9 +633,11 @@ with tempfile.TemporaryDirectory() as work:
         assert 'price: 4.45 units' in a("document.querySelector('#dom-summary').textContent")
         confirm()
         assert_list(a, ['1.65', '4.45'], '6.10')
-        for ticket in (second, reopened):
+        for ticket in (second, reopened, dashboard):
             viewer, _ = open_page(ticket)
             assert_list(viewer, ['1.65', '4.45'], '6.10')
+            if ticket == dashboard:
+                assert 'Board games' in viewer("document.querySelector('#dom-audience').innerText")
         other, _ = open_page(isolated)
         assert other("document.querySelectorAll('article').length") == 0
         assert other("document.querySelector('#dom-list-total').textContent") == 'List total (price): 0.00 units'
@@ -678,6 +680,7 @@ async def test_money_list_in_real_shared_template(make_app, monkeypatch, working
         status, ticket = await state.open_share(init_data(share, viewer, chat_instance=instance))
         assert status == 200
         tickets.append(ticket)
+    tickets.append((await state.owner_link("tally", share_id=group)).split("/")[-1])
 
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))

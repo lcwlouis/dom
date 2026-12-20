@@ -5,7 +5,6 @@
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { Button } from "$lib/components/ui/button";
-  import * as Card from "$lib/components/ui/card";
   import GoogleCard from "./GoogleCard.svelte";
   import ServiceCard from "./ServiceCard.svelte";
 
@@ -64,12 +63,10 @@
       </span>
     </InfoGlyph>
   </div>
-  <div class="grid gap-4 lg:grid-cols-2">
+  <div class="grid gap-2 xl:grid-cols-2 xl:gap-4">
     {#each view.services as service (service.id)}
       <ServiceCard {service} revision={view.revision} onsaved={saved} />
     {/each}
-    <Card.Root class="py-5">
-      <Card.Content><GoogleCard /></Card.Content>
-    </Card.Root>
+    <GoogleCard />
   </div>
 {/if}

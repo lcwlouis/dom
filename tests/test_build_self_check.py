@@ -185,7 +185,7 @@ async def test_a_fix_round_only_comes_within_the_bound_and_the_builds_own_limits
 
     monkeypatch.setattr(building, "self_check", failing)
     deadline = asyncio.get_running_loop().time() + 600
-    run = SimpleNamespace(build=build, max_steps=20, soft_deadline=deadline, redactions=set())
+    run = SimpleNamespace(build=build, max_steps=20, soft_deadline=deadline, redactions=set(), shadow=None)
     monkeypatch.setattr(worker, "_redact", lambda client, text, run=None: text)
     held = await worker._fix_round(None, run, {"outcome": change.get("outcome", "done")}, change.get("steps", 5))
     assert (held is not None) == bool(rounds) and build.fix_rounds == change.get("used", 0) + rounds
@@ -300,7 +300,7 @@ async def fix_round(make_app, monkeypatch, check, seconds_left):
     monkeypatch.setattr(building, "self_check", check)
     monkeypatch.setattr(worker, "_redact", lambda client, text, run=None: text)
     run = SimpleNamespace(build=build, max_steps=20, soft_deadline=asyncio.get_running_loop().time() + seconds_left,
-                          redactions=set())
+                          redactions=set(), shadow=None)
     return await worker._fix_round(None, run, {"outcome": "done"}, 5), build
 
 
@@ -684,7 +684,45 @@ def test_general_records_need_distinct_inputs_and_results():
         projects.check_page_spec({**page, "records": wide})
 
 
-async def test_record_draft_requires_fresh_matching_preflight(make_app):
+def test_draft_page_unwraps_only_one_unambiguous_object():
+    from test_plugin_acceptance import RECORDS
+
+    encoded = json.dumps(RECORDS)
+    assert plugin_tools.draft_page_spec(encoded) == RECORDS
+    for bad in [encoded + "}}", encoded + " trailing", encoded + encoded, json.dumps(encoded),
+                '{"none":true}', '{"scope":"group",' + encoded[1:], json.dumps({**RECORDS, "extra": 1})]:
+        with pytest.raises(projects.ProjectError):
+            plugin_tools.draft_page_spec(bad)
+    with pytest.raises(projects.ProjectError):
+        projects.check_page_spec(encoded)
+
+
+def test_draft_retry_keeps_decimal_inputs_and_corrects_only_the_invalid_example():
+    from test_plugin_acceptance import EXPENSES
+
+    invalid = {"input": ["", "1.25"], "message": "Item is required"}
+    records = {**EXPENSES["records"], "reject": [invalid]}
+    page = {**EXPENSES, "records": records}
+    with pytest.raises(projects.ProjectError, match="one complete JSON object") as exc:
+        plugin_tools.draft_page_spec(json.dumps(page) + ',"value_label":"Total"}')
+    assert "not quoted" not in str(exc.value)
+    with pytest.raises(projects.ProjectError, match="without counter fields"):
+        plugin_tools.draft_page_spec({**page, "value_label": "Total"})
+    with pytest.raises(projects.ProjectError, match=r"records\.reject\[0\]") as exc:
+        plugin_tools.draft_page_spec(json.dumps(page))
+    assert "values" in str(exc.value) and "keep input" in str(exc.value)
+    records["reject"] = [{"values": invalid["input"], "message": invalid["message"]}]
+    fixed = plugin_tools.draft_page_spec(json.dumps(page))["records"]
+    assert fixed["reject"][0]["values"] == ["", "1.25"]
+    assert fixed["edit"]["input"] == ["Tea", "3.75"]
+    assert fixed["edit"]["values"] == ["Tea", "375"]
+    records["edit"] = {"values": ["Tea", "375"], "row": "Tea 3.75"}
+    with pytest.raises(projects.ProjectError, match=r"records\.edit .*input"):
+        plugin_tools.draft_page_spec(page)
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+async def test_record_draft_requires_fresh_matching_preflight(make_app, encoded):
     from test_plugin_acceptance import RECORDS
 
     app = make_app()
@@ -697,12 +735,18 @@ async def test_record_draft_requires_fresh_matching_preflight(make_app):
 
     app.desktop_worker.enqueue = enqueue
     turn = ctx(app)
-    args = {"name": "records", "brief": "Editable records", "page": RECORDS}
+    args = {"name": "records", "brief": "Editable records", "page": json.dumps(RECORDS) + "}" if encoded else RECORDS}
     assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
     assert started == []
 
     needs = {"scope": "group", "state": "records", "image_intake": "none"}
     check = plugin_tools.PAGE_CAPABILITIES_TOOL.handler
+    await check(needs, turn)
+    malformed = json.dumps(RECORDS) + ',"value_label":"Total"}'
+    error = await DRAFT_PLUGIN_TOOL.handler({**args, "page": malformed}, turn)
+    assert "Not started" in error and "call page_capabilities again" in error
+    assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
+    assert started == []
     for changed in ({"scope": "group", "shared_state": False}, {**PAGE, "scope": "group"},
                     {**RECORDS, "image_intake": "picker"}, {"none": True}):
         await check(needs, turn)
@@ -721,3 +765,94 @@ async def test_record_draft_requires_fresh_matching_preflight(make_app):
     assert started[0]["page"] == RECORDS
     assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
     assert len(started) == 1
+
+
+async def test_retry_does_not_repeat_an_impossible_money_warning(make_app):
+    from test_plugin_acceptance import EXPENSES
+
+    page = {**EXPENSES, "image_intake": "picker", "records": {
+        **EXPENSES["records"], "reject": [{"values": ["Jam", "abc"], "message": "Invented wording"}],
+    }}
+    row, _, _, app = await run_fixture(make_app, TALLY, page=page)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("a retry would just run the same impossible check")
+
+    app.desktop_worker.enqueue = unexpected
+    ok, message = await plugin_tools.try_again(app, row["id"])
+    assert not ok and "fresh draft" in message
+    assert message in plugin_tools.TRY_AGAIN_GONE
+
+
+@pytest.mark.parametrize("change", ["none", "files", "spec", "failed", "unverified", "explicit"])
+async def test_only_finish_can_reuse_the_last_successful_browser_check(tmp_path, monkeypatch, change):
+    trials, pages = [], []
+    a_plugin_with_a_page(monkeypatch, None, trials)
+    plugin, _ = building._working(None)
+    plugin.hash = "first"
+    plugin.manifest.storage = True
+    plugin.manifest.page = SimpleNamespace(uploads=False, scopes=["group"])
+    build = a_build(tmp_path, plugins=object())
+    build.page_spec = {"scope": "group", "shared_state": True, "buttons": [{"label": "Add", "change": 1}],
+                       "start": 0, "value_label": "Items"}
+
+    async def run_page(*args):
+        pages.append(plugin.hash)
+        return {"error": None}, {}
+
+    async def accept(*args, **kwargs):
+        if len(pages) == 1 and change in ("failed", "unverified"):
+            return acceptance.result(change, "record")
+        return acceptance.result("passed", None)
+
+    monkeypatch.setattr(checks, "run_page", run_page)
+    monkeypatch.setattr(acceptance, "run", accept)
+    first = await building.self_check(None, build, preview=True)
+    assert bool(first) == (change == "failed")
+    if change == "files":
+        plugin.hash = "other"
+    if change == "spec":
+        build.page_spec["start"] = 5
+    assert not await building.self_check(None, build, preview=change == "explicit")
+    assert len(trials) == 2
+    assert len(pages) == (1 if change == "none" else 2)
+    if change == "none":
+        assert not await building.self_check(None, build)
+        assert len(pages) == 2
+
+
+async def test_plugin_milestones_come_from_measured_checks_and_do_not_refresh(tmp_path, monkeypatch):
+    a_plugin_with_a_page(monkeypatch, None, [])
+    plugin, _ = building._working(None)
+    plugin.manifest.storage = True
+    plugin.manifest.page = SimpleNamespace(uploads=False, scopes=["group"])
+    build = a_build(tmp_path, plugins=object())
+    build.page_spec = {"scope": "group", "shared_state": True, "buttons": [{"label": "Add", "change": 1}],
+                       "start": 0, "value_label": "Items"}
+
+    def trial(runner, plugin, found):
+        found["trial"] = {"label": "self-test", "error": None}
+
+    async def run_page(*args):
+        return {"error": None, "widths": [
+            dict(width=w, loaded=True, hung=False, errors=[], csp=[], requests=[], axe=[])
+            for w in checks.PAGE_WIDTHS
+        ]}, {}
+
+    async def accept(*args, **kwargs):
+        return acceptance.result("unverified" if build.step == 70 else "passed", None)
+
+    monkeypatch.setattr(built, "trial", trial)
+    monkeypatch.setattr(checks, "run_page", run_page)
+    monkeypatch.setattr(acceptance, "run", accept)
+    build.step = 70
+    await building.self_check(None, build)
+    assert build.first_pass == {"plugin self-test": 70, "browser checks": 70}
+    assert "Still to verify: page acceptance, final build" in build.checkpoint()
+    assert "page acceptance unconfirmed" in build.checkpoint()
+    assert "Items" not in build.checkpoint()
+    for build.step in (88, 97):
+        await building.self_check(None, build)
+        assert build.first_pass == {"plugin self-test": 70, "browser checks": 70, "page acceptance": 88}
+        assert f"page acceptance passed at step {build.step}" in build.checkpoint()
+        assert "Still to verify: final build" in build.checkpoint()

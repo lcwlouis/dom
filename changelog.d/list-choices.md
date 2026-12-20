@@ -1,0 +1,1 @@
+- **Dropdowns on custom lists.** Dom can build a list with fixed choices such as Read and Unread. He checks the options and tries an unlisted value before asking you to approve the plugin. He also avoids repeating a successful browser check on an unchanged draft and checks the committed version separately.

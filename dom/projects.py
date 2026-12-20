@@ -828,11 +828,10 @@ def stored_page_spec(rows: list[dict]) -> dict | None:
     the build that created the project, so a plugin made again under the same name inherits nothing and an
     unreadable record is never skipped for an older one."""
     for row in rows:
-        try:
-            snapshot = json.loads(row["build_json"])
-            page = snapshot.get("page")
-        except (KeyError, TypeError, ValueError, AttributeError):
+        snapshot = build_snapshot(row)
+        if snapshot is None:
             return dict(UNSTATED)
+        page = snapshot.get("page")
         if page not in (None, False):
             try:
                 return check_page_spec(page)
@@ -844,14 +843,22 @@ def stored_page_spec(rows: list[dict]) -> dict | None:
 
 
 def build_snapshot(row: dict | None) -> dict | None:
-    """A build row's snapshot, None without one; an unreadable one reads as a page statement that can't be read."""
+    """Overlay only applied presentation changes on the original snapshot for retries and later builds."""
     if row is None or not row.get("build_json"):
         return None
     try:
         snapshot = json.loads(row["build_json"])
-    except ValueError:
+        for item in json.loads(row.get("revisions_json") or "[]"):
+            if item.get("applied_at") and "show_first" in item:
+                snapshot["page"] = with_priority(snapshot["page"], item["show_first"])
+    except (ValueError, TypeError, KeyError, AttributeError):
         snapshot = None
     return snapshot if isinstance(snapshot, dict) else {"page": dict(UNSTATED)}
+
+
+def with_priority(spec: dict, first: dict) -> dict:
+    """A presentation revision can select one existing example value and cannot replace any checks."""
+    return check_page_spec({**spec, "records": {**spec["records"], "show_first": first}})
 
 
 RESTATE_PAGE = "ask Dom to rebuild it with draft_plugin, stating what the owner asked its page to do"
@@ -1082,10 +1089,13 @@ PAGE_CHANGE = 1000
 NO_PAGE = {"none": True}
 
 
+DECIMAL_ENTRY = r"(0|[1-9][0-9]{0,6})(\.[0-9]{1,2})?"
+
+
 def check_records(data: object) -> dict:
     """Bounded synthetic examples supplied before the builder sees the request."""
-    if not isinstance(data, dict) or set(data) - {"fields", "create", "edit", "other", "reject", "list_total"}:
-        raise ProjectError("records needs fields, create, edit, other and optionally reject or list_total")
+    if not isinstance(data, dict) or set(data) - {"fields", "create", "edit", "other", "reject", "list_total", "show_first", "choices"}:
+        raise ProjectError("records needs fields, create, edit, other and optionally reject, list_total, show_first or choices")
     fields = data.get("fields")
     if (not isinstance(fields, list) or not 1 <= len(fields) <= 12
             or not all(isinstance(f, str) and re.fullmatch("[a-z][a-z0-9_]{0,31}", f) for f in fields)
@@ -1093,19 +1103,24 @@ def check_records(data: object) -> dict:
         raise ProjectError("records needs 1 to 12 distinct lowercase field names")
     reject = data.get("reject", [])
     if not isinstance(reject, list) or len(reject) > 5:
-        raise ProjectError("records reject takes up to five invalid examples")
+        raise ProjectError("records.reject must be an array of up to five examples, each with values and message")
 
     total_field = data.get("list_total")
     if "list_total" in data and total_field not in fields:
         raise ProjectError("records list_total must name one of the fields")
 
-    def example(item, key):
+    def example(item, key, path):
         keys = {"values", key}
         if total_field and key == "row":
             keys.add("input")
         if not isinstance(item, dict) or set(item) != keys:
             if "input" in keys:
-                raise ProjectError("each list_total record example needs input, values and row")
+                raise ProjectError(f"{path} needs input (decimal UI text), values (whole cents) and row for list_total")
+            if key == "message":
+                keep = ". For list_total keep input on create, edit and other" if total_field else ""
+                raise ProjectError(f"{path} needs only values (UI text) and message, omit input and row{keep}")
+            if isinstance(item, dict) and "input" in item and "input" not in keys:
+                raise ProjectError(f"omit input here. Give only values (one string per field) and {key}")
             raise ProjectError(f"each record example needs values and {key}")
         values, expected = item["values"], item[key]
         if (not isinstance(values, list) or len(values) != len(fields)
@@ -1122,19 +1137,53 @@ def check_records(data: object) -> dict:
             position = fields.index(total_field)
             if (not isinstance(entry, list) or len(entry) != len(fields)
                     or not all(isinstance(v, str) and len(v) <= 200 and v.isprintable() for v in entry)
-                    or not re.fullmatch(r"(0|[1-9][0-9]{0,6})(\.[0-9]{1,2})?", entry[position])
+                    or not re.fullmatch(DECIMAL_ENTRY, entry[position])
                     or not re.fullmatch(r"0|[1-9][0-9]{0,8}", values[position])):
                 raise ProjectError("give one UI input string per field, with decimal units for list_total and whole cents in values")
             case["input"] = list(entry)
         return case
 
-    cases = {key: example(data.get(key), "row") for key in ("create", "edit", "other")}
-    invalid = [example(item, "message") for item in reject]
+    cases = {key: example(data.get(key), "row", f"records.{key}") for key in ("create", "edit", "other")}
+    invalid = [example(item, "message", f"records.reject[{i}]") for i, item in enumerate(reject)]
     examples = [*cases.values(), *invalid]
     if (len({case["row"] for case in cases.values()}) != 3
             or len({tuple(case.get("input", case["values"])) for case in examples}) != len(examples)):
         raise ProjectError("give distinct inputs and distinct saved rows for create, edit and another group")
-    return {"fields": list(fields), **cases, "reject": invalid} | ({"list_total": total_field} if total_field else {})
+    result = {"fields": list(fields), **cases, "reject": invalid}
+    if total_field:
+        result["list_total"] = total_field
+    if "choices" in data:
+        choices = data["choices"]
+        if total_field or not isinstance(choices, list) or not 1 <= len(choices) <= 4:
+            raise ProjectError("choices needs 1 to 4 dropdowns on a custom list")
+        result["choices"] = []
+        seen = set()
+        for choice in choices:
+            if not isinstance(choice, dict) or set(choice) != {"field", "options"}:
+                raise ProjectError("each dropdown needs field and options")
+            name, options = choice["field"], choice["options"]
+            if name not in fields or name in seen:
+                raise ProjectError("name an existing field once per dropdown")
+            seen.add(name)
+            if (not isinstance(options, list) or not 2 <= len(options) <= 8
+                    or not all(isinstance(v, str) and 1 <= len(v) <= 40 and v.isprintable()
+                               and v == " ".join(v.split()) for v in options)
+                    or len({v.casefold() for v in options}) != len(options)):
+                raise ProjectError("use 2 to 8 distinct dropdown values of up to 40 characters")
+            if any(case["values"][fields.index(name)] not in options for case in examples):
+                raise ProjectError(f"every example including reject must use a listed option for {name}")
+            result["choices"].append({"field": name, "options": list(options)})
+    if "show_first" in data:
+        first = data["show_first"]
+        if (total_field or not isinstance(first, dict) or set(first) != {"field", "value"}
+                or first["field"] not in fields or not isinstance(first["value"], str)
+                or not first["value"].strip() or len(first["value"]) > 64):
+            raise ProjectError("show_first needs a custom list field and a short matching value")
+        position = fields.index(first["field"])
+        if len({case["values"][position] == first["value"] for case in cases.values()}) != 2:
+            raise ProjectError("include both matching and nonmatching examples for show_first")
+        result["show_first"] = dict(first)
+    return result
 
 
 def check_page_spec(value: object) -> dict | None:
@@ -1169,6 +1218,8 @@ def check_page_spec(value: object) -> dict | None:
         if scope != "group" or not spec["shared_state"] or set(value) & {"value_label", "buttons", "start"}:
             raise ProjectError("editable records require group scope and shared_state true without counter fields")
         spec["records"] = check_records(value["records"])
+        if "image_intake" in spec and ("show_first" in spec["records"] or "choices" in spec["records"]):
+            raise ProjectError("show_first and choices apply only to custom record pages")
         return spec
 
     def label(text: object, what: str) -> str:
@@ -1228,8 +1279,10 @@ def page_spec_words(spec: dict) -> str:
         where += ", with a Dom template and private local preview (manual entry only, no OCR)"
     if records := spec.get("records"):
         total = f", with decimal money entry and a list total for {records['list_total']}" if "list_total" in records else ""
+        order = f", show {first['field']} = {first['value']} first" if (first := records.get("show_first")) else ""
+        choices = "".join(f", choose {c['field']} ({', '.join(c['options'])})" for c in records.get("choices", []))
         return (f"used in {where}, editable records shared and saved per group "
-                f"({', '.join(records['fields'])}){total}, with retry and revision conflict checks")
+                f"({', '.join(records['fields'])}){total}{order}{choices}, with retry and revision conflict checks")
     if not spec.get("shared_state"):
         return f"used in {where}, keeping no state"
     buttons = ", ".join(f"{button['label']} ({button['change']:+d})" for button in spec.get("buttons") or [])
@@ -1836,9 +1889,13 @@ PLUGIN_ERRORS = {
 ACCEPTANCE_REASONS = {
     "picker": "the trusted picker, field declarations or confirmed submission failed verification",
     "record": "the saved record or its displayed result differs from the requested example",
+    "record_choice": "the dropdown or its save tool did not enforce the requested choices",
+    "record_order": "the displayed records do not follow the requested priority",
     "record_scale": "the confirmed amount was sent at the wrong scale",
     "record_total": "the visible list total differs from the expected sum",
-    "validation": "invalid fields were saved or the expected warning was missing",
+    "record_silent": "Save showed no visible warning for an invalid entry",
+    "record_warning": "the invalid entry was not saved, but the expected warning did not match",
+    "validation": "the invalid-entry check failed",
     "conflict": "a stale edit was not rejected with its draft kept",
     "record_retry": "the same save was not replayed exactly once after a lost answer",
     "record_leak": "another group saw or changed the first group's records",
@@ -1871,6 +1928,8 @@ ACCEPTANCE_REASONS = {
 ACCEPTANCE_RAN = {
     "picker": "Dom previewed a synthetic image locally and checked cancellation",
     "records": "two viewers created, edited and reopened the same records",
+    "record_choice": "the dropdowns matched the approved options and Save refused unlisted values",
+    "record_order": "matching rows appeared first while stored records kept their original order",
     "money_list": "decimal entries sent and stored as cents with the expected list total",
     "validation": "invalid examples showed their warnings and saved nothing",
     "conflict": "a stale revision was refused with its draft kept",

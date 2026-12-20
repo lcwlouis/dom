@@ -339,7 +339,7 @@
 
     <section aria-labelledby="nl-sections" class="grid gap-4">
       <h2 id="nl-sections" class="text-heading font-semibold tracking-tight">Sections</h2>
-      <p class="max-w-[62ch] text-sm text-muted-foreground">Links to each section's own address. Follow one and the address changes; reload and it's still selected. When the labels don't fit, the row scrolls to keep the current one in view and a named menu lists them all.</p>
+      <p class="max-w-[62ch] text-sm text-muted-foreground">Links to each section's own address. Follow one and the address changes; reload and it's still selected. When the labels don't fit, the row keeps the current section in view and a named menu lists them all.</p>
       <SectionTabs label="Today sections" current={section === "today" || sections.some((item) => item.value === section) ? section : "today"} items={sections} />
       <div class="max-w-[22rem]">
         <p class="{caption} mb-2">Long labels in a narrow space</p>

@@ -1,0 +1,2 @@
+- **Plugin builds.** Dom can read a page description that the drafting model sent as quoted JSON, including an extra closing brace. The usual checks and approvals still apply.
+- **Dashboard.** Files opens Markdown in preview. Task details put Inspect first for desktop work. The context meter distinguishes stored history from the next turn after trimming. Settings and attachment choices take less room, section menus skip visible tabs, and Today lets you dismiss optional calendar setup.

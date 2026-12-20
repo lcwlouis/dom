@@ -30,6 +30,7 @@ import httpx
 from dom.actions import SendFile
 from dom.agent import _well_formed
 from dom.desktop import build as building, checks, guest_files, inspection, navigation, network, offline, samples, subscription, tools
+from dom.desktop.build_shadow import BuildShadow
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, ActionNotDispatched, FileMissing, NotRemoved, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
@@ -171,8 +172,11 @@ NOT_REMOVED = ("Dom tried again and Docker still could not remove the desktop co
 GUEST_POLL_SECONDS = 15  # how often a guest task waiting for the desktop looks again
 ACTIVE = ("queued", "running", "waiting_owner")
 RESTARTING = "Dom is restarting; try again once he is back"
-BUDGET_CAP = 3  # a task may be extended up to this many times its starting step budget in all
-MAX_EXTENDED_STEPS = 150  # and never past this many steps
+BUDGET_CAP = 3  # limit for non-build tasks, as a multiple of the starting budget
+MAX_EXTENDED_STEPS = 150  # only an owner build with fresh consent can go further
+BUILD_RENEWAL_STEPS = 50
+BUILD_PROGRESS_GATE = 100
+BUILD_PROGRESS_WINDOW = 20  # steps, including the last one
 # Time kept back from the working time for the wrap-up call: this share of it, and no more than this.
 RESERVE_SHARE = 0.15
 RESERVE_SECONDS = 180.0
@@ -559,16 +563,61 @@ class Run:
     usage_chat: int | None = None
     guest_title: str = ""  # the asking chat's title, for the owner's cards
     inbox: str = ""  # the sandbox directory the owner's documents were uploaded to; none for a task without any
-    work_seconds: float = 600  # the working time that goes with the starting budget; each extension adds its share
-    extensions: int = 0  # how often the budget was extended; the first time needs no card
+    work_seconds: float = 600  # working time that goes with the starting budget
+    added_seconds: float = 0  # excludes time spent waiting for the owner
+    extensions: int = 0
+    progress_extension: bool = False  # an automatic grant at the progress gate buys steps only
     build: building.Build | None = None  # a build on a project: the coding tools, the localhost exception, the receipt
     navigation: navigation.Navigation | None = None
+    attempt: int | None = None
+    shadow: BuildShadow | None = field(default=None, init=False, repr=False)
     base_steps: int = field(init=False)  # the budget it started with; max_steps grows when it is extended
 
     def __post_init__(self) -> None:
         self.base_steps = self.max_steps
         if self.usage_chat is None:
             self.usage_chat = self.chat_id
+
+    @property
+    def owner_build(self) -> bool:
+        return (not self.guest and not self.is_own and self.build is not None
+                and self.build.kind == "owner" and self.build.engine == "dom")
+
+    def extension_evidence(self, steps: int, why: str) -> str:
+        """Only at a spent step budget, while the owner build still has time."""
+        if (not self.owner_build or self.extensions > 1 or steps != BUILD_PROGRESS_GATE or steps != self.max_steps
+                or why != "steps" or asyncio.get_running_loop().time() >= self.soft_deadline):
+            return ""
+        assert self.build is not None
+        for check, step in self.build.first_pass.items():
+            if steps - BUILD_PROGRESS_WINDOW < step <= steps:
+                return f"{check} first passed at step {step}"
+        return ""
+
+    def extension_seconds(self, grant: int) -> float:
+        # A renewal never adds more than one configured block of time, even
+        # when the starting step budget is smaller than the renewal.
+        return self.work_seconds * min(1, grant / self.base_steps)
+
+    def build_details(self, steps: int, grant: int, spent: float) -> list[str]:
+        """Only measured draft checks and usage, never the worker's claims or tool text."""
+        assert self.build is not None
+        elapsed = max(0, self.work_seconds + self.added_seconds - (self.deadline - asyncio.get_running_loop().time()))
+        minutes, seconds = divmod(int(elapsed), 60)
+        passed = {name: step for name, step in self.build.first_pass.items() if step}
+        recent = max(passed.values(), default=0)
+        # A repair can restore a pass without earning another automatic grant.
+        passed.update((name, step) for name, (step, ok) in self.build.last_checks.items() if ok)
+        remaining = [name for name in self.build.required_checks() if name not in passed]
+        return [
+            f"{steps} steps used · {minutes}m {seconds:02d}s working · estimated ${spent:.3f} spent",
+            f"The draft passed {', '.join(passed)}." if passed else "No verified draft checks yet.",
+            (f"New check passed at step {recent}." if recent and steps - recent < BUILD_PROGRESS_WINDOW
+             else f"No new check passed in the last {BUILD_PROGRESS_WINDOW} steps."),
+            f"Dom still needs to verify {', '.join(remaining)} and the final build." if remaining
+            else "The final build still needs verification.",
+            f"Continue adds {grant} steps and {self.extension_seconds(grant) / 60:g} min. Spending limits stay in place.",
+        ]
 
     async def result_files(self, client: SandboxClient, paths: list[str]) -> list[SendFile]:
         if self.navigation and self.navigation.download_expected:
@@ -1051,20 +1100,33 @@ class DesktopWorker:
         return True
 
     async def _ask_more(self, run: Run, steps: int, why: str) -> int:
-        """More budget for a task that used up its steps or time. Each extension adds the starting budget again, up to
-        BUDGET_CAP times it and MAX_EXTENDED_STEPS in all. The first one is automatic; after that the owner is asked,
-        and no answer within the handoff window wraps up."""
-        grant = min(run.base_steps, min(run.base_steps * BUDGET_CAP, MAX_EXTENDED_STEPS) - run.max_steps)
+        """Only owner builds are renewable. Every block past 150 needs its own card."""
+        run.progress_extension = False
+        if run.owner_build:
+            if run.max_steps >= MAX_EXTENDED_STEPS:
+                grant = BUILD_RENEWAL_STEPS
+            else:
+                grant = min(run.base_steps, MAX_EXTENDED_STEPS - run.max_steps)
+                if run.max_steps < BUILD_PROGRESS_GATE and not run.extensions:
+                    grant = min(grant, BUILD_PROGRESS_GATE - run.max_steps)
+        else:
+            grant = min(run.base_steps, min(run.base_steps * BUDGET_CAP, MAX_EXTENDED_STEPS) - run.max_steps)
         if grant <= 0:
             return 0
         extra = run.max_steps + grant - run.base_steps
-        if not run.extensions:
+        evidence = run.extension_evidence(steps, why)
+        first_auto = not run.extensions and (not run.owner_build or run.max_steps < BUILD_PROGRESS_GATE)
+        if first_auto or evidence:
             ref = await self.app.store.public_id("d", run.task_id)
             log.info("desktop task %s extended itself by %d steps (out of %s)", run.task_id, grant, why)
-            await self.app.store.set_desktop_budget(run.task_id, run.base_steps, extra, auto_extra_steps=grant)
-            await self.app.store.record_owner_event(
-                f"Desktop task #{ref} ran out of {why} at {steps} steps and extended itself once (+{grant} steps)",
-            )
+            await self.app.store.set_desktop_budget(run.task_id, run.base_steps, extra, auto_extra_steps=extra)
+            run.progress_extension = bool(evidence)
+            if evidence:
+                note = (f"Desktop task #{ref} reached {steps} steps and extended itself "
+                        f"(+{grant} steps, no extra time) because {evidence}.")
+            else:
+                note = f"Desktop task #{ref} ran out of {why} at {steps} steps and extended itself once (+{grant} steps)"
+            await self.app.store.record_owner_event(note)
             return grant
         answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         token = secrets.token_hex(8)
@@ -1073,9 +1135,13 @@ class DesktopWorker:
         try:
             async with asyncio.timeout(self.handoff_seconds):
                 try:
+                    details = None
+                    if run.owner_build:
+                        spent = await self.app.dispatch.desktop_cost(run.chat_id, run.started_at)
+                        details = run.build_details(steps, grant, spent)
                     sent = await self.app.dispatch.desktop_budget_ask(
                         run.task_id, steps, run.chat_id, grant, token, self.container, for_chat=run.guest_title or None,
-                        why=why,
+                        why=why, build_details=details,
                     )
                 except Exception as exc:  # Telegram or the network failed: nobody can answer, so wrap up as before
                     log.warning("could not ask to extend desktop task %s (%s)", run.task_id, type(exc).__name__)
@@ -1416,7 +1482,7 @@ class DesktopWorker:
             task_id, chat_id, row["started_at"], system_prompt, brief, names, budget, deadline,
             step=lambda steps, until: self._step(task_id, chat_id, steps, until), tool=self._tool,
             ask_more=self._ask_more, redactions=progress.redactions, work_seconds=work_seconds,
-            inbox=inbox_dir(row["public_id"]), build=build,
+            inbox=inbox_dir(row["public_id"]), build=build, attempt=row["attempt"],
             navigation=navigation.Navigation() if build is None else None,
         )
         run.tool = partial(self._owner_tool, run)
@@ -1801,6 +1867,8 @@ class DesktopWorker:
         }
         if receipt["outcome"] == "done" and build.checked is not None and build.checked.plugin is not None:
             receipt["card"] = await self._plugin_card(build, receipt)
+        if run.shadow is not None:
+            receipt["shadow"] = {"attempt": run.attempt, **run.shadow.evidence()}
         await self.app.store.set_desktop_receipt(run.task_id, json.dumps(receipt, ensure_ascii=False))
         progress.outcome = receipt["outcome"]
         return files
@@ -2026,6 +2094,15 @@ class DesktopWorker:
         draft = None
         pending = False
         repeats, results = _Repeats(), _Results()
+        run.shadow = shadow = BuildShadow() if run.owner_build else None
+
+        def request() -> list[dict]:
+            # Project the current draft observations onto this request only.
+            # Never cache an outdated checkpoint in the model's history.
+            if not results.pruned or not run.owner_build or run.build is None:
+                return messages
+            last = messages[-1]
+            return [*messages[:-1], {**last, "content": last["content"] + "\n" + run.build.checkpoint()}]
 
         async def revised(*, closing: bool = False, skipped: list | None = None) -> bool:
             nonlocal draft
@@ -2044,10 +2121,22 @@ class DesktopWorker:
             run.sites.clear()
             run.screenshots.clear()
             draft, progress.note = None, ""
+            if run.build is not None:
+                run.build.page_pass = None
+                run.build.retire_progress()
+            if shadow is not None:
+                shadow.revised()
+            order = ""
+            if "show_first" in item:
+                if run.build is None or not run.build.page_spec:
+                    raise SandboxError("The revised page order has no matching build.")
+                run.build.page_spec = projects.with_priority(run.build.page_spec, item["show_first"])
+                order = (" The display check now uses show_first " + json.dumps(item["show_first"])
+                         + ". Reorder the visible list after edits and reloads. Preserve stored row order and IDs.")
             messages.append({"role": "user", "content": (
                 f"Owner revision {item['number']} for attempt {item['attempt']}. Keep every other requirement. "
                 "Replan from completed work. Never repeat an effect. No extra permissions or budget are granted. "
-                f"Remaining budget: {run.budget_left(steps)}. Change: {item['delta']}"
+                f"Remaining budget: {run.budget_left(steps)}.{order} Change: {item['delta']}"
             )})
             await inspection.revised()
             return True
@@ -2057,7 +2146,8 @@ class DesktopWorker:
             progress.paused = await pause(run.usage_chat, run.started_at, progress.final) or ""
             return not progress.paused
 
-        with model_request("desktop", run.usage_chat, allowed):
+        reporting = shadow.reporting(run, progress) if shadow else contextlib.nullcontext()
+        with model_request("desktop", run.usage_chat, allowed), reporting:
             while True:
                 why = ""  # set when the work has to stop: "steps", "time" or "loop"
                 while not why:
@@ -2081,7 +2171,7 @@ class DesktopWorker:
                                     raise
                                 why = "cost"  # the money kept back for the wrap-up call is still there
                                 break
-                            reply = await self.app.client.complete(messages, schemas)
+                            reply = await self.app.client.complete(request(), schemas)
                     except TimeoutError:
                         if not limit.expired():
                             raise
@@ -2118,6 +2208,8 @@ class DesktopWorker:
                             continue
                         steps += 1
                         progress.steps = steps
+                        if run.build is not None:
+                            run.build.step = steps
                         await run.step(steps, run.deadline)
                         self.sandbox.touch()
                         if getattr(self.sandbox, "workspace_mounted", False) and await workspace.check_cap(self.app):
@@ -2278,11 +2370,19 @@ class DesktopWorker:
                         if not why:
                             if _waits(call["function"]):
                                 repeats.reset()
+                                if shadow is not None:
+                                    shadow.window.clear()
                                 count = 0
                             else:
-                                count = repeats.seen(await self._signature(client, call["function"], text, run))
-                            if count >= REPEAT_STOP:
-                                why = "loop"
+                                signature = await self._signature(client, call["function"], text, run)
+                                count = repeats.seen(signature)
+                                if count >= REPEAT_STOP:
+                                    why = "loop"
+                                elif shadow is not None and run.build is not None:
+                                    if run.navigation is not None and run.navigation.eta is not None:
+                                        shadow.window.clear()
+                                    else:
+                                        shadow.observe(steps, signature, run.build.last_checks)
                             if count >= REPEAT_WARNING:
                                 content += (
                                     f"\nYou have made this same call with the same result {count} times in a row. "
@@ -2296,8 +2396,17 @@ class DesktopWorker:
                 # still belongs to this attempt and will be picked up if work actually resumes.
                 if not run.is_own and not run.guest:
                     pending = await self.app.store.seal_desktop_revisions(run.task_id)
+                    if pending and run.build is not None:
+                        run.build.retire_progress()
                 # A guest task's time is the guest limit: running out of it wraps up, and no extension adds any.
                 if why in ("loop", "early", "cost") or run.ask_more is None or (run.guest and why == "time"):
+                    break
+                # A last call can exhaust the cap at exactly the step boundary.
+                # Do not solicit an extension the next call could not use.
+                if run.owner_build and not await allowed():
+                    if not progress.paused.startswith(TASK_COST_CAP):
+                        raise ModelCallSkipped
+                    why = "cost"
                     break
                 before = clock()
                 granted = await run.ask_more(run, steps, why)
@@ -2306,11 +2415,13 @@ class DesktopWorker:
                     break
                 if run.max_steps + granted > PRUNE_STEPS:  # pruned before the budget goes past it, never after
                     results.prune(messages)
-                # More steps come with a matching share of working time, except for a guest task.
+                # Guests and the progress-based automatic grant get steps only.
                 run.extensions += 1
                 run.max_steps += granted
-                if not run.guest:
-                    run.deadline += run.work_seconds * granted / run.base_steps
+                if not run.guest and not run.progress_extension:
+                    seconds = run.extension_seconds(granted)
+                    run.added_seconds += seconds
+                    run.deadline += seconds
                 messages.append({"role": "user", "content": f"The budget was extended.\n[{run.budget_left(steps)}]"})
             if pending:
                 raise SandboxError("Work stopped before the queued change could be applied.")
@@ -2318,7 +2429,7 @@ class DesktopWorker:
                 return progress.unverified(problem, run.navigation.submit_site)
             reason = progress.paused
             if steps or why != "early":  # stopped before its first step, there is nothing to report
-                await self._wrap_up(client, run, messages, progress, why)
+                await self._wrap_up(client, run, request(), progress, why)
         if why == "early":
             raise Interrupted(ENDED_SHORT["early"])
         if why == "cost" and not progress.wrapped:  # not even the money kept back bought a report: a spend-cap stop
@@ -2347,7 +2458,9 @@ class DesktopWorker:
         if not problems:
             return None
         build.fix_rounds += 1
-        await inspection.retry("fix", "fix_round")
+        run.attempt = await inspection.retry("fix", "fix_round")
+        if run.shadow is not None:
+            run.shadow.retire()
         log.info("build %s: finish handed back for fix round %d (%d problems)", build.ref, build.fix_rounds, len(problems))
         return self._redact(client, building.not_finished(problems, build.fix_rounds), run)
 

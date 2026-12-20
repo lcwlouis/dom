@@ -168,3 +168,25 @@ def test_made_needs_a_done_receipt_and_live_needs_the_owners_approval():
     assert projects.summary_backs("I made the plugin.", [made | {"outcome": "partial"}]) is False
     assert projects.summary_backs("The plugin is live.", [made]) is False
     assert projects.summary_backs("The plugin is live.", [made | {"live": True}]) is True
+
+
+async def test_reply_recheck_uses_one_fresh_plugin_snapshot_and_no_reminder_scan(make_app, monkeypatch):
+    _, _, _, app = await run_fixture(make_app, "plugin-dice-passes")
+    reads = []
+
+    def count_read(obj, name):
+        original = getattr(obj, name)
+
+        async def counted(*args, **kwargs):
+            reads.append(name)
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(obj, name, counted)
+
+    count_read(app.store, "list_plugins")
+    count_read(app.dispatch.reminders, "active")
+    for _ in range(2):
+        reads.clear()
+        _, (build,) = await app.dispatch._work_now(OWNER)
+        assert build["review"] and not build["live"]
+        assert reads == ["list_plugins"]

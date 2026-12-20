@@ -86,9 +86,9 @@ class DesktopReports:
 
     async def desktop_budget_ask(
         self, task_id: int, steps: int, chat_id: int, extra: int, token: str, container: str = DEFAULT,
-        for_chat: str | None = None, why: str = "steps",
+        for_chat: str | None = None, why: str = "steps", build_details: list[str] | None = None,
     ) -> bool:
-        """A desktop task used up its steps or time (`why`) again after extending itself once: ask the owner to keep
+        """A desktop task used up its steps or time (`why`) with no automatic grant. Ask the owner to keep
         going or wrap up now. The buttons carry the pause's single-use token. False when no card went out, so nobody
         can answer."""
         app = self.app
@@ -100,14 +100,18 @@ class DesktopReports:
         ref = await app.store.public_id("d", task_id)
         task_row = await app.store.get_desktop_task(chat_id, task_id)
         attempt = int(task_row.get("attempt") or 1) if task_row else 1
+        previous = ", extended itself once," if task_row and task_row.get("auto_extra_steps") else ""
+        keep = f"Continue +{extra}" if build_details else f"Keep going (+{extra} steps)"
         buttons = [
-            InlineKeyboardButton(text=f"Keep going (+{extra} steps)", callback_data=f"desktop:more:{ref}:{token}"),
+            InlineKeyboardButton(text=keep, callback_data=f"desktop:more:{ref}:{token}"),
             InlineKeyboardButton(text="Wrap up now", callback_data=f"desktop:wrap:{ref}:{token}"),
         ]
+        lines = ([*build_details, "No answer wraps up."] if build_details else
+                 [f"It used {steps} steps{where}{previous} and isn't done.",
+                  "Keep going, or wrap up? No answer wraps up."])
         sent = await notice.send_notice(
             app, chat_id, f"Desktop task #{ref}{whose} is out of {why}",
-            [f"It used {steps} steps{where}, extended itself once, and isn't done.",
-             "Keep going, or wrap up? No answer wraps up."],
+            lines, max_lines=len(lines), line_limit=140 if build_details else notice.DETAIL_LIMIT,
             path=inspect_events.task_path(ref, attempt), buttons=buttons,
         )
         if not isinstance(message_id := getattr(sent, "message_id", None), int):
@@ -172,7 +176,8 @@ class DesktopReports:
                 checked += ("It was a plugin build: say you made the plugin only if the receipt says done, and never "
                             "that it is live or on: it stays off until the owner reviews and approves its card. ")
             if retry:
-                checked += ("No plugin card was made. Say plainly what failed and why, in the receipt's words (the "
+                checked += ("No plugin card was made. A failed check alone does not prove any invalid entry was "
+                            "saved. Say plainly what failed and why, in the receipt's words (the "
                             "plugin check's reason included), that no card was made, and offer to try again: he can "
                             f"tap {TRY_AGAIN} on the card below or just reply. ")
         async with self.dispatch._dispatch_slot(chat_id, wait_media=False):

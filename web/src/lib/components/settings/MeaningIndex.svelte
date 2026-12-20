@@ -13,7 +13,9 @@
   // The meaning-search index (D19): a new embedding model is staged when it is saved, and builds only after the
   // owner confirms here. The serving index keeps answering until the new one is complete. `version` moves when the
   // embedding role is saved, so a freshly staged model shows at once.
-  let { version = "" }: { version?: string } = $props();
+  let { version = "", summary = $bindable(""), attention = $bindable(false) }: {
+    version?: string; summary?: string; attention?: boolean;
+  } = $props();
 
   const POLL_MS = 3000;
   let estimate = $state<IndexEstimate | null>(null);
@@ -58,6 +60,12 @@
 
   const minutes = (seconds: number) => (seconds < 90 ? `${Math.max(1, Math.round(seconds))} seconds` : `${Math.round(seconds / 60)} minutes`);
   const STATE: Record<string, string> = { running: "Running", paused: "Paused", idle: "Idle" };
+  $effect(() => {
+    attention = Boolean(failed || progress?.last_error || progress?.stale || estimate?.staged);
+    summary = failed ? "Couldn’t load index" : estimate?.staged ? "Awaiting confirmation"
+      : progress?.stale ? "Rebuild needed" : progress?.last_error ? "Last run failed"
+      : progress ? (progress.model ? (STATE[progress.state] ?? progress.state) + " · " + progress.done + " indexed" : "No model set") : "Checking…";
+  });
 </script>
 
 <Card.Root role="region" aria-labelledby="meaning-index-title">

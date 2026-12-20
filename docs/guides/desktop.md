@@ -793,13 +793,34 @@ A desktop task has a step budget (a step is a tool call or a model turn) and a w
 Time spent waiting for you (a log-in handoff, a permission card, a budget card) is not working time. With each result the
 model is told what is left, such as `[step 12 of 50, 8 min left]`, so it can plan and finish in time.
 
-**Extensions.** The first time one of your tasks runs out of steps or time, it extends itself without asking: it gets
-its starting step budget again, with the matching working time. A guest task's first extension, when it runs out of
-steps, adds steps only: its working time stays the guest limit, and running out of time wraps it up, with no extension
-and no card (a card's extension adds steps only too). The owner events record it, and the final
-report says so. The next time, you get a card in your DM with **Keep going** and **Wrap up now**; no answer wraps up. A
-task never gets more than three times its starting budget, and never more than 150 steps in all, so a budget of 100 gets
-one extension of 50. Spend ceilings are not extended. Self-directed tasks are never extended.
+**Extensions.** When one of your tasks first runs out of steps or time, Dom normally adds the starting step
+budget and the matching share of working time. If he needs more, you get a **Keep going** or **Wrap up now**
+card in your DM. No answer wraps up the task.
+
+**Builds you request.** With the default budget, Dom can go from 50 to 100 steps automatically. At step 100
+he can continue to 150 without a card only if a new check passed in steps 81–100 and working time remains.
+This adds no time or spending allowance. If you set a larger starting budget, the first automatic extension
+still stops at 100. A starting budget of 100 goes straight to this decision. Smaller budgets keep their
+earlier approval points.
+
+A first pass of the project tests, plugin self-test, browser checks or page acceptance counts. Repeating
+a pass, writing files or saying the build is nearly done earns no extension. A later failure of that check
+or a change to the brief retires the pass. The owner events explain why Dom continued, and the final report
+shows the total steps he added automatically.
+
+**Renewing a build.** At 150 steps, the desktop builder needs your approval for every additional 50 steps,
+even if checks are passing. Each **Continue +50** button works once and only for that decision. There is no
+fixed number of renewals. Choose **Wrap up now** or leave the card unanswered to end the build with a report.
+
+The card shows draft checks, outstanding verification, steps used, working time and estimated spend.
+It also shows how much time approval adds. With the default settings each renewal adds 20 minutes.
+With custom settings the time is proportional to the extra steps, up to one starting time allowance.
+Spend ceilings and loop protection remain in force across renewals.
+
+**Other tasks.** Ordinary desktop and guest tasks stop at three times their starting budget or 150 steps,
+whichever comes first. Guest tasks get one automatic step extension, then a card. Their time never
+increases. Running out of time ends guest work without a card. Self-directed tasks keep their planned
+budgets. Subscription agents keep their separately approved limits.
 
 **Wrapping up.** A task that is out of steps with no extension left, close to the end of its working time (the last
 15% of its starting time is kept back, at most 3 minutes; a tool still running then is stopped), or at its cost ceiling,
@@ -823,6 +844,16 @@ an approved skill the task opened stays whole. Only the text of old results chan
 included, go back as they were. A task whose step budget is over 50 (a larger `max_steps`, or an extension that takes it
 past 50) prunes old results instead of cutting them: past the newest 10, each becomes one line naming the tool it came
 from. It prunes before the budget goes past 50, not after.
+
+**Keeping track during a build.** Once old results are pruned, Dom's own builder keeps a short reminder of
+which draft checks ran, when they last passed or went unconfirmed, and what still needs checking. It uses
+fixed check names and step numbers. A change to the brief clears it. Edits can invalidate earlier results,
+so final verification still checks the actual build. The reminder lasts only for this attempt.
+
+For builds you request, the worker also compares the last six actions for short cycles and repeated
+unconfirmed checks. It can log one observation per attempt alongside the next check that passed and the
+reported outcome. This diagnostic stays out of the builder's instructions and never changes the budget,
+permissions or loop guard.
 
 ## Dashboard handoff
 
@@ -974,7 +1005,7 @@ once. The limits show on the Desktop hosts line of Settings.
 screenshots of a public page when the chat has them allowed (`allow_screenshots`, or a screenshot window you gave it).
 Never another file, page text or the browser's history; web addresses are stripped from the answer, and it is checked against your
 private notes before it is sent. If it cannot be written the chat gets a plain "couldn't get you a good answer". **You** see the whole task on
-Today → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A task that runs out of steps or time is extended as one of yours is (once by itself, then a card in your DM), and a task that only got part of the way tells the chat so ([Budgets and how a task ends](#budgets-and-how-a-task-ends)).
+Today → Tasks as usual, marked as a guest task with its chat and who asked, and get a short notice when it ends. A guest task can get more steps (once by itself, then a card in your DM) within its original time limit, and a task that only got part of the way tells the chat so ([Budgets and how a task ends](#budgets-and-how-a-task-ends)).
 
 **Starting one yourself.** In your DM, Dom's `guest_desktop_access` tool has a `run` action: Dom proposes a task for a named
 group or friend's chat from a brief Dom writes. The brief goes through the same checks as one a chat asked for, and then

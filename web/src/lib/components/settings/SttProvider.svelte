@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MobileSetting from "./MobileSetting.svelte";
   import { useLookScope } from "$lib/look.svelte";
   import Facts from "./Facts.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
@@ -238,6 +239,9 @@
     </Button>
   </StatusNote>
 {:else}
+  {@const missing = Boolean(view.api_key_env && !view.key_set)}
+  <MobileSetting title="Speech-to-text" icon={AudioLines} warn={missing || testResult?.ok === false}
+    summary={missing ? "Key missing" : testResult?.ok === false ? "Test failed" : host(view.base_url)}>
   <Card.Root aria-labelledby={`${id}-title`}>
     <Card.Header>
       <div class="flex items-center gap-3">
@@ -294,4 +298,5 @@
       </Button>
     </Card.Footer>
   </Card.Root>
+  </MobileSetting>
 {/if}

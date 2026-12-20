@@ -1,0 +1,1 @@
+- **Drafting lists and recovering replies.** Dom gets the field and example format before drafting a group list. After a delivery interruption, Dom is prompted to check what happened before saying a search came up empty.

@@ -1219,6 +1219,7 @@ export type WaitingData = {
 export type PluginRow = {
   name: string; status: string; ended: "rejected" | "retired" | null; hash: string; available: boolean; network: boolean; storage: boolean; test_run: Trial | null;
   page: boolean; // it has a page offered in the owner's DM
+  group_page: boolean; // opens through a live group share
   uploads: number; // bytes of viewers' uploads to its page, in every chat
 };
 export type PluginShare = { id: string; plugin: string; chat: string; scope: string; expires_at: string };
@@ -1375,6 +1376,8 @@ export type ChatContext = {
     first_at: string | null;
     last_at: string | null;
     tokens: number;
+    next_tokens?: number;
+    trim_blocked?: boolean;
     fixed_tokens: number;
     trims: number;
     percent: number | null;
@@ -1896,7 +1899,7 @@ export type SelfTestSummary = {
   note: string;
   results: { status: "warn" | "fail" | "skip"; name: string; detail: string }[];
 };
-export type SetupData = { rows: SetupRow[]; required_failing: number; selftest: SelfTestSummary | null };
+export type SetupData = { plugins_pending?: boolean; rows: SetupRow[]; required_failing: number; selftest: SelfTestSummary | null };
 export type SetupCheck = { status: "ok" | "warn" | "fail"; name: string; id: string; detail: string };
 
 /** GET /api/setup/jobs: whether scheduled jobs are on, and the starting points to file as a card. */

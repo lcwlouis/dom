@@ -1,0 +1,1 @@
+- **Time to first text.** The turn report now shows how long text replies took with and without a build running. It separates replies by whether a chat model answered and shows the first response on turns with a confirmed early reaction.

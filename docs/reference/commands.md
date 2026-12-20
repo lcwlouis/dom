@@ -27,6 +27,7 @@ them in its command menu and shows the numbered action buttons on command cards.
 | `/import` | Starts an owner-reviewed memory import. |
 | `/relay <chat> <text>` | For groups only. With `cross_chat_auto_send` on (the default), can send the exact text to an approved group. See [Relays](../guides/groups-and-friends.md#relays). |
 | `/export` | Sends a zip of everything Dom remembers: `SOUL.md`, `memory/`, `private/`, skills and presets. Never `.env`, `state.db` or backups; use `dom backup` for a full copy. |
+| `/modelchoice` | In the main Telegram DM, ask for the model switch card before the next chat reply. Only **Switch** approves the alternate model. |
 | `/tasks` | Lists desktop tasks with numbered buttons to cancel active tasks or delete finished ones. |
 | `/ownwork` | Lists self-directed tasks with numbered buttons to cancel active tasks or delete finished ones. |
 | `/studio` | Says which kinds of studio media (voice notes, round videos, photos, special videos, profile photo) are available, unavailable for now, or off. |

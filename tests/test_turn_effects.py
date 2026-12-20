@@ -257,7 +257,7 @@ async def test_a_move_overtaken_by_a_newer_edit_is_never_applied_over_it(make_ap
 async def test_a_call_stopped_after_its_row_committed_is_told_from_its_binding_not_redone(make_app):
     app = make_app()
     await online(app, OWNER)
-    await cut_off_mid_call(app, stop_inside(app, "schedule", after_commit=True), CREATE)
+    await cut_off_mid_call(app, stop_inside(app, "place", after_commit=True), CREATE)
     [effect] = await app.store.turn_effects(OWNER)
     assert effect["result"] is None and effect["object_id"] is not None  # bound in the reminder's own commit
 
@@ -273,7 +273,7 @@ async def test_a_committed_set_cancelled_before_recovery_is_never_set_again(make
     """R1, the replay's first case: the active list no longer shows it, but its binding does."""
     app = make_app()
     await online(app, OWNER)
-    await cut_off_mid_call(app, stop_inside(app, "schedule", after_commit=True), CREATE)
+    await cut_off_mid_call(app, stop_inside(app, "place", after_commit=True), CREATE)
     [row] = await reminders(app)
     assert await app.store.cancel_reminder(OWNER, row["id"])
 
@@ -288,7 +288,7 @@ async def test_a_committed_set_cancelled_before_recovery_is_never_set_again(make
 async def test_a_call_stopped_before_its_row_committed_is_answered_again_and_set_once(make_app):
     app = make_app()
     await online(app, OWNER)
-    await cut_off_mid_call(app, stop_inside(app, "schedule", after_commit=False), CREATE)
+    await cut_off_mid_call(app, stop_inside(app, "place", after_commit=False), CREATE)
     assert await reminders(app) == []
 
     after = Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("set for 1:30pm!")))
@@ -303,7 +303,7 @@ async def test_an_uncommitted_set_is_never_confirmed_by_another_reminder_with_it
     """R1, the replay's second case: a reminder with the same text at 18:00, made meanwhile, is not this 13:30 one."""
     app = make_app()
     await online(app, OWNER)
-    await cut_off_mid_call(app, stop_inside(app, "schedule", after_commit=False), CREATE)
+    await cut_off_mid_call(app, stop_inside(app, "place", after_commit=False), CREATE)
     after = Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("set for 1:30pm!")))
     restart(app, after, minutes=1)
     await app.dispatch.reminders.create("2026-01-01T18:00", "Walk the dog")  # unrelated, on the web page meanwhile

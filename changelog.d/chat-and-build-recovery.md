@@ -1,0 +1,3 @@
+- **Dashboard.** New look opens by default, including Inspect on a phone. An explicit Classic preference is kept.
+- **Chat.** In your main Telegram DM, send `/modelchoice` before a question to request a fresh switch card for that reply. Dom remembers a recent offer and keeps a progress question separate from build edits.
+- **Shared lists.** Decimal entry checks use the form's warning text. Stale edits reload the current rows while keeping your draft. An obsolete warning check calls for a fresh draft.

@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { test } from "./classic";
+import { expect, type Page } from "@playwright/test";
 import type { Reminder } from "../src/lib/api";
 import { PREVIEW_PORT as PORT } from "./preview";
 

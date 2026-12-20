@@ -526,7 +526,7 @@ def test_bad_records_fail_acceptance(change, reason):
 
 
 @needs_browser
-@pytest.mark.parametrize("scenario", ["none", "picker", "money"])
+@pytest.mark.parametrize("scenario", ["none", "picker", "money", "priority", "choices"])
 async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, scenario):
     from dom.desktop.build import Build
     from dom.desktop.worker import DesktopWorker
@@ -551,6 +551,8 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
     monkeypatch.setattr(box.check_runner, "start", with_browser)
     intake = "picker" if scenario == "picker" else "none"
     plugin = expenses_plugin() if scenario == "money" else records_plugin(PICKER if intake == "picker" else None)
+    if scenario == "choices":
+        plugin = choice_plugin("ok")
     name = plugin.manifest.name
     root = projects.container_path("owner", projects.plugin_project(name), box.projects_mount)
     files = {"plugin/" + path: data.decode() for path, data in plugin.files.items()}
@@ -562,38 +564,95 @@ async def test_record_build_from_owner_card_to_review(make_app, monkeypatch, sce
              f"Path({root!r}, 'tests').mkdir(exist_ok=True)")
     steps = [call("run_python", code=mkdir)]
     steps.extend(call("write_file", path=f"{root}/{path}", content=data) for path, data in files.items())
+    if scenario == "choices":
+        # Reach the real progress gate with a measured result at step 100.
+        # Padding turns carry no check evidence of their own.
+        steps.extend({"content": "Working."} for _ in range(99 - len(steps)))
+        steps.append(call("run_checks"))
     app.client = Engine(steps, call("finish", result="Built group records."))
     worker = adopt(app, DesktopWorker(app, box))
+    if scenario == "priority":
+        from test_mid_build_revision import judge, request
+        from test_usage import online
+
+        await online(app, OWNER)
+        app.dispatch.jev = judge("delta")
+        app.dispatch.jev.answers["order"] = {"type": "choice", "choice": "option0", "confidence": .99}
+        # Pause after the worker starts. The first version ignores the revision. Only a
+        # failed host check hands control back to the scripted builder for a repair.
+        entered, release = asyncio.Event(), asyncio.Event()
+        work = worker._work
+
+        async def paused(row, progress):
+            entered.set()
+            await release.wait()
+            return await work(row, progress)
+
+        monkeypatch.setattr(worker, "_work", paused)
+        path = "plugin/page/index.html"
+        app.client.fixes = [[call("write_file", path=f"{root}/{path}", content=files[path].replace(
+            "for (const row of data.records)",
+            "const rank = r => r.values[3] === 'both'; "
+            "for (const row of data.records.slice().sort((a,b) => rank(b) - rank(a)))"))]]
     turn = ctx(app)
     turn.mark_untrusted()
     requested = projects.check_page_spec(EXPENSES) if scenario == "money" else RECORDS
+    if scenario == "choices":
+        requested = choice_spec(ASSIGNMENT)
     if intake == "picker":
         requested = {**requested, "image_intake": intake}
     await PAGE_CAPABILITIES_TOOL.handler({"scope": "group", "state": "records", "image_intake": intake}, turn)
     brief = "Build a shared expense list and total the amount." if scenario == "money" else "Build editable allocations."
+    draft = requested
+    if scenario == "money":
+        records = draft["records"]
+        draft = {**draft, "records": {**records, "create": {**records["create"], "row": "Tea ($3.50)"}}}
     held = await DRAFT_PLUGIN_TOOL.handler({"name": name, "brief": brief, "why": plugin.manifest.description,
-                                           "page": requested}, turn)
+                                           "page": draft}, turn)
     assert "Waiting for the owner's OK" in held
     card, = await app.proposals.pending()
     spec = json.loads(card["body_json"])["build"]
     assert spec["page"] == requested and "editable records" in projects.spec_detail(spec)
     outcome = await app.proposals.decide(card["id"], True, revision=card["revision"])
     assert outcome.delivery == "started"
+    if scenario == "priority":
+        try:
+            await asyncio.wait_for(entered.wait(), 10)
+            assert "queued revision 1" in await request(app, "Actually, show rows assigned to both first.")
+            queued, = await app.store.desktop_tasks(OWNER)
+            assert Build.from_row(queued).page_spec == RECORDS
+        finally:
+            release.set()
+        requested = prioritized("both")
     await asyncio.wait_for(asyncio.shield(worker._job), 200)
     row, = await app.store.desktop_tasks(OWNER)
     build = Build.from_row(row)
     assert build.page_spec == requested and "revision conflict" in build.note()
+    if scenario == "none":
+        assert "type=button" in build.note() and "insertion order" in build.note()
     if intake == "picker":
         assert "Omit entry" in build.note() and "dom:fields" not in build.note()
     if scenario == "money":
         assert 'list_total = "amount"' in build.note() and "Omit entry" in build.note()
         assert "[data-record]" not in build.note()
     receipt = json.loads(row["receipt_json"])
+    if scenario == "priority":
+        assert json.loads(row["build_json"])["page"] == RECORDS
+        assert projects.stored_page_spec([row]) == requested
+        assert "show_first" in json.dumps(app.client.requests[0][0])
+        assert "Show matching rows first" in json.dumps(app.client.requests)
+        assert receipt["fix_rounds"] == 1
     assert row["outcome"] == "done", json.dumps(receipt, indent=2)
     assert receipt["plugin"]["acceptance"]["result"] == "passed"
     digest = receipt["plugin"]["hash"]
     review = await app.plugins.review(name, digest)
     assert "two viewers" in " ".join(review["build"]["lines"])
+    if scenario == "choices":
+        # One explicit check and one independent check on the commit.
+        assert (row["steps"], row["extra_steps"], row["auto_extra_steps"]) == (101, 100, 100)
+        assert browser.started == ["page", "accept", "page", "accept"]
+        assert "single select" in build.note()
+        assert "record_choice" in receipt["plugin"]["acceptance"]["ran"]
     if scenario == "money":
         assert "money_list" in receipt["plugin"]["acceptance"]["ran"]
     assert await app.plugins.approved() == []
@@ -773,3 +832,192 @@ def test_acceptance_refuses_template_bypass(markup):
     from dom.plugins import pages
     with pytest.raises(ValueError, match="template"):
         pages.frame_document(plugin)
+
+
+@needs_browser
+def test_expense_template_rejects_empty_values_with_exact_warning():
+    from dom.plugins import tools
+
+    records = EXPENSES["records"]
+    original = {**EXPENSES, "image_intake": "picker", "records": {
+        **records, "create": {**records["create"], "row": "Tea ($3.50)"},
+        "reject": [{"values": ["Jam", ""], "message": "Please add a price"},
+                   {"values": ["", "1.25"], "message": "An item is needed"}],
+    }}
+    spec = tools.draft_page_spec(original)
+    assert spec["records"]["create"]["row"] == records["create"]["row"]
+    assert original["records"]["create"]["row"] == "Tea ($3.50)"
+    assert spec["records"]["reject"][0]["message"] == "Enter a value for amount."
+    assert spec["records"]["reject"][1]["message"] == "Enter a value for item."
+    assert accept(expenses_plugin(), spec=spec)["result"] == acceptance.PASSED
+    # Keep exact matching after approval, including when the template disagrees.
+    spec["records"]["reject"][0]["message"] = "Wrong warning"
+    assert accept(expenses_plugin(), spec=spec)["reason"] == "record_warning"
+
+
+def test_list_draft_checks_amount_scale_even_after_another_formatted_field():
+    from dom import projects
+    from dom.plugins import tools
+
+    records = {**EXPENSES["records"], "fields": ["item", "fee", "amount"]}
+    for key in ("create", "edit", "other"):
+        case = records[key]
+        records[key] = {**case, "input": [case["input"][0], "1.00", case["input"][1]],
+                        "values": [case["values"][0], "100", case["values"][1]]}
+    records["create"]["values"][-1] = "35"
+    with pytest.raises(projects.ProjectError, match="whole-cent"):
+        tools.draft_page_spec({**EXPENSES, "records": records})
+
+
+def test_list_draft_keeps_every_field_in_order():
+    from dom.plugins import tools
+
+    records = {**EXPENSES["records"], "fields": ["item", "payer", "amount"]}
+    for key in ("create", "edit", "other"):
+        case = records[key]
+        records[key] = {**case, "input": [case["input"][0], "Lee", case["input"][1]],
+                        "values": [case["values"][0], "Lee", case["values"][1]]}
+    draft = tools.draft_page_spec({**EXPENSES, "records": records})
+    assert draft["records"]["create"]["row"] == "item: Tea payer: Lee amount: 3.50 units"
+
+
+@needs_browser
+def test_money_template_rejects_invalid_decimal_and_refreshes_a_bare_conflict():
+    from dom.plugins import tools
+
+    records = EXPENSES["records"]
+    spec = tools.draft_page_spec({**EXPENSES, "image_intake": "picker", "records": {
+        **records, "reject": [{"values": ["Apricot", "oops"], "message": "Some invented warning"}],
+    }})
+    files = dict(expenses_plugin().files)
+    original = b'return response(data, message="revision conflict")'
+    assert original in files["main.py"]
+    files["main.py"] = files["main.py"].replace(original, b'return json.dumps({"message":"revision conflict"})')
+    plugin = validate_plugin("group_expenses", files)
+    result = accept(plugin, spec=spec)
+    assert result["result"] == acceptance.PASSED, result
+    assert spec["records"]["reject"][0]["message"] != "Some invented warning"
+
+
+@needs_browser
+def test_form_submit_is_silent_in_the_sandbox():
+    # The frame allows scripts but not native form submission, even with preventDefault.
+    original = b'<button id="save">Save</button>'
+    form = b'<form id="form"><button type="submit" id="save">Save</button></form>'
+    plugin = mutated_records(
+        (PAGE_FILE, original, form),
+        (PAGE_FILE, b"document.querySelector('#save').onclick = async () => {",
+         b"document.querySelector('#form').onsubmit = async e => { e.preventDefault();"),
+    )
+    found = accept(plugin, spec=RECORDS)
+    assert found["reason"] == "record_silent"
+    assert "click" in acceptance.problem(found)
+
+
+def test_plain_examples_explain_how_to_correct_unexpected_input():
+    case = RECORDS["records"]["create"]
+    records = {**RECORDS["records"], "create": {**case, "input": case["values"]}}
+    with pytest.raises(projects.ProjectError, match="omit input"):
+        projects.check_records(records)
+
+
+def prioritized(value):
+    first = {"field": "assignment", "value": value}
+    return projects.check_page_spec({**RECORDS, "records": {**RECORDS["records"], "show_first": first}})
+
+
+@pytest.mark.parametrize("value", ["both", "second"])
+@needs_browser
+def test_display_priority_keeps_storage_order_and_rejects_an_unsorted_page(value):
+    spec = prioritized(value)
+    assert projects.snapshot_page_spec({"page": spec}) == spec
+    assert f"assignment = {value} first" in projects.page_spec_words(spec)
+    assert accept(records_plugin(), spec=spec)["reason"] == "record_order"
+    before = b"for (const row of data.records)"
+    after = (b"const priority = r => r.values[3] === '" + value.encode() +
+             b"'; for (const row of data.records.slice().sort((a,b) => priority(b) - priority(a)))")
+    assert accept(records_plugin(("page/index.html", before, after)), spec=spec)["result"] == "passed"
+    if value == "both":
+        # Both viewers must edit the original row even when it starts in second place.
+        records = spec["records"]
+        swapped = projects.check_page_spec({**spec, "records": {
+            **records, "create": records["edit"], "edit": records["create"],
+        }})
+        assert accept(records_plugin(("page/index.html", before, after)), spec=swapped)["result"] == "passed"
+
+
+def test_only_demonstrable_custom_record_priorities_are_accepted():
+    for priority in [{"field": "confirmed", "value": "yes"}, {"field": "assignment", "value": "none"},
+                     {"field": "missing", "value": "both"}, {"field": "assignment"}, None]:
+        with pytest.raises(projects.ProjectError):
+            projects.check_page_spec({**RECORDS, "records": {**RECORDS["records"], "show_first": priority}})
+    with pytest.raises(projects.ProjectError):
+        projects.check_page_spec({**prioritized("both"), "image_intake": "picker"})
+
+
+ASSIGNMENT = {"field": "assignment", "options": ["both", "first", "second"]}
+
+
+def choice_spec(*choices):
+    return projects.check_page_spec({**RECORDS, "records": {**RECORDS["records"], "choices": list(choices)}})
+
+
+def test_fixed_choices_are_explicit_and_compatible_with_the_examples():
+    spec = choice_spec(ASSIGNMENT)
+    assert projects.snapshot_page_spec({"page": spec}) == spec
+    assert "assignment (both, first, second)" in projects.page_spec_words(spec)
+    assert projects.with_priority(spec, {"field": "assignment", "value": "second"})["records"]["choices"] == [ASSIGNMENT]
+    for bad in [[], [None], [ASSIGNMENT, ASSIGNMENT], [dict(ASSIGNMENT, field="unknown")],
+                *[[dict(ASSIGNMENT, options=items)] for items in (
+                    ["both"], ["both", "second", ""], ["both", "Both", "second"],
+                    ["both", "first"], ["both", "second", 42], ["both", " second"])]]:
+        with pytest.raises(projects.ProjectError):
+            choice_spec(*bad)
+    with pytest.raises(projects.ProjectError):
+        projects.check_page_spec({**spec, "image_intake": "picker"})
+
+
+def choice_plugin(mode):
+    options = b"""document.createElement(name === 'assignment' ? 'select' : 'input');
+  if (name === 'assignment') {
+    for (const value of ['both', 'first', 'second']) input.add(new Option(value, value));
+  }"""
+    if mode == "missing":
+        options = options.replace(b"'first', ", b"")
+    if mode == "disabled":
+        options += b"\n  if (input.options) input.options[1].disabled = true;"
+    if mode == "wrong_label":
+        options = options.replace(b"Option(value,", b"Option('other',")
+    changes = [] if mode == "text" else [(PAGE_FILE, b"document.createElement('input');", options)]
+    guard = b'    if assignment not in ("first", "second", "both"):\n        return "pick an assignment"\n'
+    if mode == "bad_save":
+        guard = guard.replace(b'return "pick an assignment"', b'assignment = "first"')
+    if mode == "bad_edit":
+        changes.append(("main.py", b"    result = amounts(values)", b"""    if key and values[3] == "BOTH":
+        values[3] = "both"
+    result = amounts(values)"""))
+    changes.append(("main.py", b"    if confirmed", guard + b"    if confirmed"))
+    return mutated_records(*changes)
+
+
+@needs_browser
+@pytest.mark.parametrize("mode", ["ok", "text", "missing", "disabled", "wrong_label", "bad_save", "bad_edit"])
+def test_choice_requires_the_approved_dropdown_and_a_checked_save(mode):
+    spec = choice_spec(ASSIGNMENT)
+    found = accept(choice_plugin(mode), spec=spec)
+    if mode == "ok":
+        assert found["result"] == "passed" and "record_choice" in found["ran"], found
+    else:
+        assert (found["result"], found["reason"]) == ("failed", "record_choice"), found
+
+
+def test_choice_checks_follow_the_observed_create_and_edit_tools():
+    records = choice_spec(ASSIGNMENT)["records"]
+    run = acceptance.Run(dropped_call=("add", {"op": "old", "key": "", "revision": 0}),
+                         edit_tool="update", saves={3: {"key": "row", "op": "edit", "revision": 1}})
+    (add, created), (update, edited) = acceptance.invalid_choices(records, run, 3)
+    assert (add, created["key"], created["revision"]) == ("add", "", 0)
+    assert (update, edited["key"], edited["revision"]) == ("update", "row", 2)
+    assert created["values"][3] not in ASSIGNMENT["options"]
+    assert edited["values"][3] == "BOTH"
+    assert len({"old", "edit", created["op"], edited["op"]}) == 4

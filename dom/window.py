@@ -227,13 +227,24 @@ async def peek(store: Store, chat_id: int, config: Config, thread_id: int | None
     return Window(read.rows, read.tokens, trim_seq=read.state.trims), read.state.fixed
 
 
+async def preview(store: Store, chat_id: int, config: Config, thread_id: int | None = None) -> tuple[Window, int, Window]:
+    """Stored history and next-turn estimate from one read, without advancing the window."""
+    read = await _read(store, chat_id, config, None, thread_id)
+    held = Window(read.rows, read.tokens, trim_seq=read.state.trims)
+    return held, read.state.fixed, await _prepare(store, chat_id, config, thread_id, read, persist=False)
+
+
 async def load(
     store: Store, chat_id: int, config: Config, *, through_id: int | None = None, thread_id: int | None = None,
 ) -> Window:
     """The messages the model reads for this chat (or forum topic), trimming first if the prompt has reached its budget."""
     read = await _read(store, chat_id, config, through_id, thread_id)
+    return await _prepare(store, chat_id, config, thread_id, read, persist=True)
+
+
+async def _prepare(store: Store, chat_id: int, config: Config, thread_id: int | None, read: _Read, *, persist: bool) -> Window:
     rows, tokens, state = read.rows, read.tokens, read.state
-    if read.moved:
+    if persist and read.moved:
         await _save(store, chat_id, state, thread_id)
     held = Window(rows, tokens, trim_seq=state.trims)
     own = _own_limit(chat_id, config)
@@ -256,8 +267,9 @@ async def load(
     kept = replace(state, start=(first.id, first.created_at), trims=trims)
     if own:
         kept = replace(kept, cut=cut, cut_for=_cut_mark(trims, read.floor, own))
-    await _save(store, chat_id, kept, thread_id)
-    log.info("trimmed chat %s: dropped %d messages (about %d tokens)", chat_id, dropped, held.tokens)
+    if persist:
+        await _save(store, chat_id, kept, thread_id)
+        log.info("trimmed chat %s: dropped %d messages (about %d tokens)", chat_id, dropped, held.tokens)
     return Window(rows[dropped:], tokens - _prompt_tokens(rows[:dropped]), trim_seq=trims)
 
 

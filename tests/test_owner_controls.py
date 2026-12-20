@@ -106,6 +106,7 @@ def test_owner_commands():
         ("skills", "List, retire, restore and delete skills"),
         ("reminders", "List, cancel and delete reminders"),
         ("t3", "View T3 sign-in, machines and audit history"),
+        ("modelchoice", "Offer a model choice for the next chat reply"),
         ("tasks", "List, cancel and delete desktop tasks"),
         ("ownwork", "List, cancel and delete self-directed tasks"),
         ("assistant", "Assistant mode: /assistant on, off or status"),

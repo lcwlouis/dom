@@ -262,7 +262,7 @@
   {#if !data.enabled}
     <StatusNote
       title="Scheduled jobs are off"
-      detail="Turn on Scheduled jobs under Settings → What Dom may do to run or create jobs. Existing jobs stay saved here."
+      detail="Turn on Scheduled jobs under Settings → Permissions to run or create jobs. Existing jobs stay saved here."
       class="mb-4"
     >
       <Button variant="outline" size="sm" href="/app/system?section=permissions">Open Settings</Button>
@@ -291,11 +291,15 @@
         {/if}
         <InfoGlyph label="About job budgets">
           Per-run cap: {data.budget.run_usd === "unlimited" ? "No limit" : money(data.budget.run_usd)}.
-          Previews count toward today's spend. Dom's overall spend cap always applies. Change limits in Settings → What Dom may do.
+          Previews count toward today's spend. Dom's overall spend cap always applies. Change limits in Settings → Permissions.
         </InfoGlyph>
       </span>
       <span class="text-muted-foreground">
-        {data.budget.active_count}{data.budget.active_limit === "unlimited" ? " active" : ` of ${data.budget.active_limit} active`}
+        {#if data.enabled}
+          {data.budget.active_count}{data.budget.active_limit === "unlimited" ? " active" : ` of ${data.budget.active_limit} active`}
+        {:else}
+          {jobs.length} saved
+        {/if}
       </span>
     </div>
     <div class="flex items-center gap-2">
@@ -342,10 +346,10 @@
             <CalendarClock class="size-5 shrink-0 text-signal" aria-hidden="true" />
             <span class="min-w-0 flex-1">
               <span class="block font-medium">{job.title}</span>
-              <span class="block text-sm text-muted-foreground">{job.next_run ? `Next · ${job.next_run}` : scheduleLabel(job.days, job.at)} · {data.timezone}</span>
+              <span class="block text-sm text-muted-foreground">{data.enabled && job.next_run ? `Next · ${job.next_run}` : scheduleLabel(job.days, job.at)} · {data.timezone}</span>
             </span>
             <span class="grid justify-items-end gap-1 text-xs">
-              <Badge variant={job.status === "active" ? "secondary" : "outline"}>{job.status === "active" ? "Active" : "Paused"}</Badge>
+              <Badge variant={data.enabled && job.status === "active" ? "secondary" : "outline"}>{job.status === "paused" ? "Paused" : data.enabled ? "Active" : "Saved"}</Badge>
               {#if job.last_run}<span>{runStateLabel(job.last_run.state)}</span>{/if}
             </span>
           </button>
@@ -380,10 +384,10 @@
             />
             {/key}
           {:else}
-            {#if job.next_run}<p class="font-medium">Next · {job.next_run} · {data.timezone}</p>{/if}
-            {#if job.waits_for_tomorrow}<p>Today's slot already ran. The change starts on the next scheduled day.</p>{/if}
-            {#if job.in_sleep}<p>During sleep hours. Dom waits until he wakes to send it.</p>{/if}
-            <p class="text-sm text-muted-foreground">{job.status === "paused" ? pauseTooltip(job) : "Stops future runs. A run already going is not stopped."}</p>
+            {#if data.enabled && job.next_run}<p class="font-medium">Next · {job.next_run} · {data.timezone}</p>{/if}
+            {#if data.enabled && job.waits_for_tomorrow}<p>Today's slot already ran. The change starts on the next scheduled day.</p>{/if}
+            {#if data.enabled && job.in_sleep}<p>During sleep hours. Dom waits until he wakes to send it.</p>{/if}
+            <p class="text-sm text-muted-foreground">{job.status === "paused" ? pauseTooltip(job) : !data.enabled ? "Scheduled jobs are off. This schedule is saved." : "Pausing stops future runs. Work already started may still incur costs."}</p>
             <div class="flex flex-wrap gap-2">
                     <Button
                       variant="outline"

@@ -34,7 +34,6 @@
     formatObservationAge,
     formatStepBudget,
     guardDeskData,
-    isTerminalTaskStatus,
     lifecycleLabel,
     markDisconnected,
     parseAttemptParam,
@@ -240,6 +239,12 @@
 
   const activeDesk = $derived(guardedDesk ?? desk.data);
   const items = $derived(workItems(activeDesk?.task ?? null, activeDesk?.history ?? [], own.data?.tasks ?? []));
+  let desktopOnly = $state(false);
+  const desktopItems = $derived(items.filter(item => item.kind === "desk"));
+  function filterDesktop(enabled: boolean) {
+    selected = null;
+    desktopOnly = enabled;
+  }
   const statuses: Status[] = ["running", "waiting", "queued", "done", "partial", "held", "blocked", "failed", "cancelled"];
   const deskStatusMap: Record<string, Status> = {
     queued: "queued",
@@ -308,44 +313,44 @@
       <InfoGlyph label="About the desktop">Dom has no computer to work on. Turn on desktop mode in his config to give him one.</InfoGlyph>
     </p>
   {:else}
-    {#if data.task?.status === "waiting_owner" && !(ended?.id === data.task.id && ended.steps === data.task.steps)}
-      {@const task = data.task}
-      <div class="rounded-xl border mb-3 border-status-waiting/50 bg-tint p-3">
-        <p class="flex items-center gap-1.5 font-semibold text-signal-strong">
-          Dom needs you
-          <InfoGlyph label="About handoffs">Logins you make here are kept for later tasks.</InfoGlyph>
-        </p>
-        <p class="mt-1 text-sm break-words">Dom needs you to log in{data.handoff_host ? ` on ${data.handoff_host}` : ""}: {task.error}</p>
-        <p class="mt-1 line-clamp-2 text-meta break-words text-muted-foreground">Task #{task.id}: {task.brief}</p>
-        <div class="mt-3 flex flex-wrap gap-2">
-          <Button href={data.viewer}>Open live viewer <ExternalLink data-icon="inline-end" aria-hidden="true" /></Button>
-          <Button variant="secondary" disabled={desk.busy} onclick={() => resume(task)}>I'm done, resume Dom</Button>
-        </div>
-      </div>
-    {/if}
+    {@const handoff = data.task?.status === "waiting_owner" && !(ended?.id === data.task.id && ended.steps === data.task.steps)}
+    {@const inlineComputer = data.task && data.status === "ready" && !data.error && data.containers.length <= 1}
     {#if data.task}
       {@const activeTask = data.task}
       {@const activeItem = items.find((i) => i.kind === "desk" && i.task.id === activeTask.id)}
       {@const age = formatObservationAge(activeTask.inspect)}
       <div
         data-active-build-row=""
-        class="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-surface px-4 py-3"
+        class="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 {handoff ? 'border-status-waiting/50 bg-tint' : 'bg-surface'}"
       >
         <div class="grid min-w-0 flex-[1_1_18rem] gap-1">
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2">
             <StatusGlyph status={deskStatusMap[activeTask.status] ?? "running"} />
-            <span class="font-medium text-foreground [overflow-wrap:anywhere]">{shortTitle(activeTask.brief)}</span>
+            <span class="font-medium text-foreground [overflow-wrap:anywhere]" title={activeTask.brief}>{shortTitle(activeTask.brief)}</span>
             <Badge variant="outline" class="font-mono text-[0.75rem]">Attempt {activeTask.attempt ?? 1}</Badge>
           </div>
-          <p class="text-sm text-foreground [overflow-wrap:anywhere]">{compactInspectLine(activeTask)}</p>
+          {#if handoff}
+            <p class="flex items-start gap-1 text-sm font-medium [overflow-wrap:anywhere]">
+              <span>Dom needs you to log in{data.handoff_host ? ` on ${data.handoff_host}` : ""}. {activeTask.error}</span>
+              <InfoGlyph label="About handoffs">Logins you make here are kept for later tasks.</InfoGlyph>
+            </p>
+          {:else}
+            <p class="text-sm text-foreground [overflow-wrap:anywhere]">{compactInspectLine(activeTask)}</p>
+          {/if}
           <p class="text-xs text-muted-foreground tabular-nums">
-            {lifecycleLabel(activeTask.status)}{age ? ` · ${age}` : ""} · {formatStepBudget(activeTask)}
+            {inlineComputer ? "Computer ready · " : ""}{lifecycleLabel(activeTask.status)}{age ? ` · ${age}` : ""} · {formatStepBudget(activeTask)}
           </p>
         </div>
-        <div class="flex shrink-0 flex-wrap items-center gap-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          {#if handoff}
+            <Button size="sm" href={data.viewer}>Open live viewer <ExternalLink data-icon="inline-end" aria-hidden="true" /></Button>
+            <Button size="sm" variant="secondary" disabled={desk.busy} onclick={() => resume(activeTask)}>I'm done, resume Dom</Button>
+          {:else if inlineComputer}
+            <Button size="sm" href={data.viewer} variant="secondary">Full-screen viewer <ExternalLink data-icon="inline-end" aria-hidden="true" /></Button>
+          {/if}
           <Button
             size="sm"
-            variant="default"
+            variant={handoff ? "outline" : "default"}
             onclick={() => openInspect(activeTask.id, activeTask.attempt ?? 1, "activity")}
           >
             <Eye data-icon="inline-start" aria-hidden="true" /> Inspect
@@ -393,35 +398,41 @@
     {/if}
 
     <!-- Computer state is independent of the active task. -->
-    <Card.Root class="mt-3 mb-5 py-3" aria-labelledby="desk-computer">
-      <Card.Content class="grid gap-3">
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <Monitor class="size-5 text-signal" aria-hidden="true" />
-          <h2 id="desk-computer" class="text-title font-semibold">{data.containers.length > 1 ? data.container : "Computer"} {data.status}</h2>
-          <div class="ml-auto flex flex-wrap gap-2">
-            {#if data.status === "stopped" || data.status === "error"}
-              <Button size="sm" disabled={desk.busy} onclick={() => computer("start")}>{data.on_this_machine ? "Start computer" : "Connect to computer"}</Button>
-            {/if}
-            {#if data.status === "ready"}
-              <Button size="sm" href={data.viewer} variant="secondary">Full-screen viewer <ExternalLink data-icon="inline-end" aria-hidden="true" /></Button>
-            {/if}
-            {#if data.on_this_machine && (data.status === "ready" || data.status === "error") && !data.task}
-              <Button size="sm" variant="outline" disabled={desk.busy} onclick={() => computer("stop")}>Stop computer</Button>
-            {/if}
+    {#if !inlineComputer}
+      <Card.Root class="mt-3 mb-5 py-3" aria-labelledby="desk-computer">
+        <Card.Content class="grid gap-3">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <Monitor class="size-5 text-signal" aria-hidden="true" />
+            <h2 id="desk-computer" class="text-title font-semibold">{data.containers.length > 1 ? data.container : "Computer"} {data.status}</h2>
+            <div class="ml-auto flex flex-wrap gap-2">
+              {#if data.status === "stopped" || data.status === "error"}
+                <Button size="sm" disabled={desk.busy} onclick={() => computer("start")}>{data.on_this_machine ? "Start computer" : "Connect to computer"}</Button>
+              {/if}
+              {#if data.status === "ready" && !handoff}
+                <Button size="sm" href={data.viewer} variant="secondary">Full-screen viewer <ExternalLink data-icon="inline-end" aria-hidden="true" /></Button>
+              {/if}
+              {#if data.on_this_machine && (data.status === "ready" || data.status === "error") && !data.task}
+                <Button size="sm" variant="outline" disabled={desk.busy} onclick={() => computer("stop")}>Stop computer</Button>
+              {/if}
+            </div>
           </div>
-        </div>
-        {#if data.error}
-          <p role="alert" class="rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm break-words text-coral">{data.error}</p>
-        {/if}
+          {#if data.error}
+            <p role="alert" class="rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm break-words text-coral">{data.error}</p>
+          {/if}
 
-      </Card.Content>
-    </Card.Root>
+        </Card.Content>
+      </Card.Root>
+    {/if}
   {/if}
 
   <section aria-labelledby="work-tasks" class="grid gap-3">
     <div class="flex flex-wrap items-center gap-1.5">
-      <h2 id="work-tasks" class="text-title font-semibold">Tasks</h2>
-      <InfoGlyph label="About tasks">Desktop tasks you gave Dom and work he set himself, newest first. Open one for its steps, result and screenshots.</InfoGlyph>
+      <h2 id="work-tasks" class="text-title font-semibold">Task history</h2>
+      <InfoGlyph label="About tasks">Desktop tasks you gave Dom and work he set himself, newest first. Open a desktop task for its Inspect activity and receipt.</InfoGlyph>
+      {#if desktopOnly || items.length > desktopItems.length}
+        <Button size="sm" class="ml-auto min-h-11" variant={desktopOnly ? "secondary" : "ghost"} aria-pressed={desktopOnly}
+          onclick={() => filterDesktop(!desktopOnly)}>Desktop only</Button>
+      {/if}
     </div>
     {#if own.data?.guard && !own.data.guard.ok}
       <!-- A warning the owner must act on stays as words. -->
@@ -431,7 +442,7 @@
       </p>
     {/if}
     <StripList
-      {items}
+      items={desktopOnly ? desktopItems : items}
       key={(item) => item.key}
       strip={(item) => ({
         status: item.status,
@@ -443,11 +454,14 @@
         chip: true,
       })}
       label="Tasks, newest first"
+      class={selected && !inspectOpen ? "lg:grid-cols-[minmax(0,1fr)_minmax(21rem,45%)]" : ""}
       bind:selected
       search="Filter tasks"
       {statuses}
+      compactStatuses
       level={3}
       name="Tasks"
+      contained={false}
       preview={false}
     >
       {#snippet actions(item)}
@@ -469,6 +483,9 @@
         {:else}
           <RowMenu label={`Actions for ${nameOf(item)}`} disabled={desk.busy || own.busy}>
             {#if item.kind === "desk"}
+              <DropdownMenu.Item onSelect={() => openInspect(item.task.id, item.task.attempt ?? 1, "activity")}>
+                <Eye aria-hidden="true" /> Inspect activity
+              </DropdownMenu.Item>
               <DropdownMenu.Item onSelect={() => openInspect(item.task.id, item.task.attempt ?? 1, "receipt")}>
                 <Eye aria-hidden="true" /> View receipt
               </DropdownMenu.Item>
@@ -480,9 +497,21 @@
         {/if}
       {/snippet}
       {#snippet details(item)}
+        {#if item.kind === "desk"}
+          <Button class="mb-3" variant="secondary" onclick={() => openInspect(item.task.id, item.task.attempt ?? 1, "activity")}>
+            <Eye data-icon="inline-start" aria-hidden="true" /> Inspect activity
+          </Button>
+        {:else}
+          <div class="mb-3 rounded-lg bg-raised px-3 py-2 text-sm">
+            <p class="text-muted-foreground">Dom’s own work has no Inspect trace here. Open a desktop task to inspect its activity.</p>
+            {#if desktopItems.length}
+              <button class="min-h-11 font-medium text-signal-strong" onclick={() => filterDesktop(true)}>Show desktop tasks →</button>
+            {/if}
+          </div>
+        {/if}
         <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-body">
           <dt class="text-muted-foreground">Task</dt>
-          <dd class="tabular-nums">#{item.task.id}, {kindOf(item).toLowerCase()}, {item.word}</dd>
+          <dd class="tabular-nums">#{item.task.id} · {kindOf(item)}</dd>
           {#if item.brief.replace(/\.$/, "") !== item.title}
             <dt class="text-muted-foreground">Brief</dt>
             <dd class="break-words">{item.brief}</dd>
@@ -538,11 +567,11 @@
             <figcaption class="flex items-center gap-1.5 text-meta text-muted-foreground">
               <Globe class="size-3.5" aria-hidden="true" /> {item.kind === "own" && item.task.build ? "In his own words (not checked)" : "Result, as the web gave it (not checked)"}
             </figcaption>
-            <ResultText text={item.task.result} class="max-h-80 overflow-auto rounded-lg border border-dashed bg-canvas/50 p-3 text-sm" />
+            <ResultText text={item.task.result} class="rounded-lg border border-dashed bg-canvas/50 p-3 text-sm" />
           </figure>
         {/if}
         {#if item.task.error && item.task.status !== "waiting_owner"}
-          <p class="mt-4 max-h-72 overflow-auto rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm wrap-anywhere whitespace-pre-wrap text-coral">{item.task.error}</p>
+          <p class="mt-4 rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm wrap-anywhere whitespace-pre-wrap text-coral">{item.task.error}</p>
         {/if}
         {#if item.kind === "own" && item.task.build?.piece}
           {@const archive = item.task.build.piece.archive}
@@ -567,20 +596,6 @@
         {/if}
 
         <div class="mt-5 flex flex-wrap gap-2">
-          {#if item.kind === "desk"}
-            <Button
-              size="sm"
-              variant="secondary"
-              onclick={() =>
-                openInspect(
-                  item.task.id,
-                  item.task.attempt ?? 1,
-                  isTerminalTaskStatus(item.task.status) ? "receipt" : "activity",
-                )}
-            >
-              <Eye data-icon="inline-start" aria-hidden="true" /> {isTerminalTaskStatus(item.task.status) ? "Open receipt" : "Inspect"}
-            </Button>
-          {/if}
           {#if item.live}
             <Button size="sm" variant="outline" disabled={desk.busy || own.busy} onclick={() => (ending = item)}>
               <CircleStop data-icon="inline-start" aria-hidden="true" /> Cancel task
@@ -597,7 +612,7 @@
   </section>
 {/snippet}
 
-<LookScope class="pb-24 [&_[data-page-head]_button]:min-h-11 [&_[data-page-head]_button]:min-w-11 [overflow-wrap:anywhere]">
+<LookScope class="max-lg:pb-24 [&_[data-page-head]_button]:min-h-11 [&_[data-page-head]_button]:min-w-11 [overflow-wrap:anywhere]">
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb} />
 <PageTabs {destination} {tab} />
 
@@ -620,6 +635,7 @@
           bind:open={inspectOpen}
           bind:activeTab={() => inspectTab, selectTab}
           refreshError={desk.failed}
+          oninspect={openInspect}
           onclose={closeInspect}
         />
       {/if}

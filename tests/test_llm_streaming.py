@@ -422,3 +422,106 @@ async def test_usage_is_recorded_when_a_stream_fails_after_its_usage_chunk(quick
     with pytest.raises(httpx.TransportError):
         await client(handler, usage=Recorder()).complete([], [])
     assert recorded == [USAGE]
+
+
+def test_streamed_money_example_is_a_complete_page_with_one_shared_row_schema():
+    from dom.plugins.draft_stream import streamable
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, draft_page_spec
+
+    original = DRAFT_PLUGIN_TOOL.openai_schema()
+    page = original["function"]["parameters"]["properties"]["page"]
+    text = streamable(original)["function"]["parameters"]["properties"]["page"]["description"]
+    description, sample = text.split("Complete money page example: ")
+    assert description.count("Only for list_total. Omit input entirely on other pages.") == 1
+    assert all(f'"{key}"' in description for key in page["properties"])
+    records = draft_page_spec(json.loads(sample))["records"]
+    assert records["fields"] == ["item", "amount"] and records["list_total"] == "amount"
+    assert records["reject"][0]["values"] == ["", "2.40"]
+    # An edit-only addition in the offered schema must never disappear into a shorthand.
+    changed = json.loads(json.dumps(original))
+    props = changed["function"]["parameters"]["properties"]["page"]["properties"]
+    props["records"]["properties"]["edit"]["description"] = "edit-specific rule"
+    assert "edit-specific rule" in streamable(changed)["function"]["parameters"]["properties"]["page"]["description"]
+
+
+@pytest.mark.parametrize("tail", ["", "}"])
+async def test_local_draft_streams_the_page_and_restores_it_before_the_tool_runs(tail):
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, draft_page_spec
+
+    tools = [DRAFT_PLUGIN_TOOL.openai_schema(), {"type": "function", "function": {"name": "another"}}]
+    original = json.loads(json.dumps(tools))
+    page = {"scope": "group", "shared_state": True, "records": {
+        "fields": ["product", "price"], "list_total": "price",
+        "create": {"input": ["Ink", "2.10"], "values": ["Ink", "210"], "row": "Ink 2.10"},
+        "edit": {"input": ["Ink", "2.20"], "values": ["Ink", "220"], "row": "Ink 2.20"},
+        "other": {"input": ["Pen", "3.00"], "values": ["Pen", "300"], "row": "Pen 3.00"},
+    }}
+
+    def handler(request):
+        draft, other = json.loads(request.content)["tools"]
+        props = draft["function"]["parameters"]["properties"]
+        # Object parameters are buffered by some local parsers. Only a string emits incremental deltas.
+        assert props["page"]["type"] == "string"
+        assert "list_total" in props["page"]["description"]
+        assert "never quoted JSON" not in props["page"]["description"]
+        before = original[0]["function"]["parameters"]["properties"]
+        assert props == {**before, "page": props["page"]}
+        assert other == original[1]
+        args = json.dumps({"name": "ledger", "brief": "A list", "page": json.dumps(page) + tail})
+        return streaming(sse(
+            chunk({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "draft_plugin"}}]}),
+            *(chunk({"tool_calls": [{"index": 0, "function": {"arguments": args[i:i + 7]}}]})
+              for i in range(0, len(args), 7)),
+            chunk(finish="tool_calls"),
+        ))
+
+    reply = await client(handler).complete([], tools)
+    arguments = json.loads(reply["tool_calls"][0]["function"]["arguments"])
+    assert arguments == {"name": "ledger", "brief": "A list", "page": page}
+    assert draft_page_spec(arguments["page"])["records"]["edit"]["values"] == ["Ink", "220"]
+    assert tools == original
+    assert original[0]["function"]["parameters"]["properties"]["page"]["type"] == "object"
+
+
+@pytest.mark.parametrize("text", [
+    "false", "null", "{}", "[]", '{"none":false}', '{"none":true,"scope":"group"}',
+    '{"scope":"group","shared_state":true', '{"scope":"group","scope":"owner_dm","shared_state":false}',
+    '{"scope":"group","shared_state":false} trailing', '{"scope":"group","shared_state":false,"extra":1}',
+])
+async def test_invalid_streamed_page_cannot_become_a_no_page_build(text):
+    from dom import projects
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, draft_page_spec
+
+    def handler(request):
+        args = json.dumps({"name": "ledger", "brief": "A list", "page": text})
+        return streaming(sse(chunk({"tool_calls": [{"index": 0, "function": {
+            "name": "draft_plugin", "arguments": args}}]}), chunk(finish="tool_calls")))
+
+    reply = await client(handler).complete([], [DRAFT_PLUGIN_TOOL.openai_schema()])
+    args = json.loads(reply["tool_calls"][0]["function"]["arguments"])
+    with pytest.raises(projects.ProjectError):
+        draft_page_spec(args.get("page"))
+
+
+async def test_page_translation_is_only_for_an_offered_local_draft_even_when_stream_is_ignored():
+    from dom.adapters import WithheldTools
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL
+
+    draft = DRAFT_PLUGIN_TOOL.openai_schema()
+    requests = []
+    args = json.dumps({"page": '{"none":true}'})
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        calls = [{"function": {"name": name, "arguments": args}} for name in ("draft_plugin", "another")]
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "tool_calls": calls}}]})
+
+    local = await client(handler).complete([], [draft])
+    hosted = await client(handler, "model.example.com").complete([], [draft])
+    withheld = await client(handler).complete([], WithheldTools([draft]))
+    assert requests[0]["tools"][0]["function"]["parameters"]["properties"]["page"]["type"] == "string"
+    assert requests[1]["tools"] == [draft] and "stream" not in requests[1]
+    assert "tools" not in requests[2]
+    assert json.loads(local["tool_calls"][0]["function"]["arguments"]) == {"page": {"none": True}}
+    assert local["tool_calls"][1]["function"]["arguments"] == args
+    assert hosted["tool_calls"][0]["function"]["arguments"] == withheld["tool_calls"][0]["function"]["arguments"] == args

@@ -1,0 +1,1 @@
+- **Plugin drafts on local models.** Dom can now receive a long page specification as the model writes it. This prevents a server buffering the entire page from triggering a timeout and switching providers during an active draft.

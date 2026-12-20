@@ -142,7 +142,9 @@
     if (Date.now() < settleUntil && openTurn === null && nearBottom(400)) scroller?.scrollTo({ top: scroller.scrollHeight });
   }
   /** Where the owner is in this view, kept for coming back to it (the new look). */
+  let above = $state(false);
   function mark() {
+    above = (scroller?.scrollTop ?? 0) > 0;
     if (place !== null && loaded && scroller) scrolls.set(place, { top: scroller.scrollTop, bottom: nearBottom() });
   }
   const nearBottom = (within = 120) => !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < within;
@@ -438,6 +440,7 @@
     onscroll={mark}
     tabindex="0"
     role="log"
+    style:mask-image={fresh && above ? "linear-gradient(transparent, black 10px)" : undefined}
     aria-label={sided ? `Side thread${threadInfo ? `: ${threadInfo.title}` : ""}` : full ? "Conversation with Dom" : `Conversation in ${title}`}
     aria-live="polite"
     class={cn("relative min-h-0 flex-1 overflow-y-auto px-3 max-lg:overscroll-contain py-4 sm:px-5", !fresh && pinScroll)}
@@ -458,7 +461,7 @@
       </StatusNote>
     {:else if !loaded}
       <p class="sr-only" role="status">Loading the conversation…</p>
-      <div class="grid gap-3" aria-hidden="true">
+      <div class="grid gap-3" aria-hidden="true" data-skeleton>
         {#each [0, 1, 2] as index (index)}<div class="skeleton h-12 w-2/3 rounded-2xl {index % 2 ? 'ml-auto' : ''}"></div>{/each}
       </div>
     {:else}

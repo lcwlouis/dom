@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
+from types import EllipsisType
 from typing import TYPE_CHECKING, TypeVar
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
@@ -446,23 +447,27 @@ class Reminders:
 
     async def place(
         self, when: str, text: str, importance: str, repeat: str, *, source: str = "", zone: str = "", key: str = "",
+        chat_goal: int | None | EllipsisType = ...,
     ) -> tuple[int, datetime, bool]:
         """`schedule`, also saying whether this call made the reminder. A client `key` makes a repeated call return
         the first one's reminder and False (see `Store.create_reminder`); a key used for a different reminder raises
-        ReminderKeyReused."""
+        ReminderKeyReused. Only the DM tool supplies chat_goal (None for a standalone request), so it can
+        confirm an identical active reminder and link any new check-in atomically."""
         app = self.app
         text, due, tz = self.plan(when, text, importance, repeat, zone)
         reminder_id, created = await app.store.create_reminder(
             app.owner_id, text, due.isoformat(), importance, repeat, self._now().isoformat(), MAX_ACTIVE, source, key,
-            self._key_digest(when, text, importance, repeat, zone),
+            self._key_digest(when, text, importance, repeat, zone), chat_goal=chat_goal,
         )
         if reminder_id is None:
             raise TooManyReminders(f"at most {MAX_ACTIVE} active reminders")
         if not created:
             log.info("reminder #%s already holds this text and time or key; not created again", reminder_id)
         else:
-            await app.store.record_owner_event(
-                f"Scheduled {importance} reminder #{await app.store.public_id('r', reminder_id)} for {due.isoformat()}")
+            ref = await app.store.public_id("r", reminder_id)
+            await app.store.record_owner_event(f"Scheduled {importance} reminder #{ref} for {due.isoformat()}")
+            if isinstance(chat_goal, int):
+                await app.store.record_owner_event(f"Linked reminder #{ref} to goal #{await app.store.public_id('g', chat_goal)}")
         return reminder_id, due.astimezone(tz), created
 
     async def propose_import(self, when: str, text: str, importance: str, repeat: str, *, source: str,

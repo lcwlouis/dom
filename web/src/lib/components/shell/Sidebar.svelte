@@ -53,7 +53,13 @@
     event.preventDefault();
     toggle();
   }
-  $effect(() => () => clearTimeout(timer));
+  // A destination selected from the peek must not open underneath it, even
+  // if the mouse stays over the rail or the hover timer is still pending.
+  $effect(() => {
+    void path;
+    peek = false;
+    return () => clearTimeout(timer);
+  });
 </script>
 
 <svelte:window onkeydown={shortcut} />

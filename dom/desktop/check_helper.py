@@ -827,7 +827,7 @@ ACCEPT_TEXT = 200_000  # of a frame's visible text, per read (a longer one is cu
 # the control itself (nothing over it, nothing clipping it); and a label given only as text must be visible (not in
 # transparent ink). Answers "pressed", "unusable" (the button is there but a person couldn't press it) or "missing".
 # The label goes in as JSON.
-PRESS = """(({label, names, values, target, read}) => {
+PRESS = """(({label, names, values, target, edit_index, read}) => {
   const norm = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
   const clear = (color) => color === 'transparent' || /^rgba\\(.*,\\s*0(\\.0+)?\\)$/.test(color);
   const usable = (item, byText) => {
@@ -844,7 +844,7 @@ PRESS = """(({label, names, values, target, read}) => {
     const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
     return hit !== null && (hit === item || item.contains(hit));
   };
-  const fields = [...document.querySelectorAll('input:not([type]), input[type=text], input[type=search], input[type=number], textarea')];
+  const fields = [...document.querySelectorAll('input:not([type]), input[type=text], input[type=search], input[type=number], textarea, select')];
   const fieldFor = name => fields.find(item => item.name === name && !item.readOnly && usable(item, true));
   if (read) {
     const visible = item => usable(item, true) ? norm(item.innerText) : null;
@@ -852,7 +852,16 @@ PRESS = """(({label, names, values, target, read}) => {
     const status = document.querySelector('[data-message]');
     const total = document.querySelector('#dom-list-total');
     const footers = [...document.querySelectorAll('#dom-rows tfoot')].map(visible);
-    return JSON.stringify({rows, total: total && visible(total), footers,
+    const dropdowns = names.map(name => {
+      const field = fieldFor(name);
+      if (!field || field.tagName !== 'SELECT' || field.multiple) return null;
+      return [...field.options].map(option => {
+        if (option.matches(':disabled') || option.closest('[hidden]') ||
+            getComputedStyle(option).display === 'none' || option.label !== option.value) return null;
+        return option.value;
+      });
+    });
+    return JSON.stringify({rows, total: total && visible(total), footers, dropdowns,
       message: status && visible(status), draft: names.map(name => fieldFor(name)?.value)});
   }
   if (names) {
@@ -866,7 +875,7 @@ PRESS = """(({label, names, values, target, read}) => {
       }
     }
   } else for (const field of fields) {
-    if (field.readOnly || field.value || !usable(field, false)) continue;
+    if (field.tagName === 'SELECT' || field.readOnly || field.value || !usable(field, false)) continue;
     field.value = field.type === 'number' ? '1' : 'Sample item';
     for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true }));
   }
@@ -877,7 +886,8 @@ PRESS = """(({label, names, values, target, read}) => {
     const byName = [item.getAttribute('aria-label'), item.value].some((text) => norm(text) === label);
     if (byName || norm(item.textContent) === label) named.push([item, !byName]);
   }
-  const found = named.find(([item, byText]) => usable(item, byText));
+  const found = edit_index === undefined ? named.find(([item, byText]) => usable(item, byText))
+                                         : named.filter(([item, byText]) => usable(item, byText))[edit_index];
   if (!found) return named.length ? 'unusable' : 'missing';
   found[0].click();
   return 'pressed';

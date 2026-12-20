@@ -63,10 +63,17 @@ PASSED, FAILED, UNVERIFIED, SKIPPED = "passed", "failed", "unverified", "skipped
 # What the builder is told to do about a failure, in its fix round (`problem`).
 FIXES = {
     "record": "Use the named fields, exact result rows and records storage format from the page specification.",
+    "record_choice": "Use a named single select for each choices field with the exact enabled labels and values "
+                     "in order. The Save tool must reject other values with a message and no write.",
+    "record_order": "Show matching rows first on every render, including after edits. Keep storage in insertion order.",
     "record_scale": "Keep decimal entry in the trusted template and pass whole-cent strings to the save tool.",
     "record_total": "Declare the requested list_total money field and return the full list from read and save.",
     "record_retry": "Keep the operation id and replay the identical Save. Deduplicate in the tool before writing.",
-    "conflict": "Compare revision in the tool, return revision conflict and keep the form values while refreshing.",
+    "conflict": "Compare revision in the tool. Return and display exactly 'revision conflict' in [data-message] "
+                "and keep the draft while refreshing. Put any explanation outside [data-message].",
+    "record_silent": "Save showed no visible warning. The sandbox blocks form submission. On custom pages use "
+                     "a type=button click handler, not a submit listener. Show the warning in [data-message].",
+    "record_warning": "The invalid entry was rejected, but the warning differed. Check the field schema and approved warning.",
     "validation": "Show the exact warning in [data-message] and leave storage unchanged.",
     "record_leak": "Only read and save the current chat's storage blob.",
     "picker": "Use the Dom template without entry, page files or send. Check fields, columns, read and submit.",
@@ -142,6 +149,10 @@ def requirement(plugin: Plugin, spec: dict | None) -> dict | None:
     if not plugin.manifest.storage:
         return result(FAILED, "no_state")
     if records := spec.get("records"):
+        if records.get("choices") and page.uploads:
+            return result(FAILED, "record_choice")
+        if records.get("show_first") and page.uploads:
+            return result(FAILED, "record_order")
         if records.get("list_total") and (page.list_total != records["list_total"]
                 or [f["name"] for f in page.fields] != records["fields"]):
             return result(FAILED, "record_total")
@@ -171,6 +182,13 @@ def record_script(records: dict, decimal_fields: set[str]) -> tuple[dict[str, Vi
     create, edit, separate = (records[key] for key in ("create", "edit", "other"))
     money_list = "list_total" in records
     edit_target = {"target": 1} if money_list else {}
+    first = records.get("show_first")
+
+    def matches(case):
+        return case["values"][records["fields"].index(first["field"])] == first["value"]
+
+    if first and matches(separate) and not matches(create):
+        edit_target = {"edit_index": 1}  # the original record is now second in the UI
     create_draft = []
     for name, entry in zip(records["fields"], record_entry(create)["values"]):
         if name in decimal_fields:
@@ -181,14 +199,21 @@ def record_script(records: dict, decimal_fields: set[str]) -> tuple[dict[str, Vi
     def add(tab, action, **options):
         steps.append({"tab": tab, "do": action, "names": records["fields"], **options})
 
-    def read(tab, case=None, reason="record", *, single=False, **options):
+    def read(tab, case=None, reason="record", *, single=False, extra=None, **options):
         expected = []
         if case:
             expected.append((case, 2 if case is edit else 1))
             if tab != "c" and not single:
                 expected.append((separate, 1))
+            if extra:
+                expected.append((extra, 1))
+        if first:
+            # The blob stays in creation order. Only the view is a stable partition.
+            options["display"] = [item["row"] for item, _ in sorted(expected, key=lambda pair: not matches(pair[0]))]
         if money_list:
             options["total"] = list_total_text(records, expected)
+        if records.get("choices"):
+            options["choices"] = records["choices"]
         add(tab, "read", expected=expected, reason=reason, **options)
 
     add("a", "open")
@@ -224,8 +249,21 @@ def record_script(records: dict, decimal_fields: set[str]) -> tuple[dict[str, Vi
     for tab, case in (("a", edit), ("c", separate)):
         add(tab, "open")
         read(tab, case, "record_leak")
+        if tab == "c" and first and not matches(separate):
+            # In the first chat, insertion order alone could pass. Add a later priority
+            # record here so every accepted specification exercises a visible reorder.
+            preferred = create if matches(create) else edit
+            add(tab, "press", label="Save", **record_entry(preferred), commit=True)
+            read(tab, separate, extra=preferred)
+            add(tab, "close")
+            add(tab, "open")
+            read(tab, separate, extra=preferred)
         add(tab, "close")
     ran = ["records", "record_retry", "conflict", "isolated"]
+    if first:
+        ran.append("record_order")
+    if records.get("choices"):
+        ran.append("record_choice")
     if money_list:
         ran.append("money_list")
     if records["reject"]:
@@ -359,14 +397,22 @@ def record_problem(run: Run, step: dict, index: int, ids: dict[tuple[str, int], 
         return step["reason"]
     if not isinstance(view, dict) or not isinstance(stored, dict):
         return step["reason"]
+    for choice in step.get("choices", []):
+        dropdowns = view.get("dropdowns")
+        pos = step["names"].index(choice["field"])
+        if not isinstance(dropdowns, list) or pos >= len(dropdowns) or dropdowns[pos] != choice["options"]:
+            return "record_choice"
     expected = step["expected"]
     shown = reversed(expected) if "total" in step else expected
-    if view.get("rows") != [case["row"] for case, _ in shown]:
+    expected_rows = step.get("display", [case["row"] for case, _ in shown])
+    rows = view.get("rows")
+    if rows != expected_rows:
+        if ("display" in step and isinstance(rows, list) and all(isinstance(row, str) for row in rows)
+                and sorted(rows) == sorted(expected_rows)):
+            return "record_order"
         return step["reason"]
     if "total" in step and view.get("total") != step["total"]:
         return "record_total"
-    if "message" in step and view.get("message") != step["message"]:
-        return step["reason"]
     if "draft" in step and view.get("draft") != step["draft"]:
         return step["reason"]
     rows = stored.get("records", [])
@@ -379,15 +425,45 @@ def record_problem(run: Run, step: dict, index: int, ids: dict[tuple[str, int], 
                 or type(row.get("revision")) is not int or row["revision"] != revision
                 or row.get("values") != case["values"]):
             return step["reason"]
-    return step["reason"] if len({row["id"] for row in rows}) != len(rows) else None
+    if len({row["id"] for row in rows}) != len(rows):
+        return step["reason"]
+    if "message" in step and view.get("message") != step["message"]:
+        if step["reason"] == "validation":
+            return "record_warning" if view.get("message") else "record_silent"
+        return step["reason"]
+    return None
 
 
-def conflict_response(text: str) -> bool:
+def response_message(text: str) -> str:
     try:
         data = json.loads(text)
     except (ValueError, RecursionError):
-        return False
-    return isinstance(data, dict) and data.get("message") == "revision conflict"
+        return ""
+    message = data.get("message") if isinstance(data, dict) else None
+    return message if isinstance(message, str) else ""
+
+
+def invalid_choices(records: dict, seen: Run, edit_index: int):
+    """Try a new row and a current edit, changing just one constrained field each time."""
+    if seen.dropped_call is None:  # the missing retry evidence already prevents a pass
+        return
+    create_tool, create = seen.dropped_call
+    for choice in records.get("choices", []):
+        position = records["fields"].index(choice["field"])
+        unknown = secrets.token_hex(6)
+        while unknown in choice["options"]:
+            unknown += "x"
+        example = choice["options"][0]
+        misspelling = example.lower() if example.lower() != example else example.upper()
+        if misspelling in choice["options"] or len(misspelling) > 40:
+            misspelling = unknown
+        for tool, saved, case, value, revision in (
+            (create_tool, create, "create", unknown, 0),
+            (seen.edit_tool, seen.saves[edit_index], "edit", misspelling, 2),
+        ):
+            values = list(records[case]["values"])
+            values[position] = value
+            yield tool, {**saved, "op": secrets.token_hex(16), "values": values, "revision": revision}
 
 
 def judge_records(run: Run, steps: list[dict]) -> tuple[str, str | None]:
@@ -521,7 +597,7 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
         for tab, viewer in viewers.items()}
     spec_out = {"shells": shells, "shell_csp": pages.shell_csp("'self'", uploads=page.uploads), "frame": frame,
                 "frame_csp": f"{pages.FRAME_CSP}; sandbox {pages.SANDBOX}",
-                "steps": [{key: step[key] for key in ("do", "tab", "label", "names", "values", "target") if key in step}
+                "steps": [{key: step[key] for key in ("do", "tab", "label", "names", "values", "target", "edit_index") if key in step}
                           for step in steps]}
     tools = pages.callable_tools(plugin, scope)
     blobs: dict[tuple[int, int | None], str] = {}
@@ -607,7 +683,7 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
                                 if step.get("edit"):
                                     seen.edit_tool = request["tool"]
                             elif (step.get("stale") and request["tool"] == seen.edit_tool
-                                  and conflict_response(text)):
+                                  and response_message(text) == "revision conflict"):
                                 seen.saves[index] = request["args"]
                     # The first call of the dropped press that changed the stored state: it was kept, and the page
                     # hears the line went down. A read before it is answered as usual.
@@ -645,7 +721,16 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
                             "values": spec["records"]["create"]["values"]}
                     ok, text, wrote = await call(viewers["a"], seen.edit_tool, args)
                     calls += 1
-                    seen.backend_conflict = ok and not wrote and conflict_response(text)
+                    seen.backend_conflict = ok and not wrote and response_message(text) == "revision conflict"
+                    # Probe the actual save tool in throwaway storage. A select alone cannot
+                    # prevent another caller from saving a misspelling or an unknown status.
+                    for tool, invalid in invalid_choices(records, seen, index - 1):
+                        ok, text, wrote = await call(viewers["a"], tool, invalid)
+                        calls += 1
+                        if seen.gap:
+                            return result(UNVERIFIED, seen.gap, calls)
+                        if not ok or wrote or response_message(text).strip() in ("", "revision conflict"):
+                            return result(FAILED, "record_choice", calls)
                 if judge(seen, steps[:index + 1], spec.get("value_label", ""))[0] == FAILED:
                     break  # a failure decides it: the rest of the script can't undo it
             elif answer.get("done") is True:

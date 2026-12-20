@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
   import ImagePlus from "@lucide/svelte/icons/image-plus";
   import NotebookPen from "@lucide/svelte/icons/notebook-pen";
   import Paperclip from "@lucide/svelte/icons/paperclip";
@@ -331,8 +332,15 @@
       {#if full}
         <input bind:this={photoInput} type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" id={`${idPrefix}-photo`} tabindex="-1" aria-label="Photo to send" onchange={(event) => pick("photo", event)} />
         <input bind:this={fileInput} type="file" class="sr-only" id={`${idPrefix}-file`} tabindex="-1" aria-label="File to send" onchange={(event) => pick("file", event)} />
-        <IconButton label="Attach a photo" icon={ImagePlus} onclick={() => photoInput?.click()} variant="ghost" size="icon-lg" class="size-11" />
-        <IconButton label="Attach a file" icon={Paperclip} onclick={() => fileInput?.click()} variant="ghost" size="icon-lg" class="size-11" />
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger type="button" aria-label="Add attachment" class="grid size-11 shrink-0 place-items-center rounded-lg bg-raised text-signal-strong hover:bg-tint">
+            <Paperclip class="size-5" aria-hidden="true" />
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content align="start" side="top">
+            <DropdownMenu.Item class="min-h-11" onSelect={() => photoInput?.click()}><ImagePlus /> Send as photo</DropdownMenu.Item>
+            <DropdownMenu.Item class="min-h-11" onSelect={() => fileInput?.click()}><Paperclip /> Send as original file</DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
         <label for={`${idPrefix}-draft`} class="sr-only">{side ? "Message to Dom in this side thread" : "Message to Dom"}</label>
         <textarea
           id={`${idPrefix}-draft`}

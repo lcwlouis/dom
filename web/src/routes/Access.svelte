@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { look } from "$lib/look.svelte";
   import PageAction from "$lib/components/kit/PageAction.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import NativeSelect from "$lib/components/kit/NativeSelect.svelte";
@@ -289,7 +290,7 @@
     <SectionTabs
       items={[
         { value: "logins", label: "Saved logins" },
-        { value: "permissions", label: "Permissions" },
+        { value: "permissions", label: look.on ? "Action & site rules" : "Permissions" },
         { value: "history", label: "Approvals history" },
       ]}
     />
@@ -657,7 +658,16 @@
                       {#if row.site}<span class="font-mono text-xs text-muted-foreground">{row.site}</span>{/if}
                       <Badge variant={statusBadgeVariant(row.status)}>{STATUS_LABELS[row.status] ?? row.status}</Badge>
                     </p>
-                    {#if row.detail}<p class="mt-0.5 text-xs break-words text-muted-foreground">{row.detail}</p>{/if}
+                    {#if row.detail}
+                      {#if look.on && row.detail.length > 140}
+                        <details class="mt-1 text-sm">
+                          <summary class="cursor-pointer wrap-anywhere text-muted-foreground">{row.detail.slice(0, 110)}…</summary>
+                          <p class="mt-2 wrap-anywhere whitespace-pre-wrap">{row.detail}</p>
+                        </details>
+                      {:else}
+                        <p class="mt-0.5 text-xs break-words text-muted-foreground">{row.detail}</p>
+                      {/if}
+                    {/if}
                   </div>
                   <div class="text-right text-xs text-muted-foreground">
                     <p>{shortTime(row.decided_at ?? row.created_at)}</p>

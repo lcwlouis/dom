@@ -16,6 +16,7 @@ DOCS = "docs/guides/troubleshooting.md"
 
 _cache: dict[str, tuple[float, object]] = {}
 _online_lock = threading.Lock()
+_plugin_lock = threading.Lock()
 
 
 def _cached(key: str, ttl: float, make):
@@ -34,12 +35,23 @@ def forget() -> None:
         _cache.pop(key, None)
 
 
-def _checks(ctx: Context) -> list[doctor.Check]:
+def _checks(ctx: Context, quick: bool) -> tuple[list[doctor.Check], bool]:
     modules = {m.id for m in REGISTRY.values() if (not m.platforms or ctx.platform in m.platforms) and m.id != "plugins"}
     checks = _cached(f"checks:{ctx.home}", TTL, lambda: doctor.collect(ctx.home, modules=modules))
     if "plugins" in {m.id for m in REGISTRY.values() if not m.platforms or ctx.platform in m.platforms}:
-        checks = [*checks, *_cached(f"plugins:{ctx.home}", PLUGIN_TTL, lambda: doctor.collect(ctx.home, modules={"plugins"}))]
-    return checks
+        key = f"plugins:{ctx.home}"
+        if quick:
+            # Never wait behind a cold Docker or bubblewrap probe. Only a
+            # complete, unexpired result can supply the Plugins row.
+            hit = _cache.get(key)
+            if not hit or time.monotonic() - hit[0] >= PLUGIN_TTL:
+                return checks, True
+            plugins = hit[1]
+        else:
+            with _plugin_lock:
+                plugins = _cached(key, PLUGIN_TTL, lambda: doctor.collect(ctx.home, modules={"plugins"}))
+        checks = [*checks, *plugins]
+    return checks, False
 
 
 def _detail(module: Module, ctx: Context, checks: list[doctor.Check]) -> str:
@@ -73,11 +85,15 @@ def row(module: Module, ctx: Context, checks: list[doctor.Check]) -> dict:
     }
 
 
-def rows(ctx: Context) -> dict:
-    """Offline status for every module this release has, in the order the checklist shows them."""
-    checks = _checks(ctx)
-    items = [row(module, ctx, checks) for module in REGISTRY.values() if module_status(module, ctx, checks) != "hidden"]
+def rows(ctx: Context, *, quick: bool = False) -> dict:
+    """Return the full checklist unless the dashboard opts into a partial first paint."""
+    checks, pending = _checks(ctx, quick)
+    items = [
+        row(module, ctx, checks) for module in REGISTRY.values()
+        if not (pending and module.id == "plugins") and module.available(ctx.config)
+    ]
     return {
+        **({"plugins_pending": True} if pending else {}),
         "rows": items, "required_failing": sum(item["tier"] == "required" and item["status"] == "attention" for item in items),
         "selftest": selftest.summary(ctx.home, ctx.config),  # the last nightly self-test, one line; None until one has run
     }

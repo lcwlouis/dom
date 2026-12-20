@@ -41,7 +41,15 @@ def shown_status(row: dict) -> str:
 def extension_note(row: dict) -> str:
     """What the final report says about a budget the task extended by itself, or nothing."""
     added = row.get("auto_extra_steps")
-    return f"It extended itself once without asking (+{added} steps)." if added else ""
+    if not added:
+        return ""
+    # A custom starting budget may have been split at 100. Older rows only
+    # record the total, so avoid guessing how many grants made up that total.
+    base = row.get("steps_budget") or added
+    if base > 50 and base + added > 100:
+        return f"It added {added} steps without asking."
+    times = "twice" if added > base else "once"
+    return f"It extended itself {times} without asking (+{added} steps)."
 
 
 def report_footer(row: dict, ref: str) -> str:

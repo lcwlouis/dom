@@ -106,6 +106,7 @@ async def _plugins(app) -> dict:
             "name": row["name"], "status": row["status"], "ended": row["ended"], "hash": row["hash"], "available": row["available"],
             "network": row["network"], "storage": row["storage"], "test_run": _trial(row["test_run"]),
             "page": isinstance(row.get("page"), dict) and "owner_dm" in (row["page"].get("scopes") or []),
+            "group_page": isinstance(row.get("page"), dict) and "group" in (row["page"].get("scopes") or []),
             "uploads": upload_bytes.get(row["name"], 0),
         } for row in await app.plugins.listing()],
         "pages_on": app.pages is not None,
@@ -262,8 +263,12 @@ async def plugin_secret_allow(request: Request) -> dict:
             "review": await _review(app, update.name, update.digest)}
 
 
-class PageLink(Strict):
+class PluginName(Strict):
     name: str = Field(max_length=64)
+
+
+class PageLink(PluginName):
+    share_id: str | None = Field(default=None, max_length=22)
 
 
 @router.post(PREFIX + "/plugins/page-link")
@@ -274,7 +279,7 @@ async def plugin_page_link(request: Request) -> dict:
     if app.pages is None:
         raise HTTPException(409, "Plugin pages are off. Set [plugins.pages] enabled and origin first.")
     try:
-        return {"url": await app.pages.owner_link(_name(update.name))}
+        return {"url": await app.pages.owner_link(_name(update.name), share_id=update.share_id)}
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
 
@@ -283,7 +288,7 @@ async def plugin_page_link(request: Request) -> dict:
 async def plugin_wipe_uploads(request: Request) -> dict:
     """Delete every viewer upload to a plugin's page, in every chat."""
     app = owner_app(request)
-    name = _name((await _input(request, PageLink)).name)
+    name = _name((await _input(request, PluginName)).name)
     await uploads.wipe(app, name)
     await app.store.record_owner_event(f"Wiped the uploads to plugin {name}'s page")
     return {**await _plugins(app), "ok": True, "message": "Uploads wiped."}

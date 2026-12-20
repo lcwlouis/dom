@@ -335,7 +335,7 @@ test.describe("build inspector history receipt fetch and query priority", () => 
 
     await page.goto("/app/work?task=d000000000000042&attempt=1");
     await page.getByRole("button", { name: /Second finished build/ }).click();
-    await page.getByRole("button", { name: "Open receipt" }).click();
+    await page.getByRole("button", { name: "Inspect activity" }).click();
 
     await expect.poll(() => askedQueries.some((q) => q.includes("task=d000000000000099") && q.includes("attempt=2"))).toBe(true);
     const panel = page.getByRole("complementary", { name: /Build inspector/ });
@@ -411,3 +411,27 @@ for (const [width, height, colorScheme] of [
     await expect(panel.getByRole("img")).toHaveCount(0);
   });
 }
+
+test("a fresh phone opens Inspect and can switch attempts without mixing activity", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 568 });
+  await page.clock.install({ time: PREVIEW_NOW });
+  const data = buildDeskFixture();
+  const task = data.task!;
+  const first = task.inspect!;
+  const active = {
+    ...first, attempt: 2, active_attempt: 2, observations: [], revisions: [],
+    summary: "Project tests passed. Page validation failed 3 times.",
+  };
+  await page.route("**/api/work/desk*", (route) => route.fulfill({ json: {
+    ...data, linked: task.id, task: { ...task, attempt: 2, inspect: active },
+    focused_inspect: { ...first, active_attempt: 2, is_active_attempt: false },
+  } }));
+  await page.goto(`/app/work?task=${task.id}&attempt=1`);
+  const panel = page.getByRole("dialog");
+  await expect(panel.getByText(first.summary, { exact: true })).toBeVisible();
+  await expect(panel.getByText(active.summary)).toHaveCount(0);
+  await panel.getByRole("button", { name: "View current attempt 2" }).click();
+  await expect(panel.getByText(active.summary)).toBeVisible();
+  await expect(panel.getByText(first.summary, { exact: true })).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`task=${task.id}&attempt=2$`));
+});

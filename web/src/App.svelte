@@ -77,7 +77,11 @@
   // old addresses forward there, keeping the query (`?proposal=` from a Telegram card). With it off, the Inbox's and
   // Dom's life's addresses forward to the Memory page, which shows the notes.
   $effect(() => {
-    if (shell.layered && route.path === "/app/memory/world") navigate("/app/memory/dom" + route.search, { replace: true });
+    if (shell.layered && route.path === "/app/memory/world") {
+      const query = new URLSearchParams(route.search);
+      if (look.on) query.set("view", "world");
+      navigate("/app/memory/dom" + (query.size ? "?" + query : ""), { replace: true });
+    }
     if (shell.layered && route.path === "/app/memory/review") navigate("/app/memory/inbox" + route.search, { replace: true });
     if (shell.known && !shell.layered && (route.path === "/app/memory/inbox" || route.path === "/app/memory/dom")) {
       navigate("/app/memory", { replace: true });
@@ -172,7 +176,7 @@
         tabindex="-1"
         class={cn(
           "mx-auto max-w-[68rem] px-4 pt-2 pb-10 outline-none sm:px-6 lg:px-9 lg:pt-1 lg:pb-14",
-          fill && look.on && "lg:pb-4",
+          (fill || where.tab?.id === "files") && look.on && "lg:pb-4",
           fill && "max-lg:flex max-lg:min-h-0 max-lg:w-full max-lg:flex-1 max-lg:flex-col max-lg:pb-3",
         )}
       >

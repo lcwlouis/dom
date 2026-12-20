@@ -158,7 +158,10 @@ class GoalsMixin:
                     "VALUES (?, 'edited', ?, ?, ?)",
                     (goal_id, new_text[:300], source, at),
                 )
-                moves = self._retime_goal_reminders(conn, goal_id, old["target_date"], retime) if retime else []
+                moves = self._retime_goal_reminders(
+                    conn, goal_id, old["target_date"], retime,
+                    later=bool(old["target_date"] and isinstance(target_date, str) and target_date > old["target_date"]),
+                ) if retime else []
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
                 self._bind_goal(conn, row)
                 return {**self._hydrate_goal(conn, row), "reminder_moves": moves}
@@ -168,13 +171,17 @@ class GoalsMixin:
     def _retime_goal_reminders(
         self, conn: sqlite3.Connection, goal_id: int, old_target: str | None,
         retime: Callable[[str | None, dict[str, Any]], tuple[str | None, str]],
+        *, later: bool,
     ) -> list[dict[str, Any]]:
         moves = []
-        for linked in conn.execute(
+        rows = conn.execute(
             "SELECT r.* FROM goal_reminders gr JOIN reminders r ON r.id = gr.reminder_id "
             "WHERE gr.goal_id = ? AND r.chat_id = ? AND r.status = 'active' AND r.repeat = '' ORDER BY r.due_at, r.id",
             (goal_id, str(self.owner_id) if self.owner_id is not None else ""),
-        ).fetchall():
+        ).fetchall()
+        # All of these move by the same number of local days. Vacate the leading end first, so a
+        # check-in can take a sibling's old slot only if that sibling really moved.
+        for linked in reversed(rows) if later else rows:
             reminder = dict(linked)
             due_at, reason = retime(old_target, reminder)
             if due_at is not None and conn.execute(
@@ -282,27 +289,32 @@ class GoalsMixin:
     ) -> str:
         def link() -> str:
             with self._tx() as conn:
-                if conn.execute("SELECT 1 FROM goals WHERE id = ?", (goal_id,)).fetchone() is None:
-                    return "goal_not_found"
-                if conn.execute(
-                    "SELECT 1 FROM reminders WHERE id = ? AND chat_id = ?", (reminder_id, str(owner_id)),
-                ).fetchone() is None:
-                    return "reminder_not_found"
-                cur = conn.execute(
-                    "INSERT OR IGNORE INTO goal_reminders (goal_id, reminder_id, created_at) VALUES (?, ?, ?)",
-                    (goal_id, reminder_id, at),
-                )
-                if cur.rowcount == 1:
-                    conn.execute("UPDATE goals SET updated_at = ? WHERE id = ?", (at, goal_id))
-                    conn.execute(
-                        "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
-                        "VALUES (?, 'reminder_linked', ?, ?, ?)",
-                        (goal_id, f"reminder #{self._public_id_in(conn, 'r', reminder_id)}", source, at),
-                    )
-                self._bind_goal(conn, conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone())
-                return "linked"
+                return self._link_goal_reminder(conn, owner_id, goal_id, reminder_id, at, source)
 
         return await self._run(link)
+
+    def _link_goal_reminder(
+        self, conn: sqlite3.Connection, owner_id: int, goal_id: int, reminder_id: int, at: str, source: str,
+    ) -> str:
+        if conn.execute("SELECT 1 FROM goals WHERE id = ?", (goal_id,)).fetchone() is None:
+            return "goal_not_found"
+        if conn.execute(
+            "SELECT 1 FROM reminders WHERE id = ? AND chat_id = ?", (reminder_id, str(owner_id)),
+        ).fetchone() is None:
+            return "reminder_not_found"
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO goal_reminders (goal_id, reminder_id, created_at) VALUES (?, ?, ?)",
+            (goal_id, reminder_id, at),
+        )
+        if cur.rowcount == 1:
+            conn.execute("UPDATE goals SET updated_at = ? WHERE id = ?", (at, goal_id))
+            conn.execute(
+                "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
+                "VALUES (?, 'reminder_linked', ?, ?, ?)",
+                (goal_id, f"reminder #{self._public_id_in(conn, 'r', reminder_id)}", source, at),
+            )
+        self._bind_goal(conn, conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone())
+        return "linked"
 
     async def unlink_goal_reminder(
         self, goal_id: int, reminder_id: int, at: str, *, source: str = "owner",

@@ -54,8 +54,8 @@ async def state(request: Request) -> dict:
 
 
 @router.get(SETUP)
-async def setup(request: Request) -> dict:
-    return await asyncio.to_thread(setup_status.rows, _ctx(request))
+async def setup(request: Request, quick: bool = False) -> dict:
+    return await asyncio.to_thread(setup_status.rows, _ctx(request), quick=quick)
 
 
 @router.post(SETUP_TEST)

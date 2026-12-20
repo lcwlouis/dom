@@ -1,0 +1,1 @@
+- **Clearer timing for slow replies.** The turn report shows chat attempts, failures, successful fallbacks and where time went when the first text took over 30 seconds. It also counts style rewrites dropped after time and claim checks. Dom reads Markdown memory once per prompt snapshot.

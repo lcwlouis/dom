@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ShellStatus } from "$lib/api";
+  import { look } from "$lib/look.svelte";
   import { cn } from "$lib/utils";
 
   // Dom right now, in his words ("typing…", "on the desktop · …", "asleep till 07:30", "2 things need you"), from
@@ -8,6 +9,7 @@
   // state, so colour is never the only cue.
   let { status, class: className }: { status: ShellStatus; class?: string } = $props();
 
+  const handoff = $derived(look.on && status.href === "/app/work" && status.tone === "waiting");
   const tones = {
     live: "bg-tint text-signal-strong",
     waiting: "bg-amber/10 text-foreground ring-1 ring-amber/45 ring-inset",
@@ -34,5 +36,5 @@
   )}
 >
   <span class={cn("size-1.5 shrink-0 rounded-full", dots[status.tone])} aria-hidden="true"></span>
-  <span class="truncate"><span class="sr-only">Dom: </span>{status.line}</span>
+  <span class="truncate"><span class="sr-only">Dom: </span>{#if handoff}<span class="sm:hidden">Task needs you</span><span class="max-sm:hidden">{status.line}</span>{:else}{status.line}{/if}</span>
 </a>

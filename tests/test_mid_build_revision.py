@@ -316,3 +316,156 @@ def test_retry_includes_only_adopted_changes():
     ])}
     brief = effective_brief(row)
     assert row["brief"] in brief and DELTA in brief and "Unapplied" not in brief
+
+
+async def test_sort_edit_clarification_and_status(make_app):
+    app = make_app()
+    worker, task, _ = await running(app)
+    before = await task_row(app, task)
+    ref = before["public_id"]
+    try:
+        app.dispatch.jev = judge("unclear")
+        reply = await request(app, "Put the latest note at the top.")
+        assert f"For #{ref}," in reply and "nothing" in reply.lower()
+        app.dispatch.jev = judge("target")
+        reply = await request(app, "That task I started earlier", 2)
+        assert f"For #{ref}," in reply and "nothing" in reply.lower()
+        app.dispatch.jev = judge("progress")
+        reply = await request(app, "How is my task doing?", 3)
+        assert "attempt 1" in reply.lower() and "No revision" in reply
+        assert await task_row(app, task) == before
+        app.dispatch.jev = judge("delta")
+        reply = await request(app, f"For #{ref}, put the latest note at the top.", 4)
+        assert "queued revision 1" in reply
+        app.dispatch.jev = judge("progress")
+        reply = await request(app, "How is my task doing?", 5)
+        assert "Revision 1" in reply and "queued" in reply
+    finally:
+        await worker.close()
+
+
+async def test_progress_question_cannot_be_queued_even_when_misclassified(make_app):
+    app = make_app()
+    worker, task, _ = await running(app)
+    try:
+        app.dispatch.jev = judge("delta")
+        first = await request(app, "How’s the build going?")
+        assert "attempt 1" in first and "No revision" in first
+        assert "queued revision 1" in await request(app, DELTA, 2)
+        reply = await request(app, "How's the build going?", 3)
+        assert "Revision 1" in reply and "queued" in reply and "step" in reply
+        assert (await task_row(app, task))["revision_version"] == 1
+    finally:
+        await worker.close()
+
+
+async def test_change_during_sandbox_start_reaches_first_request(make_app, monkeypatch):
+    app = make_app()
+    await online(app, OWNER)
+    worker = await worker_for(app, call("finish", result="revised"), {"content": "unstructured"})
+    entered, release = asyncio.Event(), asyncio.Event()
+    work = type(worker)._work
+
+    async def preparing(self, row, progress):
+        entered.set()
+        await release.wait()
+        return await work(self, row, progress)
+
+    monkeypatch.setattr(type(worker), "_work", preparing)
+    app.dispatch.jev = judge("delta")
+    task = await worker.enqueue(OWNER, "Keep the caption.")
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        answer = await request(app)
+    finally:
+        release.set()
+        await wait_task(worker)
+    assert "queued" in answer.lower()
+    row = await task_row(app, task)
+    assert row["steps"] == 1 and row["attempt"] == 1
+    assert json.loads(row["revisions_json"])[0]["applied_at"]
+    prompt = json.dumps(app.client.requests[0][0])
+    assert DELTA in prompt and "Keep the caption" in prompt
+
+
+@pytest.mark.parametrize("options,allowed", [
+    ({"build": {"kind": "owner", "name": "sample"}}, True),
+    ({"build": {"kind": "owner", "name": "sample", "engine": "subscription"}}, False),
+    ({"guest": (111, "Sample chat", "Example")}, False),
+    ({"container": "self-work"}, False),
+])
+async def test_only_owner_loops_accept_changes_on_start(make_app, options, allowed):
+    store = make_app().store
+    task = await store.enqueue_desktop_task(OWNER, "Example", **options)
+    row = await store.update_desktop_task(task, OWNER, ("queued",), "running")
+    assert bool(row["revision_open"]) == allowed
+    await store.seal_desktop_revisions(task)
+    row = await store.update_desktop_task(task, OWNER, ("running",), "running", steps=1)
+    assert not row["revision_open"]
+
+
+@pytest.mark.parametrize("decision", ["option0", "same", "unclear", "option1", "both_terms", None])
+async def test_owner_changes_display_priority_only_on_the_applied_attempt(make_app, decision):
+    from dom import projects
+
+    app = make_app()
+    await online(app, OWNER)
+    await worker_for(app)
+    records = {
+        "fields": ["title", "status"],
+        "create": {"values": ["Alpine", "Unread"], "row": "Alpine Unread"},
+        "edit": {"values": ["Alpine", "Read"], "row": "Alpine Read"},
+        "other": {"values": ["Bay", "Unread"], "row": "Bay Unread"},
+    }
+    page = projects.check_page_spec({"scope": "group", "shared_state": True, "records": records})
+    task = await app.store.enqueue_desktop_task(OWNER, "Create a reading list.",
+        build={"kind": "owner", "name": "books", "page": page})
+    before = await app.store.update_desktop_task(task, OWNER, ("queued",), "running")
+    app.dispatch.jev = judge("delta")
+    if decision:
+        choice = "option0" if decision == "both_terms" else decision
+        app.dispatch.jev.answers["order"] = {"type": "choice", "choice": choice, "confidence": .99}
+    text = "Actually, put unread books first. Keep the title and status."
+    if decision == "same":
+        text = "Actually, change the heading to Unread."
+    elif decision == "both_terms":
+        text = "Put unread stories first and keep the read status visible."
+    reply = await request(app, text)
+    state = next(json.loads(data) for data, questions in app.dispatch.jev.calls if "order" in questions)
+    expected = {"field": "status", "value": "Unread"}
+    options = {"option0": expected}
+    if decision == "both_terms":
+        options["option1"] = {"field": "status", "value": "Read"}
+    assert state["priorities"] == options  # no substring match for Read
+    queued = await task_row(app, task)
+    if decision not in ("option0", "same", "both_terms"):
+        assert "Nothing has been queued" in reply
+        assert queued == before
+        return
+    assert "queued revision" in reply
+    assert projects.build_snapshot(queued)["page"] == page
+    await app.store.desktop_boundary(task)
+    applied = await task_row(app, task)
+    assert applied["build_json"] == before["build_json"]
+    wanted = page if decision == "same" else projects.with_priority(page, expected)
+    assert await projects.retried_page_spec(app.store, "books", projects.build_snapshot(applied)) == wanted
+    assert projects.stored_page_spec([applied]) == wanted
+
+
+async def test_addressed_status_uses_one_inspect_read_without_chat_or_revision(make_app):
+    app = make_app()
+    worker, task, _ = await running(app)
+    try:
+        other = await app.store.enqueue_desktop_task(OWNER, "Sort sample cards", container="other")
+        before = await task_row(app, task)
+        untouched = await task_row(app, other)
+        app.dispatch.jev = judge("progress")
+        calls = len(app.client.requests)
+        reply = await request(app, f"For #{before['public_id']}, how far along are you?")
+        assert f"#{before['public_id']} is running on attempt 1" in reply
+        assert len(app.client.requests) == calls
+        assert await task_row(app, task) == before
+        assert await task_row(app, other) == untouched
+        assert not await app.store.pending_proposals("desktop_task")
+    finally:
+        await worker.close()

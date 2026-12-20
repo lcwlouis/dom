@@ -361,7 +361,9 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     if _day_not_named(ctx, args.get("when")):
         return PAST_DAY_REMINDER
     try:
-        reminder_id, due = await ctx.reminders.schedule(args.get("when"), text, args.get("importance", "normal"), repeat)
+        reminder_id, due, created = await ctx.reminders.place(
+            args.get("when"), text, args.get("importance", "normal"), repeat, chat_goal=goal_id,
+        )
     except PastReminderTime as past:
         if past.earlier_day:
             ctx.past_days_refused.add(ctx.reminders.local_day(args.get("when")))
@@ -377,8 +379,9 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
               "text": text.strip(), "repeat": repeat}
     if ctx.owner_texts is not None and any(UNSUPPORTED_NAG.search(text) for text in ctx.owner_texts):
         result["note"] = NO_NAGGING
+    if not created:
+        result["already_set"] = True
     if goal_id is not None and ctx.app is not None:
-        await ctx.app.goals.link_reminder(goal_id, reminder_id, source="dom")
         result["goal_id"] = await ctx.app.store.public_id("g", goal_id)
     return json.dumps(result)
 

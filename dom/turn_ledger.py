@@ -30,7 +30,10 @@ HELD_RESULT = (
     "Waiting for the owner's OK on a card: this turn read outside content, so it goes out only if he taps Approve. "
     "It has not been sent. Tell him it is waiting on his OK."
 )
+UNDO_PREVIEW = "Shown to the owner in his DM once this turn ends."
 WAITING_LINE = "that message is waiting on your ok before it goes out."
+QUEUED_LINE = "that message is queued. you can cancel it from the preview."
+REFUSED_LINE = "i couldn't send that message."
 # The same for `start_desktop_task` (dom.tools): the task waits on a card and nothing has started.
 HELD_TASK_RESULT = (
     "Waiting for the owner's OK on a card: this turn read outside content, so the task starts only if he taps Approve. "
@@ -78,7 +81,7 @@ _PENDING_PREFIX = ("asked the owner", "waiting for the owner's", "shown to the o
 _REFUSED_PREFIX = ("error:", "tool not available", "search failed", "search unavailable", "not started", "not sent:", "couldn't ")
 _RECEIPT_FIELDS = (
     "id", "when", "text", "repeat", "title", "status", "last_fired", "goal_id", "reason", "include_history", "unchecked_result",
-    "project", "checks", "moved_with_goal", "reminders_moved", "target_date",
+    "project", "checks", "moved_with_goal", "reminders_moved", "target_date", "already_set",
 )
 
 
@@ -121,8 +124,6 @@ def receipt(function: dict, result: str) -> Receipt:
     if name == "jobs" and isinstance(parsed, list):
         facts["jobs"] = [{field: row[field] for field in ("id", "title", "status", "schedule", "last_run") if field in row}
                          for row in parsed if isinstance(row, dict)]
-    if name == "message_chat" and result == HELD_RESULT:
-        facts["held"] = True
     if name == "start_desktop_task" and result in (HELD_TASK_RESULT, HELD_SUBSCRIPTION_RESULT, HELD_PLUGIN_RESULT):
         facts["held_task"] = True
     if name == "start_desktop_task":
@@ -145,6 +146,9 @@ def receipt(function: dict, result: str) -> Receipt:
         outcome = "refused"
     elif mutation and name in {"remind", "goals", "desktop_task_control", "jobs"} and not facts and "reminder_id" not in data:
         outcome = "refused"
+    if name == "message_chat" and outcome == "pending":
+        # Only the undo preview skips approval. A normal card and the outside-content card both need a tap.
+        facts["held"] = not result.startswith(UNDO_PREVIEW)
     if mutation and not facts and outcome == "done":
         facts["result"] = shorten(result, 200)
     return Receipt(name, action, outcome, facts, mutation)
@@ -198,9 +202,16 @@ class TurnLedger:
             return True
         return False
 
-    def held(self) -> bool:
-        """A message for another chat waits on its card because the turn read outside content: nothing was sent."""
-        return any(item.facts.get("held") for item in self.entries)
+    def filed_messages(self) -> list[Receipt]:
+        """Drafts this turn actually filed. Delivery happens separately, after approval or an undo window."""
+        return [item for item in self.entries if item.tool == "message_chat" and item.outcome == "pending"]
+
+    def message_lines(self) -> list[str]:
+        """Where the drafts stand. A rejected attempt followed by a successful retry isn't a failed send."""
+        lines = [WAITING_LINE if item.facts.get("held") else QUEUED_LINE for item in self.filed_messages()]
+        if not lines and any(item.tool == "message_chat" and item.outcome == "refused" for item in self.entries):
+            return [REFUSED_LINE]
+        return list(dict.fromkeys(lines))
 
     def held_task(self) -> bool:
         """A desktop task waits on its card because the turn read outside content: nothing started."""
@@ -250,8 +261,8 @@ class TurnLedger:
 
     def awaits_approval(self) -> bool:
         """Whether anything this turn still waits on the owner's tap: a held message or task, or a job card."""
-        return (self.held() or self.held_task() or self.job_proposed()
-                or any(item.tool == "message_chat" and item.outcome == "pending" for item in self.entries))
+        return (self.held_task() or self.job_proposed()
+                or any(item.facts.get("held") for item in self.filed_messages()))
 
     def queued_tasks(self) -> list[Receipt]:
         """The desktop tasks this turn really queued (a held one is pending too, but only on its card)."""
@@ -1082,6 +1093,31 @@ def _promise(clean: str, ledger: TurnLedger, ctx) -> tuple[bool | None, str]:
     return bool(promises and all(ledger.backs(action) for action in promises)), "promise"
 
 
+_SEND_FAILED = re.compile(r"^(?:i )?(?:couldn't|could not|failed to) send\b|^sending failed\b", re.I)
+
+
+def _chat_claim(clean: str, ledger: TurnLedger) -> bool | None:
+    """The chat tool can file a message or refuse it. Neither proves delivery, even on a 'tell them' turn
+    where no explicit send request was recognised. Other actions can have their own receipts."""
+    messages = [item for item in ledger.entries if item.tool == "message_chat"]
+    if not messages:
+        return None
+    if _claims_held(_SENT, clean):
+        if ledger.match("gmail", "send") and re.fullmatch(r"(?:i )?sent (?:the |your )?email[.! ]*", clean, re.I):
+            return True
+        return False
+    if _BARE_DONE.search(clean) and not any(item.mutation and item.outcome == "done" for item in ledger.entries):
+        return False
+    if _claimed(_WAITS_ON_OWNER, clean) and not ledger.awaits_approval() and not ledger.moved_on():
+        return False
+    if all(item.outcome == "refused" for item in messages):
+        if "queued" in clean.lower() and _claimed(_STARTED, clean) and not ledger.queued_tasks():
+            return False
+    elif _SEND_FAILED.search(clean) and all(item.outcome == "pending" for item in messages) and "email" not in clean.lower():
+        return False
+    return None
+
+
 def _verdict(
     text: str, ledger: TurnLedger, requested: tuple[RequestedAction, ...], owner_text: str, ctx, keep_word: bool,
 ) -> tuple[bool | None, str]:
@@ -1095,11 +1131,8 @@ def _verdict(
         "?" in owner_text and UNSUPPORTED_NAG.search(owner_text) and _AFFIRM.fullmatch(clean)
     ):
         return False, "continued reminders"
-    if ledger.held() and (
-        _claims_held(_SENT, clean)
-        or (_BARE_DONE.search(clean) and not any(item.mutation and item.outcome == "done" for item in ledger.entries))
-    ):
-        return False, "held send"
+    if (chat_claim := _chat_claim(clean, ledger)) is not None:
+        return chat_claim, "chat send"
     if ledger.held_task() and (
         _claims_held(_TASK_BEGUN, clean)
         or (_BARE_DONE.search(clean) and not any(item.mutation and item.outcome == "done" for item in ledger.entries))
@@ -1415,8 +1448,8 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         return [Bubble(text=FOLLOW_UP_OPEN)]
     # Never deny what a receipt shows went through: say what did, from the receipts alone.
     lines = [_receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done"]
-    if any(item.tool == "message_chat" and item.outcome == "pending" for item in ledger.entries):
-        lines.append(WAITING_LINE)
+    if ledger.filed_messages() or "chat send" in reasons:
+        lines.extend(ledger.message_lines())
     if ledger.held_task():
         lines.append(WAITING_TASK_LINE)
     if ledger.job_proposed():
@@ -1504,6 +1537,8 @@ def _receipt_line(item: Receipt) -> str:
             return f"cancelled {text}." if item.action == "cancel" else f"updated {text}."
         clock = day_label(item.facts["when"], clock=True, year=False)
         repeat = _REPEAT_WORDS.get(item.facts.get("repeat") or "", "")
+        if item.facts.get("already_set"):
+            return f"already set {text} for {clock}{repeat}."
         return f"moved {text} to {clock}{repeat}." if item.action == "update" else f"set {text} for {clock}{repeat}."
     if item.tool == "goals" and item.facts.get("text"):
         goal = f'"{shorten(item.facts["text"], 100)}"'
@@ -1671,9 +1706,13 @@ async def verify(actions: Actions, ledger: TurnLedger, requested: tuple[Requeste
         for line in moved_on_lines(ledger, ctx):
             if line not in " ".join(bubble.text for bubble in kept):
                 kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
-    for reason, line in (("held send", WAITING_LINE), ("held task", WAITING_TASK_LINE)):
-        if kept and reason in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
+    if kept and "chat send" in bad.values():
+        for line in ledger.message_lines():
+            if line == WAITING_LINE and any(_WAITING.search(bubble.text) for bubble in kept):
+                continue
             kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
+    if kept and "held task" in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
+        kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{WAITING_TASK_LINE}"})
     draft = " ".join(bubble.text for bubble in actions.bubbles)
     fallback = kept or _fallback(ledger, set(bad.values()), ctx, draft)
     if not requested and not requested_actions(owner_text) and [bubble.text for bubble in fallback] == [NOT_DONE]:

@@ -7,6 +7,16 @@
   const today = $derived(local !== undefined);
   let calendar = $state<CalendarData | null>(null);
   let failed = $state(false);
+  const preference = "dom.today.hide-calendar-setup";
+  let dismissed = $state(false);
+  const optional = $derived(calendar?.status === "disconnected" || calendar?.status === "off");
+  function hideSetup(hide: boolean) {
+    dismissed = hide;
+    try {
+      if (hide) localStorage.setItem(preference, "1");
+      else localStorage.removeItem(preference);
+    } catch { /* Session-only preference when storage is unavailable. */ }
+  }
   const events = $derived((calendar?.events ?? []).filter(event =>
     Date.parse(event.end) > now && (!today || event.all_day || Date.parse(event.at) >= now)));
   const rows = $derived(today
@@ -14,6 +24,7 @@
     : events);
 
   onMount(() => {
+    try { dismissed = localStorage.getItem(preference) === "1"; } catch { /* Storage unavailable. */ }
     let request: AbortController | undefined;
     function refresh() {
       request?.abort();
@@ -21,6 +32,7 @@
       getJSON<CalendarData>("/api/home/calendar" + (today ? "" : "?limit=20"), current.signal).then(result => {
         if (current.signal.aborted) return;
         calendar = result.status === "ok" || result.status === "partial" ? result : { ...result, events: [] };
+        if (dismissed && result.status === "ok") hideSetup(false);
         failed = false;
       }).catch(() => {
         if (current.signal.aborted) return;
@@ -48,16 +60,24 @@
     <h2 id="schedule-title" class="text-title font-semibold">{today ? "Coming up" : "Calendar"}</h2>
     {#if today}<a class="inline-flex min-h-11 items-center font-medium text-signal-strong" href="/app/work/reminders">Agenda →</a>{/if}
   </div>
-  <p class="text-sm text-muted-foreground">Shows your main calendar and Dom's calendars{today ? "." : " · Today and tomorrow, up to 20 events."}</p>
-  {#if failed || calendar?.reason}
+  {#if !today || !optional}<p class="text-sm text-muted-foreground">Shows your main calendar and Dom's calendars{today ? "." : " · Today and tomorrow, up to 20 events."}</p>{/if}
+  {#if failed || (calendar?.reason && !(today && dismissed && optional))}
     <p role="status" class="mt-2 rounded-xl bg-tint px-3 py-2 text-sm">
       {failed ? "Couldn't read Google Calendar." : calendar?.reason}
-      {#if calendar?.status === "disconnected" || calendar?.status === "off"}
+      {#if optional}
+        <span class="block text-muted-foreground">Connecting it is optional.</span>
         <a href="/app/system?section=services" class="inline-flex min-h-11 items-center font-medium underline">Settings → Services</a>
+        {#if today}
+          <button class="ml-3 min-h-11 font-medium" onclick={() => hideSetup(true)}>Dismiss</button>
+        {:else if dismissed}
+          <button class="ml-3 min-h-11 font-medium" onclick={() => hideSetup(false)}>Show setup on Today</button>
+        {/if}
       {/if}
     </p>
   {:else if !calendar}
     <p role="status" class="py-2 text-sm">Checking calendar…</p>
+  {:else if optional && dismissed && today}
+    {#if !rows.length}<p class="py-2 text-sm text-muted-foreground">No upcoming reminders.</p>{/if}
   {:else if !events.length}
     <p class="py-2 text-sm">{today ? "No upcoming events." : "No events today or tomorrow."}</p>
   {/if}

@@ -20,6 +20,7 @@ from dom import modalities, turn_log
 from dom.acp import AcpError, acp_clients
 from dom.adapters import ListedModel, WireRequest, adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
 from dom.config import ACP_ROLES, AUTO_EFFORT, Config, ModelRole, ProviderEndpoint
+from dom.plugins import draft_stream
 from dom.usage import (
     Kind, UsageRecorder, check_model_allowed, count_attempt, is_local_url, provider_address, request_kind,
 )
@@ -334,6 +335,7 @@ class ChatClient:
         if self.streams:
             wire_request = self.adapter.streamed(wire_request)
         url, headers, body = wire_request.url, wire_request.headers, wire_request.body
+        stream_draft = self.streams and draft_stream.prepare(body)
         openrouter, deepseek = self.adapter.name == "openrouter", self.adapter.name == "deepseek"
         anthropic = self.adapter.name == "anthropic"
         kind = request_kind(self.kind)
@@ -389,7 +391,10 @@ class ChatClient:
         response.raise_for_status()
         payload = response.json()
         _capture_response_metadata(payload)
-        return self.adapter.parse(payload, self.endpoint.model)
+        message = self.adapter.parse(payload, self.endpoint.model)
+        if stream_draft:
+            draft_stream.restore_pages(message)
+        return message
 
 
     async def _stream(

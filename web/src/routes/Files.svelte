@@ -22,32 +22,20 @@
   import { toast } from "$lib/toast.svelte";
   import { cn } from "$lib/utils";
 
+  import { SvelteMap } from "svelte/reactivity";
+  import { look } from "$lib/look.svelte";
+  import Explorer from "$lib/components/files/Explorer.svelte";
+  import { AREAS, size, when, type Area, type Entry, type Listing, type Preview } from "$lib/components/files/files";
+
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
-  // GET /api/files/list, /preview (dom/web/api_files.py).
-  // "guest" is not a folder of the workspace's API: tasks for groups and friends keep their own (GuestFiles).
-  type Area = "workspace" | "projects" | "home" | "guest";
-  type Entry = { name: string; kind: "dir" | "file"; size: number | null; modified: string };
-  type Commit = { sha: string; subject: string; at: string };
-  // What Dom's code checked on the latest build of a project (dom/projects.py summary), never the build's own claim.
-  type Checks = { built: boolean; tests: "pass" | "fail" | "none"; runs: "yes" | "no" | "none"; outcome: string; required: string };
-  type ProjectHistory = { commits: Commit[]; build: string | null; checks: Checks | null; checked_at: string | null };
-  type Listing = {
-    area: Area; path: string; writable: boolean; entries: Entry[]; truncated: boolean; mount_problem: string | null; full: boolean;
-    project: ProjectHistory | null;
-  };
-  type Preview =
-    | { kind: "text"; name: string; text: string; offset: number; next_offset: number | null }
-    | { kind: "image" | "none"; name: string; size: number; modified: string };
-
   const MAX_UPLOAD = 20_000_000;
-  const AREAS: { id: Area; label: string; blurb: string }[] = [
-    { id: "workspace", label: "Workspace", blurb: "Shared with Dom and his desktop (it is /workspace there)." },
-    { id: "projects", label: "Projects", blurb: "What Dom builds, one git repo each. A build has its project on his desktop while it runs. Read-only here." },
-    { id: "home", label: "Dom's files", blurb: "What Dom may read: memory, media, briefs and skills. Read-only." },
-    { id: "guest", label: "Guest desktop", blurb: "Screenshots that tasks for groups and friends sent to their chats. Apart from the workspace." },
-  ];
-
+  // Only expanded folders from the current area. Never persist names or previews.
+  const folders = new SvelteMap<string, Listing>();
+  let pending = $state(false);
+  let previewPending = $state(false);
+  let retryPath = $state("");
+  let previewTicket = 0;
   let area = $state<Area>("workspace");
   let path = $state("");
   let listing = $state<Listing | null>(null);
@@ -63,60 +51,113 @@
   const raw = (rel: string, download = false) => `/api/files/raw?${query(rel, download ? "&download=true" : "")}`;
   const join = (name: string) => (path ? `${path}/${name}` : name);
   const crumbs = $derived(path ? path.split("/") : []);
-  const size = (bytes: number | null) =>
-    bytes === null ? "" : bytes < 1000 ? `${bytes} B` : bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`;
-  const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-
   // Each listing request takes a number; only the newest one's answer is used, so a slow listing that lands after the
   // area or folder changed can never show (or make Upload target) the wrong place.
   let loading = 0;
 
+  function closeFile() {
+    previewTicket++;
+    previewPending = false;
+    selected = preview = null;
+    previewFailed = "";
+  }
+
   async function load(next: string = path) {
+    if (area === "guest") return;
     const ticket = ++loading;
+    pending = true;
+    failed = "";
+    retryPath = next;
+    closeFile();
     try {
-      const answer = await getJSON<Listing>(`/api/files/list?${query(next)}`);
+      const read = (rel: string) => getJSON<Listing>(`/api/files/list?${query(rel)}`);
+      const answer = await read(next);
       if (ticket !== loading) return;
+      // A deep link can start inside a project. Fetch just its ancestors, never crawl the tree.
+      if (look.on) {
+        const parts = answer.path ? answer.path.split("/") : [];
+        for (let i = 0; i < parts.length; i++) {
+          const parent = parts.slice(0, i).join("/");
+          if (folders.has(parent)) continue;
+          const branch = await read(parent);
+          if (ticket !== loading) return;
+          folders.set(parent, branch);
+        }
+        // A refreshed folder may no longer include a previously expanded branch.
+        for (const key of folders.keys()) {
+          const prefix = answer.path ? answer.path + "/" : "";
+          if (key !== answer.path && key.startsWith(prefix)) {
+            const child = key.slice(prefix.length).split("/")[0];
+            if (!answer.entries.some(e => e.kind === "dir" && e.name === child)) folders.delete(key);
+          }
+        }
+        folders.set(answer.path, answer);
+      }
       listing = answer;
-      path = next;
-      failed = "";
+      path = answer.path;
     } catch (error) {
       if (ticket !== loading) return;
       failed = error instanceof Error ? error.message : "Unknown error";
+    } finally {
+      if (ticket === loading) pending = false;
+    }
+  }
+
+  function collapse(folder: string) {
+    loading++;
+    pending = false;
+    failed = "";
+    for (const key of folders.keys()) {
+      if (key === folder || key.startsWith(folder + "/")) folders.delete(key);
+    }
+    if (path === folder || path.startsWith(folder + "/")) {
+      void load(folder.split("/").slice(0, -1).join("/"));
     }
   }
 
   function switchArea(next: Area) {
-    loading++; // whatever listing is still in flight belongs to the area being left
+    loading++;
+    pending = false;
+    failed = "";
     area = next;
     path = "";
     listing = null;
-    selected = null;
-    preview = null;
-    if (next !== "guest") load("");
+    folders.clear();
+    closeFile();
+    if (next !== "guest") void load("");
   }
 
-  function open(entry: Entry) {
-    if (entry.kind === "dir") {
-      selected = null;
-      preview = null;
-      load(join(entry.name));
-    } else {
-      show(join(entry.name));
+  function open(entry: Entry, parent = path) {
+    const rel = parent ? parent + "/" + entry.name : entry.name;
+    if (entry.kind === "dir") return void load(rel);
+    // Opening a visible sibling cancels any slower navigation, too.
+    loading++;
+    pending = false;
+    failed = "";
+    if (parent !== path) {
+      const branch = folders.get(parent);
+      if (!branch) return;
+      listing = branch;
+      path = parent;
     }
+    void show(rel);
   }
 
   async function show(rel: string, offset = 0) {
+    const ticket = ++previewTicket;
+    previewPending = true;
     selected = rel;
     previewFailed = "";
     if (offset === 0) preview = null;
-    const from = area;
     try {
       const next = await getJSON<Preview>(`/api/files/preview?${query(rel, offset ? `&offset=${offset}` : "")}`);
-      if (selected !== rel || area !== from) return; // another file or area was opened meanwhile
+      if (ticket !== previewTicket) return; // another file or area was opened meanwhile
       preview = offset && preview?.kind === "text" && next.kind === "text" ? { ...next, text: preview.text + next.text, offset: 0 } : next;
     } catch (error) {
-      if (selected !== rel || area !== from) return;
+      if (ticket !== previewTicket) return;
       previewFailed = error instanceof Error ? error.message : "Unknown error";
+    } finally {
+      if (ticket === previewTicket) previewPending = false;
     }
   }
 
@@ -129,6 +170,9 @@
   }
 
   async function upload(event: Event) {
+    if (!listing?.writable || area !== "workspace" || busy || pending) return;
+    const folder = path;
+    const ticket = loading;
     const files = Array.from((event.currentTarget as HTMLInputElement).files ?? []);
     if (input) input.value = "";
     busy = true;
@@ -139,7 +183,7 @@
           continue;
         }
         try {
-          const done = await send<{ message: string }>("/api/files/upload", { folder: path, name: file.name, data: await encode(file) });
+          const done = await send<{ message: string }>("/api/files/upload", { folder, name: file.name, data: await encode(file) });
           toast.show("ok", done.message);
         } catch {
           // send() already showed why
@@ -148,24 +192,22 @@
     } finally {
       busy = false;
     }
-    await load();
+    if (ticket === loading) await load();
   }
 
   async function remove(rel: string) {
+    if (!listing?.writable || area !== "workspace" || busy || pending) return;
+    const ticket = loading;
     busy = true;
     try {
       const done = await send<{ message: string }>("/api/files/delete", { path: rel });
       toast.show("ok", done.message);
-      if (selected === rel) {
-        selected = null;
-        preview = null;
-      }
     } catch {
       // send() already showed why
     } finally {
       busy = false;
     }
-    await load();
+    if (ticket === loading) await load();
   }
 
   onMount(() => {
@@ -196,6 +238,50 @@
   />
 {/if}
 
+{#snippet project()}
+  {#if listing?.project}
+    {@const history = listing.project}
+    <section class="mt-4" aria-label="Recent commits">
+      <h2 class="mb-2 text-sm font-medium">Recent commits</h2>
+      {#if history.checks}
+        <p class="mb-2 text-sm text-muted-foreground">
+          Last build checked by Dom's code: built {history.checks.built ? "yes" : "no"}, tests {history.checks.tests}, runs {history.checks.runs}.
+          {history.checks.outcome === "done" ? "Done." : history.checks.outcome === "blocked" ? "Blocked." : "Not done."}
+        </p>
+      {/if}
+      {#if history.commits.length === 0}
+        <p class="text-sm text-muted-foreground">No build has been checked here yet.</p>
+      {:else}
+        <ol class="grid gap-1.5">
+          {#each history.commits as commit (commit.sha)}
+            <li class="flex min-w-0 items-start gap-2 text-sm">
+              <GitCommit class="mt-0.5 size-4 shrink-0 text-signal" aria-hidden="true" />
+              <span class="min-w-0">
+                <span class="block truncate">{commit.subject}</span>
+                <span class="block font-mono text-xs text-muted-foreground">{commit.sha.slice(0, 10)}{commit.at ? ` · ${when(commit.at)}` : ""}</span>
+              </span>
+            </li>
+          {/each}
+        </ol>
+      {/if}
+    </section>
+  {/if}
+{/snippet}
+
+{#if look.on}
+  <Explorer
+    {folders} {listing} {area} {path} {selected} {preview} {previewFailed} {pending} {previewPending} {busy}
+    {failed} {project} {switchArea} {collapse} {open} {load} {raw}
+    retry={() => load(retryPath)}
+    more={() => selected && show(selected, preview?.kind === "text" ? preview.next_offset ?? 0 : 0)}
+    remove={(rel) => (deleting = rel)}
+    upload={() => input?.click()}
+    {closeFile}
+  />
+  {#if listing?.writable}
+    <input bind:this={input} type="file" multiple hidden aria-label="Choose files to upload" onchange={upload} />
+  {/if}
+{:else}
 <!-- Which files and where in them: the bar pins once the header has scrolled away, over the list and the preview. -->
 {#snippet bar()}
   <div class="flex basis-full flex-wrap items-center gap-2" role="group" aria-label="Which files">
@@ -236,7 +322,7 @@
     <GuestFiles />
   {:else if listing === null && failed}
     <StatusNote tone="error" title="Couldn't load the files" detail={`Dom's dashboard answered: ${failed}.`}>
-      <Button variant="outline" onclick={() => load()}>Try again</Button>
+      <Button variant="outline" onclick={() => load(retryPath)}>Try again</Button>
     </StatusNote>
   {:else if listing === null}
     <Skeleton shape="rows" count={5} />
@@ -291,33 +377,7 @@
             <p class="mt-2 text-sm text-muted-foreground" role="status">Only the first {listing.entries.length} are shown. Open a folder to see the rest.</p>
           {/if}
         {/if}
-        {#if listing.project}
-          {@const history = listing.project}
-          <section class="mt-4" aria-label="Recent commits">
-            <h2 class="mb-2 text-sm font-medium">Recent commits</h2>
-            {#if history.checks}
-              <p class="mb-2 text-sm text-muted-foreground">
-                Last build checked by Dom's code: built {history.checks.built ? "yes" : "no"}, tests {history.checks.tests}, runs {history.checks.runs}.
-                {history.checks.outcome === "done" ? "Done." : history.checks.outcome === "blocked" ? "Blocked." : "Not done."}
-              </p>
-            {/if}
-            {#if history.commits.length === 0}
-              <p class="text-sm text-muted-foreground">No build has been checked here yet.</p>
-            {:else}
-              <ol class="grid gap-1.5">
-                {#each history.commits as commit (commit.sha)}
-                  <li class="flex min-w-0 items-start gap-2 text-sm">
-                    <GitCommit class="mt-0.5 size-4 shrink-0 text-signal" aria-hidden="true" />
-                    <span class="min-w-0">
-                      <span class="block truncate">{commit.subject}</span>
-                      <span class="block font-mono text-xs text-muted-foreground">{commit.sha.slice(0, 10)}{commit.at ? ` · ${when(commit.at)}` : ""}</span>
-                    </span>
-                  </li>
-                {/each}
-              </ol>
-            {/if}
-          </section>
-        {/if}
+        {@render project()}
       </div>
 
       {#if selected !== null}
@@ -357,6 +417,7 @@
     </div>
   {/if}
 </PinnedWorkspace>
+{/if}
 
 <Confirm
   bind:open={() => deleting !== null, (open) => !open && (deleting = null)}

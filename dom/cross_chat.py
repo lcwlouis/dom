@@ -23,7 +23,7 @@ from dom.notice import shorten
 from dom.store.proposals import OpenerTally
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.style import scrub_dashes
-from dom.turn_ledger import HELD_RESULT
+from dom.turn_ledger import HELD_RESULT, UNDO_PREVIEW
 from dom.telegram import executor
 from dom.jev import JevUnavailable
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -539,7 +539,7 @@ class CrossChat:
             if asked is not None:
                 sent_as_asked.add(target)
             return (
-                f"Shown to the owner in his DM once this turn ends. It goes to {title} {undo_seconds} s after that unless "
+                f"{UNDO_PREVIEW} It goes to {title} {undo_seconds} s after that unless "
                 "he cancels it, so don't say it has been sent yet."
             )
         return HELD_RESULT if held else "Waiting for the owner's OK on a card; it goes out once approved."

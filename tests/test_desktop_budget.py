@@ -1,6 +1,4 @@
-"""The step budget of the owner's desktop tasks: the first time a task runs out it extends itself, the second time it
-pauses and asks the owner to keep going or wrap up; each extension adds the starting budget, up to three times it (and
-150 steps) in all; no answer wraps up."""
+"""Desktop step budgets, approval cards and automatic grants for recent verified build progress."""
 
 import asyncio
 import re
@@ -10,7 +8,10 @@ import pytest
 from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import CallbackQuery, User
 
-from dom.desktop.worker import BUDGET_CAP, Run
+from dom import projects
+from dom.desktop import build as building
+from dom.desktop.receipts import extension_note
+from dom.desktop.worker import BUDGET_CAP, LimitReached, Progress, Run
 from dom.telegram.handlers import handle_callback
 from test_desktop_worker import call, task_row, wait_task, worker_for
 from tghelpers import FRIEND, OWNER, ref, tg
@@ -23,7 +24,7 @@ INVALID = {"content": "invalid"}  # what the step-count report's model call gets
 async def ask_card(app, count=1):
     """The `count`th keep-going card sent to the owner, once it is out."""
     async with asyncio.timeout(2):
-        while len(cards := [c for c in app.bot.of("send", OWNER) if "Keep going" in str(c[3].get("reply_markup"))]) < count:
+        while len(cards := [c for c in app.bot.of("send", OWNER) if "desktop:more:" in str(c[3].get("reply_markup"))]) < count:
             await asyncio.sleep(0.001)
     return cards[count - 1]
 
@@ -118,7 +119,7 @@ async def test_extensions_stop_at_three_times_the_starting_budget(make_app):
 
 
 @pytest.mark.parametrize(("base", "extended"), [(60, [60, 30]), (100, [50]), (50, [50, 50])])
-async def test_no_task_goes_past_150_steps(make_app, base, extended):
+async def test_ordinary_desktop_tasks_stop_by_150_steps(make_app, base, extended):
     app = make_app()
     app.dispatch.desktop_budget_ask = AsyncMock(return_value=False)
     worker = await worker_for(app)
@@ -222,3 +223,216 @@ async def test_cancelling_a_paused_task_does_not_wait_on_the_card_edit(make_app)
     release.set()
     await worker.close()
     assert not worker._chores
+
+
+def owner_build():
+    manifest = projects.Manifest("example", "Example", "make test")
+    return building.Build("owner", "example", "build_test", manifest, "d1")
+
+
+@pytest.mark.parametrize(("checks", "automatic"), [
+    ({81: 0}, True),   # first pass in the last 20 steps
+    ({80: 0}, False),  # too old
+    ({70: 0, 99: 0}, False),  # a repeat does not refresh it
+    ({90: 1, 100: 0}, True),  # fixed at the boundary
+    ({94: 0, 99: 1}, False),  # regressed
+    ({99: 1}, False),
+    ({}, False),  # model claims alone are not evidence
+])
+async def test_only_recent_new_build_progress_can_skip_the_second_card(make_app, monkeypatch, checks, automatic):
+    app = make_app()
+    replies = [call("run_tests") if n in checks else {"content": "All tests passed."} for n in range(1, 101)]
+    worker = await worker_for(app, *replies, call("finish", result="Finished."), INVALID)
+    app.dispatch.desktop_budget_ask = AsyncMock(return_value=False)
+    app.dispatch.desktop_pause = AsyncMock(return_value=None)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Example", worker.container)
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    build = owner_build()
+    # Finish checks the build again on the successful paths.
+    monkeypatch.setattr(building, "helper", AsyncMock(side_effect=[
+        {"exit": code, "timed_out": False, "seconds": 1, "tail": ""} for code in [*checks.values(), 0]
+    ]))
+
+    async def tool(client, name, args):
+        return await building.tool(client, build, name, args)
+
+    deadline = asyncio.get_running_loop().time() + 600
+    run = Run(task_id, OWNER, "", "", "Example", frozenset({"run_tests", "finish"}), 50, deadline,
+              step=AsyncMock(), tool=tool, ask_more=worker._ask_more, build=build, work_seconds=600)
+    progress = Progress()
+    if automatic:
+        await worker._loop(app.sandbox, run, progress)
+        app.dispatch.desktop_budget_ask.assert_not_awaited()
+        assert progress.steps == 101 and run.max_steps == 150
+        assert "project tests" in str(await app.store.get_recent_chat_window(str(OWNER), 20))
+    else:
+        with pytest.raises(LimitReached):
+            await worker._loop(app.sandbox, run, progress)
+        app.dispatch.desktop_budget_ask.assert_awaited_once()
+        assert progress.steps == run.max_steps == 100
+    # Only the original, unconditional first extension adds working time.
+    assert run.deadline - deadline == pytest.approx(600, abs=5)
+    row = await task_row(app, task_id)
+    extra = 100 if automatic else 50
+    assert row["extra_steps"] == row["auto_extra_steps"] == extra
+    assert ("twice" if automatic else "once") in extension_note(row)
+
+
+@pytest.mark.parametrize("case", ["time", "expired", "guest", "own", "subscription", "short", "early", "revision"])
+async def test_build_progress_keeps_other_budget_gates(make_app, case):
+    app = make_app()
+    worker = await worker_for(app)
+    app.dispatch.desktop_budget_ask = AsyncMock(return_value=False)
+    build = owner_build()
+    base = 40 if case == "short" else 50
+    run = Run(1, OWNER, "", "", "", frozenset(), base, asyncio.get_running_loop().time() + 600,
+              step=None, tool=None, build=build, guest=case == "guest", is_own=case == "own")
+    run.extensions, run.max_steps = 1, base * 2
+    build.step = run.max_steps - 2
+    build.observe_check("project tests", True)
+    if case == "expired":
+        run.deadline = 0
+    if case == "subscription":
+        build.engine = projects.SUBSCRIPTION
+    if case == "revision":
+        build.retire_progress()
+        build.observe_check("project tests", True)
+    steps = 99 if case == "early" else run.max_steps
+    assert await worker._ask_more(run, steps, "time" if case == "time" else "steps") == 0
+    app.dispatch.desktop_budget_ask.assert_awaited_once()
+
+
+@pytest.mark.parametrize("base", [60, 75, 100])
+async def test_a_larger_owner_build_setting_cannot_skip_the_progress_gate(make_app, base):
+    app = make_app()
+    worker = await worker_for(app)
+    app.dispatch.desktop_budget_ask = AsyncMock(return_value=False)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Example", worker.container)
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    build = owner_build()
+    run = Run(task_id, OWNER, "", "", "", frozenset(), base, asyncio.get_running_loop().time() + 600,
+              step=None, tool=None, build=build)
+    if base < 100:
+        assert await worker._ask_more(run, base, "steps") == 100 - base
+        run.extensions, run.max_steps = 1, 100
+    assert await worker._ask_more(run, 100, "steps") == 0
+    app.dispatch.desktop_budget_ask.assert_awaited_once()
+    build.step = 95
+    build.observe_check("plugin self-test", True)
+    assert await worker._ask_more(run, 100, "steps") == 50
+    assert run.progress_extension
+    row = await task_row(app, task_id)
+    assert row["auto_extra_steps"] == row["extra_steps"] == 150 - base
+
+
+async def test_owner_can_still_grant_more_steps_without_a_verified_pass(make_app):
+    app = make_app()
+    worker = await worker_for(app)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Example", worker.container)
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running", steps=100)
+    await app.store.set_desktop_budget(task_id, 100)
+    run = Run(task_id, OWNER, "", "", "", frozenset(), 100, asyncio.get_running_loop().time() + 600,
+              step=None, tool=None, build=owner_build())
+    decision = asyncio.create_task(worker._ask_more(run, 100, "steps"))
+    card = await ask_card(app)
+    assert "100 steps used" in card[2] and "extended itself" not in card[2]
+    await press(app, card, 0)
+    assert await asyncio.wait_for(decision, 2) == 50
+    row = await task_row(app, task_id)
+    assert row["extra_steps"] == 50 and row["auto_extra_steps"] == 0
+    assert not run.progress_extension
+
+
+async def test_owner_build_renews_each_block_with_fresh_consent_and_time(make_app, monkeypatch):
+    app = make_app()
+    # First check passes at 100. The model's later claims aren't new progress.
+    replies = [call("run_tests") if n in (100, 145) else {"content": "Already shipped!"} for n in range(1, 251)]
+    worker = await worker_for(app, *replies, call("finish", result="Draft only."), INVALID)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Build", worker.container)
+    row = await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    await app.store.record_usage(row["started_at"], "desktop", "m", "example.org", OWNER, 0, 0, 0.12, 0)
+    build = owner_build()
+    monkeypatch.setattr(building, "helper", AsyncMock(return_value={
+        "exit": 0, "timed_out": False, "seconds": 1, "tail": "",
+    }))
+
+    async def tool(client, name, args):
+        return await building.tool(client, build, name, args)
+
+    deadline = asyncio.get_running_loop().time() + 540
+    run = Run(task_id, OWNER, row["started_at"], "", "Build", frozenset({"run_tests", "finish"}), 50, deadline,
+              step=AsyncMock(), tool=tool, ask_more=worker._ask_more, build=build, work_seconds=600)
+    progress = Progress()
+    job = asyncio.create_task(worker._loop(app.sandbox, run, progress))
+    try:
+        first = await ask_card(app)
+        assert "150 steps" in first[2] and "$0.12" in first[2] and "1m" in first[2]
+        assert "project tests" in first[2] and "No new check" in first[2]
+        assert "Already shipped!" not in first[2] and "10 min" in first[2]
+        assert run.deadline - deadline == pytest.approx(600, abs=5)
+        await press(app, first, 0)
+        second = await ask_card(app, 2)
+        assert "200 steps" in second[2] and token_of(second) != token_of(first)
+        assert run.deadline - deadline == pytest.approx(1200, abs=5)
+        await press(app, first, 0)
+        assert toasts(app)[-1] == "already handled" and worker._budget_ask is not None
+        await press(app, second, 0)
+        third = await ask_card(app, 3)
+        assert "250 steps" in third[2]
+        await press(app, third, 1)
+        with pytest.raises(LimitReached):
+            await asyncio.wait_for(job, 2)
+        assert progress.steps == run.max_steps == 250
+        assert run.deadline - deadline == pytest.approx(1800, abs=5)
+        row = await task_row(app, task_id)
+        assert (row["steps_budget"], row["auto_extra_steps"], row["extra_steps"]) == (50, 100, 200)
+    finally:
+        if not job.done():
+            job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+
+
+@pytest.mark.parametrize("case", ["build", "time", "guest", "own", "subscription", "regular"])
+async def test_only_an_owner_build_may_ask_past_150_even_with_progress(make_app, case):
+    app = make_app()
+    worker = await worker_for(app)
+    app.dispatch.desktop_budget_ask = AsyncMock(return_value=False)
+    build = owner_build()
+    build.step = 149
+    build.observe_check("project tests", True)
+    if case == "subscription":
+        build.engine = projects.SUBSCRIPTION
+    run = Run(1, OWNER, "", "", "", frozenset(), 50, asyncio.get_running_loop().time() + 600,
+              step=None, tool=None, build=None if case == "regular" else build, guest=case == "guest", is_own=case == "own")
+    run.max_steps, run.extensions = 150, 2
+    assert await worker._ask_more(run, 150, "time" if case == "time" else "steps") == 0
+    if case in ("build", "time"):
+        app.dispatch.desktop_budget_ask.assert_awaited_once()
+        assert app.dispatch.desktop_budget_ask.await_args.args[3] == 50
+    else:
+        app.dispatch.desktop_budget_ask.assert_not_awaited()
+
+
+async def test_last_step_exhausting_the_cost_cap_wraps_without_a_renewal_card(make_app):
+    app = make_app()
+    app.config = app.config.model_copy(update={"daily_spend_cap_usd": 0})
+    worker = await worker_for(app, *[INVALID] * 150, call("finish", result="Partial."), INVALID)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Build", worker.container)
+    row = await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    app.dispatch.desktop_budget_ask = AsyncMock(return_value=False)
+    build = owner_build()
+
+    async def step(n, deadline):
+        if n == 99:
+            build.step = n
+            build.observe_check("project tests", True)
+        if n == 150:
+            await app.store.record_usage(row["started_at"], "desktop", "m", "example.org", OWNER, 0, 0, 0.46, 0)
+
+    run = Run(task_id, OWNER, row["started_at"], "", "Build", frozenset({"finish"}), 50,
+              asyncio.get_running_loop().time() + 600, step=step, tool=None, ask_more=worker._ask_more, build=build)
+    progress = Progress()
+    with pytest.raises(LimitReached, match="cost"):
+        await worker._loop(app.sandbox, run, progress)
+    assert progress.steps == run.max_steps == 150
+    app.dispatch.desktop_budget_ask.assert_not_awaited()

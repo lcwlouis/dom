@@ -192,6 +192,7 @@ def receipt_for(app, effect: dict) -> Receipt | None:
     if tool == "remind":
         return Receipt("remind", action, "done", {
             "text": then["text"], "when": _local(app, then["due_at"]), "repeat": then["repeat"],
+            "already_set": then.get("already_set", False),
         }, True)
     if tool == "goals":
         facts = {"id": then["public_id"], "text": then["text"], "status": then["status"]}

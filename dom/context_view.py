@@ -74,7 +74,7 @@ async def _sheets(app: App) -> list[dict]:
 async def _window(app: App, chat_id: int, thread_id: int | None, label: str | None) -> dict:
     """One window the model reads: the chat's, or one forum topic's (each keeps its own start and measured fixed part)."""
     config = app.config
-    view, fixed = await window.peek(app.store, chat_id, config, thread_id)
+    view, fixed, projected = await window.preview(app.store, chat_id, config, thread_id)
     shown = [m for m in view.rows if not m.prompt_hidden]
     spoken = [m for m in shown if m.role != "event"]
     return {
@@ -84,6 +84,7 @@ async def _window(app: App, chat_id: int, thread_id: int | None, label: str | No
         "last_at": view.rows[-1].created_at if view.rows else None,
         "tokens": view.tokens, "fixed_tokens": fixed, "trims": view.trim_seq,
         "percent": _percent(view.tokens, config.window_budget_tokens),
+        "next_tokens": projected.tokens, "trim_blocked": projected.blocked,
     }
 
 

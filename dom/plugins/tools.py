@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,7 @@ from dom.desktop.tools import untrusted
 from dom import guard, projects
 from dom.guard import check_local_private_text, check_url_private_text
 from dom.models import Scope
-from dom.plugins import secrets as plugin_secrets
+from dom.plugins import draft_stream, secrets as plugin_secrets, template
 from dom.plugins.manifest import Plugin, ToolManifest
 from dom.plugins.runner import MAX_OUTPUT, PluginBusy, PluginError, PluginsUnavailable, storage_partition
 from dom.tools import Tool, TurnCtx, _start_desktop_task
@@ -43,6 +44,82 @@ def draft_plugin_unavailable(app: App) -> str | None:
     return desktop.owner_task_unavailable(build=True)
 
 
+def _record_error(reason: str, records: object) -> projects.ProjectError:
+    """Report the next example error alongside the page refusal, without repairing or accepting it."""
+    reason += ". Omit value_label, start and buttons"
+    try:
+        projects.check_records(records)
+    except projects.ProjectError as error:
+        reason += f". {error}"
+    return projects.ProjectError(reason)
+
+
+def _page_object(text: str) -> dict:
+    """Accept one double-encoded page from a tool call, never a saved contract or a no-page sentinel."""
+    try:
+        return draft_stream.decode_page(text)
+    except draft_stream.TrailingRecordData as error:
+        raise _record_error("page must contain one complete JSON object. Extra data follows the records page",
+                            error.records) from None
+    except (ValueError, RecursionError):
+        raise projects.ProjectError(
+            "page must contain one complete JSON object with scope and shared_state. Check closing braces "
+            "and duplicate keys. For records omit counter fields (value_label, start, buttons)") from None
+
+
+def draft_page_spec(value: object) -> dict | None:
+    """Compile fixed template copy before approval. Never rewrite a saved contract during acceptance."""
+    if isinstance(value, str):
+        value = _page_object(value)
+    # Only a fresh money proposal has a single field reference and fixed template
+    # copy. Keep the stored contract strict, and never infer missing field values.
+    records = value.get("records") if isinstance(value, dict) else None
+    if isinstance(records, dict) and isinstance(records.get("list_total"), str):
+        fields = records.get("fields")
+        total = records["list_total"]
+        if (isinstance(fields, list) and total.isascii() and total in fields
+                and all(isinstance(key, str) and key.isascii() for key in fields)):
+            proposed = {**records, "fields": [key.lower() for key in fields], "list_total": total.lower()}
+            reject = records.get("reject")
+            if isinstance(reject, dict):
+                proposed["reject"] = [reject]
+            value = {**value, "records": proposed}
+    try:
+        spec = projects.check_page_spec(value)
+    except projects.ProjectError as error:
+        if isinstance(value, dict) and "records" in value and value.keys() & {"value_label", "start", "buttons"}:
+            raise _record_error(str(error), value["records"]) from None
+        raise
+    records = (spec or {}).get("records")
+    if not records or not (total := records.get("list_total")):
+        return spec
+    fields = records["fields"]
+    position = fields.index(total)
+    for key in ("create", "edit", "other"):
+        case = records[key]
+        whole, _, fraction = case["input"][position].partition(".")
+        if int(whole) * 100 + int(fraction.ljust(2, "0")) != int(case["values"][position]):
+            raise projects.ProjectError("the list amount input must match its whole-cent value")
+        parts = []
+        for name, entry, stored in zip(fields, case["input"], case["values"]):
+            if name == total:
+                units, cents = divmod(int(stored), 100)
+                stored = f"{units}.{cents:02d} units"
+            elif entry != stored:
+                # A second formatted field needs its own explicit display contract.
+                break
+            parts.append(f"{name}: {stored}")
+        else:
+            case["row"] = " ".join(parts)
+    for invalid in records["reject"]:
+        for name, entry in zip(fields, invalid["values"]):
+            empty = not entry.strip()
+            if empty or (name == total and not re.fullmatch(projects.DECIMAL_ENTRY, entry)):
+                invalid["message"] = template.field_warning(name, empty=empty)
+                break
+    return projects.check_page_spec(spec)
+
+
 async def _draft(args: dict, ctx: TurnCtx) -> str:
     """Make a plugin the one way there is (plugins-as-builds spec §3, decision 1): a build in its plugin project, whose
     receipt, when done, files the card the owner reviews. Held on a start card after outside content, as any build."""
@@ -62,19 +139,23 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         if why is not None and not isinstance(why, str):
             raise ValueError("why must be text")
         urls = projects.check_samples(args.get("sample_urls"))
-        spec = projects.check_page_spec(args.get("page"))
+        spec = draft_page_spec(args.get("page"))
         page = spec or {}
         labels = [str(page.get("value_label") or ""),
                   *(str(button.get("label") or "") for button in page.get("buttons") or [] if isinstance(button, dict))]
         if records := page.get("records"):
             labels.extend(records["fields"])
+            for choice in records.get("choices", []):
+                labels.extend(choice["options"])
             for case in [records["create"], records["edit"], records["other"], *records["reject"]]:
                 labels.extend([*case["values"], *case.get("input", []), case.get("row") or case["message"]])
         check_local_private_text(app.config, app.home, [name, brief, why or "", *labels])
         check_url_private_text(app.config, app.home, urls)
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
     except (ValueError, projects.ProjectError) as error:
-        return f"error: Not started: {error}."
+        page_requested = preflight is not None or args.get("page") not in (None, False, projects.NO_PAGE)
+        retry = " Before retrying this page, call page_capabilities again." if page_requested else ""
+        return f"error: Not started: {error}.{retry}"
     if spec is None:  # no page stated: never the last build's page reused unseen, and never a page left unchecked
         rows = [] if existing is None else await app.store.project_builds(projects.rel(projects.OWNER, project), 20)
         stored = projects.stored_page_spec(rows)
@@ -120,8 +201,9 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
 TRY_AGAIN = "Try again"  # the button under a plugin build that made no card (dom.desktop.reports)
 NEWER_BUILD = "A newer build of this plugin was started since."
 NEWER_BRIEF = "A newer brief for this plugin is waiting on its start card."
+OLD_WARNING = "The built-in form cannot show the warning in this old check. Ask me for a fresh draft."
 # What a Try again answers when its button no longer applies: the button is settled, never left to refuse again.
-TRY_AGAIN_GONE = ("already handled", NEWER_BUILD, NEWER_BRIEF)
+TRY_AGAIN_GONE = ("already handled", NEWER_BUILD, NEWER_BRIEF, OLD_WARNING)
 
 
 def may_try_again(row: dict) -> bool:
@@ -146,10 +228,14 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
     if app.desktop_worker is None or not app.config.desktop.builds.enabled:
         return False, "Builds are off here, so it can't start."
     try:
-        snapshot = json.loads(row["build_json"])
+        snapshot = projects.build_snapshot(row) or {}
         plugin = snapshot["manifest"]["plugin"]
         task = {"plugin": plugin, "sample_urls": snapshot.get("samples") or None,
                 "page": await projects.retried_page_spec(app.store, plugin, snapshot)}  # this build's own page
+        # A retry must preserve the approved checks. Only a new draft may correct old form copy.
+        if (records := (task["page"] or {}).get("records")) and records.get("list_total"):
+            if draft_page_spec(task["page"])["records"]["reject"] != records["reject"]:
+                return False, OLD_WARNING
         build = projects.build_spec(task)
         task_id = await app.desktop_worker.enqueue(app.owner_id, effective_brief(row), row.get("container"), build=build)
     except (ValueError, KeyError, TypeError) as error:  # ProjectError too; a full or busy desktop says why
@@ -178,7 +264,14 @@ async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
     lines = [f"Shared state: {'required' if state != 'none' else 'not requested'}."]
     if state == "records":
         lines.append("Editable records require group scope." if scope != "group" else
-                     "Editable group records supported. Give page.records with synthetic examples and shared_state true.")
+                     "Editable group records supported. Give page.records with synthetic examples and shared_state true. "
+                     "Keep the brief concise. Omit value_label, start and buttons. Put any requested list_total inside records. "
+                     "Use lowercase field names. Optional records.reject is an array, even for one example. "
+                     "Each rejection needs a message and values with one string per field. Use an empty string "
+                     "in the blank field position, never an empty array. Saved examples need row instead of message.")
+        if scope == "group" and image == "none":
+            lines.append("Use page.records.choices for fixed alternatives such as Read and Unread. "
+                         "Leave open-ended fields as text. Only set show_first if the owner asks for that order.")
     elif state == "other":
         lines.append(projects.page_unverifiable({"shared_state": True}))
     elif state == "counter":
@@ -219,7 +312,7 @@ def _example_schema(key: str) -> dict:
     strings = {"type": "array", "items": {"type": "string", "maxLength": 200}, "maxItems": 12}
     properties = {"values": strings, key: {"type": "string", "maxLength": 240}}
     if key == "row":
-        properties["input"] = {**strings, "description": "For list_total, the exact UI entries in field order."}
+        properties["input"] = {**strings, "description": "Only for list_total. Omit input entirely on other pages."}
     return {"type": "object", "properties": properties, "required": ["values", key]}
 
 
@@ -227,13 +320,32 @@ RECORD_SCHEMA = {
     "type": "object",
     "description": "Editable group records, shared_state true. Synthetic examples only. Use lowercase field names "
                    "and one string value per field in order. Give distinct create, edit and second group (other) "
-                   "inputs with exact visible result row text, including calculated amounts. Include reject cases "
+                   "examples with values and exact visible row text, including calculated amounts. Omit input unless "
+                   "using list_total. Include every field in other, even for a second group. Include reject cases "
                    "for required validation, with exact warning message. Set list_total for a trusted decimal money "
                    "list only when the request identifies a money field to sum. Its create, edit and other each give "
                    "input (UI text, e.g. 3.50) and values (confirmed and stored strings, e.g. 350). For reject "
-                   "cases values always contain UI text. Never include uploaded data.",
+                   "cases give only values (UI text) and message, never input or row. Dom formats the list_total "
+                   "rows and required-field warnings before approval. Never include uploaded data.",
     "properties": {
         "fields": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
+        "choices": {
+            "type": "array", "minItems": 1, "maxItems": 4,
+            "description": "For fixed alternatives on custom lists use a dropdown, e.g. field status with options "
+                           "Unread, Read. Use exact values in every example. Omit for upload or money templates.",
+            "items": {"type": "object", "properties": {
+                "field": {"type": "string"},
+                "options": {"type": "array", "minItems": 2, "maxItems": 8,
+                            "items": {"type": "string", "minLength": 1, "maxLength": 40}}},
+                "required": ["field", "options"], "additionalProperties": False},
+        },
+        "show_first": {
+            "type": "object",
+            "description": "Only for an explicitly requested priority on a custom list, e.g. status = Unread first. "
+                           "Include examples both with and without that exact value. Omit for upload or money templates.",
+            "properties": {"field": {"type": "string"}, "value": {"type": "string", "maxLength": 64}},
+            "required": ["field", "value"], "additionalProperties": False,
+        },
         "list_total": {"type": "string", "description": "Name of the one requested money field to sum."},
         **{key: _example_schema("row") for key in ("create", "edit", "other")},
         "reject": {"type": "array", "items": _example_schema("message"), "maxItems": 5}},
@@ -265,7 +377,7 @@ DRAFT_PLUGIN_TOOL = Tool(
             "page": {
                 "type": "object",
                 "description": (
-                    "On every build, a rebuild included. Leave it out (or give {\"none\": true}) only for a plugin with "
+                    draft_stream.OBJECT_GUIDANCE + "Leave it out (or give {\"none\": true}) only for a plugin with "
                     "no page. When the plugin has or gets a page people open in the chat (a Mini App): what the owner "
                     "asked it to do, from his request, never from what you expect the build "
                     "to make. A page that keeps state is never ready without it. Dom's acceptance run holds "

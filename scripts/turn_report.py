@@ -30,6 +30,8 @@ EXTRA_CALLS = {
     "Malformed reply put back": "malformed answer put back (a required tool still undone)",
     "Style put back": "style put back",
     "Style rewording dropped: promise": "style rewording dropped",
+    "Style rewording dropped: time change": "style rewording dropped",
+    "Style rewording dropped: claim check": "style rewording dropped",
     "Required tool put back": "required tool put back",
     "Completion claim put back": "completion claim put back",
     "Action promise put back": "action promise put back",
@@ -40,6 +42,7 @@ MODEL_TIMINGS = ("model", "fallback_model")
 TIMING = re.compile(r"^([a-z_]+)@(\d+)$")
 MISS_BELOW = 0.2  # a chat call served under this share from the provider's cache is a miss
 LONG_GAP_MS = 60_000
+SLOW_TEXT_MS = 30_000
 MODEL_SET_WAIT_MS = 1000  # under this much left after the recorded waits, no typing pause was added
 # Timings that are not waits before the first bubble: the typing pause is what is left, and the rest come after it.
 NOT_BEFORE_THE_BUBBLE = ("away_wait", "typing", "send", "after_reply")
@@ -87,6 +90,18 @@ class Turn:
         self.chat = row.get("chat_id")  # to compare calls within one chat; never printed
         self.duration_ms = row.get("duration_ms") or 0
         self.first_bubble_ms = row.get("first_bubble_ms")
+        self.first_text_ms = self.first_bubble_ms if row.get("text_reply") and (
+            type(self.first_bubble_ms) is int and self.first_bubble_ms >= 0
+        ) else None
+        self.build_active = row.get("build_active") if row.get("build_active") in (0, 1) else None
+        try:
+            phases = json.loads(row.get("phase_timings") or "{}")
+        except (TypeError, ValueError):
+            phases = {}
+        self.phases = {
+            key: value for key, value in phases.items()
+            if type(value) is int and 0 <= value <= sys.maxsize
+        } if isinstance(phases, dict) else {}
         self.steps: set[str] = set()
         self.timings: Counter[str] = Counter()
         for item in _json_list(row.get("trace")):
@@ -99,6 +114,7 @@ class Turn:
         calls = [call for call in _json_list(row.get("model_calls")) if isinstance(call, dict) and not call.get("after")]
         self.calls = [call for call in calls if call.get("status") in (200, None)]
         self.failed = len(calls) - len(self.calls)  # a call that got no answer (a 429, a timeout): not a call of the turn
+        self.chat_attempts = sum(call.get("kind") == "chat" for call in calls)
         self.replied = self.first_bubble_ms is not None
 
     def kind_calls(self, *kinds: str) -> list[dict]:
@@ -134,12 +150,14 @@ def build_report(conn: sqlite3.Connection, *, days: int, now: datetime, all_chat
     if not turns:
         out.append(f"\nno turns in the {window}")
     else:
-        if _has_calls(conn):
+        has_calls = _has_calls(conn)
+        if has_calls:
             out.extend(_calls_per_turn(replied))
             out.extend(_cache(turns))
         else:
             missing.append("turns.model_calls is missing (the database is older than per-call records), so the call sections are skipped")
         out.extend(_time(replied))
+        out.extend(_first_useful(turns, has_calls=has_calls))
         out.extend(_effort(replied))
         out.extend(_extra_calls(replied))
     out.extend(_database(conn, missing))
@@ -156,9 +174,81 @@ def _turns(conn: sqlite3.Connection, since: str, all_chats: bool, missing: list[
     if not present:
         missing.append("the turns table is missing (the database is older than the turn log)")
         return []
-    wanted = [name for name in ("chat_id", "duration_ms", "trace", "model_calls", "first_bubble_ms") if name in present]
+    wanted = [name for name in (
+        "chat_id", "duration_ms", "trace", "model_calls", "first_bubble_ms", "phase_timings", "build_active",
+    ) if name in present]
+    # bubble_sent also records stickers and GIFs. Match the dispatcher's fixed text outcomes
+    # (Actions caps replies at four bubbles) in SQLite so no outcome text enters the report.
+    if "outcome" in present:
+        wanted.append("(outcome = 'Replied in 1 bubble' OR outcome GLOB 'Replied in [2-9] bubbles') AS text_reply")
     query = f"SELECT {', '.join(wanted)} FROM turns WHERE at >= ?" + ("" if all_chats else " AND scope = 'owner_dm'") + " ORDER BY at, id"
     return [Turn(dict(row)) for row in conn.execute(query, (since,))]
+
+
+def _phase_medians(turns: list[Turn]) -> str:
+    parts = []
+    for key in ("queue_wait", "generation", "tool_execution", "repair_retry", "delivery", "other", "total"):
+        values = [t.phases[key + "_ms"] for t in turns if key + "_ms" in t.phases]
+        if values:
+            parts.append(f"{key.replace('_', ' ')} {seconds(statistics.median(values))}")
+    return ", ".join(parts)
+
+
+def _first_useful(turns: list[Turn], *, has_calls: bool) -> list[str]:
+    """Count reactions and tool deliveries even on turns with no text bubble. Keep missing samples explicit."""
+    if not any(t.phases for t in turns):
+        return []
+    lines = ["\nFirst useful response by build state at turn start (including reactions, away waits shown separately)"]
+    states = ((0, "No build"), (1, "Build active"), (None, "Build state unknown"))
+    for state, label in states:
+        group = [t for t in turns if t.build_active == state and not t.timings["away_wait"]]
+        if not group:
+            continue
+        times = [t.phases["first_useful_response_ms"] for t in group if "first_useful_response_ms" in t.phases]
+        lines.append(f"  {label} ({len(times)} of {len(group)} measured): {spread(times) if times else 'unknown'}")
+        beats = [t.phases["first_useful_response_ms"] for t in group
+                 if "First beat: reaction" in t.steps and "first_useful_response_ms" in t.phases]
+        if beats:
+            lines.append(f"    First useful with a first-beat reaction (n={len(beats)}): {spread(beats)}")
+        text = [t for t in group if t.first_text_ms is not None]
+        samples = [t.first_text_ms for t in text]
+        lines.append(f"    First text ({len(text)} of {plural(len(group), 'turn')}): {spread(samples) if samples else 'unknown'}")
+        if has_calls:
+            for has_chat, name in ((True, "With successful chat call"), (False, "No successful chat call recorded")):
+                samples = [t.first_text_ms for t in text if bool(t.kind_calls("chat")) == has_chat]
+                if samples:
+                    lines.append(f"      {name} (n={len(samples)}): {spread(samples)}")
+            slow = [t for t in text if t.first_text_ms > SLOW_TEXT_MS]
+            if slow:
+                attempts = sum(t.chat_attempts for t in slow)
+                successes = [call for t in slow for call in t.kind_calls("chat")]
+                fallbacks = sum(bool(call.get("fallback")) for call in successes)
+                lines.append(
+                    f"      Over {SLOW_TEXT_MS // 1000} s to first text (n={len(slow)}): "
+                    f"{plural(attempts, 'chat attempt')}, {attempts - len(successes)} failed, "
+                    f"{plural(fallbacks, 'successful fallback')}"
+                )
+                if medians := _phase_medians(slow):
+                    lines.append("        Whole-turn medians: " + medians)
+        if medians := _phase_medians(group):
+            lines.append("    Whole-turn medians: " + medians)
+        # The first useful action may precede the chat call itself. Group by the route the turn used,
+        # without attributing the entire wait to that model or guessing intent from message length.
+        routes: dict[tuple[str, str], list[int]] = {}
+        for turn in group:
+            chats = turn.kind_calls("chat")
+            if not chats or "first_useful_response_ms" not in turn.phases:
+                continue
+            model = safe(chats[-1].get("model"))
+            route = "fallback" if any(call.get("fallback") for call in chats) else "primary"
+            routes.setdefault((model, route), []).append(turn.phases["first_useful_response_ms"])
+        for (model, route), samples in sorted(routes.items()):
+            lines.append(f"    First useful on {model} ({route}, n={len(samples)}): {spread(samples)}")
+    away = [t for t in turns if t.timings["away_wait"]]
+    if away:
+        times = [t.phases["first_useful_response_ms"] for t in away if "first_useful_response_ms" in t.phases]
+        lines.append(f"  With away wait ({len(times)} of {len(away)} measured): {spread(times) if times else 'unknown'}")
+    return lines
 
 
 def _cost(conn: sqlite3.Connection, since: str, missing: list[str]) -> list[str]:
@@ -333,8 +423,9 @@ def _extra_calls(replied: list[Turn]) -> list[str]:
     if not replied:
         return []
     lines = ["", "Extra calls"]
-    for step, label in EXTRA_CALLS.items():
-        count = sum(1 for turn in replied if step in turn.steps)
+    for label in dict.fromkeys(EXTRA_CALLS.values()):
+        steps = {step for step, name in EXTRA_CALLS.items() if name == label}
+        count = sum(1 for turn in replied if steps & turn.steps)
         lines.append(f"  {label}: {count} of {plural(len(replied), 'turn')} ({count / len(replied):.0%})")
     return lines
 

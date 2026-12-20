@@ -92,7 +92,7 @@ for (const [width, height] of [[375, 568], [390, 600]]) for (const colorScheme o
       await page.goto(url);
       await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
       const surface = page.locator("[data-settings-surface]");
-      await expect(surface.getByRole("button", { name: "All settings sections" })).toBeVisible();
+      await expect(surface.getByRole("button", { name: "More settings sections" })).toBeVisible();
       if (url === system) {
         await page.locator('[aria-controls="chat-details"]').click();
         const fallback = page.locator("#chat-details").getByText(long, { exact: true });
@@ -102,12 +102,16 @@ for (const [width, height] of [[375, 568], [390, 600]]) for (const colorScheme o
       } else await expect(page.locator(url === spend ? "#cap-daily" : "#setup-required")).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
       if (url === system) {
-        await surface.getByRole("button", { name: "All settings sections" }).click();
+        await surface.getByRole("button", { name: "More settings sections" }).click();
         await page.getByRole("menuitem", { name: "Services" }).click();
+        await page.getByRole("button", {name: /^Local studio/}).click();
         await expect(page.locator("#service-studio-title")).toBeVisible();
       }
       if (url.endsWith("setup")) await page.goto("/app/setup/models");
       const field = page.locator(url === spend ? "#cap-daily" : "input[type=password]").first();
+      if (url === system && !(await field.isVisible())) {
+        await field.locator('xpath=ancestor::*[@data-mobile-row]/button').click();
+      }
       await field.focus();
       await page.setViewportSize({ width, height: height - 260 });
       await field.evaluate(el => el.scrollIntoView({ block: "center" }));
@@ -146,4 +150,81 @@ test("Google connection leaves ungranted capabilities separate", async ({ page }
   await expect(row.locator("div").filter({ hasText: "Connected" }).locator("dd")).toHaveText("Yes");
   await expect(row.locator("div").filter({ hasText: "Permitted" }).locator("dd")).toHaveText("No");
   await expect(page.locator("#google-gmail_read")).toBeDisabled();
+});
+
+test("the spend headline is the whole period and the breakdown names the day", async ({page}) => {
+  await page.route("**/api/spend", async route => {
+    const data: SpendView = await (await route.fetch()).json();
+    data.daily.forEach((day, i) => Object.assign(day, {estimated:false, spent:i === 0 ? 0.41 : 0}));
+    await route.fulfill({json:data});
+  });
+  await page.goto(spend);
+  const chart = page.locator('[aria-labelledby="spend-chart-title"]');
+  const amount = chart.getByText("$0.41",{exact:true}).first();
+  await expect(amount).toBeVisible();
+  await expect(chart.getByRole("heading", {level:3})).toContainText("$0.00");
+  await chart.getByRole("group",{name:"Daily spend"}).getByRole("button").first().click();
+  await expect(chart.getByRole("heading", {level:3})).toContainText("$0.41");
+  await expect(amount).toBeVisible();
+});
+
+test("Permissions can jump straight to actions without changing a policy", async ({page}) => {
+  await page.goto(system + "?section=permissions");
+  const jump = page.getByLabel("Jump to permission section");
+  await jump.selectOption("actions-google");
+  await expect(page.locator('section[aria-labelledby="actions-google"]')).toBeFocused();
+  await expect(page.locator("#actions-google")).toBeInViewport();
+  await expect(jump).toHaveValue("");
+});
+
+test("phone settings fit closed rows, keep drafts and restore desktop cards on rotation", async ({ page }) => {
+  await page.setViewportSize({width:375, height:667});
+  for (const [section, label] of [["models","Voice notes"], ["providers","API keys"], ["permissions","Media limits"], ["services","Local studio"]]) {
+    await page.goto(system + "?section=" + section);
+    const buttons = page.locator("[data-mobile-row] > button");
+    const toggle = buttons.filter({hasText:label}).first();
+    await expect(toggle).toHaveAttribute("aria-expanded","false");
+    expect(await buttons.evaluateAll(all => all.every(el => {
+      const r = el.getBoundingClientRect();
+      return r.height >= 44 && r.height <= 100 && r.left >= 0 && r.right <= innerWidth;
+    }))).toBeTruthy();
+    const body = page.locator('[id="' + await toggle.getAttribute("aria-controls") + '"]');
+    await expect(body.locator("[data-slot=card]").first()).toBeHidden();
+    await toggle.click();
+    await expect(body.locator("[data-slot=card]").first()).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+    if (section === "providers") {
+      const field = body.locator("input[type=password]").first();
+      await field.fill("unsaved-example");
+      await toggle.click();
+      await expect(field).toBeHidden();
+      await page.setViewportSize({width:1280, height:800});
+      await expect(toggle).toBeHidden();
+      await expect(field).toBeVisible();
+      await expect(field).toHaveValue("unsaved-example");
+      await page.setViewportSize({width:375, height:667});
+      await toggle.click();
+      await expect(field).toHaveValue("unsaved-example");
+    }
+  }
+});
+
+test("Studio and provider lists stay compact across phone and tablet rotation", async ({ page }) => {
+  for (const [section, id] of [["models", "studio-title"], ["providers", "providers-chat"]]) {
+    await page.goto(system + "?section=" + section);
+    const group = page.locator(`section[aria-labelledby="${id}"]`);
+    const toggles = group.locator("[data-mobile-row] > button");
+    for (const width of [390, 768, 844, 1024, 1194]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(toggles.first()).toBeVisible();
+      await expect(group.locator("[data-slot=card]:visible")).toHaveCount(0);
+      const positions = await toggles.evaluateAll(all => all.map(el => el.getBoundingClientRect()));
+      for (const [i, rect] of positions.entries()) {
+        expect(rect.height).toBeLessThanOrEqual(100);
+        if (i) expect(Math.abs(rect.top - positions[i-1].bottom)).toBeLessThan(2);
+      }
+    }
+    await toggles.first().click();
+    await expect(group.locator("[data-slot=card]:visible")).toHaveCount(1);
+  }
 });

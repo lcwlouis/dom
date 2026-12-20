@@ -331,3 +331,29 @@ async def test_the_telegram_card_and_the_dashboard_checklist_show_the_same_list(
         for tier in ("required", "recommended", "optional") for row in rows if row["tier"] == tier
     ]
     assert "\n".join(line for line in card if line not in ("Required", "Recommended", "Optional") and not line.startswith("Change any of it")) == "\n".join(expected)
+
+
+async def test_quick_checklist_defers_only_a_cold_plugin_check(dashboard, monkeypatch):
+    _, _, browser = dashboard
+    calls = []
+    collect = setup_status.doctor.collect
+
+    def record(home, *, modules):
+        if modules == {"plugins"}:
+            calls.append("sandbox")
+            return [setup_status.doctor.Check("fail", "plugin sandbox", "plugin.sandbox", "plugins", "Probe failed")]
+        return collect(home, modules=modules)
+
+    monkeypatch.setattr(setup_status.doctor, "collect", record)
+    async with browser() as client:
+        quick = (await client.get("/api/setup?quick=true", headers=FETCH)).json()
+        assert not calls and quick["plugins_pending"]
+        full = (await client.get("/api/setup", headers=FETCH)).json()
+        assert calls == ["sandbox"]
+        assert quick["rows"] == [row for row in full["rows"] if row["id"] != "plugins"]
+        assert quick["required_failing"] == full["required_failing"]
+        assert next(row for row in full["rows"] if row["id"] == "plugins")["status"] == "attention"
+        assert (await client.get("/api/setup?quick=true", headers=FETCH)).json() == full
+        setup_status.forget()
+        assert (await client.get("/api/setup?quick=true", headers=FETCH)).json()["plugins_pending"]
+        assert calls == ["sandbox"]

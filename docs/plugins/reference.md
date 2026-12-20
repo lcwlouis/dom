@@ -224,6 +224,10 @@ scopes = ["owner_dm"]          # owner_dm, friend_dm, group; default ["owner_dm"
   1280 px wide. A console error, an attempted network request, a page that stops
   answering or a serious accessibility finding (axe-core) fails the build. Give
   the page an `html lang`, a title and a `main` landmark.
+- An explicit `run_checks` runs the browser checks afresh. When they pass, the next
+  `finish` on that attempt can reuse the result if the plugin files and requested page
+  are identical and there has been no revision. Dom still runs the project tests,
+  loads the plugin and runs its trial. The committed version gets a separate browser check.
 
 Pages are served only when [`[plugins.pages]`](../reference/configuration.md)
 is on, on a public hostname of their own that is not the dashboard's. The
@@ -231,6 +235,13 @@ Plugins page then has **Open page** for a page offered in your DM, with a
 single-use link that lasts 10 minutes. With `mini_app` set, Dom can share a
 page into a chat as a button that opens it as a Telegram Mini App for 7 days;
 the Plugins page lists shared pages with **Stop sharing**.
+
+Under **Settings → Plugins → Shared pages**, the owner can also open a
+live group page in a new tab. Dom checks that the group is approved and asks
+Telegram to confirm membership on each dashboard launch. The page names
+the group and uses the same records and viewer identity as the Mini App.
+Edits are visible to the group. Stopping the share ends access from both
+places. Friend DMs stay private.
 
 ### Requesting fields from a private preview
 
@@ -349,9 +360,33 @@ and separately in the isolated group. For these specs, keep the storage array
 in insertion order and return the list newest first on both read and save.
 For any `reject` examples, put the input to type in `values` and give the exact warning.
 
-For custom pages, the check fills visible inputs or textareas by `name`, presses **Save** and
+For a trusted template with `list_total`, Dom fills in the form's exact wording for blank
+fields and malformed decimal amounts before you approve the draft. The approved check stays
+fixed. If an older draft expects an incompatible warning, ask for a fresh draft.
+
+For custom pages, the check fills visible inputs, textareas or dropdowns by `name`, presses **Save** and
 **Edit**, and reads one visible `[data-record]` result per row with controls
 outside it. Show warnings in `[data-message]`. Dom supplies this markup for templates.
+
+For a custom list with fixed choices, declare them in `page.records.choices`.
+For example, a reading list can use `[{"field":"status","options":["Unread","Read"]}]`.
+Use a labeled single `<select name="status">` with those two values in that order.
+The visible option labels and values must match exactly. Restore the selection on **Edit**.
+In the save tool, reject any unlisted value on creation or edit. Return a JSON object
+with a nonempty `message` and leave storage unchanged. Dom checks both paths directly.
+
+A list can declare up to four such fields, each with two to eight distinct options
+of up to 40 characters. Use a listed value in every example, including examples
+that test validation of other fields. Only declare choices when the request defines
+a fixed set. Image intake and money templates keep their own controls.
+
+Custom lists display records in creation order by default. To show unread books first,
+for example, set `page.records.show_first` to `{"field":"status","value":"Unread"}`.
+Include both matching and nonmatching values in the three saved examples. Display exact
+matches first and keep creation order within each group. Sort a copy on every render,
+including after an edit, a conflict or a reload. Keep each **Edit** button next to its
+row and identify the record by ID. The stored array stays in creation order.
+This option applies only to custom pages without image intake or a list total.
 
 For both page types, store a `records` array in the
 per-chat blob. Each record needs a stable string `id`, integer `revision`

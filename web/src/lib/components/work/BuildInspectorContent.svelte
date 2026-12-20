@@ -2,6 +2,7 @@
   import Clock from "@lucide/svelte/icons/clock";
   import ShieldCheck from "@lucide/svelte/icons/shield-check";
   import { ago, moment } from "$lib/components/kit/status";
+  import { Button } from "$lib/components/ui/button";
   import { Badge } from "$lib/components/ui/badge";
   import type { InspectOutcome, TaskInspect } from "$lib/api";
   import { cn } from "$lib/utils";
@@ -23,12 +24,14 @@
     title,
     activeTab = $bindable<InspectorTabId>("activity"),
     refreshError = "",
+    oncurrent,
     now,
   }: {
     snapshot: InspectSnapshot;
     title: string;
     activeTab?: InspectorTabId;
     refreshError?: string;
+    oncurrent: () => void;
     now?: Date;
   } = $props();
 
@@ -110,7 +113,9 @@
       </Badge>
       <Badge variant="outline" class="font-mono text-[0.75rem]">Attempt {snapshot.attempt}</Badge>
       {#if !currentAttempt}
-        <span class="text-xs text-muted-foreground">Current attempt: {snapshot.activeAttempt}</span>
+        <Button variant="secondary" class="min-h-11" onclick={oncurrent}>
+          View current attempt {snapshot.activeAttempt}
+        </Button>
       {/if}
     </div>
 

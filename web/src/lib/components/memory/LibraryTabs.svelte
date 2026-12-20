@@ -8,4 +8,4 @@
   })));
 </script>
 
-<SectionTabs label="Library sections" current={tab?.id ?? "notes"} {items} />
+<SectionTabs compact label="Library sections" current={tab?.id ?? "notes"} {items} />

@@ -1,4 +1,5 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { test } from "./classic";
+import { expect, type Page, type Route } from "@playwright/test";
 import { LAYERED_PORT } from "./preview";
 
 // The 11 Dec live sweep's dashboard items (G-3, R4-9, F-8 to F-11), against the fictional preview. Each test patches
@@ -98,6 +99,9 @@ test("F-11: Setup links a row's help instead of printing a docs path", async ({ 
     Object.assign(row, { status: "attention", docs: "docs/guides/troubleshooting.md#jobs.prereq" });
   });
   await page.goto("/app/system/setup");
+  // A cold checklist already shows Jobs while the second, patched read is still in flight.
+  // Check the help link on the completed checklist, which also covers a warm first read.
+  await expect(main(page).getByRole("button", { name: "Check Plugins" })).toBeVisible();
   const help = main(page).getByRole("link", { name: "What this means for Scheduled jobs" });
   await expect(help).toHaveAttribute("href", "https://github.com/lcwlouis/dom/blob/main/docs/guides/troubleshooting.md#jobs.prereq");
   await expect(main(page)).not.toContainText("docs/guides/troubleshooting.md");

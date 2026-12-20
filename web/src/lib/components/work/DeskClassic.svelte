@@ -565,6 +565,7 @@
           bind:open={inspectOpen}
           bind:activeTab={inspectTab}
           refreshError={desk.failed}
+          oninspect={openInspect}
           onclose={closeInspect}
         />
       {/if}

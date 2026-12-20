@@ -1,8 +1,11 @@
 <script lang="ts">
+  import MobileSetting from "./MobileSetting.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Activity from "@lucide/svelte/icons/activity";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
+  import AudioLines from "@lucide/svelte/icons/audio-lines";
+  import Video from "@lucide/svelte/icons/video";
   import Brain from "@lucide/svelte/icons/brain";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import CalendarClock from "@lucide/svelte/icons/calendar-clock";
@@ -74,6 +77,7 @@
   import StatusNote from "$lib/components/StatusNote.svelte";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import { Badge } from "$lib/components/ui/badge";
+  import NativeSelect from "$lib/components/kit/NativeSelect.svelte";
   import * as Select from "$lib/components/ui/select";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -439,6 +443,7 @@
     },
   ];
   let permissionQuery = $state("");
+  let jumpTarget = $state("");
   const matches = (text: string, query: string) => query.split(/\s+/).every((word) => text.toLowerCase().includes(word));
   // The subscription agents' switches (the pilot) sit on the Models tab with the jobs they serve, not in this list.
   const acpItems = $derived(permissions.filter((item) => item.id.startsWith("acp_")));
@@ -490,6 +495,8 @@
     view.model || settings.search_providers.find((item) => item.id === view.provider)?.label;
 
   // Models → Jobs: one line per job; its routes, notes and actions open on a tap, or while it is being edited.
+  let indexStatus = $state("Checking…");
+  let indexAlert = $state(false);
   let openJobs = $state<SettingsRole[]>([]);
   const jobOpen = (role: SettingsRole) => openJobs.includes(role) || isEditingRole(role);
   function toggleJob(role: SettingsRole) {
@@ -570,14 +577,37 @@
 {/snippet}
 
 {#snippet permissionRow(item: Control)}
+  <li>
+    {#if "available" in item && !item.available && !item.id.startsWith("acp_")}
+      <MobileSetting inset icon={ShieldCheck} title={item.label} warn={item.enabled}
+        summary={word(item, item.level) + " · Unavailable"}>
+        {@render permissionControls(item)}
+      </MobileSetting>
+    {:else}
+      {@render permissionControls(item)}
+    {/if}
+  </li>
+{/snippet}
+
+{#snippet permissionControls(item: Control)}
   {@const open = candidate?.id === item.id}
   {@const unavailable = "available" in item && !item.available}
-  <li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-4">
+  {@const guide = "docs/guides/models-and-providers.md#subscription-agents-pilot"}
+  {@const suffix = "; see " + guide + "."}
+  {@const compact = !open && !unavailable && !item.id.startsWith("acp_") && item.id !== "studio_profile"}
+  <div class={["flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 py-4", compact && "max-xl:flex-nowrap max-xl:items-center max-xl:gap-2 max-xl:px-4 max-xl:py-2"]}>
     <div class="min-w-0 flex-1 basis-60">
       <p class="font-semibold">{item.label}</p>
-      <p class="mt-1 text-sm text-muted-foreground">{item.description}</p>
-      <Facts configured={"available" in item && item.id.startsWith("studio_") ? item.available : undefined} permitted={word(item, item.level)}
-        working={unavailable ? false : undefined} restart={false} />
+      <p class={["mt-1 text-sm text-muted-foreground", compact && "max-xl:hidden"]}>
+        {#if item.id.startsWith("acp_") && item.description.endsWith(suffix)}
+          {item.description.slice(0, -suffix.length)}.
+          <a class="underline" href={"https://github.com/lcwlouis/dom/blob/main/" + guide} target="_blank" rel="noopener noreferrer">Setup guide ↗</a>
+        {:else}{item.description}{/if}
+      </p>
+      {#if unavailable || ("available" in item && item.id.startsWith("studio_"))}
+        <Facts configured={item.id.startsWith("studio_") && "available" in item ? item.available : undefined}
+          working={unavailable ? false : undefined} />
+      {/if}
       {#if "available" in item && !item.available}
         <p id={`perm-${item.id}-hint`} class="mt-0.5 text-sm {item.enabled ? 'text-coral' : 'text-muted-foreground'}">
           {item.enabled ? (item.id.startsWith("acp_") ? "On, but it never starts. " : "On, but nothing can serve it: Dom sends text instead. ") : ""}{item.needs}
@@ -609,7 +639,7 @@
         </div>
       {/if}
     </div>
-    <Button variant="outline" class="min-h-11 max-w-full whitespace-normal" aria-label={"Change " + item.label}
+    <Button variant="outline" class="min-h-11 max-w-full shrink-0 whitespace-normal" aria-label={"Change " + item.label}
       aria-expanded={open} disabled={savingPermission || refreshingPermissions || (unavailable && item.level === "off")}
       onclick={() => edit(open ? null : item)}>
       {word(item, item.level)} <ChevronDown aria-hidden="true" class={open ? "rotate-180" : ""} />
@@ -632,7 +662,7 @@
         </div>
       </div>
     {/if}
-  </li>
+  </div>
 {/snippet}
 
 <!-- A role's routes: its primary, what it tries if that fails, its note and its test results. The Jobs list opens it
@@ -746,23 +776,20 @@
   {@render waitNote(`${role}-wait`)}
 {/snippet}
 
-{#snippet roleCard(settings: ModelSettings, role: SettingsRole)}
-  {@const info = ROLE_INFO[role]}
-  {#if isEditingRole(role)}
-    <RoleEditor {role} {settings} {revision} adding={editing !== null && "role" in editing && editing.adding} onsaved={(result) => saved(result)} oncancel={() => (editing = null)} />
-  {:else}
-    <Card.Root aria-labelledby={`${role}-title`}>
-      <Card.Header>
-        <Card.Title id={`${role}-title`} class="text-lg">{info.label}</Card.Title>
-        <Card.Description>{info.summary}</Card.Description>
-        <Card.Action>
-          <span class="grid size-9 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true"><info.icon class="size-4" /></span>
-        </Card.Action>
-      </Card.Header>
-      <Card.Content class="flex flex-1 flex-col gap-4">{@render roleBody(settings, role)}</Card.Content>
-      <Card.Footer class="flex-wrap gap-2">{@render roleActions(settings, role)}</Card.Footer>
-    </Card.Root>
-  {/if}
+{#snippet disclosure(Icon: typeof Brain, title: string, summary: string, body: import("svelte").Snippet, warn = false)}
+  <li>
+    <details class="group/row">
+      <summary class="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-raised/50 [&::-webkit-details-marker]:hidden">
+        <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true"><Icon class="size-4" /></span>
+        <span class="min-w-0 flex-1">
+          <span class="block font-medium">{title}</span>
+          <span class={["block text-xs", warn ? "text-coral" : "text-muted-foreground"]}>{summary}</span>
+        </span>
+        <ChevronDown class="size-4 shrink-0 text-muted-foreground group-open/row:rotate-180" aria-hidden="true" />
+      </summary>
+      <div class="border-t bg-raised/20">{@render body()}</div>
+    </details>
+  </li>
 {/snippet}
 
 <!-- One job on Models: its glyph, name, model and state on one line, a button that opens the rest beneath it. -->
@@ -919,7 +946,7 @@
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
 {:else if models === null}
-  <Skeleton shape="cards" sections={4} label="Loading settings…" />
+  <Skeleton shape="cards" label="Loading settings…" />
 {:else}
   {@const settings = models}
   {#if settings.restart_required || servicesRestart}
@@ -945,34 +972,46 @@
             {#snippet badge()}<Badge variant="outline">Pilot</Badge>{/snippet}
           </SectionHeading>
           <p id="acp-warning" class="mb-3 text-sm text-coral">
-            Not zero data retention: each provider keeps your prompts under its consumer terms. Running a bot on a
-            subscription may break those terms. All off until you turn one on, and only Claude can be turned on for now: the others show why not. None ever serves chat, friends or groups.
+            Providers retain prompts. Bot use may breach subscription terms. Only Claude can be enabled, for drafting and escalation in your DM.
           </p>
           <Card.Root class="py-0">
             <ul class="divide-y">
-              {#each acpItems as item (item.id)}{@render permissionRow(item)}{/each}
+              {#each acpItems as item (item.id)}
+                {@const unavailable = "available" in item && !item.available}
+                {#snippet agent()}<ul>{@render permissionRow(item)}</ul>{/snippet}
+                {@render disclosure(Brain, item.label, word(item, item.level) + (unavailable ? " · Unavailable" : ""), agent, unavailable && item.enabled)}
+              {/each}
             </ul>
           </Card.Root>
         </section>
       {/if}
       <section aria-labelledby="meaning-title" class="mb-8">
-        <SectionHeading id="meaning-title" title="Search by meaning" kicker="Embeddings and inputs" />
-        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {@render roleCard(settings, "embedding")}
-          <!-- The index and what the chat models take share the column beside the role, so neither leaves a gap. -->
-          <div class="grid content-start gap-4 xl:col-span-2">
-            <MeaningIndex version={settings.revision} />
-            <MediaInputs />
-          </div>
-        </div>
+        <SectionHeading id="meaning-title" title="Search and inputs" />
+        <Card.Root class="py-0">
+          <ul class="divide-y">
+            {@render jobRow(settings, "embedding")}
+            {#snippet indexBody()}<MeaningIndex version={settings.revision} bind:summary={indexStatus} bind:attention={indexAlert} />{/snippet}
+            {@render disclosure(SearchIcon, "Meaning index", indexStatus, indexBody, indexAlert)}
+            {#snippet inputs()}<MediaInputs />{/snippet}
+            {@render disclosure(ImageIcon, "Chat inputs", "Photos, voice and files", inputs)}
+          </ul>
+        </Card.Root>
       </section>
       <section aria-labelledby="studio-title">
         <SectionHeading id="studio-title" title="Studio" kicker="In use, then cloud backups" />
-        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div class="grid min-w-0 max-xl:divide-y max-xl:rounded-2xl max-xl:border max-xl:bg-card xl:grid-cols-3 xl:gap-4">
           {#each CHAINS as chainName (chainName)}
             {@const group = CHAIN_INFO[chainName]}
             {@const chain = settings.studio[chainName]}
             {@const busy = editing !== null || reordering !== ""}
+            {@const missing = chain.some(item => !item.key_set)}
+            {@const failedTest = chain.some((_, i) => tested(`studio:${chainName}:${i}`) === false)}
+            {@const state = studioService ? SERVICE_STATE[studioService.state].label : "Unknown"}
+            {@const disabled = permissions.find(p => p.id === group.permission)?.enabled === false}
+            <MobileSetting inset title={group.label} icon={chainName === "voice" ? AudioLines : chainName === "image" ? ImageIcon : Video}
+              summary={[`Local studio ${state.toLowerCase()}`, disabled && "Sending off",
+                `${chain.length} backup${chain.length === 1 ? "" : "s"}`, missing && "Key missing", failedTest && "Test failed"].filter(Boolean).join(" · ")}
+              warn={failedTest || missing || studioService?.state === "error"}>
             {#if isEditingStudio(chainName, null)}
               <StudioBackupEditor chain={chainName} index={null} original={null} providers={settings.providers} {revision} onsaved={(result) => saved(result, `${group.label}: backup saved.`)} oncancel={() => (editing = null)} />
             {/if}
@@ -1056,6 +1095,7 @@
                 {@render waitNote(`studio-${chainName}-wait`)}
               </Card.Footer>
             </Card.Root>
+            </MobileSetting>
           {/each}
         </div>
       </section>
@@ -1080,7 +1120,7 @@
       {/if}
       {#each TYPES as group (group)}
         {@const list = settings.providers.filter((item) => item.type === group)}
-        <section aria-labelledby={`providers-${group}`} aria-describedby={`providers-${group}-summary`} class="mb-8">
+        <section aria-labelledby={`providers-${group}`} aria-describedby={`providers-${group}-summary`} class="mb-4 xl:mb-8">
           <SectionHeading
             id={`providers-${group}`}
             title={TYPE_INFO[group].heading}
@@ -1097,8 +1137,15 @@
               </Button>
             </StatusNote>
           {/if}
-          <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {#each list as provider, n (provider.name)}{@render providerCard(settings, provider, `${group}-${n}`)}{/each}
+          <div class="grid min-w-0 max-xl:divide-y max-xl:rounded-2xl max-xl:border max-xl:bg-card xl:grid-cols-3 max-xl:empty:hidden xl:gap-3">
+            {#each list as provider, n (provider.name)}
+              {@const missing = Boolean(provider.api_key_env && !provider.key_set)}
+              {@const failedTest = tested(`provider:${provider.name}`) === false}
+              <MobileSetting inset title={provider.name} icon={provider.is_local ? Server : Cloud} warn={missing || failedTest}
+                summary={`${KIND_INFO[provider.kind].label} · ${provider.is_local ? "Local" : "Cloud"}${missing ? " · Key missing" : ""}${failedTest ? " · Test failed" : ""}`}>
+                {@render providerCard(settings, provider, `${group}-${n}`)}
+              </MobileSetting>
+            {/each}
           </div>
         </section>
       {/each}
@@ -1109,7 +1156,7 @@
           summary="Transcribes voice notes, audio files and video soundtracks when the chat model doesn't take audio."
           kicker="Your network only"
         />
-        <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <div class="grid gap-3 xl:grid-cols-3">
           <SttProvider bind:revision bind:editing={isEditingStt, setSttEditing} locked={editing !== null} />
         </div>
       </section>
@@ -1121,6 +1168,22 @@
           <SearchIcon class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <Input id="permission-search" type="search" bind:value={permissionQuery} placeholder="Find a setting" class="pl-9" />
         </div>
+        {#if visibleSections.length + actionGroups.length > 1}
+          <NativeSelect aria-label="Jump to permission section" class="max-w-full" bind:value={jumpTarget} onchange={(event) => {
+            const target = document.getElementById(event.currentTarget.value)?.closest("section");
+            queueMicrotask(() => { jumpTarget = ""; });
+            target?.focus({preventScroll: true});
+            target?.scrollIntoView({block: "start"});
+          }}>
+            <option value="">Jump to section…</option>
+            {#each visibleSections as group (group.id)}
+              <option value={"perm-section-" + group.id}>{group.label}</option>
+            {/each}
+            {#each actionGroups as group (group.area)}
+              <option value={"actions-" + group.area}>{group.label}</option>
+            {/each}
+          </NativeSelect>
+        {/if}
         <InfoGlyph label="How these settings apply">Save one permission at a time. Google consent and site rules apply separately.</InfoGlyph>
       </div>
       {#if visibleSections.length === 0 && actionGroups.length === 0}
@@ -1131,7 +1194,7 @@
       <div class="grid gap-9">
         {#each visibleSections as group (group.id)}
           {@const count = group.items.length + (group.extras ? group.panels : 0)}
-          <section aria-labelledby={`perm-section-${group.id}`} aria-describedby={`perm-section-${group.id}-summary`}>
+          <section tabindex="-1" class="scroll-mt-4" aria-labelledby={`perm-section-${group.id}`} aria-describedby={`perm-section-${group.id}-summary`}>
             <header class="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
               <div class="flex min-w-0 items-center gap-3">
                 <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-raised text-signal" aria-hidden="true"><group.icon class="size-4" /></span>
@@ -1192,7 +1255,7 @@
           </section>
         {/each}
         {#each actionGroups as group (group.area)}
-          <section aria-labelledby={"actions-" + group.area}>
+          <section tabindex="-1" class="scroll-mt-4" aria-labelledby={"actions-" + group.area}>
             <SectionHeading id={"actions-" + group.area} title={group.label} />
             {#if group.area !== "guests"}
               <p class="mb-3 text-sm text-muted-foreground">

@@ -125,17 +125,20 @@ for (const [device, width] of Object.entries(widths)) {
 test.describe("new look kit, interactions", () => {
   test.use({ viewport: { width: 1280, height: 900 }, colorScheme: "light" });
 
-  test("off by default: the kit page says so and nothing is scoped", async ({ page }) => {
+  test("New look is the default and explicitly choosing Classic survives reload", async ({ page }) => {
     await page.goto(KIT);
     await expect(page.getByRole("heading", { level: 1, name: "New look kit" })).toBeVisible();
+    const toggle = page.getByRole("switch", { name: "New look" });
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await page.reload();
+    await expect(toggle).not.toBeChecked();
     await expect(page.getByText("The new look is off")).toBeVisible();
     await expect(page.locator("[data-look]")).toHaveCount(0);
-    await page.getByRole("switch", { name: "New look" }).click();
+    expect(await page.evaluate(() => localStorage.getItem("dom-look"))).toBe("classic");
+    await toggle.click();
     await expect(page.locator('[data-look="new"]')).toHaveCount(1);
     expect(await page.evaluate(() => localStorage.getItem("dom-look"))).toBe("new");
-    await page.getByRole("switch", { name: "New look" }).click();
-    await expect(page.locator("[data-look]")).toHaveCount(0);
-    expect(await page.evaluate(() => localStorage.getItem("dom-look"))).toBe("classic");
   });
 
   test("the sheet, a stale request, a denied one and the result after deciding", async ({ page }) => {
@@ -346,7 +349,7 @@ test.describe("new look kit, interactions", () => {
 
     await page.goto(`${KIT}&section=media`);
     const library = page.getByRole("navigation", { name: "Library sections" });
-    // The current section is scrolled into view inside its row.
+    // The current section stays fully visible inside its row.
     const media = library.getByRole("link", { name: "Photos, voice and video notes" });
     await expect(media).toHaveAttribute("aria-current", "page");
     const [left, right, stripLeft, stripRight] = await media.evaluate((link) => {
@@ -356,9 +359,13 @@ test.describe("new look kit, interactions", () => {
     });
     expect(left).toBeGreaterThanOrEqual(stripLeft - 1);
     expect(right).toBeLessThanOrEqual(stripRight + 1);
-    await library.getByRole("button", { name: "All library sections" }).click();
-    const menu = page.getByRole("menu", { name: "All library sections" });
-    await expect(menu.getByRole("menuitem")).toHaveCount(5);
+    await library.getByRole("button", { name: "More library sections" }).click();
+    const menu = page.getByRole("menu", { name: "More library sections" });
+    const visible = await library.getByRole("link").allTextContents();
+    const hidden = await menu.getByRole("menuitem").allTextContents();
+    expect(hidden.length).toBeGreaterThan(0);
+    expect(new Set([...visible, ...hidden].map(text => text.trim())).size).toBe(5);
+    expect(visible.length + hidden.length).toBe(5);
     await expect(menu).toHaveAttribute("data-look", "new");
   });
 

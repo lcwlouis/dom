@@ -423,3 +423,42 @@ async def test_openers_turned_off_between_bubbles_stop_the_rest(make_app):
     app.bot.send_message = then_off
     await openers.maybe(now())
     assert [call[2] for call in app.bot.of("send", OWNER)] == ["hey"]
+
+
+@pytest.mark.parametrize("chat_id", [OWNER, FRIEND, GROUP])
+async def test_dom_sending_another_message_is_not_an_answer_to_his_opener(make_app, monkeypatch, chat_id):
+    app = make_app()
+    await ready_chat(app, chat_id, msg_id=90, minutes_ago=400)
+    openers, now = always_try(app, enabled=chat_id == OWNER, friends=chat_id == FRIEND, groups=chat_id == GROUP)
+    group_permissions(app, monkeypatch)
+    key = "opener:last_msg_id" + ("" if chat_id == OWNER else f":{chat_id}")
+    await record(app, 100, chat_id=chat_id, role="assistant", minutes_ago=300)
+    await app.store.kv_set(key, "100")
+    await record(app, 101, chat_id=chat_id, role="assistant", minutes_ago=240)
+    await openers.maybe(now())
+    assert not app.script.requests
+    assert not app.bot.of("send")
+    assert await app.store.kv_get(key) == "100"
+
+    # A later human turn, even followed by another routine message, leaves room for initiative.
+    await record(app, 102, chat_id=chat_id, minutes_ago=210)
+    await app.store.mark_chat_read(chat_id, 102)
+    await record(app, 103, chat_id=chat_id, role="assistant", minutes_ago=190)
+    await openers.maybe(now())
+    [request] = turn_requests(app)
+    assert "even without a reply" in request["messages"][1]["content"]
+    assert len(app.bot.of("send", chat_id)) == 1
+
+
+async def test_declining_a_second_social_opener_does_not_cancel_an_invited_goal_checkin(make_app):
+    app = make_app()
+    openers, now = always_try(app, enabled=True)
+    goal = await app.goals.create("Learn pottery", category="interests", check_in_rhythm="daily")
+    now.advance(days=1)
+    await record(app, 100, role="assistant", minutes_ago=300)
+    await app.store.kv_set("opener:last_msg_id", "100")
+    await record(app, 101, role="assistant", minutes_ago=240)
+    await openers.maybe(now())
+    [request] = turn_requests(app)
+    assert "<goal_checkin>" in request["messages"][1]["content"]
+    assert (await app.goals.get(goal["id"]))["last_checkin_at"] is not None
