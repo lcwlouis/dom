@@ -722,12 +722,9 @@ async def offered(app: App, scope: Scope) -> list[Tool]:
         return [Tool(
             name="booking",
             description=(
-                "When the owner is willing to meet friends. windows: show the current meeting windows. set_windows: replace them "
-                "(windows is a list of days, start and end in the owner's timezone; an empty list means no booking at all), and "
-                "optionally notice_hours (least notice), ahead_days (furthest ahead) and invite_friends (add a friend with a known "
-                "email to the event). Turn what the owner says into exact windows, save them, then repeat them back so he can correct "
-                "you. Without windows Dom books nothing. Friends are offered only times inside these windows that are also free on "
-                "the calendar, and the owner approves each booking with a card."
+                "Owner meeting windows. View or replace with exact local days and times, then repeat saved windows for "
+                "correction. Empty disables booking. Optional minimum notice, days ahead and invites for known emails. Offer "
+                "only free slots within windows. Owner approves each booking."
             ),
             schema={
                 "type": "object",
@@ -748,13 +745,9 @@ async def offered(app: App, scope: Scope) -> list[Tool]:
     return [Tool(
         name="booking",
         description=(
-            "Set up a meeting between the owner and the person asking, within the times the owner is willing to meet. offer: "
-            "find up to three free times of `minutes` (optionally after or before an ISO date); if the requested range has no "
-            "free slots, it automatically returns alternative times to counter-propose; say those times and only those. "
-            "pick: the friend chose one (offer id and slot number, plus their email only if they gave it, and context for what it is "
-            "about); the owner is asked, so tell the friend you will check, never that it is booked. Never state, guess or hint at "
-            "the owner's schedule or availability yourself: times come from this tool or not at all. If it says there are no times "
-            "or windows, say you will check with him."
+            "Book a meeting with the owner. Offer up to three free slots of requested minutes. Give only returned times "
+            "or alternatives. Never infer or hint at availability. For pick give offer id, slot number, context and email "
+            "only if provided. Owner must approve. On pick or no times, say you'll check, never claim booked."
         ),
         schema={
             "type": "object",

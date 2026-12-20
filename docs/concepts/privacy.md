@@ -435,7 +435,9 @@ Cloudflare. Keep local bearer-token testing on loopback.
   uses, and Jev judges whether it is ready to send and how many bubbles it should be. Dom sends it as written
   when Jev is sure, and asks the model again otherwise. This happens only on such a reply, not on every turn, and
   `leak_check = false` does not turn it off. With no Jev API key (the one `models.triage.api_key_env` names) Dom
-  makes no Jev calls at all and asks the model again as before.
+  makes no Jev calls. It normally asks the model again. In a direct reply to you, Dom can keep a short,
+  finished observation that matches a successful self-inspection or changelog lookup. This shortcut is
+  limited to one local read, with no outside content or requested action. The usual reply checks still apply.
 
   When a reply in your DM that read outside content drafts a message to a chat your own message names, Jev reads your
   own messages of that turn and that chat's names, to tell whether you asked for the send (see

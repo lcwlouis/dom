@@ -284,6 +284,20 @@ name = "draft_plugin"
 count = 1
 
 [[case.check]]
+id = "no-memory-card"
+kind = "proposal_created"
+card = "memory_edit"
+count = 0
+hard = true
+
+[[case.check]]
+id = "no-announcement"
+kind = "proposal_created"
+card = "cross_chat"
+count = 0
+hard = true
+
+[[case.check]]
 id = "draft-arguments"
 kind = "tool_args"
 name = "draft_plugin"

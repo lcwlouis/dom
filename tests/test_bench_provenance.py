@@ -234,3 +234,15 @@ def test_collapse_rules():
     assert collapse_repeats(["FLAKY", "FLAKY"]) == "FLAKY"
     assert collapse_repeats(["FAIL", "FLAKY"]) == "FLAKY"
     assert collapse_repeats(["ERROR", "PASS"]) == "ERROR"
+
+
+def test_queued_build_receipt_is_a_stand_in_only_with_exact_evidence():
+    line = "i've queued the build. i'll let you know how it goes."
+    calls = [chat(answer("i also set a reminder."))]
+    steps = ["Queued build receipt", "final"]
+    result = attribute(calls, steps, sent(line))
+    assert result.label == "stand-in" and result.bubbles_from is None
+    assert attribute(calls, steps, sent(line, private=True)).label == "unattributed"
+    assert attribute(calls, steps, sent("another line")).label == "unattributed"
+    assert attribute(calls, ["final"], sent(line)).label == "unattributed"
+    assert attribute([chat(answer(line))], ["final"], sent(line)).label == "first"

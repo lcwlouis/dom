@@ -27,6 +27,18 @@ DIRECT_EDIT = re.compile(
     r"(?:the|this)\s+(?:heading|caption|footer|draft|brief|build)\b",
     re.I,
 )
+# A status question followed by an edit must never become permission to cancel and rebuild.
+_MIXED_LEAD = r"(?:(?:hey|hi|dom|quick question|wait|oh|so|actually)(?:\s+dom)?[,:-]?\s+)*"
+_MIXED_FOLLOW = (
+    r"(?:(?:and|also|then|btw|by the way|while you['’]?re at it|please|pls|can you|could you|would you)"
+    r"(?:,\s*|\s+))*"
+)
+MIXED_EDIT = re.compile(
+    rf"\A{_MIXED_LEAD}(?:is|are|how(?:['’]?s| is)|have you|did you)\b[^?\n]{{0,140}}\b"
+    rf"(?:done|ready|finish(?:ed)?|going|progressing|build|task|draft|page)\b[^?\n]{{0,35}}\?\s*"
+    rf"{_MIXED_FOLLOW}"
+    r"(?:make|change|revise|replace|update|add|remove)\s+(?:the|its|that|this)\s+", re.I,
+)
 QUESTION = {
     "type": "choice",
     "instructions": (
@@ -34,7 +46,8 @@ QUESTION = {
         "or build? Select the exact message only if it is a self-contained change to that work. "
         "A leading 'For #<id>,' names the task. With one task, a clear edit to its output needs no task name. "
         "For example, changing the sort order of a list being built is a delta. "
-        "A question asking how the build is going is progress, never an edit. Cancellation, new tasks, "
+        "A status question alone is progress. A status question plus an edit is unclear, never permission to "
+        "cancel or replace the task. Cancellation, new tasks, "
         "unrelated edits and progress mixed with conversation are other. "
         "If the target, scope or change is uncertain, choose unclear."
     ),

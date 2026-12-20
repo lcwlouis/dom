@@ -1,0 +1,1 @@
+- **Chat replies.** Dom now shows models a shorter JSON example for everyday messages. Replies with message links, reactions or disappearing text keep their existing options.

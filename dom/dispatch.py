@@ -3831,7 +3831,7 @@ class Dispatcher:
                 '\nThe latest message is from the owner. For an assistant-like answer to that message, '
                 'you may add "private": true to send the answer where only the owner can see it. '
                 'It goes at the top level, next to "bubbles", never inside a bubble: '
-                '{"private": true, "bubbles": [{"text": "..."}]}.'
+                '{"private": true, "bubbles": ["message text"]}.'
             )
         chat_media: set[str] = set()  # the sticker and GIF fields this turn's note offers
         if not final_bot_turn and not tool_free and (sticker_note := app.stickers.turn_note(newest.text if newest else "")):
@@ -3883,6 +3883,19 @@ class Dispatcher:
                 kind = _media_kind(newest.media_json)
                 unread = [UnreadText(newest.text or "", newest.authored, newest.msg_id, newest.sender_user_id, kind)]
             answered = "\n".join(item.text for item in unread)
+            # A mixed progress/edit request which fell through revision routing (e.g. no Jev)
+            # can use the current task snapshot. It cannot authorize a cancel and replacement.
+            if any(t["id"].startswith("d") for t in active_desktop_tasks) and any(
+                item.authored and revisions.MIXED_EDIT.match(item.text.strip()) for item in unread
+            ):
+                tools = []
+                note += ("\nReport the recorded task status. No change was queued by this message. "
+                         "Ask for the task ID and change in a separate message. Never offer to restart or promise an edit.")
+            elif in_owner_dm and intent.local_only_lookup(unread):
+                # The first tool call can precede the parallel intent verdict.
+                tools = [tool for tool in tools if tool.name != "web_search"]
+                if intent.direct_chat_search(unread):
+                    note += "\nUse search to check chat history locally. Only report what the results support."
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
         media_offered: set[str] = set()  # media kinds this turn's note offers
@@ -4038,6 +4051,7 @@ class Dispatcher:
             owner_texts=tuple(item.text for item in unread if item.authored),
             owner_texts_unread=answers_unread and attempt is not None,
             thread_id=newest.thread_id if newest is not None else None,
+            task_mode_active=task is not None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
             recent_builds=tuple(recent_builds),
             work_now=partial(self._work_now, chat_id) if scope == "owner_dm" and chat_id == app.owner_id else None,

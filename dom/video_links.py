@@ -870,10 +870,9 @@ def watch_tool(app: App) -> Tool:
     return Tool(
         name=TOOL_NAME,
         description=(
-            "Watch a YouTube or TikTok video from its link: its title, its captions or what is said and shown in its "
-            "first minutes, and top comments. Call it when someone shares such a link or asks about one, before you "
-            "say anything about what is in it. The first line of the result says what you actually got; never claim "
-            f"more. It can take a minute. At most {CALLS_PER_TURN} videos a turn."
+            "Call before describing a shared or requested YouTube or TikTok link. May return title, captions, early "
+            "audio/visuals and top comments. Claim only what the first result line confirms. Allow a minute. Max "
+            f"{CALLS_PER_TURN} per turn."
         ),
         schema={"type": "object", "properties": {"url": {"type": "string", "maxLength": 2000}}, "required": ["url"]},
         handler=handler,

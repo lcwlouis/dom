@@ -22,7 +22,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
-from dom.bench import speed
+from dom.bench import portability, speed
 from dom.bench.cases import Case
 from dom.bench.checks.compat import hard_failures as probe_failures
 from dom.bench.checks.core import ATTRIBUTED, CaseResult, Sample, collapse_repeats, collapse_samples, score_sample
@@ -69,6 +69,7 @@ def score_run(found: dict, cases: list[Case]) -> dict:
         "status": manifest.get("status"), "reason": manifest.get("reason"),
         "probes": manifest.get("probes", []), "probe_checks": manifest.get("probe_checks", []),
         "speed_checks": speed.deadline_checks(found), "speed": speed.summary(found, cases), "cases": scored,
+        "portability": portability.extract_run_metadata(found),
         "components": manifest.get("components", {"probes": True, "cases": True, "nav": False, "sim": False}),
         **{part: manifest[part] for part in ("nav", "sim") if part in manifest},
     }
@@ -185,6 +186,7 @@ class Verdict:
     speed: dict = field(default_factory=dict)
     full: dict = field(default_factory=dict)
     flags: list[str] = field(default_factory=list)  # thinking above twice the baseline's (information)
+    portability: dict = field(default_factory=dict)  # draft_plugin wire format and serving/reasoning/sampling diffs
 
     @property
     def exit_code(self) -> int:
@@ -212,6 +214,7 @@ def compare(base: dict, cand: dict, *, judge: dict | None = None, decode_floor: 
                           for gate in flaky]
     result.by_owner = by_owner(cand)
     result.flags = speed.thinking_flags(base.get("speed", {}), cand.get("speed", {}))
+    result.portability = portability.compare_portability(base.get("portability"), cand.get("portability"))
 
     diagnostic = _diagnostic(base, cand)
     inconclusive: list[str] = []

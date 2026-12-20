@@ -549,6 +549,19 @@ def _kept_inputs(table) -> dict[tuple[str, str], tuple[str, ...]]:
     return found
 
 
+def _kept_draft_page(table) -> dict[tuple[str, str], bool]:
+    """The `stream_draft_page` overrides in a role's saved table (and its fallbacks), by provider address and model:
+    the dashboard's forms don't carry them, so a save puts them back on the providers that stay."""
+    if table is None:
+        return {}
+    found = {}
+    for entry in (table, *table.get("fallbacks", ())):
+        value = entry.get("stream_draft_page")
+        if isinstance(value, bool) and "base_url" in entry:
+            found[(str(entry["base_url"]), str(entry.get("model", "")))] = value
+    return found
+
+
 def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[ProviderEndpoint]) -> None:
     """Write one role's whole chain into config.toml's document, or drop the role when `slots` is empty."""
 
@@ -558,16 +571,18 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
         return document["models"]
 
     kept = _kept_inputs(models().get(role))
+    kept_draft_page = _kept_draft_page(models().get(role))
     legacy = [name for name in ("fallback", "chat_fallback") if name in models()]
     if legacy:
         # The backup chat role of earlier versions is read as chat's last fallbacks (fold_legacy_fallback), and any
-        # save writes it there. A chat save's chain already holds it, so only its `input` overrides are kept.
+        # save writes it there. A chat save's chain already holds it, so only its preserved overrides are kept.
         plain = {name: models()[name].unwrap() for name in ("chat", *legacy) if name in models()}
         for name in legacy:
             models().pop(name)
         if role == "chat":
             for name in legacy:
                 kept = _kept_inputs(plain[name]) | kept
+                kept_draft_page = _kept_draft_page(plain[name]) | kept_draft_page
         elif "chat" in plain:
             # Append the folded backups to chat's own table, so its comments and layout stay as the owner wrote them.
             added = fold_legacy_fallback(plain)["chat"]["fallbacks"][len(plain["chat"].get("fallbacks", ())):]
@@ -579,11 +594,17 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
                 chat["fallbacks"] = tomlkit.item(added)
         else:
             models()["chat"] = fold_legacy_fallback(plain)["chat"]
-    slots = [
-        slot.model_copy(update={"input": kept[(slot.base_url, slot.model)]})
-        if slot.input is None and (slot.base_url, slot.model) in kept else slot
-        for slot in slots
-    ]
+
+    def restore(slot: ProviderEndpoint) -> ProviderEndpoint:
+        key = (slot.base_url, slot.model)
+        updates = {}
+        if slot.input is None and key in kept:
+            updates["input"] = kept[key]
+        if slot.stream_draft_page is None and key in kept_draft_page:
+            updates["stream_draft_page"] = kept_draft_page[key]
+        return slot.model_copy(update=updates) if updates else slot
+
+    slots = [restore(slot) for slot in slots]
     if not slots:
         models().pop(role, None)
     else:
@@ -725,6 +746,7 @@ def _provider_view(config: Config, endpoint: ProviderEndpoint, *, role: str = ""
         key_set=key_set,
         kind="local" if host and on_own_network(host) else "cloud",
         reasoning_effort=endpoint.reasoning_effort,
+        stream_draft_page=endpoint.stream_draft_page,
         capabilities=capabilities_view(*slot_kind(role, endpoint), url, role) if url else None,
         provider=search_kind,
         data_retention=info.data_retention if info else None,

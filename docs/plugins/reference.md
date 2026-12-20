@@ -309,7 +309,11 @@ columns = ["Equipment", "Delivery"]
 
 ### Editable group records
 
-In the owner DM, use `page_capabilities` before drafting. Give the scope, state
+For a plugin without a page, call `draft_plugin` directly. Skip
+`page_capabilities` and omit `page`. To explicitly remove a prior page,
+use `"page": {"none": true}`.
+
+For a Mini App in the owner DM, use `page_capabilities` before drafting. Give the scope, state
 (`none`, `counter`, `records` or `other`) and image intake (`none`, `picker` or
 `parse`). The check starts no build. It applies to one matching draft in the
 same owner turn for up to five minutes. For manual entry from an image use
@@ -340,8 +344,19 @@ the request needs it. Use `"image_intake": "picker"` for local preview and manua
 
 For a decimal expense list, use the trusted template with `uploads = true`
 even for manual entry alone. Set the same requested field in
-`[page].list_total` and `page.records.list_total`. For example, with
-`page.records.fields` set to `["item", "amount"]`, use:
+`[page].list_total` and `page.records.list_total`. For a new draft with
+one amount and plain text fields, give just the ordered fields and the
+requested sum in `page.records`.
+
+```json
+{"fields": ["item", "amount"], "list_total": "amount"}
+```
+
+Dom generates distinct synthetic examples for creation, editing and a
+second group before approval. It stores the full examples with the build.
+If fields have special constraints, supply a complete set of examples
+instead. Dom checks any examples you supply and never fills in a partial
+set. A full `page.records` object can look like this.
 
 ```json
 {

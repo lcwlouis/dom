@@ -87,9 +87,17 @@ the next provider like any other:
 | Overall | the call's own limit, 90 s for a chat turn |
 
 Some local tool parsers buffer an entire object argument before sending it. A long plugin page can take more than
-20 seconds to generate. For streamed chat requests, Dom asks for `draft_plugin.page` as JSON text so the parser
+20 seconds to generate. For local streamed chat with a recognized Qwen model, Dom asks for `draft_plugin.page` as JSON text so the parser
 can send it incrementally. Dom restores the object after the reply finishes and runs the usual page and capability
-checks. Hosted calls, including fallback calls, keep the nested object schema. The deadlines above still apply.
+checks. Hosted calls, including fallback calls, keep the nested object schema. On a local chat route, set
+`stream_draft_page = true` to opt in for an opaque model alias (such as `default`) or `false` to opt out for a
+Qwen-named model. Hosted and non-chat routes ignore it. The deadlines above still apply.
+
+With just one local chat provider, Dom can retry once without streaming if the initial request offers tools
+and stalls between events. Dom discards the partial response and gives the retry only the time remaining
+on the original call. This recovery skips requests with attachments, previous tool calls or tool results,
+and requests limited to a single attempt. If the interrupted stream never reported token usage, the usage
+record for the retry alone can understate the work the server did.
 
 A server that ignores `stream` and answers with a plain body is read whole under the overall limit once its headers
 arrive, and so is an error status (retries and failover are unchanged). A stream that ends before a finish reason,

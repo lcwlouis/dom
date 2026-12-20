@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
@@ -15,35 +16,33 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from dom import turn_log
+from dom.tool_feedback import SKIPPED_RESULTS, RepetitionGuard, feedback
 from dom.adapters import WithheldTools
-from dom.actions import MAX_BUBBLES, NOTHING_LEFT, Actions, Bubble, RequestedAction
+from dom.actions import MAX_BUBBLES, NOTHING_LEFT, TEXT_REPLY, Actions, Bubble, RequestedAction
 from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
-from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient
-from dom.salvage import Salvaged
+from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient, response_metadata
+from dom.salvage import Salvaged, lookup_reply
 from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
 from dom import style as tone
 from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
-from dom.turn_ledger import UNSET_REMINDER, TurnLedger, backed, draft_issue, memory_request, verify
+from dom.turn_ledger import (
+    UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, memory_request, reminder_management_requested, verify,
+)
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
     from dom.escalation import EscalationTurn
     from dom.intent import PendingIntent, TurnIntent
 
-CORRECTION = (
-    "Your last reply was not the required JSON object. Do not call tools. Answer again with ONLY the "
-    "JSON object described in the instructions, and nothing else."
-)
-TOOLS_DONE = (
-    "(Reminder: when you are done with tools, answer with ONLY the JSON object described in the "
-    "instructions, and nothing else.)"
-)
-FINAL_REQUEST = (
-    "Do not call tools. Answer now with ONLY the JSON object described in the instructions, "
-    "and nothing else."
-)
+FINAL_FORMAT = f"When finished, return only the final JSON object. For plain text use {TEXT_REPLY}"
+FINAL_REQUEST = f"Do not call tools. {FINAL_FORMAT}"
+CORRECTION = f"Your last reply was not the required JSON object. {FINAL_REQUEST}"
+TOOLS_DONE = f"(Use another tool if needed. {FINAL_FORMAT})"
+HISTORY_UNVERIFIED = "i couldn't verify that with a chat search."
+HISTORY_EMPTY = "i searched our chat but didn't find a match."
+QUEUED_BUILD = "i've queued the build. i'll let you know how it goes."
 # A tool that refuses the same way this many times in one turn will not stop on its own, so the loop ends and the
 # model answers from what it has instead of burning every step.
 # A tool that puts something in the chat itself (`Tool.speaks_here`), called on an opener that may not post there by
@@ -77,7 +76,8 @@ MEDIA_FIELD_SHAPES = {
 # does not, and he did not say so himself (R4-5).
 NO_STICKER = "don't have a sticker for that lol"
 MEDIA_NAMES = {"image": "photo", "voice": "voice note", "video_note": "video note", "sticker": "sticker", "gif": "GIF"}
-_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
+_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.I)
+_THOUGHT = re.compile(r"<\s*(/?)\s*(think(?:ing)?|reasoning|scratchpad)\b[^>]*>", re.I)
 Rescue = Callable[[str | None], Awaitable[Salvaged | None]]  # plain prose in, bubbles out (dom.salvage), or None
 ToolRunner = Callable[[dict, dict[str, Tool], TurnCtx], Awaitable[str]]
 
@@ -109,6 +109,26 @@ def unfence(text: str | None) -> str:
     return fenced.group(1) if fenced else text
 
 
+def _visible_reply(text: str) -> str:
+    """Only the suffix after a complete reasoning block can contain an answer.
+
+    Some templates supply the opening tag themselves. Never recycle an unfinished draft
+    into the next request, including through the ordinary prose rescue path.
+    """
+    if "<" not in text:
+        return text
+    stack: list[str] = []
+    end = 0
+    for tag in _THOUGHT.finditer(text):
+        kind = tag[2].lower()
+        if not tag[1]:
+            stack.append(kind)
+        elif stack and stack.pop() != kind:
+            return ""
+        end = tag.end()
+    return "" if stack else text[end:].lstrip()
+
+
 def model_id(value: object) -> int | None:
     """An id the model quoted back (a message or fact number): models often send `"1616"` for `1616`, so a whole-number
     string counts; anything else (a bool, a float, words) is no id."""
@@ -137,6 +157,8 @@ def _objects(text: str) -> Iterator[object]:
     while at != -1:
         try:
             value, end = decoder.raw_decode(text, at)
+        except RecursionError:
+            return
         except ValueError:
             at = text.find("{", at + 1)
             continue
@@ -144,22 +166,50 @@ def _objects(text: str) -> Iterator[object]:
         at = text.find("{", end)
 
 
-def parse_actions(text: str | None) -> Actions | None:
-    """The actions in a reply: the whole reply as JSON, else the last valid actions object inside it
-    (the model sometimes wraps its answer in prose, a stray fence or tags). Anything else is dropped. Every reply the
-    model composes is read here or rescued by dom.salvage, so both rewrite its dashes (P1)."""
-    text = unfence(text)
+def _answer_object(text: str) -> object:
+    """Accept an answer, including a labelled final or a single fenced block, never an arbitrary example in prose."""
     try:
-        found = _actions(json.loads(text))
-    except ValueError:
-        found = None
-        for value in _objects(text):
-            found = _actions(value) or found
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        pass
+    final = re.split(r"(?im)^\s*final(?: answer)?\s*:\s*", text)[-1]
+    if final.count("```") == 2:
+        prefix, block, suffix = final.split("```")
+        if "{" in prefix or "{" in suffix:
+            return None
+        final = unfence(f"```{block}```")
+    final = final.removesuffix("</answer>").strip()
+    prefix, brace, rest = final.partition("{")
+    if not brace or (prefix.strip() and not prefix.endswith("\n") and not prefix.rstrip().endswith((":", "<answer>"))):
+        return None
+    try:
+        value, end = json.JSONDecoder().raw_decode(brace + rest)
+    except (ValueError, RecursionError):
+        return None
+    # A few templates append a separate elsewhere note after a complete answer.
+    tail = (brace + rest)[end:]
+    if tail.strip() and not re.fullmatch(r"\s*\n\s*elsewhere:[^{}]*", tail, flags=re.I):
+        return None
+    return None if value == json.loads(TEXT_REPLY) else value
+
+
+def parse_actions(text: str | None) -> Actions | None:
+    """Extract only the final answer. As in prose rescue, normalize dashes before delivery."""
+    found = _actions(_answer_object(unfence(_visible_reply(text or ""))))
     return None if found is None else found.without_dashes()
 
 
 def _final(reply: dict) -> Actions | None:
-    return None if reply.get("tool_calls") else parse_actions(reply.get("content"))
+    if reply.get("tool_calls"):
+        return None
+    actions = parse_actions(reply.get("content"))
+    if actions and actions.says_nothing() and not (actions.no_response or actions.react):
+        # A chosen emoji outside Telegram's supported set still signals deliberate silence.
+        raw = _answer_object(unfence(_visible_reply(reply.get("content") or "")))
+        reaction = raw.get("react") if isinstance(raw, dict) else None
+        if not isinstance(reaction, str) or not any(unicodedata.category(c) == "So" for c in reaction):
+            return None
+    return actions
 
 
 def malformed_shape(reply: dict | None) -> str:
@@ -178,7 +228,7 @@ def malformed_shape(reply: dict | None) -> str:
     try:
         Actions.model_validate(last)
     except ValidationError as error:
-        problems = ", ".join(f"{'.'.join(map(str, e['loc']))}:{e['type']}" for e in error.errors()[:4])
+        problems = ", ".join(f"{'.'.join(map(str, e['loc'])) or 'reply'}:{e['type']}" for e in error.errors()[:4])
         return f"invalid actions ({problems}) keys={sorted(map(str, last))[:8]} in {len(text)} chars"
     return f"{len(objects)} objects in {len(text)} chars"
 
@@ -205,6 +255,21 @@ def _well_formed(calls: object) -> bool:
         isinstance(c, dict) and isinstance(c.get("function"), dict) and isinstance(c["function"].get("name"), str)
         for c in calls
     )
+
+
+def _complete_arguments(function: dict, tool: Tool, *, batch: bool) -> bool:
+    """Check the wire shape of the entire batch before a handler can write anything.
+
+    Tool-specific semantics and permission checks still belong to each handler.
+    """
+    raw = function.get("arguments")
+    if raw is None or raw == "":
+        return not tool.schema.get("required")
+    try:
+        args = json.loads(raw) if isinstance(raw, str) else None
+        return isinstance(args, dict) and (not batch or all(key in args for key in tool.schema.get("required", ())))
+    except (ValueError, RecursionError):
+        return False
 
 
 def unavailable_tool_result(name: str) -> str:
@@ -276,7 +341,7 @@ def media_promise_request(
         parts.append(f"To send the {' and '.join(MEDIA_NAMES[f] for f in now)}, add {shapes} to your answer; otherwise take the promise out of your bubbles.")
     if never:
         parts.append(f"You can't send a {' or '.join(MEDIA_NAMES[f] for f in never)} right now, so take that promise out of your bubbles.")
-    return " ".join(parts) + " Do not call tools. Answer again with ONLY the JSON object described in the instructions, and nothing else."
+    return " ".join(parts) + " " + FINAL_REQUEST
 
 
 # A day or time as an answer writes it: "today 04:35", "Mon 14 Dec 15:00", "this morning", "9am".
@@ -318,8 +383,7 @@ def style_request(notes: list[str], first: Actions | None = None) -> str:
             if when else "")
     return (
         " ".join(n[0].upper() + n[1:] for n in notes) + " Keep what your first answer said, its facts and its point, "
-        "and change only its length or wording; add no new claim about what you did or will do." + keep + " Do not "
-        "call tools. Answer again with ONLY the JSON object described in the instructions, and nothing else."
+        f"and change only its length or wording; add no new claim about what you did or will do.{keep} {FINAL_REQUEST}"
     )
 
 
@@ -328,8 +392,7 @@ def action_promise_request(sentence: str) -> str:
     return (
         f'Your reply says you are about to do something ("{sentence}") but no tool was called, and nothing runs after '
         "your answer. If one of your tools does it, call it now and then answer; if it is not something you can do "
-        "now, answer again with the promise reworded or taken out. When you answer, reply with ONLY the JSON object "
-        "described in the instructions, and nothing else."
+        f"now, answer again with the promise reworded or taken out. {FINAL_FORMAT}"
     )
 
 
@@ -342,7 +405,7 @@ def completion_request(sentence: str, *, tools_available: bool, tools: Sequence[
     if tools_available:
         which = f" ({', '.join(tools)})" if tools else ""
         correction += f"If the owner asked for it and your tool{which} can do it, call it now. "
-    return correction + "If you can't do it, say what is still needed. Answer with ONLY the required JSON."
+    return correction + f"If you can't do it, say what is still needed. {FINAL_FORMAT}"
 
 
 def watched_request(sentence: str, *, tools_available: bool) -> str:
@@ -355,7 +418,7 @@ def watched_request(sentence: str, *, tools_available: bool) -> str:
         correction += "If you haven't tried the link yet, call watch_video with it now. "
     return correction + (
         "If you can't watch it, don't claim to or describe what is in it; say so plainly, or react only to what a "
-        "result gave you. Answer with ONLY the required JSON."
+        f"result gave you. {FINAL_FORMAT}"
     )
 
 
@@ -364,7 +427,7 @@ def picture_request(sentence: str) -> str:
     return (
         f'Your reply says how the video looks ("{sentence}"), but no watch_video result this turn shows that you saw '
         "its picture. Don't claim or describe anything visual; go only by the captions, sound and details a result gave "
-        "you. Answer with ONLY the required JSON."
+        f"you. {FINAL_FORMAT}"
     )
 
 
@@ -372,21 +435,40 @@ def tool_invocation(function: dict) -> tuple[str, str]:
     arguments = function.get("arguments") or "{}"
     try:
         arguments = json.dumps(json.loads(arguments), sort_keys=True)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         arguments = str(arguments)
     return function["name"], arguments
 
 
 def _existing_results(messages: list[dict], offered: dict[str, Tool]):
-    functions = {
-        str(call.get("id") or ""): function
-        for message in messages if message.get("role") == "assistant"
-        for call in message.get("tool_calls") or () if isinstance(call, dict)
-        if isinstance(function := call.get("function"), dict) and function.get("name") in offered
-    }
+    # IDs only pair results within their assistant batch. Providers may reuse them on later calls.
+    functions = {}
     for message in messages:
-        if message.get("role") == "tool" and (function := functions.get(str(message.get("tool_call_id") or ""))):
-            yield function, str(message.get("content") or "")
+        if message.get("role") == "assistant":
+            functions = {
+                str(call["id"]): function
+                for call in message.get("tool_calls") or () if isinstance(call, dict) and call.get("id")
+                if isinstance(function := call.get("function"), dict) and function.get("name") in offered
+            }
+        elif message.get("role") == "tool":
+            if function := functions.pop(str(message.get("tool_call_id") or ""), None):
+                yield function, str(message.get("content") or "")
+        else:
+            functions.clear()
+
+
+def _turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
+    """Only change what the model reads. Execution always uses the original scoped tools."""
+    if "draft_plugin" in offered and "page_capabilities" in offered:
+        from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, checked_draft_schema, draft_before_page_check
+
+        check = ctx.page_preflight
+        if offered["draft_plugin"] is DRAFT_PLUGIN_TOOL and offered["page_capabilities"] is PAGE_CAPABILITIES_TOOL:
+            draft = (checked_draft_schema(*check.needs[1:], money_total=check.money_total)
+                     if check.needs and check.needs[0] == ctx.chat_id and monotonic() < check.expires
+                     else draft_before_page_check())
+            return [draft if t is DRAFT_PLUGIN_TOOL else t.openai_schema() for t in offered.values()]
+    return [t.openai_schema() for t in offered.values()]
 
 
 async def run_turn(
@@ -452,15 +534,19 @@ async def run_turn(
     invocation_counts: Counter[tuple[str, str]] = Counter()
     check_media_promises = media_offered is not None or media_nudge or repair_state.media_nudge_withdrawn
     offered = {t.name: t for t in tools if ctx.scope in t.scopes}
-    def record(function: dict, result: str) -> None:
+    def record(function: dict, result: str) -> Receipt:
         invocation = tool_invocation(function)
         invocation_counts[invocation] += 1
         entry = ledger.record(function, result, (*invocation, invocation_counts[invocation]))
         if entry.tool in offered and entry.outcome == "done":
             repair_state.tools_succeeded.add(entry.tool)
+        return entry
 
+    guard = RepetitionGuard()
     for function, result in _existing_results(messages, offered):
-        record(function, result)
+        if result not in SKIPPED_RESULTS:
+            guard.observe(tool_invocation(function), record(function, result))
+
     required_reminder = False
 
     def apply(raw_requested: tuple[RequestedAction, ...], req_tool: tuple[str, str] | None) -> None:
@@ -476,13 +562,6 @@ async def run_turn(
         )
 
     apply(requested, required_tool)
-    schemas = [t.openai_schema() for t in offered.values()]
-    fingerprint = prompt_fingerprint(messages, schemas)
-    log.info("prompt chat=%s %s", ctx.chat_id, fingerprint)
-    turn_log.event(
-        "prompt", fingerprint=fingerprint, scope=ctx.scope, messages=len(messages), tools=list(offered),
-        escalation=escalation is not None,
-    )
     messages = list(messages)
     trace: list[str] = []  # one entry per model call, logged once per turn
     tools_called = required_reminder and ledger.reminder_created()
@@ -499,8 +578,56 @@ async def run_turn(
         if verdict.reminders and "remind" in offered:
             suffix = f" {REMIND_SEVERAL}" if verdict.reminders > 1 else ""
             next_required = ("remind", f"{REMIND_REQUEST}{suffix}")
+        elif ctx.is_owner_dm() and verdict.support == "history" and "search" in offered and (
+            next_required is None or next_required[0] == "web_search"
+        ):
+            next_required = ("search", "Search the chat with search now, even if you recall the answer. "
+                             "Use relevant keywords, keep it local and report only what the results support.")
+        elif next_required is None and not verdict.requested and ctx.is_owner_dm():
+            if verdict.support == "planning" and "task_mode" in offered and not ctx.task_mode_active:
+                next_required = ("task_mode", "For sustained planning together, call task_mode with action=start "
+                                 "and a short reason, then continue the plan. Only say you switched if it worked.")
         apply(verdict.requested, next_required)
         tools_called = tools_called or (required_reminder and ledger.reminder_created())
+
+    withdrawn_tools: set[str] = set()
+
+    async def restrict_task_tools(*, plugin: bool) -> None:
+        # Starting a task does not ask for reminders or changes to cross-chat rules.
+        # Resolve the same owner intent used by the action verifier before any sibling can run.
+        candidates = {"remind", "between_chats"} if ctx.is_owner_dm() else set()
+        if plugin:
+            candidates.add("message_chat")
+            if not note_request:
+                candidates.add("propose_memory_edit")
+        candidates.intersection_update(offered)
+        if candidates - {"propose_memory_edit"}:
+            await resolve()
+        kinds = {action.kind for action in requested}
+        if required_tool:
+            candidates.discard(required_tool[0])
+        if "remind" in candidates and ("reminder" in kinds or reminder_management_requested(ctx)):
+            candidates.discard("remind")
+        if "rule" in kinds:
+            candidates.discard("between_chats")
+        if "send" in kinds:
+            candidates.discard("message_chat")
+        for name in candidates:
+            offered.pop(name)
+            withdrawn_tools.add(name)
+
+    task_tools = {"draft_plugin", "page_capabilities", "start_desktop_task"}
+    prior_tasks = [e for e in ledger.entries if e.tool in task_tools]
+    if prior_tasks:
+        await restrict_task_tools(plugin=any(e.tool == "page_capabilities" or "plugin_name" in e.facts
+                                             for e in prior_tasks))
+    schemas = _turn_schemas(offered, ctx)
+    fingerprint = prompt_fingerprint(messages, schemas)
+    log.info("prompt chat=%s %s", ctx.chat_id, fingerprint)
+    turn_log.event(
+        "prompt", fingerprint=fingerprint, scope=ctx.scope, messages=len(messages), tools=list(offered),
+        escalation=escalation is not None,
+    )
 
     failed_over = False  # an answer came from a fallback after the primary failed (a stalled home lab): no style round
 
@@ -519,6 +646,8 @@ async def run_turn(
         # A put-back starts at the primary again, so after a failover it would wait out the stall once more for a
         # rewording only. (Another chat's failover on the shared client can also skip one: the safe side.)
         failed_over = failed_over or getattr(client, "last_fallback_at", None) != before
+        if isinstance(content := reply.get("content"), str) and "<" in content:
+            reply = {**reply, "content": _visible_reply(content)}
         return reply
 
     def sticker_faults(actions: Actions) -> tuple[Actions, str | None, list[str]]:
@@ -559,10 +688,31 @@ async def run_turn(
             actions = actions.model_copy(update={"bubbles": [
                 bubble.model_copy(update={"text": without_labels(bubble.text, stickers)}) for bubble in actions.bubbles
             ]})
+        # A stale parallel call may still be narrated as a prepared card. When
+        # the build was the only effect, answer from its receipt in that case.
+        if withdrawn_tools and any(e.tool in withdrawn_tools and e.outcome == "refused" for e in ledger.entries):
+            queued = ledger.queued_tasks()
+            if (len(queued) == 1 and "plugin_name" in queued[0].facts
+                    and all(e is queued[0] or e.tool == "page_capabilities" or e.tool in withdrawn_tools
+                            and e.outcome == "refused" for e in ledger.entries)):
+                turn_log.step("Queued build receipt")
+                actions = Actions(bubbles=[Bubble(text=QUEUED_BUILD)])
         if required_reminder and not (ledger.reminder_created() or ledger.job_proposed()):
             turn_log.step("Reminder not set")
             log.info("chat %s: reminder not set", ctx.chat_id)
-        actions = await verify(actions, ledger, requested, ctx, keep_word and bool(offered or requested))
+        if required_tool and required_tool[0] == "search" and "search" in offered:
+            # A second confident answer is still a guess if the lookup failed or returned no matches.
+            reads = ledger.match("search", "run")
+            if not reads:
+                turn_log.step("History search unverified")
+                actions = Actions(bubbles=[Bubble(text=HISTORY_UNVERIFIED)])
+            elif not any(read.facts["hits"] for read in reads):
+                turn_log.step("History search empty")
+                actions = Actions(bubbles=[Bubble(text=HISTORY_EMPTY)])
+        actions = await verify(
+            actions, ledger, requested, ctx, keep_word and bool(offered or requested),
+            required_reminder=required_reminder,
+        )
         trace.append("final")
         turn_log.step("final")
         turn_log.event("actions", actions=actions.model_dump(mode="json", exclude_none=True))
@@ -617,7 +767,7 @@ async def run_turn(
             correction = (
                 "The background memory pass handles explicit owner note requests after the chat. "
                 f"Say naturally that you'll {action}. The Noted notice confirms any applied change. "
-                "Answer with ONLY the required JSON."
+                f"{FINAL_FORMAT}"
             )
         elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
                          reason_only="video"):
@@ -735,7 +885,10 @@ async def run_turn(
             result = actions
         else:
             result = actions.model_copy(update={"bubbles": capped(fixed).bubbles})
-            checked = await verify(result, ledger, requested, ctx, keep_word and bool(offered or requested))
+            checked = await verify(
+                result, ledger, requested, ctx, keep_word and bool(offered or requested),
+                required_reminder=required_reminder,
+            )
             if checked.bubbles != result.bubbles:
                 # The rewording got a claim wrong ("cactus water tonight"): the claim check would cut it, and the
                 # content with it (R4-4). The first answer said it right, so it goes out instead.
@@ -758,6 +911,10 @@ async def run_turn(
             return not (ledger.reminder_created() if required_reminder else any(
                 item.facts.get("include_history") for item in ledger.match("remind", "list")
             ))
+        if name == "search":
+            return not ledger.match("search", "run")
+        if name == "task_mode":
+            return not ledger.task_mode_on(ctx.task_mode_active)
         return name not in repair_state.tools_succeeded and name not in called
 
     malformed_put_back = False
@@ -782,8 +939,8 @@ async def run_turn(
         messages.append({"role": "assistant", "content": reply.get("content") or ""})
         messages.append({"role": "user", "content": (
             f"Your last reply was not the required JSON object ({malformed_shape(reply)}). {task} Never say it is "
-            "done, set or saved unless a tool result this turn shows it. When you answer, reply with ONLY the JSON "
-            "object described in the instructions, and nothing else."
+            "done, set or saved unless a tool result this turn shows it. "
+            f"{FINAL_FORMAT}"
         )})
         return True
 
@@ -798,7 +955,7 @@ async def run_turn(
         repair_state.put_back_used = True
         # A first answer kept for a search is a guess with no search behind it ("the rovers won it 3-1"): never kept.
         if (actions is not None and not actions.no_response and not actions.says_nothing()
-                and required_tool[0] != "web_search"):
+                and required_tool[0] not in ("search", "web_search")):
             required_first = actions
         trace.append("required tool")
         turn_log.step("Required tool put back")
@@ -842,8 +999,7 @@ async def run_turn(
         messages.append({"role": "assistant", "content": (reply or {}).get("content") or ""})
         messages.append({"role": "user", "content": (
             f"This was a good moment for {names}, and your answer has none (a sticker is not one). Send it now: add "
-            f"{shapes} to this answer, keep any text short, and reply with ONLY the JSON object described in the "
-            "instructions, and nothing else."
+            f"{shapes} to this answer and keep any text short. {FINAL_FORMAT}"
         )})
         return True
 
@@ -876,12 +1032,42 @@ async def run_turn(
                 return True
         return put_back_untaken_nudge(actions, reply)
 
+    def local_observation(reply: dict, metadata: dict) -> Actions | None:
+        """Without a prose judge, allow only a direct owner reply after one local diagnostic read."""
+        if not (ctx.is_owner_dm() and ctx.sender_id == ctx.owner_id and ctx.reply_turn
+                and ctx.owner_texts_unread and ctx.owner_texts):
+            return None
+        if ctx.tainted or requested or note_request or media_requested or media_asked or required_tool:
+            return None
+        if len(ledger.entries) != 1 or len(trace) != 1 or duplicate_rounds:
+            return None
+        read = ledger.entries[0]
+        if read.outcome != "done" or read.mutation or (read.tool, read.action) not in {
+            ("self_inspect", "run"), ("own_code", "changelog"),
+        }:
+            return None
+        # Require an explicit normal finish and unmodified content (no stripped reasoning block).
+        text = reply.get("content")
+        if metadata["finish_reason"] != "stop" or not isinstance(text, str) or metadata["content_length"] != len(text):
+            return None
+        return lookup_reply(reply, messages, set(offered))
+
     refusals: Counter[tuple[str, str]] = Counter()  # (tool, refusal text) -> times seen this turn
     stuck = False
+    duplicate_rounds = 0
     repairing = False
     for _ in range(max_steps):
+        round_tools = offered
+        if required_tool and required_tool[0] == "search" and "web_search" in offered:
+            round_tools = {key: tool for key, tool in offered.items() if key != "web_search"}
+        if repairing and required_tool and required_tool[0] in ("search", "task_mode") and required_tool_missing():
+            # Narrow both the model request and execution for this step only.
+            name = required_tool[0]
+            round_tools = {name: offered[name]}
+        round_schemas = schemas if round_tools is offered else [s for s in schemas if s["function"]["name"] in round_tools]
         try:
-            reply = await complete(messages, schemas, repair=repairing)
+            with response_metadata() as metadata:
+                reply = await complete(messages, round_schemas, repair=repairing)
             repairing = False
         except (ModelCallSkipped, ChatBudgetExhausted):
             raise
@@ -895,29 +1081,73 @@ async def run_turn(
             return await settle(actions, reply, restyle=False)
         calls = reply.get("tool_calls")
         if calls and _well_formed(calls):
+            if any(c["function"]["name"] == "web_search" for c in calls):
+                # The model may call the web before the parallel history verdict has arrived.
+                await resolve()
+                if required_tool and required_tool[0] == "search":
+                    round_tools = {key: tool for key, tool in round_tools.items() if key != "web_search"}
+            batch_names = {c["function"]["name"] for c in calls}
+            if task_calls := batch_names & round_tools.keys() & task_tools:
+                # Filter even a copied tool set, before executing the first parallel call.
+                await restrict_task_tools(plugin=bool(task_calls - {"start_desktop_task"}))
+                round_tools = {name: tool for name, tool in round_tools.items() if name in offered}
+            incomplete = any(
+                not _complete_arguments(c["function"], tool, batch=len(calls) > 1)
+                for c in calls if (tool := round_tools.get(c["function"]["name"])) is not None
+            )
             trace.append("tools:" + ",".join(str((c.get("function") or {}).get("name")) for c in calls))
             for name in dict.fromkeys(call["function"]["name"] for call in calls):
-                if name in offered:
+                if name in round_tools and not incomplete:
                     turn_log.step(name)
-            if not any(call["function"]["name"] in offered for call in calls):
+            if incomplete:
+                turn_log.step("Incomplete tool arguments")
+            elif not any(call["function"]["name"] in round_tools for call in calls):
                 turn_log.step("unavailable tool")
             messages.append(reply)
-            tools_called = tools_called or any(call["function"]["name"] in offered for call in calls)
-            called.update(call["function"]["name"] for call in calls)
+            if not incomplete:
+                invoked = {call["function"]["name"] for call in calls} & round_tools.keys()
+                tools_called = tools_called or bool(invoked)
+                called.update(invoked)
+            statuses = []
+            skipped = 0
             for call in calls:
-                result = await run_tool(call, offered, ctx)
-                record(call["function"], result)
+                name = call["function"]["name"]
+                key = tool_invocation(call["function"])
+                if name not in round_tools:
+                    result = await execute_tool_call(call, round_tools, ctx)
+                elif incomplete:
+                    result = "error: incomplete tool arguments. No calls in this batch ran. Resend complete arguments."
+                    turn_log.event(
+                        "tool", name=name, call_id=call.get("id"), arguments=call["function"].get("arguments"),
+                        result=result, offered=True, error=True, duration_ms=0,
+                    )
+                elif duplicate := guard.skip(key):
+                    # Keep the provider's call/result pairs intact without a second
+                    # execution, effect checkpoint or entry in the action ledger.
+                    messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": duplicate})
+                    skipped += 1
+                    statuses.append("duplicate skipped, use earlier result")
+                    turn_log.step("duplicate tool call skipped")
+                    continue
+                else:
+                    result = await run_tool(call, round_tools, ctx)
+                entry = record(call["function"], result)
+                if not incomplete and name in round_tools:
+                    guard.observe(key, entry)
+                statuses.append(feedback(entry))
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
-                if call["function"]["name"] in offered and not result.startswith("error:"):
+                if name in round_tools and not result.startswith("error:"):
                     # A tool did something after the first answer was written ("can't do reminders right now", then
                     # the retry set one): that answer is stale, so it is never sent in place of a later one.
                     required_first = None
-                if result.startswith("error:") and call["function"]["name"] in offered:
+                if result.startswith("error:") and name in round_tools:
                     key = (call["function"]["name"], result)
                     refusals[key] += 1
                     stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT
+            if task_calls:
+                schemas = _turn_schemas(offered, ctx)
             # After tool results the model tends to answer in prose, so say the format again here.
-            format_note = TOOLS_DONE
+            format_note = "Tool outcomes in order: " + " / ".join(statuses) + ". " + TOOLS_DONE
             if ctx.tainted:
                 format_note += f" {OUTSIDE_RULE}"
             if any(call["function"]["name"] == "remind" for call in calls) and "remind" in offered:
@@ -929,6 +1159,12 @@ async def run_turn(
             if stuck:
                 format_note += f" {REPEATED_REFUSAL}"
             messages.append({"role": "user", "content": format_note})
+            duplicate_rounds = duplicate_rounds + 1 if skipped == len(calls) else 0
+            if duplicate_rounds >= 2:
+                trace.append("repeated tool calls")
+                settled = list(messages)
+                reply = None
+                break
             if stuck:
                 trace.append("repeated refusal")
                 turn_log.step("repeated refusal")
@@ -939,7 +1175,12 @@ async def run_turn(
             continue
         if not calls:
             await resolve()
-            actions = parse_actions(reply.get("content"))
+            actions = _final(reply)
+            if actions is None and rescue is None and tools_called:
+                actions = local_observation(reply, metadata)
+                if actions is not None:
+                    turn_log.step("plain lookup reply")
+                    trace.append("plain lookup reply")
             if actions is None and rescue is not None and (saved := await rescue(reply.get("content"))) is not None:
                 actions = saved.actions
                 trace.append("salvaged")
@@ -967,7 +1208,9 @@ async def run_turn(
                 continue
         settled = list(messages)
         if not calls:  # malformed tool calls are kept out of the history and handled like a malformed final
-            messages.append(reply)
+            # Format repair needs only the failed visible answer. Native reasoning belongs to
+            # the provider's tool continuation, never to a separate correction.
+            messages.append({"role": "assistant", "content": reply.get("content") or ""})
         break
     else:
         trace.append("max_steps")
@@ -981,7 +1224,15 @@ async def run_turn(
     # Ask again without tools: with them offered the model may call one more instead of answering.
     # The shape of what was wrong (keys and error kinds, never text) lets the model fix that instead of repeating it.
     request = f"{CORRECTION} What was wrong: {malformed_shape(reply)}." if reply is not None else FINAL_REQUEST
-    messages.append({"role": "user", "content": request})
+    def final_history(history: list[dict], instruction: str) -> list[dict]:
+        # Replace our post-tool invitation when the loop ends. Keep any safety notes attached to it.
+        if history and history[-1].get("role") == "user":
+            last = history[-1].get("content")
+            if isinstance(last, str) and last.startswith("Tool outcomes in order: ") and TOOLS_DONE in last:
+                return [*history[:-1], {"role": "user", "content": last.replace(TOOLS_DONE, instruction, 1)}]
+        return [*history, {"role": "user", "content": instruction}]
+
+    messages = final_history(messages, request)
     retry = await complete(messages, WithheldTools(schemas), repair=True)
     if (actions := _final(retry)) is not None:
         return await settle(actions, retry, restyle=False, history=messages)
@@ -994,7 +1245,7 @@ async def run_turn(
     has_fallback = isinstance(client, FallbackClient) and client.fallback is not None
     if has_fallback:
         turn_log.step("fallback")
-        fallback_history = [*settled, {"role": "user", "content": FINAL_REQUEST}]
+        fallback_history = final_history(settled, FINAL_REQUEST)
         try:
             reply = await complete(fallback_history, WithheldTools(schemas), on_fallback=has_fallback, repair=True)
         except ModelCallSkipped:

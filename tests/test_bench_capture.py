@@ -131,7 +131,8 @@ async def test_interrupt_marks_the_run_incomplete(tmp_path, bench_template, monk
 
 async def test_files_hold_no_key(tmp_path, bench_template, run_folder):
     key = "bench-secret-key-for-the-scrub"
-    leaky = [Reply(content=FINAL % f"my key is {key}")]
+    # Satisfy the requested write first, so verification keeps the text we need to test for redaction.
+    leaky = [remind().scripted.replies[0], Reply(content=FINAL % f"my key is {key}")]
     settings = scripted_settings(tmp_path / "work", bench_template, replies=leaky, run=run_folder, key=key)
     calls, outcome = await run_case(remind(), 0, settings)
     assert key not in json.dumps(calls) and key not in json.dumps(outcome.to_json())

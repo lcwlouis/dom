@@ -21,10 +21,11 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from dom import turn_log
-from dom.actions import NOTHING_LEFT, Actions
-from dom.agent import NO_STICKER, _actions, _objects, parse_actions, unfence
+from dom.actions import NOTHING_LEFT, Actions, Bubble
+from dom.agent import HISTORY_EMPTY, HISTORY_UNVERIFIED, NO_STICKER, QUEUED_BUILD, _actions, _objects, parse_actions, unfence
 from dom.bench.transport import OVER_BUDGET
 from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
+from dom.salvage import lookup_reply
 from dom.turn_ledger import (
     FOLLOW_UP_OPEN, GOAL_UNCHANGED, NOT_DONE, NOTHING_TO_BACK, UNSET_REMINDER, WAITING_LINE, WAITING_TASK_LINE,
 )
@@ -56,6 +57,14 @@ FIXED_LINES = (
     NOTHING_LEFT, NO_STICKER, NOT_DONE, UNSET_REMINDER, GOAL_UNCHANGED, FOLLOW_UP_OPEN, NOTHING_TO_BACK, WAITING_LINE,
     WAITING_TASK_LINE,
 )
+# Steps where Dom replaces the whole Actions object with one fixed history-search reply (agent.py:567-572).
+# Kept separate from CUTS/FIXED_LINES so attribution requires BOTH the matching marker AND exact text/default fields.
+HISTORY_UNVERIFIED_STEP = "History search unverified"
+HISTORY_EMPTY_STEP = "History search empty"
+HISTORY_REPLACES = {
+    HISTORY_UNVERIFIED_STEP: HISTORY_UNVERIFIED,
+    HISTORY_EMPTY_STEP: HISTORY_EMPTY,
+}
 # What a kept style repair leaves as the first answer had it: every field but the bubbles.
 FIELDS = ("no_response", "private", "react", "sticker", "gif", "voice", "image", "video_note")
 # Dom's own stream deadlines (dom.llm: `ModelCall.deadline`): a call cut at one failed, whatever the transport saw.
@@ -107,10 +116,20 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
             return result("over-call-budget", "past max_calls")
         return result("unattributed", "nothing delivered" if named.candidate is not None else "no candidate")
     text = _text(sent)
+    # Dom replaced the entire reply after a stale call. Never credit the model
+    # for this receipt, even if it happened to propose the same words.
+    if "Queued build receipt" in steps and sent == Actions(bubbles=[Bubble(text=QUEUED_BUILD)]):
+        return result("stand-in", "queued build receipt")
     if len(sent.bubbles) == 1 and sent.bubbles[0].text in STAND_INS:
         return result("stand-in")
     if named.candidate is None:
         return result("unattributed", "no candidate")
+    if named.replaced_by is not None:
+        if len(sent.bubbles) != 1 or sent.bubbles[0].text != HISTORY_REPLACES[named.replaced_by]:
+            return result("unattributed", "text matches no named call")
+        if _fields(sent) != _fields(Actions()):
+            return result("unattributed", "fields match no named call")
+        return result("edited", named.replaced_by, bubbles=named.bubbles_from, fields=named.fields_from)
     bubbles, fields = named.parsed[named.bubbles_from], named.parsed[named.fields_from]
     if _fields(sent) != _fields(fields):
         return result("unattributed", "fields match no named call")
@@ -131,13 +150,14 @@ class _Named:
     fields_from: int | None = None
     ambiguous: bool = False
     cut: bool = False
+    replaced_by: str | None = None
     after_malformed: bool = False  # the first answer came after an answer Dom could not read
 
 
 def _named(calls: list[dict], steps: list[str]) -> _Named:
     """Walk the reply-writing calls and the steps between them in order, and keep the candidate the trace names."""
     writers = [index for index, call in enumerate(calls) if call.get("kind") in turn_log.MODEL_KINDS]
-    named = _Named({index: _final(calls[index]) for index in writers})
+    named = _Named({index: recorded_answer(calls, steps, index) for index in writers})
     stack: list[tuple[int, int, str | None]] = []  # (bubbles_from, fields_from, put-back kind), the current one last
     pending: str | None = None
     seen = 0
@@ -149,6 +169,8 @@ def _named(calls: list[dict], steps: list[str]) -> _Named:
                 pending = step
             elif step in CUTS:
                 named.cut = True
+            elif step in HISTORY_REPLACES:
+                named.replaced_by = step
             elif stack and (drop := DROPS.get(stack[-1][2] or "")) and step.startswith(drop):
                 stack.pop()
         seen = max(seen, upto)
@@ -190,6 +212,21 @@ def _final(call: dict) -> Actions | None:
     if reply.get("tool_calls"):
         return None
     return parse_actions(reply.get("content"))
+
+
+def recorded_answer(calls: list[dict], steps: list[str], index: int) -> Actions | None:
+    """Only reconstruct prose Dom explicitly accepted on this complete, unambiguous call."""
+    call = calls[index]
+    parsed = _final(call)
+    start = call.get("step_index")
+    if parsed is not None or type(start) is not int or not 0 <= start < len(steps) or steps[start] != "plain lookup reply":
+        return parsed
+    writers = [c for c in calls if c.get("step_index") == start and c.get("kind") in turn_log.MODEL_KINDS]
+    if call.get("state") != "complete" or len(writers) != 1:
+        return None
+    request = call.get("request") or {}
+    names = {tool["function"]["name"] for tool in request.get("tools") or []}
+    return lookup_reply(_response(call), request.get("messages") or [], names)
 
 
 def raw_bubbles(call: dict) -> int | None:

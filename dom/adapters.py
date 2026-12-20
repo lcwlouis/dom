@@ -22,7 +22,9 @@ from typing import Any, Literal
 import httpx
 
 from dom import anthropic_api
-from dom.config import DEEPSEEK_EFFORT_ERROR, DEEPSEEK_EFFORTS, EFFORT_PATTERN, deepseek_chat_host
+from dom.config import (
+    DEEPSEEK_EFFORT_ERROR, DEEPSEEK_EFFORTS, EFFORT_PATTERN, TruncatedToolCallsError, deepseek_chat_host,
+)
 
 # Offered when a model reasons but its provider names no levels.
 DEFAULT_EFFORTS = ("low", "medium", "high")
@@ -31,6 +33,14 @@ KNOWN_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _INPUT_NAMES = ("text", "image", "audio", "video")
 # Message keys only one adapter understands. Every other adapter drops them from the history it sends.
 PRIVATE_MESSAGE_KEYS = (anthropic_api.CONTENT_KEY, anthropic_api.CACHE_PLAN_KEY)
+# Provider-specific reasoning fields that may appear on assistant messages in the conversation history.
+REASONING_MESSAGE_KEYS = ("reasoning_content", "reasoning", "reasoning_details")
+# OpenAI-compatible finish reasons that indicate output was cut off before completion.
+TRUNCATED_FINISH_REASONS = frozenset(("length", "content_filter", "max_tokens"))
+
+
+def _is_truncated_finish_reason(reason: object) -> bool:
+    return isinstance(reason, str) and reason.strip().lower() in TRUNCATED_FINISH_REASONS
 
 
 def openrouter_host(host: str) -> bool:
@@ -141,12 +151,19 @@ class Adapter:
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         return WireRequest(f"{base_url.rstrip('/')}/chat/completions", headers, body)
 
+    _DROP_MESSAGE_KEYS: frozenset[str] = frozenset((*PRIVATE_MESSAGE_KEYS, "reasoning_details"))
+
     def messages(self, wire: list[dict]) -> list[dict]:
-        return [
-            {key: value for key, value in message.items() if key not in PRIVATE_MESSAGE_KEYS}
-            if any(key in message for key in PRIVATE_MESSAGE_KEYS) else message
-            for message in wire
-        ]
+        drop = self._DROP_MESSAGE_KEYS
+        out: list[dict] = []
+        for message in wire:
+            # OpenRouter attaches `reasoning` alongside `reasoning_details`; drop both when forwarding to non-OpenRouter adapters.
+            extra = ("reasoning",) if "reasoning_details" in drop and "reasoning_details" in message else ()
+            if any(key in message for key in drop) or extra:
+                out.append({key: value for key, value in message.items() if key not in drop and key not in extra})
+            else:
+                out.append(message)
+        return out
 
     def reasoning(self, body: dict[str, Any], effort: str | None) -> None:
         if effort is not None:
@@ -174,7 +191,12 @@ class Adapter:
         return "none" in efforts
 
     def parse(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
-        return payload["choices"][0]["message"]
+        choice = payload["choices"][0]
+        message = choice["message"]
+        finish_reason = choice.get("finish_reason")
+        if isinstance(message, dict) and message.get("tool_calls") and _is_truncated_finish_reason(finish_reason):
+            raise TruncatedToolCallsError(f"truncated tool call response (finish_reason={finish_reason})")
+        return message
 
     def probe_reply(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
         """What a health probe accepts as an answer; `parse` already refuses a payload without a message."""
@@ -313,6 +335,8 @@ class Generic(Adapter):
                     finish = choice["finish_reason"]
         if finish is None:
             raise ValueError("stream ended before the reply finished")
+        if calls and _is_truncated_finish_reason(finish):
+            raise TruncatedToolCallsError(f"truncated tool call stream (finish_reason={finish})")
         message: dict[str, Any] = {"role": "assistant", "content": "".join(content) if content or not calls else None}
         if reasoning:
             message["reasoning_content"] = "".join(reasoning)
@@ -326,25 +350,37 @@ class Generic(Adapter):
 
 class OpenAI(Adapter):
     """api.openai.com. Its list names no capabilities, but its reasoning families (o-series, gpt-5 and later) take a
-    reasoning effort and its other models refuse the parameter."""
+    reasoning effort and `max_completion_tokens`, while its other models refuse `reasoning_effort`."""
 
     name = "openai"
     capabilities = Capabilities("per_model")
-    _REASONING = re.compile(r"^(?:o\d|gpt-(?:[5-9]|\d{2,}))")
+    _REASONING = re.compile(r"^(?:o\d|gpt-(?:[5-9]|\d{2,}))", re.IGNORECASE)
     # OpenAI documents these as Responses API models (the -pro line, Codex, deep research, computer use): they answer
     # /chat/completions with an error, so offering them or their reasoning efforts would only fail at the first call.
     _RESPONSES_ONLY = re.compile(r"-pro(?:-|$)|codex|deep-research|computer-use")
+    _DROP_MESSAGE_KEYS = frozenset((*PRIVATE_MESSAGE_KEYS, *REASONING_MESSAGE_KEYS))
+
+    def request(
+        self, base_url: str, model: str, effort: str | None, wire: list[dict], tools: list[dict], api_key: str | None,
+        max_tokens: int | None,
+    ) -> WireRequest:
+        wire_request = super().request(base_url, model, effort, wire, tools, api_key, max_tokens)
+        if max_tokens is not None and self._REASONING.match(model.strip()):
+            wire_request.body.pop("max_tokens", None)
+            wire_request.body["max_completion_tokens"] = max_tokens
+        return wire_request
 
     def serves(self, model_id: str) -> bool:
         return not self._RESPONSES_ONLY.search(model_id)
 
     def model_reasoning(self, model_id: str) -> tuple[bool | None, tuple[str, ...]]:
-        return (True, DEFAULT_EFFORTS) if self._REASONING.match(model_id) else (None, ())
+        return (True, DEFAULT_EFFORTS) if self._REASONING.match(model_id.strip()) else (None, ())
 
 
 class OpenRouter(Adapter):
     name = kind = "openrouter"
     capabilities = Capabilities("per_model")
+    _DROP_MESSAGE_KEYS = frozenset((*PRIVATE_MESSAGE_KEYS, "reasoning_content"))
 
     def request(self, base_url, model, effort, wire, tools, api_key, max_tokens) -> WireRequest:
         request = super().request(base_url, model, effort, wire, tools, api_key, max_tokens)
@@ -367,6 +403,7 @@ class DeepSeek(Adapter):
 
     name = "deepseek"
     capabilities = Capabilities("fixed", DEEPSEEK_EFFORTS, default_effort="none")
+    _DROP_MESSAGE_KEYS = frozenset((*PRIVATE_MESSAGE_KEYS, "reasoning", "reasoning_details"))
 
     def turn_effort(self, level: str, listed: ListedModel | None, model_id: str) -> str | None:
         return map_level(level, DEEPSEEK_EFFORTS, True)

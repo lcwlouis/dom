@@ -67,12 +67,40 @@ def _page_object(text: str) -> dict:
             "and duplicate keys. For records omit counter fields (value_label, start, buttons)") from None
 
 
+def _money_examples(fields: list[str], total: str) -> dict:
+    """Synthetic acceptance data for a new trusted money list, never live records."""
+    position = fields.index(total)
+
+    def example(prefix: str, cents: int) -> dict:
+        inputs = [f"{prefix}{i + 1}" for i in range(len(fields))]
+        inputs[position] = f"{cents // 100}.{cents % 100:02d}"
+        values = inputs.copy()
+        values[position] = str(cents)
+        # The common template formatter below writes the final labelled row.
+        return {"input": inputs, "values": values, "row": " ".join(inputs)}
+
+    create = example("A", 240)
+    cases = {"create": create, "edit": example("A", 265), "other": example("B", 180)}
+    if len(fields) > 1:
+        blank = next(i for i in range(len(fields)) if i != position)
+        invalid = create["input"].copy()
+        invalid[blank] = ""
+        cases["reject"] = [{"values": invalid, "message": template.field_warning(fields[blank], empty=True)}]
+    return cases
+
+
 def draft_page_spec(value: object) -> dict | None:
     """Compile fixed template copy before approval. Never rewrite a saved contract during acceptance."""
     if isinstance(value, str):
         value = _page_object(value)
+    # Some models mirror the records wrapper for counters. Reject mixed shapes
+    # rather than choosing which fields to keep. Normal validation still runs.
+    if (isinstance(value, dict) and set(value) == {"scope", "shared_state", "counter"}
+            and value["shared_state"] is True and isinstance(value["counter"], dict)
+            and set(value["counter"]) == {"value_label", "start", "buttons"}):
+        value = {"scope": value["scope"], "shared_state": True, **value["counter"]}
     # Only a fresh money proposal has a single field reference and fixed template
-    # copy. Keep the stored contract strict, and never infer missing field values.
+    # copy. Never infer the field to sum or fill gaps in model-supplied examples.
     records = value.get("records") if isinstance(value, dict) else None
     if isinstance(records, dict) and isinstance(records.get("list_total"), str):
         fields = records.get("fields")
@@ -80,6 +108,8 @@ def draft_page_spec(value: object) -> dict | None:
         if (isinstance(fields, list) and total.isascii() and total in fields
                 and all(isinstance(key, str) and key.isascii() for key in fields)):
             proposed = {**records, "fields": [key.lower() for key in fields], "list_total": total.lower()}
+            if set(records) == {"fields", "list_total"} and len(fields) <= 12:
+                proposed.update(_money_examples(proposed["fields"], proposed["list_total"]))
             reject = records.get("reject")
             if isinstance(reject, dict):
                 proposed["reject"] = [reject]
@@ -130,8 +160,11 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         return ("error: Not started: plugins are made by builds on the desktop, and builds are off here, so you can't "
                 "make one now. Tell the owner.")
     preflight, expires = ctx.page_preflight.needs, ctx.page_preflight.expires
+    money_total = ctx.page_preflight.money_total
     ctx.page_preflight.needs = None
+    ctx.page_preflight.money_total = False
     name, brief, why = args.get("name"), args.get("brief"), args.get("why")
+    requested_page = args.get("page")
     try:
         project = projects.plugin_project(projects.check_plugin(name))
         if not isinstance(brief, str) or not brief.strip() or len(brief) > BRIEF_LIMIT:
@@ -139,8 +172,12 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         if why is not None and not isinstance(why, str):
             raise ValueError("why must be text")
         urls = projects.check_samples(args.get("sample_urls"))
-        spec = draft_page_spec(args.get("page"))
+        if isinstance(requested_page, str):
+            requested_page = _page_object(requested_page)
+        spec = draft_page_spec(requested_page)
         page = spec or {}
+        if money_total and preflight and not page.get("records", {}).get("list_total"):
+            raise ValueError("The checked money total is missing. Give the requested field as records.list_total")
         labels = [str(page.get("value_label") or ""),
                   *(str(button.get("label") or "") for button in page.get("buttons") or [] if isinstance(button, dict))]
         if records := page.get("records"):
@@ -153,8 +190,14 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         check_url_private_text(app.config, app.home, urls)
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
     except (ValueError, projects.ProjectError) as error:
-        page_requested = preflight is not None or args.get("page") not in (None, False, projects.NO_PAGE)
+        page_requested = args.get("page") not in (None, False, projects.NO_PAGE)
         retry = " Before retrying this page, call page_capabilities again." if page_requested else ""
+        if page_requested and preflight and preflight[1:] == ("group", "records", "none"):
+            attempted = requested_page.get("records") if isinstance(requested_page, dict) else None
+            if money_total or (isinstance(attempted, dict) and "list_total" in attempted):
+                retry += " For a money sum check with money_total=true, then send only fields and list_total in records."
+            else:
+                retry += " Include distinct synthetic create, edit and other examples with values and row."
         return f"error: Not started: {error}.{retry}"
     if spec is None:  # no page stated: never the last build's page reused unseen, and never a page left unchecked
         rows = [] if existing is None else await app.store.project_builds(projects.rel(projects.OWNER, project), 20)
@@ -172,7 +215,11 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         spec = dict(projects.NO_PAGE)
     if why_not := projects.page_unverifiable(spec):  # before any build budget is spent on it
         return f"error: Not started: {why_not}. Tell the owner and keep the requested capabilities."
-    if preflight or not spec.get("none"):
+    if preflight and spec.get("none"):
+        return ('error: Not started. The page check conflicts with a no-page draft and has been cleared. '
+                'If the owner wants no page, retry draft_plugin directly with page={"none":true} '
+                'without another page_capabilities call. For a requested page, check again and include its fields.')
+    if not spec.get("none"):
         state = "records" if spec.get("records") else "counter" if spec.get("shared_state") else "none"
         needs = (ctx.chat_id, spec.get("scope"), state, spec.get("image_intake", "none"))
         if not preflight or preflight != needs or time.monotonic() >= expires:
@@ -252,21 +299,31 @@ QUEUED_NOTE = ("A build was queued; it has not run yet. No plugin card exists: o
 
 
 async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
-    """No draft, project or start card. The caller classifies the request using three small fields."""
+    """No draft, project or start card. The caller classifies the request before the matching schema is shown."""
     if not ctx.is_owner_dm():
         return "error: only available in the owner's DM"
     ctx.page_preflight.needs = None
+    ctx.page_preflight.money_total = False
     scope, state, image = (args.get(key) for key in ("scope", "state", "image_intake"))
     if scope not in projects.PAGE_SPEC_SCOPES or state not in STATE_TYPES or image not in IMAGE_TYPES:
         return "Give scope, state and image_intake from the request."
+    money_total = args.get("money_total", False)
+    if not isinstance(money_total, bool) or money_total and (scope, state, image) != ("group", "records", "none"):
+        return "error: money_total=true needs group scope, records and no image intake."
+    ctx.page_preflight.money_total = money_total
     ctx.page_preflight.needs = (ctx.chat_id, scope, state, image)
     ctx.page_preflight.expires = time.monotonic() + 300
     lines = [f"Shared state: {'required' if state != 'none' else 'not requested'}."]
-    if state == "records":
+    if money_total:
+        lines.append("Use group scope, shared_state=true and records with just fields (lowercase, in order) "
+                     "and list_total (the requested money field). Dom generates all examples.")
+    elif state == "records":
         lines.append("Editable records require group scope." if scope != "group" else
-                     "Editable group records supported. Give page.records with synthetic examples and shared_state true. "
-                     "Keep the brief concise. Omit value_label, start and buttons. Put any requested list_total inside records. "
-                     "Use lowercase field names. Optional records.reject is an array, even for one example. "
+                     "Editable group records supported. Set shared_state=true and give page.records. "
+                     "Omit value_label, start and buttons. For a requested money sum send only fields and list_total, e.g. "
+                     '{"fields":["item","price"],"list_total":"price"}. Keep all requested fields in order, lowercase. '
+                     "Dom generates the money examples. For other lists supply distinct synthetic create, edit and other "
+                     "examples. Optional records.reject is an array, even for one example. "
                      "Each rejection needs a message and values with one string per field. Use an empty string "
                      "in the blank field position, never an empty array. Saved examples need row instead of message.")
         if scope == "group" and image == "none":
@@ -295,13 +352,16 @@ STATE_TYPES = ["none", "counter", "records", "other"]
 IMAGE_TYPES = ["none", "picker", "parse"]
 PAGE_CAPABILITIES_TOOL = Tool(
     name="page_capabilities",
-    description="Before drafting a plugin page or writing its brief, classify the request here. Use records for "
-                "editable shared rows, picker for local preview and manual entry, parse for extracting fields from an image. "
-                "Report missing capabilities separately and preserve the requested state.",
+    description=(
+        "Mini Apps only. Skip for plugins without a page. records=editable shared rows, "
+        "picker=local preview/manual entry, parse=image extraction. "
+        "Keep state. Report gaps separately."
+    ),
     schema={"type": "object", "properties": {
         "scope": {"type": "string", "enum": list(projects.PAGE_SPEC_SCOPES)},
         "state": {"type": "string", "enum": STATE_TYPES},
-        "image_intake": {"type": "string", "enum": IMAGE_TYPES}},
+        "image_intake": {"type": "string", "enum": IMAGE_TYPES},
+        "money_total": {"type": "boolean", "description": "Set true for group records with a requested money sum."}},
         "required": ["scope", "state", "image_intake"]},
     handler=_page_capabilities,
     scopes={"owner_dm"},
@@ -318,21 +378,17 @@ def _example_schema(key: str) -> dict:
 
 RECORD_SCHEMA = {
     "type": "object",
-    "description": "Editable group records, shared_state true. Synthetic examples only. Use lowercase field names "
-                   "and one string value per field in order. Give distinct create, edit and second group (other) "
-                   "examples with values and exact visible row text, including calculated amounts. Omit input unless "
-                   "using list_total. Include every field in other, even for a second group. Include reject cases "
-                   "for required validation, with exact warning message. Set list_total for a trusted decimal money "
-                   "list only when the request identifies a money field to sum. Its create, edit and other each give "
-                   "input (UI text, e.g. 3.50) and values (confirmed and stored strings, e.g. 350). For reject "
-                   "cases give only values (UI text) and message, never input or row. Dom formats the list_total "
-                   "rows and required-field warnings before approval. Never include uploaded data.",
+    "description": (
+        "Group only, shared_state=true. Lowercase fields. For money totals send ONLY fields and list_total. "
+        "Dom generates the examples. Otherwise require distinct synthetic create/edit/other (2nd group), "
+        "one string/field in order, exact row with calculations. No uploads as examples. "
+        "Required-field reject needs UI values and exact message only."
+    ),
     "properties": {
         "fields": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
         "choices": {
             "type": "array", "minItems": 1, "maxItems": 4,
-            "description": "For fixed alternatives on custom lists use a dropdown, e.g. field status with options "
-                           "Unread, Read. Use exact values in every example. Omit for upload or money templates.",
+            "description": "Dropdowns (Unread, Read). Exact options in examples. Omit for uploads/money.",
             "items": {"type": "object", "properties": {
                 "field": {"type": "string"},
                 "options": {"type": "array", "minItems": 2, "maxItems": 8,
@@ -341,31 +397,26 @@ RECORD_SCHEMA = {
         },
         "show_first": {
             "type": "object",
-            "description": "Only for an explicitly requested priority on a custom list, e.g. status = Unread first. "
-                           "Include examples both with and without that exact value. Omit for upload or money templates.",
+            "description": "Explicit priority only. Matching and nonmatching examples. Omit for uploads/money.",
             "properties": {"field": {"type": "string"}, "value": {"type": "string", "maxLength": 64}},
             "required": ["field", "value"], "additionalProperties": False,
         },
-        "list_total": {"type": "string", "description": "Name of the one requested money field to sum."},
+        "list_total": {"type": "string", "description": "One money field. Only if asked to sum it."},
         **{key: _example_schema("row") for key in ("create", "edit", "other")},
         "reject": {"type": "array", "items": _example_schema("message"), "maxItems": 5}},
-    "required": ["fields", "create", "edit", "other"],
+    "required": ["fields"],
 }
 
 
 DRAFT_PLUGIN_TOOL = Tool(
     name="draft_plugin",
     description=(
-        "Pages require page_capabilities first in this turn, before composing the brief or examples. "
-        "Make a Python plugin: this starts a build on the desktop that writes it, with tests, in its project "
-        "plugin-<name>. Describe in brief what it should do, the agent tools, Telegram commands or dashboard panels "
-        "it needs, and whether it needs per-chat storage or owner-only network access; why is one line for a new "
-        "plugin. A network plugin's build has no internet: give up to 3 public https:// sample_urls of the pages it "
-        "reads, which Dom saves once before the internet is cut, for its offline tests. Use only public information. Leave out private notes, chat history, memory and credentials: a plugin "
-        "that needs an API key names one of the owner's saved secrets (by its name, never its value), which only the "
-        "approved plugin reads. Starting it makes no plugin card: only a build that ends done, its plugin loading and "
-        "passing your own code's checks, makes the card the owner reviews. Say you made it, or that a card waits, only "
-        "when the build's receipt says so, and that it is live only once the owner has approved it."
+        "No page? Call directly. Only for Mini Apps call page_capabilities first this turn. Offline Python build+tests. "
+        "Give behavior, tools, commands, panels, per-chat storage, owner-only network needs. "
+        "New plugin needs one-line why. Up to 3 public HTTPS sample_urls. "
+        "Public only. No private notes/history/memory/credentials. Secret names only. "
+        "No card on start. Claim done/card only per receipt after load+checks pass. "
+        "Live only after owner approval."
     ),
     schema={
         "type": "object",
@@ -377,22 +428,17 @@ DRAFT_PLUGIN_TOOL = Tool(
             "page": {
                 "type": "object",
                 "description": (
-                    draft_stream.OBJECT_GUIDANCE + "Leave it out (or give {\"none\": true}) only for a plugin with "
-                    "no page. When the plugin has or gets a page people open in the chat (a Mini App): what the owner "
-                    "asked it to do, from his request, never from what you expect the build "
-                    "to make. A page that keeps state is never ready without it. Dom's acceptance run holds "
-                    "the plugin to it: a plugin without the page, offered elsewhere, or without the state it needs is "
-                    "never ready. scope: where people use it. shared_state: true when everyone in the chat sees and "
-                    "changes one state that is kept between visits (a tally, a list), false when it keeps nothing. For "
-                    "a shared number, value_label is the text the page shows just before it (\"Count\"), start where "
-                    "it starts, and buttons each button's exact label and how much one press changes the number."),
+                    draft_stream.OBJECT_GUIDANCE + 'Omit or {"none":true} if no page. '
+                    "Use requested scope/behavior, never guess. shared_state=true for persistent shared data, "
+                    'false if stateless. Counter needs value_label before number ("Count"), start, exact button labels/changes.'
+                ),
                 "properties": {
-                    "none": {"type": "boolean", "description": "true: the plugin has no page (nothing else then)"},
+                    "none": {"type": "boolean", "description": "true: no page (no other keys)"},
                     "scope": {"type": "string", "enum": list(projects.PAGE_SPEC_SCOPES)},
                     "shared_state": {"type": "boolean"},
                     "records": RECORD_SCHEMA,
                     "image_intake": {"type": "string", "enum": ["picker", "parse"],
-                                     "description": "Omit for no images. Picker is local, manual entry only. Parsing is unavailable."},
+                                     "description": "Omit if none. picker: local manual entry only; parse unavailable."},
                     "value_label": {"type": "string", "maxLength": projects.PAGE_LABEL},
                     "start": {"type": "integer"},
                     "buttons": {"type": "array", "maxItems": projects.PAGE_BUTTONS, "items": {
@@ -409,6 +455,52 @@ DRAFT_PLUGIN_TOOL = Tool(
     scopes={"owner_dm"},
     live=True,
 )
+
+
+def checked_draft_schema(scope: str, state: str, image: str, *, money_total: bool = False) -> dict:
+    """Offer the checked page shape for this call only, leaving the full tool immutable."""
+    draft = DRAFT_PLUGIN_TOOL.openai_schema()
+    props = DRAFT_PLUGIN_TOOL.schema["properties"]
+    page = props["page"]
+    keys = {"scope", "shared_state"}
+    if state == "records":
+        keys.add("records")
+    elif state == "counter":
+        keys.update(("value_label", "start", "buttons"))
+    if image != "none":
+        keys.add("image_intake")
+    fields = {k: v for k, v in page["properties"].items() if k in keys}
+    fields["scope"] = {"type": "string", "enum": [scope]}
+    if money_total:
+        required = ["fields", "list_total"]
+        fields["records"] = {
+            "type": "object", "required": required, "additionalProperties": False,
+            "properties": {key: RECORD_SCHEMA["properties"][key] for key in required},
+        }
+    description = draft_stream.OBJECT_GUIDANCE + f"Checked {scope} page. Set shared_state={str(state != 'none').lower()}."
+    if state == "counter":
+        description += " Give value_label, start and buttons directly in page."
+    if image != "none":
+        fields["image_intake"] = {"type": "string", "enum": [image]}
+    shape = {**page, "description": description, "properties": fields}
+    draft["function"]["parameters"] = {**DRAFT_PLUGIN_TOOL.schema, "properties": {**props, "page": shape}}
+    return draft
+
+
+def draft_before_page_check() -> dict:
+    """Keep non-page builds and explicit page removal callable without the Mini App contract."""
+    draft = DRAFT_PLUGIN_TOOL.openai_schema()
+    props = draft["function"]["parameters"]["properties"]
+    page = props["page"]
+    preview = {
+        "type": "object",
+        "description": draft_stream.OBJECT_GUIDANCE + (
+            'No page: omit or use {"none":true} directly. Mini App: page_capabilities loads its fields.'
+        ),
+        "properties": {"none": page["properties"]["none"]},
+    }
+    draft["function"]["parameters"] = {**DRAFT_PLUGIN_TOOL.schema, "properties": {**props, "page": preview}}
+    return draft
 
 
 async def _pitches(args: dict, ctx: TurnCtx) -> str:
@@ -434,9 +526,7 @@ async def _pitches(args: dict, ctx: TurnCtx) -> str:
 PLUGIN_PITCHES_TOOL = Tool(
     name="plugin_pitches",
     description=(
-        "Turn your plugin pitches on or off: the occasional offer, after your nightly reflection, to build a plugin for "
-        "something the owner keeps asking you for that you can't do. Use it when he asks you to stop (or start again) "
-        "pitching plugins. Say it's done only after this returns Saved."
+        "Owner request only. Toggle nightly recurring plugin pitches. Confirm only after Saved."
     ),
     schema={"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]},
     handler=_pitches,
@@ -482,9 +572,8 @@ async def _share_page(args: dict, ctx: TurnCtx) -> str:
 SHARE_PAGE_TOOL = Tool(
     name="share_plugin_page",
     description=(
-        "Post a button in this chat that opens an approved plugin's page (its own small app) inside Telegram, for "
-        "anyone in the chat. Use it when someone asks to use or see a plugin's page here. The page shows only in chats "
-        "its plugin offers it in. Say it's shared only after this returns Shared."
+        "On request post approved Telegram page button for all if offered here. "
+        "Confirm only after Shared."
     ),
     schema={"type": "object", "properties": {"plugin": {"type": "string", "maxLength": 64}}, "required": ["plugin"]},
     handler=_share_page,

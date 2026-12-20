@@ -90,6 +90,10 @@ AUTO_EFFORT = "auto"
 AUTO_EFFORT_ERROR = 'reasoning_effort = "auto" is for models.chat and its fallbacks only.'
 DEEPSEEK_EFFORT_ERROR = "Direct DeepSeek takes a low, high or max reasoning effort, or none to keep thinking off."
 
+
+class TruncatedToolCallsError(httpx.RemoteProtocolError, ValueError):
+    """A provider stopped early (e.g. token limit or content filter) while emitting tool calls."""
+
 # What OpenRouter may do with a studio backup's request (its provider routing preferences). zdr routes only to
 # zero-data-retention endpoints; no_training excludes endpoints that may train on or sell the data
 # (data_collection "deny") but allows ones that keep it; any adds no preference. The account's own privacy settings
@@ -148,10 +152,15 @@ class ProviderEndpoint(BaseModel):
         "this says the model takes it; with nothing known the model is treated as text-only. Set it to override what "
         "the list or the test found.",
     )
+    stream_draft_page: bool | None = Field(
+        None, description="Send `draft_plugin.page` as JSON text on streamed local chat requests so buffering parsers "
+        "(such as vLLM's Qwen parser) stream it incrementally. Unset infers from Qwen model metadata; set `true` to "
+        "opt in for an opaque local alias such as `default`, or `false` to opt out. Ignored on hosted and non-chat routes.",
+    )
 
     @model_validator(mode="after")
     def _direct_deepseek_effort(self) -> ProviderEndpoint:
-        if self.reasoning_effort is not None and self.reasoning_effort not in (*DEEPSEEK_EFFORTS, AUTO_EFFORT):
+        if self.reasoning_effort is not None and self.reasoning_effort not in (*DEEPSEEK_EFFORTS, "none", AUTO_EFFORT):
             try:
                 host = httpx.URL(self.base_url).host
             except httpx.InvalidURL:

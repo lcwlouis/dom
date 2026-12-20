@@ -2,10 +2,57 @@
 schema's property order, so an optional field written first locks out a required one after it."""
 
 import importlib
+import json
 import pkgutil
 
 import dom
-from dom.tools import REMIND_TOOL, Tool, required_first
+from dom.plugins.draft_stream import streamable
+from dom.plugins.tools import DRAFT_PLUGIN_TOOL, draft_before_page_check
+from dom.tools import REMIND_TOOL, Tool, enabled_tools, required_first
+
+
+def _wire_bytes(schemas):
+    return len(json.dumps(schemas, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+async def test_builtin_catalogue_wire_budgets(make_app):
+    """Measure compact UTF-8 on an empty account, before plugins and approved chat titles add variable text."""
+    app = make_app()
+    for scope, count, budget in (("owner_dm", 21, 16_000), ("friend_dm", 6, 2_650), ("group", 6, 2_650)):
+        offered = await enabled_tools(app, scope)
+        # Dropping tools must not be a way to meet the budget.
+        assert len({tool.name for tool in offered}) == len(offered) == count
+        schemas = [tool.openai_schema() for tool in offered]
+        assert _wire_bytes(schemas) <= budget, scope
+
+
+def test_optional_plugin_draft_fits_both_page_encodings():
+    schema = DRAFT_PLUGIN_TOOL.openai_schema()
+    assert _wire_bytes(schema) <= 5_000
+    assert _wire_bytes(streamable(schema)) <= 5_600
+
+
+def test_draft_preview_omits_detailed_examples_in_both_encodings():
+    full = DRAFT_PLUGIN_TOOL.openai_schema()
+    preview = draft_before_page_check()
+    for encode in (lambda t: t, streamable):
+        small, large = encode(preview), encode(full)
+        assert _wire_bytes(small) < _wire_bytes(large) / 3
+        assert "page_capabilities" in json.dumps(small)
+        assert "list_total" not in json.dumps(small)
+        assert "list_total" in json.dumps(large)
+        params = small["function"]["parameters"]
+        assert params["required"] == ["name", "brief"]
+        assert list(params["properties"]) == list(full["function"]["parameters"]["properties"])
+    assert full == DRAFT_PLUGIN_TOOL.openai_schema()
+
+
+def test_compact_descriptions_keep_evidence_requirements():
+    tools = {tool.name: tool.description.lower() for tool in _declared_tools()}
+    assert "last_fired" in tools["remind"] and "unconfirmed" in tools["remind"]
+    assert "approval" in tools["message_chat"] and "never claim sent until confirmed" in tools["message_chat"]
+    assert "only when the receipt confirms" in tools["start_desktop_task"]
+    assert "approval" in tools["start_desktop_task"] and "handoff" in tools["start_desktop_task"]
 
 
 def _declared_tools() -> list[Tool]:

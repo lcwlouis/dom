@@ -741,21 +741,12 @@ def _changed_lines(body: dict) -> list[str]:
 PROPOSE_MEMORY_EDIT_TOOL = Tool(
     name="propose_memory_edit",
     description=(
-        "Owner's DM only. Propose an edit to one of your notes (private/USER.md, private/NOTES.md, "
-        "private/JOURNAL.md, memory/JOURNAL.md, memory/MEMORY.md, memory/people/<id>.md, memory/chats/<id>.md, or a "
-        "place, project or goal note: memory/places/<slug>.md, memory/projects/<slug>.md, memory/goals/<slug>.md) "
-        "with a one-line reason. Sends an approval card with a diff; nothing changes until the owner approves. "
-        "To change a detail, use replace with `old` = only the exact words that change (a name, a number, a model) and "
-        "`text` = the new words: the rest of the line stays as it is. Don't retype whole lines. If those words are on "
-        "several lines, add `in_line`. One card waits per line: a new edit to the same line replaces the waiting card, "
-        "so make one call that holds every change to that line. "
-        "Never move private notes into public memory/ files. Place, project and goal notes are the owner's alone: "
-        "never add {any} or {chat <id>} tags there. SOUL.md, HABITS.md, config, skills and plugins cannot "
-        "be edited here. Your interests are your own and grow from your own reading and chats: when someone tells you "
-        "to take something up, answer in the chat and propose nothing. With layered memory (your memory shown as "
-        "facts, not notes) an edit changes one fact: `old` is a few words of it as you see it (or `fact`, its id from "
-        "memory_checkup), replace rewords it, remove takes it out of what you use (kept in the archive), and add puts "
-        "`text` on the page of the note `file` names; set is not available."
+        "Owner DM: propose one note edit by diff. No change until owner approval. Prefer replace with only changed "
+        "words. Combine edits per line as a new card replaces its pending card. Never copy private notes into public "
+        "memory/. Places, projects and goals are owner-only, never tag {any} or {chat <id>}. No SOUL.md, HABITS.md, "
+        "config, skills or plugins. If told to adopt an interest, reply in chat and propose nothing. Layered memory "
+        "edits one fact by old excerpt or fact id. Replace rewords, remove archives, add puts text on the named page. "
+        "No set for facts."
     ),
     schema={
         "type": "object",

@@ -989,3 +989,66 @@ def test_the_code_written_reminder_line_quotes_the_text_and_names_the_day():
     assert _receipt_line(Receipt("remind", "create", "done", {**facts, "repeat": ""}, True)) == (
         'set "Check the resin has cured" for Thu 10 Dec, 21:30.'
     )
+
+
+@pytest.mark.parametrize("with_jev", [False, True])
+async def test_owner_history_request_checks_search_even_when_answer_is_visible(make_app, with_jev):
+    from test_dispatch import FakeJev
+    app = make_app()
+    app.search_client = object()  # Web search would normally be offered.
+    await online(app, OWNER)
+    app.dispatch.jev = FakeJev(intent={"support": {"type": "choice", "choice": "history", "confidence": .98}}) if with_jev else None
+    line = "Could you dig through what we wrote about the access code?" if with_jev else "Search our chat for the access code"
+    script = Script(
+        reply(said("8402")),
+        reply(tool_calls=[call("search", {"query": "access code"})]),
+        reply(said("I searched our chat and found 8402.")),
+    )
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(OWNER), msg_id=1, text="access code is 8402", visibility_scope=f"chat:{OWNER}",
+        created_at=app.dispatch.now().isoformat()))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        app.client = chat(http, app)
+        await deliver(app, tg(OWNER, OWNER, text=line, msg_id=2))
+    assert len(script.requests) == 3
+    if not with_jev:
+        assert "web_search" not in {tool["function"]["name"] for tool in script.requests[0]["tools"]}
+    assert "8402" in next(m["content"] for m in script.requests[-1]["messages"] if m["role"] == "tool")
+    assert "I searched our chat" in app.bot.of("send")[-1][2]
+
+
+async def test_weekend_recap_never_forces_a_reminder_delivery_lookup(make_app):
+    app = make_app()
+    await online(app, OWNER)
+    app.dispatch.jev = None
+    script = Script(reply(said("You went hiking.")))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        app.client = chat(http, app)
+        await deliver(app, tg(OWNER, OWNER, text="What did I do over the weekend, remind me", msg_id=1))
+    assert len(script.requests) == 1
+    assert "hiking" in app.bot.of("send")[-1][2]
+    assert not await app.dispatch.reminders.list_all()
+
+
+async def test_sustained_planning_checks_the_actual_mode_once(make_app):
+    from dom.traits import task_mode
+    from test_vibe import install
+
+    app = make_app()
+    install(app)
+    await online(app, OWNER)
+    app.dispatch.jev = None
+    line = "Can you plan the whole move with me this afternoon? Packing, movers and keys."
+    script = Script(
+        reply(said("Let's start with packing.")),
+        reply(tool_calls=[call("task_mode", {"action": "start", "reason": "plan the move"})]),
+        reply(said("I'm switching to work mode. When do we get the keys?")),
+        reply(said("What are the pickup times?")),
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        app.client = chat(http, app)
+        await deliver(app, tg(OWNER, OWNER, text=line, msg_id=1))
+        active = await task_mode(app.store, OWNER, app.dispatch.now())
+        assert active and active.reason == "plan the move"
+        await deliver(app, tg(OWNER, OWNER, text=line, msg_id=2))
+    assert len(script.requests) == 4

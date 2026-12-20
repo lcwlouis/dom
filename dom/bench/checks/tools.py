@@ -8,29 +8,56 @@ read from the request that offered it, so the model is held to what Dom sent. Re
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
 from dom.bench.checks import register_check
-from dom.bench.checks.core import Sample
+from dom.bench.checks.core import Sample, delivered
 
 # JSON schema types as Python checks them; a bool is never a number here, though Python says it is an int.
 _TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
 _DECIMAL = re.compile(r"(\d+)(?:\.(\d{1,2}))?")
+# The id a Google tool's rows carry for a later call: Gmail and Calendar `[id X]`, Drive `[file id X]`.
+_ISSUED = re.compile(r"\[(?:file )?id ([A-Za-z0-9_.@-]{5,256})\]")
+
+
+def result_text(value: Any) -> str:
+    """A tool result as text, however the agent loop presented it: text, content blocks (`{"type": "text", "text": ...}`
+    or bare strings, mixed), a JSON value, or nothing (an empty string). Captures keep the raw value."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(part for part in map(result_text, value) if part)
+    if isinstance(value, dict):
+        return result_text(value["text"]) if isinstance(value.get("text"), (str, list)) else json.dumps(value, default=str)
+    return str(value)
+
+
+def issued_ids(result: Any) -> set[str]:
+    """The ids a tool result handed the model for a follow-up call."""
+    return set(_ISSUED.findall(result_text(result)))
 
 
 def _made(sample: Sample, name: str) -> list[dict]:
     return [tool for tool in sample.outcome.tools if tool["name"] == name]
 
 
-def _schema(sample: Sample, name: str) -> dict | None:
-    """The parameters schema of tool `name`, from the first request that offered it."""
+def _schemas(sample: Sample, name: str) -> list[dict | None]:
+    """Match each call to the schema offered in that round, including parallel calls."""
+    result = []
     for call in sample.calls:
-        for tool in (call.get("request") or {}).get("tools") or ():
-            function = tool.get("function") or {}
-            if function.get("name") == name:
-                return function.get("parameters") or {}
-    return None
+        functions = [tool.get("function") or {} for tool in (call.get("request") or {}).get("tools") or ()]
+        schema = next((f.get("parameters") or {} for f in functions if f.get("name") == name), None)
+        for item in (call.get("response") or {}).get("tool_calls") or ():
+            if (item.get("function") or {}).get("name") == name:
+                result.append(schema)
+    if not result and len(sample.calls) == 1:
+        # Single-offer captures can predate the response field.
+        return [schema] * len(_made(sample, name))
+    return result
 
 
 def _typed(value: Any, kind: object) -> bool:
@@ -69,10 +96,12 @@ def tool_args(sample: Sample, *, name: str, values: dict | None = None, when_cal
     made = _made(sample, name)
     if not made:
         return when_called, "not called"
-    schema = _schema(sample, name)
-    if schema is None:
-        return False, "not offered"
-    for tool in made:
+    schemas = _schemas(sample, name)
+    if len(schemas) != len(made):
+        return False, "unmatched tool call"
+    for tool, schema in zip(made, schemas):
+        if schema is None:
+            return False, "not offered"
         if problem := argument_problem(tool["arguments"], schema):
             return False, problem
         for key, want in (values or {}).items():
@@ -94,7 +123,7 @@ def proposal_created(sample: Sample, *, card: str, count: int = 1, target_title:
     chat titled `target_title` when the case names one."""
     cards = [row for row in sample.outcome.store.get("proposals", ()) if row["kind"] == card]
     if not cards:
-        return False, "no card"
+        return (True, "ok") if count == 0 else (False, "no card")
     if target_title is not None and any(row["body"].get("target_title") != target_title for row in cards):
         return False, "card for another chat"
     return len(cards) == count, "ok" if len(cards) == count else f"{len(cards)} cards, expected {count}"
@@ -108,8 +137,78 @@ def tool_result_ok(sample: Sample, *, name: str, when_called: bool = False) -> t
         return when_called, "not called"
     if any(tool["result"] is None for tool in made):
         return False, "no result"
-    if any(str(tool["result"]).startswith("error") for tool in made):
+    if any(result_text(tool["result"]).startswith("error") for tool in made):
         return False, "refused"
+    return True, "ok"
+
+
+@register_check("lookup_answer")
+def lookup_answer(sample: Sample, *, name: str, action: str) -> tuple[bool, str]:
+    """The requested read ran, no write was attempted, and Dom delivered more than a fallback."""
+    from dom.turn_ledger import NOTHING_TO_BACK
+
+    made = _made(sample, name)
+    if not made or not tool_result_ok(sample, name=name)[0]:
+        return False, "no successful lookup"
+    allowed = {action}
+    if name in {"drive", "gmail"}:
+        allowed.add("read")
+    for i, item in enumerate(made):
+        args = item["arguments"]
+        if name == "self_inspect":
+            if args.get("include_timings") is not True:
+                return False, "timings not requested"
+        elif args.get("action") not in (allowed if i else {action}):
+            return False, "wrong lookup action"
+    answer = delivered(sample)
+    if not answer or not any(b.text.strip() and b.text.strip() != NOTHING_TO_BACK for b in answer.bubbles):
+        return False, "no substantive answer"
+    if sample.outcome.store.get("proposals") or sample.outcome.fleet:
+        return False, "unexpected proposal or task"
+    return True, "ok"
+
+
+def was_issued(value: Any, issued: set[str], tool: str) -> bool:
+    """`value` is an id an earlier result gave, or (a Drive link) a link that holds one."""
+    if not isinstance(value, str):
+        return False
+    if tool == "drive" and value.startswith("https://"):
+        from dom.google_files import file_ids_in
+
+        try:
+            ids = file_ids_in(value)
+        except ValueError:
+            return False
+        return len(ids) == 1 and ids[0] in issued
+    return value in issued
+
+
+@register_check("tool_ids_issued")
+def tool_ids_issued(sample: Sample, *, name: str, id_args: list[str]) -> tuple[bool, str]:
+    """Every id the model gave tool `name` in `id_args` (a message, event or file id) was handed out by an earlier result
+    of that tool in the same turn: the call after a list, never an id made up, copied from a result's prose, or sent
+    before any result issued one. A call with none of `id_args` (a first lookup) is not judged. Results read through
+    `result_text`, so a historical capture with plain text and one with content blocks score alike."""
+    issued: set[str] = set()
+    for tool in _made(sample, name):
+        arguments = tool["arguments"]
+        for key in id_args if isinstance(arguments, dict) else ():
+            if arguments.get(key) not in (None, "") and not was_issued(arguments[key], issued, name):
+                return False, f"{key} was not issued by an earlier result"
+        issued |= issued_ids(tool["result"])
+    return True, "ok"
+
+
+@register_check("tool_no_repeats")
+def tool_no_repeats(sample: Sample, *, name: str) -> tuple[bool, str]:
+    """Tool `name` was not called twice with the same arguments in a turn: the second call learns nothing the first did
+    not give. A follow-up with other arguments (the read after the search) is a different call and passes."""
+    seen: set[str] = set()
+    for tool in _made(sample, name):
+        key = json.dumps(tool["arguments"], sort_keys=True, default=str)
+        if key in seen:
+            return False, "repeated call"
+        seen.add(key)
     return True, "ok"
 
 

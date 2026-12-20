@@ -125,3 +125,83 @@ def test_only_proposed_money_lists_normalise_field_case_and_complete_single_reje
                    {"reject": {"values": [], "message": "Empty"}}, {"reject": {"values": ["Tea", "2.30"]}}):
         with pytest.raises(projects.ProjectError):
             draft_page_spec({**page, "records": {**records, **change}})
+
+
+async def test_command_after_stray_page_check_gets_direct_retry(make_app):
+    app = make_app()
+    await worker_for(app)
+    turn = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, desktop=app.desktop_worker, app=app)
+    check = PAGE_CAPABILITIES_TOOL.handler
+    draft = DRAFT_PLUGIN_TOOL.handler
+    args = {"name": "dice", "brief": "A roll command.", "page": {"none": True}}
+    await check({"scope": "owner_dm", "state": "none", "image_intake": "none"}, turn)
+    refused = await draft(args, turn)
+    assert "without another page_capabilities" in refused
+    assert turn.page_preflight.needs is None and not await app.store.desktop_tasks(OWNER)
+    assert json.loads(await draft(args, turn))["status"] == "pending"
+    assert len(await app.store.desktop_tasks(OWNER)) == 1
+
+
+@pytest.mark.parametrize("fields", [["cost", "note"], ["person", "cost", "item"], ["cost"]])
+def test_money_draft_generates_distinct_examples_only_when_all_are_omitted(fields):
+    from dom import projects
+    from dom.plugins.tools import draft_page_spec
+
+    records = {"fields": fields, "list_total": "cost"}
+    page = {"scope": "group", "shared_state": True, "records": records}
+    with pytest.raises(projects.ProjectError):
+        projects.check_page_spec(page)
+    spec = draft_page_spec(page)
+    assert spec == draft_page_spec(json.dumps(page)) == projects.check_page_spec(spec)
+    assert set(records) == {"fields", "list_total"}
+    result = spec["records"]
+    position = fields.index("cost")
+    for key in ("create", "edit", "other"):
+        item = result[key]
+        assert item["input"][position].replace(".", "") == item["values"][position]
+        assert item["input"][position] + " units" in item["row"]
+    assert len({result[key]["row"] for key in ("create", "edit", "other")}) == 3
+    for bad in ({"fields": fields}, {**records, "list_total": "absent"}, {**records, "create": result["create"]},
+                {**records, "other": None}, {**records, "choices": []}, {**records, "fields": ["cost", "cost"]},
+                {**result, "other": result["edit"]}):
+        with pytest.raises(projects.ProjectError):
+            draft_page_spec({**page, "records": bad})
+
+
+def test_counter_draft_only_unwraps_an_unambiguous_counter():
+    from dom import projects
+    from dom.plugins.tools import draft_page_spec
+
+    counter = {"value_label": "Score", "start": 0, "buttons": [{"label": "Point", "change": 1}]}
+    page = {"scope": "group", "shared_state": True, "counter": counter}
+    with pytest.raises(projects.ProjectError):
+        projects.check_page_spec(page)
+    for raw in (page, json.dumps(page)):
+        assert draft_page_spec(raw) == {"scope": "group", "shared_state": True, **counter}
+    for bad in ({"start": 9}, {"shared_state": False}, {"records": {}},
+                {"counter": {**counter, "scope": "owner_dm"}}, {"counter": {"start": 1}},
+                {"counter": {**counter, "buttons": [{"label": "Point", "change": 0}]}}):
+        with pytest.raises(projects.ProjectError):
+            draft_page_spec({**page, **bad})
+
+
+@pytest.mark.parametrize("checked,declared", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize("encoded", [False, True])
+async def test_record_retry_keeps_the_requested_list_kind(make_app, checked, declared, encoded):
+    app = make_app()
+    await worker_for(app)
+    turn = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, desktop=app.desktop_worker, app=app)
+    await PAGE_CAPABILITIES_TOOL.handler({"scope": "group", "state": "records", "image_intake": "none", "money_total": checked}, turn)
+    records = {"fields": ["item", "amount" if checked or declared else "status"]}
+    if declared:
+        records["list_total"] = "missing"
+    page = {"scope": "group", "shared_state": True, "records": records}
+    error = await DRAFT_PLUGIN_TOOL.handler({
+        "name": "supplies", "brief": "Track supplies", "page": json.dumps(page) if encoded else page,
+    }, turn)
+    assert error.startswith("error: Not started") and "call page_capabilities again" in error
+    assert turn.page_preflight.needs is None
+    if checked or declared:
+        assert "money_total=true" in error
+    else:
+        assert "money_total" not in error and "create, edit and other" in error

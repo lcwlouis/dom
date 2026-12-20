@@ -10,7 +10,7 @@ KEEP = (
     "Keep what your first answer said, its facts and its point, and change only its length or wording; "
     "add no new claim about what you did or will do."
 )
-TAIL = "Do not call tools. Answer again with ONLY the JSON object described in the instructions, and nothing else."
+TAIL = 'Do not call tools. When finished, return only the final JSON object. For plain text use {"bubbles":["message text"]}'
 LENGTH_NOTE = "messages here run about 6 words; yours is 40. Say it in about that, one message, unless they asked for the detail."
 
 
@@ -20,7 +20,7 @@ def test_the_request_says_to_keep_what_was_said_and_add_no_promise():
         assert text.count(KEEP) == 1
         assert text.startswith(notes[0][0].upper() + notes[0][1:])  # the faults come first, as before
         assert "Do not call tools." in text
-        assert text.endswith("Answer again with ONLY the JSON object described in the instructions, and nothing else.")
+        assert text.endswith(TAIL)
 
 
 def test_the_request_is_the_notes_the_sentence_and_the_fixed_tail_and_nothing_else():

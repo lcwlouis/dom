@@ -330,9 +330,11 @@ async def _execute(job: Job) -> None:
                 found = await probes.run_probes(settings, production_name=args.production_name, baseline_levels=levels)
                 rundir.write_calls(run, probes.PROBE_CASE.id, "probes", found.calls)
                 start = fingerprint.model_fingerprint(found.served, found.reply, args.model)
+                serving = (found.served.get("metadata") or {}).get(args.model) or {}
                 rundir.update_manifest(run, probes=found.results, probe_checks=found.checks,
                                        efforts=list(found.efforts), inputs=list(found.inputs),
                                        listing=[asdict(entry) for entry in found.listing],
+                                       serving=capture.scrub(serving, [settings.key] if settings.key else []),
                                        fingerprint={"start": start, "end": None})
                 baseline = fingerprint.start_fingerprint(job.baseline) if job.baseline is not None else None
                 if fingerprint.same_model(start, baseline):

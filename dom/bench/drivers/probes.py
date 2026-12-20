@@ -33,6 +33,7 @@ import httpx
 
 from dom import effort, llm, model_lists, modalities, turn_log
 from dom.adapters import ListedModel, adapter_for
+from dom.bench import portability
 from dom.bench.cases import Case
 from dom.bench.checks import compat
 from dom.bench.transport import BenchTransport
@@ -135,7 +136,11 @@ async def served_models(http: httpx.AsyncClient, base_url: str, key: str | None)
     if not isinstance(data, list):
         raise IsolationRefused("the model list could not be read")
     models = [_entry(entry) for entry in data if isinstance(entry, dict) and isinstance(entry.get("id"), str)]
-    return {"ids": [model["id"] for model in models], "models": models}
+    metadata = {
+        entry["id"]: portability.extract_listing_metadata(entry, response.headers)
+        for entry in data if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+    }
+    return {"ids": [model["id"] for model in models], "models": models, "metadata": metadata}
 
 
 async def dom_listing(http: httpx.AsyncClient, base_url: str, key: str | None) -> tuple[ListedModel, ...]:

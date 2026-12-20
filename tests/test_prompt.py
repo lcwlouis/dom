@@ -1,5 +1,9 @@
+import json
+
 import pytest
 
+from dom.actions import TEXT_REPLY
+from dom.agent import parse_actions
 from dom.home import Home
 from dom.prompt import FRAME, MACHINERY_RULE, REPORT_FRAME, build_messages, report_messages
 
@@ -74,7 +78,10 @@ def test_layout_and_order(home):
     assert "- world fact" in prefix
     notes, _, tail = msgs[1]["content"].partition("<chat_window>W</chat_window>")
     assert PRIVATE_USER in notes and PRIVATE_NOTES in notes
-    assert tail == "\n\nPersonality sliders (0 to 1): humor=0.5, emoji=0.25\n\nTURN"
+    context, reminder, note = tail.rsplit("\n\n", 2)
+    assert note == "TURN"
+    assert reminder.endswith(TEXT_REPLY)
+    assert context == "\n\nPersonality sliders (0 to 1): humor=0.5, emoji=0.25"
     assert "JOURNAL-NEVER-LOADED" not in blob(msgs)
 
 
@@ -107,11 +114,11 @@ def test_chat_notes_only_for_this_chat(home):
 
 
 def test_frame_discourages_reply_to_in_dms():
-    assert "in a DM leave it null" in FRAME
+    assert "In DMs omit reply_to" in FRAME
 
 
 def test_frame_explains_how_to_end_a_conversation_silently():
-    assert '{"no_response": true, "react": null, "bubbles": []}' in FRAME
+    assert '{"no_response":true}' in FRAME
     assert "goodbye loop" in FRAME
 
 
@@ -203,3 +210,46 @@ def test_the_frame_lets_dom_use_telegram_formatting_when_it_helps():
     assert "**bold**" in FRAME and "casual chat stays plain" in FRAME
     text, entities = format_text("- tea\n- toast\n\n**one** thing")[0]  # what the frame promises renders
     assert text.startswith("• tea\n• toast") and [e.type for e in entities] == ["bold"]
+
+
+def test_examples_are_valid_for_both_memory_layouts_and_reports():
+    from dom.prompt import FRAME_LAYERED
+
+    for frame in (FRAME, FRAME_LAYERED, REPORT_FRAME):
+        assert TEXT_REPLY in frame
+        assert json.loads(TEXT_REPLY) == {"bubbles": ["message text"]}
+        assert parse_actions(TEXT_REPLY).bubbles[0].text == "message text"
+        if frame != REPORT_FRAME:
+            assert '{"react":"👍"}' in frame
+            assert '{"no_response":true}' in frame
+            linked = '{"bubbles":[{"text":"message text","reply_to":42}]}'
+            assert linked in frame
+            assert parse_actions(linked).bubbles[0].reply_to == 42
+
+
+@pytest.mark.parametrize("adapter_name", ["Generic", "OpenAI", "OpenRouter", "DeepSeek", "Anthropic"])
+def test_text_reply_round_trips_with_native_tools(home, adapter_name):
+    from dom import adapters
+    from dom.tools import SEARCH_TOOL
+
+    adapter = getattr(adapters, adapter_name)()
+    model = "example-model"
+    request = adapter.request("https://example.test/v1", model, None, build(home),
+                              [SEARCH_TOOL.openai_schema()], "test", None).body
+    assert "response_format" not in request
+    tools = request["tools"]
+    assert [t.get("function", t)["name"] for t in tools] == ["search"]
+    assert TEXT_REPLY in str(request["messages"][-1]["content"])
+    answer = '{"bubbles":["café ☕","back at six"]}'
+    if adapter_name == "Anthropic":
+        payload = {"content": [{"type": "text", "text": answer}]}
+    elif adapter_name == "Generic":
+        chunks = [{"choices": [{"index": 0, "delta": {"content": part}}]}
+                  for part in (answer[:7], answer[7:18], answer[18:])]
+        with pytest.raises(ValueError, match="before the reply finished"):
+            adapter.assemble(chunks)
+        payload = adapter.assemble([*chunks, {"choices": [{"delta": {}, "finish_reason": "stop"}]}])
+    else:
+        payload = {"choices": [{"message": {"role": "assistant", "content": answer}}]}
+    parsed = parse_actions(adapter.parse(payload, model)["content"])
+    assert [bubble.text for bubble in parsed.bubbles] == ["café ☕", "back at six"]

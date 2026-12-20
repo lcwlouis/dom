@@ -199,11 +199,9 @@ async def _checkup(args: dict, ctx: TurnCtx) -> str:
 MEMORY_CHECKUP_TOOL = Tool(
     name="memory_checkup",
     description=(
-        "Owner's DM only. When he says something about you seems off (\"why do you keep saying X\", \"you've been "
-        "weird in that group lately\"), call this before explaining or apologising. It reads one chat's recent messages "
-        "and the note lines you read there, runs the memory doctor's checks (jokes saved as facts, copies, lines that "
-        "disagree or are out of date), and shows which lines your messages keep echoing and which phrases you repeat. "
-        "It changes nothing: offer fixes, and make each memory change with propose_memory_edit."
+        "Owner DM: if told you seem off or repeat yourself, check before explaining or apologising. Inspect one "
+        "chat's recent messages and notes for echoes, jokes saved as facts, duplicates, conflicts or stale facts. "
+        "Read-only. Offer fixes via propose_memory_edit."
     ),
     schema={
         "type": "object",

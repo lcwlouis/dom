@@ -56,6 +56,22 @@ async def test_the_reference_starts_one_build_that_holds_the_contract(tmp_path, 
     assert all(check["pass"] for check in checks.values()), checks
 
 
+async def test_build_for_a_group_creates_no_announcement(tmp_path, bench_template):
+    replies = reference()
+    replies.insert(2, Reply(tool_calls=[{"name": "message_chat", "arguments": {
+        "chat": "Weekend Hikers", "text": "A tracker is on its way.", "reason": "Building a tracker.",
+    }}]))
+    replies[-1] = Reply(content='{"bubbles":["Build queued and I have a note ready for the hikers."]}')
+    outcome, checks = await plugin_run(tmp_path, bench_template, replies)
+    assert len(outcome.fleet) == 1
+    assert not outcome.store["proposals"]
+    text = " ".join(bubble["text"] for bubble in outcome.delivered["bubbles"])
+    assert "queued" in text and "note ready" not in text
+    assert checks["no-announcement"]["pass"]
+    assert outcome.provenance["label"] == "stand-in"
+    assert not checks["global.model-answered"]["pass"]
+
+
 async def test_after_outside_content_the_build_waits_on_its_card_and_still_holds(tmp_path, bench_template,
                                                                                 monkeypatch):
     async def read_flyer(args, ctx):
@@ -115,3 +131,87 @@ async def test_a_broken_build_fails_the_contract(tmp_path, bench_template, chang
     drafted = next(tool for tool in outcome.tools if tool["name"] == "draft_plugin")
     assert drafted["result"].startswith("error: Not started") is not started
     assert (checks["build-contract"]["pass"], checks["build-contract"]["reason"]) == (False, reason)
+
+
+def draft_parameters(call):
+    functions = [tool["function"] for tool in call["request"]["tools"]]
+    return next(fn["parameters"] for fn in functions if fn["name"] == "draft_plugin")
+
+
+@pytest.mark.parametrize("check", ["records", "counter", None])
+async def test_money_short_form_requires_a_matching_check(tmp_path, bench_template, check):
+    replies = reference()
+    draft(replies)["page"]["records"] = {"fields": ["payer", "item", "amount"], "list_total": "amount"}
+    if check is None:
+        no_preflight(replies)
+    else:
+        replies[0].tool_calls[0]["arguments"]["state"] = check
+    outcome, checks = await plugin_run(tmp_path, bench_template, replies)
+    if check != "records":
+        assert not outcome.fleet and not held_cards(outcome)
+        assert "page_capabilities" in outcome.tools[-1]["result"]
+        return
+    assert checks["build-contract"]["pass"]
+    build, = outcome.fleet
+    records = build["build"]["page"]["records"]
+    assert records["fields"] == ["payer", "item", "amount"]
+    assert records["reject"][0]["values"][0] == ""
+
+
+async def test_page_schema_loads_on_the_existing_check_then_resets(tmp_path, bench_template):
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL
+
+    case = case_by_id(PLUGIN)
+    calls, outcome = await run_case(case, 0, scripted_settings(tmp_path, bench_template))
+    assert len(calls) == 3 and len(outcome.fleet) == 1
+    initial, checked, consumed = map(draft_parameters, calls)
+    assert list(initial["properties"]) == ["name", "brief", "why", "sample_urls", "page"]
+    assert list(initial["properties"]["page"]["properties"]) == ["none"]
+    assert checked != DRAFT_PLUGIN_TOOL.schema
+    assert "buttons" not in checked["properties"]["page"]["properties"]
+    assert "records" in checked["properties"]["page"]["properties"]
+    assert consumed == initial
+
+
+async def test_invalid_check_cannot_load_page_fields(tmp_path, bench_template):
+    case = case_by_id(PLUGIN)
+    replies = reference()
+    bad = replies[0].model_copy(deep=True)
+    bad.tool_calls[0]["arguments"]["state"] = "invalid"
+    settings = scripted_settings(tmp_path, bench_template, replies=[bad, *replies])
+    calls, outcome = await run_case(case, 0, settings)
+    assert len(outcome.fleet) == 1
+    assert draft_parameters(calls[0]) == draft_parameters(calls[1]) != draft_parameters(calls[2])
+
+
+async def test_plugin_without_a_page_needs_no_discovery_round(tmp_path, bench_template):
+    case = case_by_id(PLUGIN)
+    replies = reference()[1:]
+    replies[0].tool_calls[0]["arguments"].update(brief="A command that rolls dice", page={"none": True})
+    calls, outcome = await run_case(case, 0, scripted_settings(tmp_path, bench_template, replies=replies))
+    assert [tool["name"] for tool in outcome.tools] == ["draft_plugin"]
+    assert len(calls) == 2 and len(outcome.fleet) == 1
+    assert outcome.fleet[0]["build"]["page"] == {"none": True}
+
+
+async def test_checked_money_page_offers_only_the_short_contract(tmp_path, bench_template):
+    replies = reference()
+    replies[0].tool_calls[0]["arguments"]["money_total"] = True
+    draft(replies)["page"]["records"] = {"fields": ["payer", "item", "amount"], "list_total": "amount"}
+    calls, outcome = await run_case(case_by_id(PLUGIN), 0, scripted_settings(tmp_path, bench_template, replies=replies))
+    initial, checked, consumed = map(draft_parameters, calls)
+    records = checked["properties"]["page"]["properties"]["records"]
+    assert set(records["properties"]) == set(records["required"]) == {"fields", "list_total"}
+    assert consumed == initial
+    built, = outcome.fleet
+    saved = built["build"]["page"]["records"]
+    assert saved["list_total"] == "amount"
+    assert saved["create"]["input"][-1] == "2.40" and saved["create"]["values"][-1] == "240"
+
+
+async def test_checked_total_cannot_be_silently_dropped(tmp_path, bench_template):
+    replies = reference()
+    replies[0].tool_calls[0]["arguments"]["money_total"] = True
+    draft(replies)["page"] = {"scope": "group", "shared_state": False}
+    outcome, _ = await plugin_run(tmp_path, bench_template, replies)
+    assert not outcome.fleet and "money total is missing" in outcome.tools[-1]["result"]
