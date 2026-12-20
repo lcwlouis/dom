@@ -159,6 +159,7 @@ class FloodBudget:
 
     remaining: float = MAX_FLOOD_WAIT_SECONDS
     exhausted: bool = False
+    retry_after: float | None = None
 
 
 class PerformResult(list[int]):
@@ -172,12 +173,14 @@ class PerformResult(list[int]):
         reaction_result: bool | None = None,
         media_fallback: bool = False,
         flood_limited: bool = False,
+        retry_after: float | None = None,
     ):
         super().__init__(ids)
         self.reacted = reacted
         self.reaction_result = reaction_result
         self.media_fallback = media_fallback
         self.flood_limited = flood_limited
+        self.retry_after = retry_after
 
 
 async def retry_telegram(
@@ -199,6 +202,7 @@ async def retry_telegram(
             if budget is not None:
                 if attempt >= max_retries or wait > budget.remaining:
                     budget.exhausted = True
+                    budget.retry_after = wait
                     log.warning(
                         "Telegram flood control exceeded budget (need %.1fs, %.1fs left; attempt %d/%d)",
                         wait, budget.remaining, attempt + 1, max_retries,
@@ -651,6 +655,7 @@ async def perform(
                 reacted=reaction_result is True,
                 reaction_result=reaction_result,
                 flood_limited=True,
+                retry_after=flood.retry_after,
             )
         except TelegramAPIError as error:
             if report_send_failure:

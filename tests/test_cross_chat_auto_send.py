@@ -226,3 +226,14 @@ async def test_the_owner_turns_it_off_from_what_dom_may_do(make_app, browser):
         assert off.status_code == 200 and app.config.cross_chat_auto_send is False
         assert "cross_chat_auto_send = false" in (app.home.root / "config.toml").read_text()  # an explicit value is kept
         assert label in (await relay(app))[0]  # the /relay refusal names the switch by this same label
+
+
+async def test_relay_escaped_quotes_identify_one_group_without_changing_text(make_app, client):
+    app = await ready(make_app, client, 0.0)
+    await approve_chat(app, GROUP2, 'Book "club"')
+    await approve_chat(app, -1003, "Book")
+    [reply] = await relay(app, r'/relay "Book \"club\"" read "this"')
+    assert "Queued" in reply
+    await process_ready(app)
+    assert [m[2] for m in app.bot.of("send", GROUP2)] == ['read "this"']
+    assert not app.bot.of("send", -1003)

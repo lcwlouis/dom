@@ -724,10 +724,14 @@ class CrossChat:
             (int(row["chat_id"]), row["title"])
             for row in await self.store.list_approved_chats() if int(row["chat_id"]) < 0 and row["title"]
         ]
-        closing = [i for i in (args.find('"', 1), args.find("\u201d", 1)) if i > 0]
-        if args[:1] in ('"', "\u201c") and closing:
-            end = min(closing)
-            wanted, rest = " ".join(args[1:end].split()).casefold(), args[end + 1:].strip()
+        if args[:1] in ('"', "\u201c"):
+            # Escape a literal quote in the title with a backslash. Never unescape the message itself.
+            quote = '"' if args[0] == '"' else "\u201d"
+            end = next((i for i in range(1, len(args)) if args[i] == quote and args[i - 1] != "\\"), None)
+            if end is None or (args[end + 1:] and not args[end + 1].isspace()):
+                return RELAY_USAGE
+            wanted = " ".join(args[1:end].replace("\\" + quote, quote).split()).casefold()
+            rest = args[end + 1:].strip()
             matches = [(chat, title) for chat, title in groups if " ".join(title.split()).casefold() == wanted]
         else:
             found = [(chat, title, m) for chat, title in groups if title.strip() and (m := _title_pattern(title).match(args))]
@@ -852,6 +856,9 @@ class CrossChat:
                         return True  # it changed: look again
                     if not step:
                         continue
+                if row.get("retry_at") and (retry := datetime.fromisoformat(row["retry_at"])) > self.now():
+                    self._look_again_by(retry)
+                    continue
                 if await self._deliver(row):
                     await self.app.proposals.settle_cards()
                 return True
@@ -1357,6 +1364,17 @@ class CrossChat:
                     if sent:
                         await self.store.change_cross_chat(
                             item_id, "sending", "sent", self.now().isoformat(), sent_msg_id=sent[0],
+                        )
+                    elif (row["kind"] == "message" and row["send_after"] is None
+                          and isinstance(sent, executor.PerformResult) and sent.flood_limited and sent.retry_after is not None):
+                        # Explicit rejection before the first bubble only. The next claim rechecks
+                        # the original approval, payload, destination, expiry and daily limit.
+                        now = self.now()
+                        expiry = datetime.fromisoformat(row["card_created_at"] or row["created_at"]) + CARD_LIFETIME
+                        delay = max(10, min(sent.retry_after, CARD_LIFETIME.total_seconds()))
+                        retry = min(expiry, now + timedelta(seconds=delay))
+                        await self.store.change_cross_chat(
+                            item_id, "sending", "queued", now.isoformat(), retry_at=retry.isoformat(),
                         )
                     else:
                         await self.store.change_cross_chat(
