@@ -140,11 +140,13 @@ def test_state_caps_earlier_messages_new_messages_and_drops_oldest_burst_message
 
 
 def test_questions_match_requested_actions_and_pin_wording():
-    assert set(intent.QUESTIONS) == {action.kind for action in REQUESTED_ACTIONS}
+    assert set(intent.QUESTIONS) == {action.kind for action in REQUESTED_ACTIONS} | {"support"}
+    assert set(intent.QUESTIONS["support"]["criteria"]) == {"history", "planning", "neither"}
     assert set(intent.QUESTIONS["reminder"]["criteria"]) == {"no", "one", "several"}
     for kind in ("calendar", "booking", "send", "delete", "goal"):
         assert set(intent.QUESTIONS[kind]["criteria"]) == {"yes", "no"}
-    for question in intent.QUESTIONS.values():
+    for action in REQUESTED_ACTIONS:
+        question = intent.QUESTIONS[action.kind]
         assert question["type"] == "choice"
         assert "Only the owner's new messages count" in question["instructions"]
         assert "remind me his name" in question["instructions"]
@@ -406,3 +408,46 @@ def test_a_partial_state_never_lets_jevs_no_drop_a_regex_hit():
     whole = [UnreadText("thanks!", True, 1)]
     assert not intent.partial(whole)
     assert intent.merge(no, intent.regex_intent(whole, None, True)).reminders == 0
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Search our chat for my parcel number", "history"),
+    ("Please look up the packing note in our messages", "history"),
+    ("Search for that code in our chat", "history"),
+    ("Please plan the entire trip with me", "planning"),
+    ("Don't search our chat for my parcel number", None),
+    ("She said search our chat for that", None),
+    ("What was my parcel number?", None),
+    ("I can plan the whole thing with me and Jo", None),
+    ("Can you suggest somewhere for dinner?", None),
+])
+def test_support_fallback_is_only_for_direct_owner_requests(text, expected):
+    own = [UnreadText(text, True)]
+    assert intent.regex_intent(own, None, False).support == expected
+    assert intent.regex_intent([UnreadText(text, False)], None, False).support is None
+    if expected == "history":
+        assert intent.required_lookup(own, {"search", "web_search"}) is None
+
+
+def test_unsure_or_truncated_support_cannot_invent_planning_work():
+    fallback = intent.TurnIntent((), 0, "regex")
+    assert intent.merge({"support": _choice("planning", confidence=.7)}, fallback).support is None
+    assert intent.merge({"support": _choice("planning")}, fallback, partial=True).support is None
+    assert intent.merge({"support": _choice("planning")}, fallback).support == "planning"
+    direct = intent.regex_intent([UnreadText("please plan the whole day with me", True)], None, False)
+    assert intent.merge({"support": _choice("neither")}, direct).support is None
+
+
+@pytest.mark.parametrize("text, delivery", [
+    ("What did we do on Sunday, remind me, I forgot", False),
+    ("When was our train again? Remind me.", False),
+    ("What did we have for lunch yesterday remind me", False),
+    ("When did you remind me to pack?", True),
+    ("Did you already ping me?", True),
+    ("Did the train reminder go off?", True),
+    ("Has the reminder for 8 been delivered?", True),
+    ("What did we do today, and did you remind me?", True),
+])
+def test_only_delivery_questions_require_reminder_history(text, delivery):
+    lookup = intent.required_lookup([UnreadText(text, True)], {"remind"})
+    assert (lookup is not None) == delivery

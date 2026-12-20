@@ -1056,3 +1056,14 @@ def test_choice_checks_follow_the_observed_create_and_edit_tools():
     assert created["values"][3] not in ASSIGNMENT["options"]
     assert edited["values"][3] == "BOTH"
     assert len({"old", "edit", created["op"], edited["op"]}) == 4
+
+
+@needs_browser
+def test_generated_money_draft_passes_real_page_acceptance():
+    from dom.plugins.tools import draft_page_spec
+
+    page = draft_page_spec({"scope": "group", "shared_state": True,
+                            "records": {"fields": ["item", "amount"], "list_total": "amount"}})
+    found = accept(expenses_plugin(), spec=page)
+    assert found["result"] == acceptance.PASSED, found
+    assert {"record_retry", "isolated", "money_list"} <= set(found["ran"])

@@ -44,6 +44,7 @@ def run_report(name: str, manifest: dict, scores: dict, cases: list[Case]) -> st
     lines += _cases(scores, cases)
     lines += _flagged(scores)
     lines += _speed(scores.get("speed") or {})
+    lines += _portability(scores.get("portability") or {})
     lines += _owners(by_owner(scores))
     return "\n".join(lines) + "\n"
 
@@ -225,6 +226,7 @@ def verdict_report(base_name: str, cand_name: str, result: Verdict, *, no_judge:
                   for side in ("baseline", "candidate")]
     if result.flags:
         lines += ["", f"Thinking above twice the baseline's (information): {', '.join(result.flags)}"]
+    lines += _portability_diff(result.portability)
     if result.hard_failures:
         lines += ["", "## Hard gates failed", ""]
         lines += [f"- `{row['id']}`{_case(row)}: {row.get('owner', '')}, {row.get('hint', '')}"
@@ -248,6 +250,67 @@ def verdict_lines(result: Verdict) -> list[str]:
             f"{gate['id']} ({gate['case']}, candidate failed it {gate['candidate_failed']} of {gate['candidate_of']}"
             f"{', more often than the baseline' if _more_often(gate) else ''})"
             for gate in result.flaky_gates))
+    for warning in (result.portability or {}).get("warnings") or ():
+        lines.append(f"portability: {warning}")
+    return lines
+
+
+def _portability(meta: dict) -> list[str]:
+    if not meta:
+        return []
+    draft = (meta.get("draft_plugin") or {}).get("formats") or ()
+    serving = meta.get("serving") or {}
+    reasoning = meta.get("reasoning") or {}
+    sampling = meta.get("sampling") or {}
+    template = meta.get("template") or {}
+    if not (draft or serving or reasoning.get("sent_efforts") or reasoning.get("reasoning_keys")
+            or sampling.get("params") or template):
+        return []
+    lines = ["", "## Portability metadata", ""]
+    if catalogue := meta.get("catalogue"):
+        counts, sizes = catalogue["tools"], catalogue["bytes"]
+        lines.append(f"- Captured requests with tools offered {counts[0]} to {counts[1]} tools "
+                     f"({sizes[0]:,} to {sizes[1]:,} bytes of minified UTF-8 JSON).")
+    if draft:
+        parts = [f"{e['format']} (page={e['page_type']}, hash={(e['schema_hash'] or '')[:12]}, calls={e['calls']})"
+                 for e in draft]
+        lines.append("- draft_plugin wire: " + "; ".join(parts))
+    if serving:
+        summary = ", ".join(f"{k}={serving[k]}" for k in sorted(serving) if k not in ("chat_template_kwargs",))
+        if summary:
+            lines.append(f"- serving: {summary}")
+    if template:
+        lines.append("- template: " + ", ".join(f"{k}={template[k]}" for k in sorted(template)))
+    if reasoning.get("sent_efforts") or reasoning.get("reasoning_keys"):
+        lines.append(f"- reasoning: efforts={reasoning.get('sent_efforts') or []}, "
+                     f"keys={reasoning.get('reasoning_keys') or []}")
+    if sampling.get("params") or sampling.get("server_defaults"):
+        lines.append(f"- sampling: params={sampling.get('params') or {}}, "
+                     f"server_defaults={sampling.get('server_defaults') or []}")
+    return lines
+
+
+def _portability_diff(diff: dict) -> list[str]:
+    if not diff:
+        return []
+    lines = ["", "## Portability & fairness", ""]
+    draft = diff.get("draft_plugin") or {}
+    if draft.get("status") not in (None, "not_offered"):
+        b = ", ".join(f"{e['format']}:{e['page_type']}:{(e['schema_hash'] or '')[:12]}" for e in draft.get("baseline") or ())
+        c = ", ".join(f"{e['format']}:{e['page_type']}:{(e['schema_hash'] or '')[:12]}" for e in draft.get("candidate") or ())
+        lines.append(f"- draft_plugin wire ({draft['status']}): baseline [{b or '-'}] vs candidate [{c or '-'}]")
+        if draft.get("differing_cases"):
+            lines.append(f"  - differing cases: {', '.join(draft['differing_cases'])}")
+    for name in ("serving", "template", "reasoning", "sampling", "catalogue"):
+        section = diff.get(name) or {}
+        if section.get("status") == "different":
+            for each in section.get("differences") or ():
+                lines.append(f"- {name}.{each['field']}: baseline `{each['baseline']}` vs candidate `{each['candidate']}`")
+    defaults = (diff.get("sampling") or {}).get("server_defaults") or ()
+    if defaults:
+        lines.append(f"- sampling left to server defaults: {', '.join(defaults)}")
+    if len(lines) == 3:
+        lines.append("No portability differences observed.")
     return lines
 
 

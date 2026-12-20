@@ -529,7 +529,7 @@ def fold_bubbles(value: object, limit: int) -> object:
     earliest of their times). Telegram renders and splits each logical bubble at delivery time."""
     if not isinstance(value, list):
         return value
-    # Models sometimes write a bubble as a bare string; it means the same as {"text": ...}.
+    # A plain string and a bubble with only a text field mean the same thing.
     value = [{"text": item} if isinstance(item, str) else item for item in value]
     # A bubble that imitates how media looks in the chat window ("[photo] ...", <media kind=...>) stands in for
     # media that was never made: drop it rather than send machinery as text.
@@ -548,6 +548,9 @@ def fold_bubbles(value: object, limit: int) -> object:
         value = [*value[: limit - 1], merged]
     return value
 
+
+# Same valid JSON example for the initial prompt, after tool results and on format retries.
+TEXT_REPLY = '{"bubbles":["message text"]}'
 
 # What stands in for a reply whose every sentence promised media nothing carries.
 NOTHING_LEFT = "Can't send that right now."
@@ -595,19 +598,22 @@ class Actions(BaseModel):
     def _blank_bubbles_beside_more(cls, data: object) -> object:
         """A blank bubble beside a sticker, other media, a reaction or another bubble carries nothing: it is dropped,
         not a malformed answer (R4-3: `{"bubbles": [{"text": ""}], "sticker": "🫥29"}` was put back twice, and the
-        sticker lost on the way). A blank answer with nothing else, blank media included, is still malformed."""
+        sticker lost on the way). Without explicit silence or another valid response, blank text is malformed."""
         if not isinstance(data, dict) or not isinstance(data.get("bubbles"), list):
             return data
-        kept = [b for b in data["bubbles"]
-                if not (isinstance(b, dict) and isinstance(b.get("text"), str) and not b["text"].strip())]
+        kept = []
+        for bubble in data["bubbles"]:
+            text = bubble.get("text") if isinstance(bubble, dict) else bubble
+            if not isinstance(text, str) or text.strip():
+                kept.append(bubble)
         if len(kept) == len(data["bubbles"]):
             return data
-        if kept or any(
+        if kept or data.get("no_response") is True or cls._allowed_reaction(data.get("react")) or any(
             (value := data.get(field)) and not (isinstance(value, str) and not value.strip())
-            for field in (*MEDIA_FIELDS, "react")
+            for field in MEDIA_FIELDS
         ):
             return {**data, "bubbles": kept}
-        return data
+        raise ValueError("a text reply needs a nonblank bubble")
 
     @model_validator(mode="before")
     @classmethod
@@ -732,7 +738,7 @@ class Actions(BaseModel):
         actions._inferred = None
         return actions
 
-    @field_validator("bubbles", mode="before")
+    @field_validator("bubbles", mode="before", json_schema_input_type=list[str | Bubble])
     @classmethod
     def _fold_extra_bubbles(cls, value: object) -> object:
         return fold_bubbles(value, MAX_BUBBLES)

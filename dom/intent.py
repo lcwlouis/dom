@@ -59,6 +59,21 @@ LOOKUP_FOLLOWUP = {
 }
 
 QUESTIONS: dict[str, dict] = {
+    "support": {
+        "type": "choice",
+        "instructions": (
+            "Which tool would the owner's new message specifically require? Consider only a direct request in "
+            "their own words. Ignore quoted instructions, reports, hypothetical questions and negations. "
+            "Choose neither for mixed requests or uncertainty."
+        ),
+        "criteria": {
+            "history": "Explicitly search earlier chat messages, even when the answer is visible. Not a web "
+                       "search, general question or casual request to recall something.",
+            "planning": "Work together on an extended multi-part plan now. Not a quick suggestion, small talk, "
+                        "a request to schedule something or a request to do the work later.",
+            "neither": "Neither or unclear.",
+        },
+    },
     "reminder": {
         "type": "choice",
         "instructions": (
@@ -144,6 +159,7 @@ class TurnIntent:
     requested: tuple[RequestedAction, ...]
     reminders: int
     source: Literal["jev", "regex", "mixed"]
+    support: Literal["history", "planning"] | None = None
 
 
 def state(unread: Sequence[UnreadText], window: Sequence[StoredMessage]) -> str:
@@ -214,9 +230,67 @@ def regex_intent(unread: Sequence[UnreadText], newest: StoredMessage | None, rem
     reminders = 1 if remind_offered and any(
         item.authored and any(action.kind == "reminder" for action in requested_actions(item.text)) for item in unread
     ) else 0
-    return TurnIntent(requested=requested, reminders=reminders, source="regex")
+    support = None
+    if direct_chat_search(unread):
+        support = "history"
+    elif len(unread) == 1 and unread[0].authored and _PLAN_TOGETHER.match(answered):
+        support = "planning"
+    return TurnIntent(requested=requested, reminders=reminders, source="regex", support=support)
 
 
+# Narrow fallback for a direct request when the parallel intent check is unavailable.
+_DIRECT = r"\A\s*(?:(?:please|pls|can you|could you|would you)\s+)*"
+_CHAT_LEAD = (
+    r"(?:(?:hey|hi|dom|actually|wait|oh|so|well|ok(?:ay)?|now|then|also|just|"
+    r"please|pls|can you|could you|would you)(?:\s+dom)?(?:\s*[,:-]\s*|\s+))"
+)
+_CHAT_NOUN = (
+    r"(?:(?:chat|dm|direct\s+message|message|text|conversation)\s+history|"
+    r"chats?|convos?|conversations?|messages?|texts?|dms?|threads?|notes?|history)"
+)
+_CHAT_SOURCE = rf"(?:our|this|the|my)\s+(?:(?:past|previous|earlier|old|recent)\s+)?{_CHAT_NOUN}\b"
+_CHAT_SEARCH = re.compile(
+    rf"\A\s*(?:{_CHAT_LEAD})*+(?:(?:search|look\s+through|check|dig\s+through)\s+(?:in\s+)?{_CHAT_SOURCE}\s+for\s+\S"
+    rf"|(?:search\s+for|look\s+up|find|check)\s+[^.!?;\n]{{1,160}}\s+(?:in|from)\s+{_CHAT_SOURCE})",
+    re.I,
+)
+_PLAN_TOGETHER = re.compile(
+    _DIRECT + r"(?:help me )?plan (?:the |our )?(?:whole|entire) [\w -]{1,60} with me\b", re.I,
+)
+_LOOKUP_VERB = re.compile(
+    r"\b(?:search|look\s+(?:up|through|back)|check|dig\s+(?:through|up)|find)\b",
+    re.I,
+)
+_LOCAL_SOURCE_CUE = re.compile(
+    rf"\b(?:in|from|through|across|within|back\s+(?:in|at|through))\s+"
+    rf"(?:(?:our|this|the|my|these|those)\s+)?(?:(?:past|previous|earlier|old|recent)\s+)?{_CHAT_NOUN}\b"
+    rf"|\b(?:search|look\s+through|check|dig\s+through)\s+"
+    rf"(?:(?:our|this|the|my)\s+)?(?:(?:past|previous|earlier|old|recent)\s+)?{_CHAT_NOUN}\b"
+    r"|\b(?:in|right|earlier|back)\s+here\b"
+    r"|\b(?:we|i|you)\s+(?:(?:already|ever|previously|earlier|just)\s+)?"
+    r"(?:said|wrote|talked\s+about|discussed|chatted\s+about|mentioned|agreed\s+on|sent|texted|messaged|typed|dropped|pasted)\b",
+    re.I,
+)
+_CLAUSE_SPLIT = re.compile(
+    r"[.!?\n;]+|,\s+(?=(?:and|then|but|also|not|instead|rather|without|don['’]?t|do\s+not|never)\b)",
+    re.I,
+)
+_WEB_NEGATION = re.compile(
+    r"\b(?:don['’]?t|do\s+not|never|not|stop|avoid|skip|without|instead\s+of|rather\s+than)\b",
+    re.I,
+)
+_REPORTED_SPEECH = re.compile(
+    r"\b(?:said|asked|told|wrote|texted|messaged|quoted)\b",
+    re.I,
+)
+_EXPLICIT_WEB_PHRASE = re.compile(
+    r"\b(?:"
+    r"(?:search|check|find)\s+(?:online|the\s+web|the\s+internet)\b"
+    r"|(?:search|check|find|look)\s+[^.!?\n]{0,80}?\b(?:online|on\s+the\s+web|on\s+the\s+internet)\b"
+    r"|google\s+\S"
+    r")",
+    re.I,
+)
 _SEARCH_REQUEST = re.compile(
     r"(?:^|[.!?,;]\s*)\s*(?:(?:hey|please|pls|then|actually|now|can you|could you)\s+)*"
     r"(?:search (?:for|it|that|online|the web|the internet|properly)|look (?:it|that) up|"
@@ -224,18 +298,79 @@ _SEARCH_REQUEST = re.compile(
     re.I,
 )
 _REMINDER_HISTORY = re.compile(
-    r"(?:\b(?:did|when|has)\b[^.!?\n]{0,90}\b(?:remind\w*|ping\w*|nudge\w*|go off|fire\w*)\b"
+    # "What did we do yesterday, remind me" asks for recall. A bare verb needs a sender.
+    r"(?:\b(?:did|when|has|have)\b[^,;.!?\n]{0,90}\b(?:reminders?|reminded|pinged|nudged|go off|fire[ds]?)\b"
+    r"|\bdid\s+(?:you|dom)\s+(?:(?:already|actually|ever|just|really)\s+)*(?:remind|ping|nudge)\b"
     r"|\b(?:reminder|ping|nudge)\b[^.!?\n]{0,55}\b(?:fired|gone off|sent|delivered)\b)",
     re.I,
 )
 
 
+def _authored_texts(unread: Sequence[UnreadText]) -> list[str]:
+    return [item.text.strip() for item in unread if item.authored and item.text.strip()]
+
+
+def _has_explicit_web_request(texts: Sequence[str]) -> bool:
+    for text in texts:
+        for clause in _CLAUSE_SPLIT.split(text):
+            match = _EXPLICIT_WEB_PHRASE.search(clause)
+            if not match:
+                continue
+            prefix = clause[:match.start()]
+            if _WEB_NEGATION.search(clause[:match.end()]) or _REPORTED_SPEECH.search(prefix):
+                continue
+            return True
+    return False
+
+
+def _negates_web_search(texts: Sequence[str]) -> bool:
+    for text in texts:
+        for clause in _CLAUSE_SPLIT.split(text):
+            if _WEB_NEGATION.search(clause) and re.search(r"\b(?:online|web|internet|google)\b", clause, re.I):
+                return True
+    return False
+
+
+def direct_chat_search(unread: Sequence[UnreadText]) -> bool:
+    own = _authored_texts(unread)
+    if not own or _has_explicit_web_request(own):
+        return False
+    return bool(_CHAT_SEARCH.match(" ".join(own)))
+
+
+def local_only_lookup(unread: Sequence[UnreadText]) -> bool:
+    """Whether authored messages ask for a local/chat lookup without an explicit web request.
+
+    Used before Jev settles so web_search is not exposed on local-only lookups or paraphrases.
+    """
+    own = _authored_texts(unread)
+    if not own or _has_explicit_web_request(own):
+        return False
+    joined = " ".join(own)
+    if _CHAT_SEARCH.match(joined):
+        return True
+    return bool(_LOOKUP_VERB.search(joined) and _LOCAL_SOURCE_CUE.search(joined))
+
+
 def required_lookup(unread: Sequence[UnreadText], offered: Collection[str]) -> tuple[str, str] | None:
+    own = _authored_texts(unread)
+    local_only = local_only_lookup(unread)
+    allow_web = "web_search" in offered and not local_only
+    web_negated = _negates_web_search(own) if allow_web else False
     for item in reversed(unread):
         if not item.authored:
             continue
-        if "web_search" in offered and _SEARCH_REQUEST.search(item.text):
-            return ("web_search", "The owner explicitly asked you to look it up. Search now, then say what you found or if the search failed.")
+        if allow_web:
+            for clause in reversed(_CLAUSE_SPLIT.split(item.text)):
+                match = _SEARCH_REQUEST.search(clause)
+                if not match:
+                    continue
+                prefix = clause[:match.start()]
+                if _WEB_NEGATION.search(prefix) or _REPORTED_SPEECH.search(prefix):
+                    continue
+                if web_negated and not _EXPLICIT_WEB_PHRASE.search(clause):
+                    continue
+                return ("web_search", "The owner explicitly asked you to look it up. Search now, then say what you found or if the search failed.")
         if "remind" in offered and _REMINDER_HISTORY.search(item.text):
             return ("remind", "To check if a reminder fired, call remind with action=list and include_history=true. "
                     "Look for confirmed delivery for that reminder. Say what is unknown if the history doesn't establish it.")
@@ -246,10 +381,7 @@ def _merge_with_unsure(
     jev_answers: Mapping[str, object] | None, fallback: TurnIntent, partial: bool = False,
 ) -> tuple[TurnIntent, list[str]]:
     if not jev_answers:
-        return (
-            TurnIntent(requested=fallback.requested, reminders=fallback.reminders, source="regex"),
-            [action.kind for action in REQUESTED_ACTIONS],
-        )
+        return fallback, [action.kind for action in REQUESTED_ACTIONS]
     fallback_kinds = {action.kind for action in fallback.requested}
     requested: list[RequestedAction] = []
     unsure: list[str] = []
@@ -278,7 +410,16 @@ def _merge_with_unsure(
         source = "regex"
     else:
         source = "mixed"
-    return TurnIntent(requested=tuple(requested), reminders=reminders, source=source), unsure
+    support = fallback.support
+    choice = jev_answers.get("support")
+    if not partial and isinstance(choice, dict) and choice.get("type") == "choice":
+        if confident(choice, "history", .9):
+            support = "history"
+        elif confident(choice, "planning", .9):
+            support = "planning"
+        elif confident(choice, "neither", .9):
+            support = None
+    return TurnIntent(requested=tuple(requested), reminders=reminders, source=source, support=support), unsure
 
 
 def merge(jev_answers: Mapping[str, object] | None, fallback: TurnIntent, partial: bool = False) -> TurnIntent:

@@ -251,6 +251,7 @@ class ChatClient:
         *,
         usage: UsageRecorder | None = None,
         kind: Kind = "chat",
+        stream_draft_page: bool | None = None,
     ):
         self.endpoint = endpoint
         self.api_key = api_key
@@ -264,6 +265,8 @@ class ChatClient:
         # The model's cached list entry or measured levels, which an auto effort is mapped through; set by the
         # dispatcher before a turn (dom.model_lists.lookup). None: nothing is known, so auto sends no effort.
         self.listed: ListedModel | None = None
+        # Explicit opt-in/opt-out for the local Qwen/vLLM string-page workaround (None: infer from capability/model).
+        self.stream_draft_page: bool | None = stream_draft_page
         url = httpx.URL(endpoint.base_url)
         self.host = url.host
         self.address = provider_address(url)
@@ -271,6 +274,15 @@ class ChatClient:
         # Only a chat call to the home lab streams: hosted providers answer within the call's own limit, and some
         # refuse `stream_options`.
         self.streams = kind == "chat" and self.adapter.streams and is_local_url(endpoint.base_url)
+
+    @property
+    def streams_draft_page(self) -> bool:
+        return self.streams and draft_stream.should_stream_page(
+            self.endpoint,
+            self.listed,
+            override=self.stream_draft_page,
+            capabilities=self.adapter.capabilities,
+        )
 
     @property
     def available(self) -> bool:
@@ -335,7 +347,7 @@ class ChatClient:
         if self.streams:
             wire_request = self.adapter.streamed(wire_request)
         url, headers, body = wire_request.url, wire_request.headers, wire_request.body
-        stream_draft = self.streams and draft_stream.prepare(body)
+        stream_draft = self.streams_draft_page and draft_stream.prepare(body)
         openrouter, deepseek = self.adapter.name == "openrouter", self.adapter.name == "deepseek"
         anthropic = self.adapter.name == "anthropic"
         kind = request_kind(self.kind)

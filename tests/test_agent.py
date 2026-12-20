@@ -71,6 +71,29 @@ def ctx_for(env, scope="group", chat_id=-1009, sender=222):
     return TurnCtx(scope=scope, chat_id=chat_id, sender_id=sender, home=home, store=store, owner_id=OWNER)
 
 
+async def test_draft_details_require_a_current_check_in_this_chat(env):
+    from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL
+
+    tools = [PAGE_CAPABILITIES_TOOL, DRAFT_PLUGIN_TOOL]
+    ctx = ctx_for(env, "owner_dm", OWNER, OWNER)
+    ctx.page_preflight.needs = (OWNER, "group", "records", "none")
+    ctx.page_preflight.expires = 0
+    script = Script(*(reply(json.dumps(FINAL)) for _ in range(4)))
+    client = make_client(script)
+    await run_turn(client, [], tools, ctx)
+    ctx.page_preflight.expires = float("inf")
+    ctx.page_preflight.needs = (OWNER + 1, "group", "records", "none")
+    await run_turn(client, [], tools, ctx)
+    ctx.page_preflight.needs = (OWNER, "group", "records", "none")
+    await run_turn(client, [], tools, ctx)
+    await run_turn(client, [], tools, ctx_for(env))
+    expired, other, checked, group = script.requests
+    assert expired["tools"] == other["tools"]
+    assert "list_total" not in json.dumps(expired["tools"])
+    assert "list_total" in json.dumps(checked["tools"])
+    assert not group.get("tools")
+
+
 async def test_tool_call_then_final_actions(env):
     _, _, store = env
     await store.record_new_message(StoredMessage(
@@ -203,7 +226,9 @@ async def test_max_steps_exhausted_asks_for_the_final_answer_without_tools(env):
     assert actions.bubbles[0].text == "hey"
     assert all("tools" in request for request in script.requests[:3])
     assert "tools" not in script.requests[3]
-    assert script.requests[3]["messages"][-1]["role"] == "user"
+    history = script.requests[3]["messages"]
+    assert [msg["role"] for msg in history[-2:]] == ["tool", "user"]
+    assert "Use another tool" not in history[-1]["content"]
 
 
 async def test_the_same_refusal_three_times_ends_the_tool_loop_early(env):
@@ -1965,7 +1990,7 @@ async def test_a_kept_first_answer_never_reads_as_a_reminder_set(env):
     actions = await run_turn(client, [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
                              required_tool=("remind", REMIND_REQUEST), **asked(owner))
     text = "\n".join(bubble.text for bubble in actions.bubbles)
-    assert text.endswith("\ni haven't set that reminder yet.")  # the last word is what is true
+    assert text == "i haven't set that reminder yet."  # even the contradictory preface must be gone
 
 
 async def test_a_spend_cap_on_the_required_tool_retry_still_raises(env):
@@ -1978,3 +2003,98 @@ async def test_a_spend_cap_on_the_required_tool_retry_still_raises(env):
     with pytest.raises(ChatBudgetExhausted):
         await run_turn(client, [{"role": "user", "content": owner}], [a_tool("remind")], owner_ctx(env),
                        required_tool=("remind", REMIND_REQUEST), **asked(owner))
+
+
+@pytest.mark.parametrize("result", [None, "error: unreadable", "not a result", '[{"error":"unavailable"}]'])
+async def test_no_guessed_code_without_a_verified_history_read(env, result):
+    script = Script(
+        reply(said("8421")),
+        *([reply(tool_calls=[call("search", {"query": "code"})])] if result else []),
+        reply(said("8421")),
+    )
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "search our chat for the code"}],
+        [_tool_answering("search", result)], owner_ctx(env), required_tool=("search", "Search chat first."),
+    )
+    assert "8421" not in actions.bubbles[0].text and "search" in actions.bubbles[0].text
+    assert not script.responses
+
+
+async def test_empty_local_search_is_not_evidence_for_a_guess_or_permission_to_search_online(env):
+    script = Script(reply(said("8421")), reply(tool_calls=[call("search", {"query": "code"})]), reply(said("8421")))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "search our chat for the code"}],
+        [_tool_answering("search", "[]"), _tool_answering("web_search", "the web")],
+        owner_ctx(env), required_tool=("search", "Search chat first."),
+    )
+    assert [t["function"]["name"] for t in script.requests[1]["tools"]] == ["search"]
+    assert "didn't find" in actions.bubbles[0].text
+    assert "8421" not in actions.bubbles[0].text
+
+
+@pytest.mark.parametrize(("name", "result", "claim"), [
+    ("search", '[{"text":"a match"}]', "I checked online."),
+    ("web_search", "a match", "I searched our messages."),
+    ("task_mode", "error: pinned", "I'm switching to work mode."),
+    ("task_mode", '{"task_mode":"off"}', "I switched into task mode."),
+])
+async def test_only_the_right_successful_tool_backs_a_claim(env, name, result, claim):
+    args = {"action": "start"} if name == "task_mode" else {"query": "code"}
+    script = Script(reply(tool_calls=[call(name, args)]), reply(said(claim)), reply(said(claim)))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "help me with this"}],
+        [_tool_answering(name, result)], owner_ctx(env), keep_word=True,
+    )
+    assert claim not in [b.text for b in actions.bubbles]
+
+
+def test_compact_replies_keep_metadata_and_reject_blank_text():
+    rich = parse_actions('{"bubbles":[{"text":"hello","private":true,"reply_to":123},"again"],"react":"👍"}')
+    assert rich == Actions(private=True, react="👍", bubbles=[Bubble(text="hello", reply_to=123), Bubble(text="again")])
+    assert parse_actions('{"bubbles":["  "]}') is None
+    assert parse_actions('{"bubbles":["", "ok"]}') == Actions(bubbles=[Bubble(text="ok")])
+    assert parse_actions('{"bubbles":[""],"sticker":"👍"}') == Actions(sticker="👍")
+    assert parse_actions('{"bubbles":["ok"],"tool_calls":[]}') is None
+    assert parse_actions('{"bubbles":[{"text":"hello","delete_after":40}]}') is None
+
+
+def test_reply_input_schema_accepts_compact_and_rich_bubbles_but_storage_stays_rich():
+    items = Actions.model_json_schema()["properties"]["bubbles"]["items"]
+    assert {"type": "string"} in items["anyOf"]
+    assert {"$ref": "#/$defs/Bubble"} in items["anyOf"]
+    assert Actions.model_json_schema(mode="serialization")["properties"]["bubbles"]["items"] == {"$ref": "#/$defs/Bubble"}
+    assert parse_actions('{"bubbles":["hey"]}').model_dump()["bubbles"] == FINAL["bubbles"]
+
+
+async def test_compact_answer_after_tool_and_repair_never_replays_the_tool(env):
+    # A tool round with accompanying prose must wait for the result, even if it looks like a final reply.
+    script = Script(
+        reply(content='{"bubbles":["early"]}', tool_calls=[call("search", {"query": "meeting"})]),
+        reply(content="unfinished draft"),
+        reply(content='{"bubbles":["nothing found"]}'),
+    )
+    actions = await run_turn(make_client(script), [], core_tools(), ctx_for(env))
+    assert actions == Actions(bubbles=[Bubble(text="nothing found")])
+    first, follow, correction = script.requests
+    assert first["tools"] == follow["tools"]
+    assert all(t["function"]["name"] != "reply" for t in first["tools"])
+    assert not correction.get("tools")
+    for req in (follow, correction):
+        assert sum(m["role"] == "tool" for m in req["messages"]) == 1
+        assert '{"bubbles":[' in req["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize("blank", ["   ", {"text": ""}])
+def test_blank_text_needs_a_valid_reaction_or_intentional_silence(blank):
+    def parse(**fields):
+        return parse_actions(json.dumps({"bubbles": [blank], **fields}))
+
+    assert parse(react="invalid") is None
+    assert parse(react="❤️") == Actions(react="❤")
+    assert parse(no_response=True) == Actions(no_response=True)
+
+
+def test_blank_private_bubble_keeps_the_whole_answer_private():
+    assert parse_actions('{"bubbles":[{"text":" ","private":true},"hello"]}') == Actions(
+        private=True, bubbles=[Bubble(text="hello")],
+    )

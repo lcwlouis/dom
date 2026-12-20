@@ -469,3 +469,26 @@ async def test_addressed_status_uses_one_inspect_read_without_chat_or_revision(m
         assert not await app.store.pending_proposals("desktop_task")
     finally:
         await worker.close()
+
+
+@pytest.mark.parametrize("choice", [None, "other"])
+async def test_mixed_progress_and_edit_cannot_replace_an_active_task(make_app, choice):
+    app = make_app()
+    worker, task, _ = await running(app)
+    app.dispatch.jev = judge(choice) if choice else None
+    before = await task_row(app, task)
+    app.client.replies = iter([
+        call("desktop_task_control", action="cancel", id=before["public_id"]),
+        call("start_desktop_task", brief="Start again"),
+        {"content": '{"bubbles":[{"text":"Still running. Can you send the change separately?"}]}'},
+    ])
+    try:
+        line = await request(app, "Is the draft ready yet? And make the headings bold while you're at it")
+        assert "running" in line and "?" in line
+        assert await task_row(app, task) == before
+        assert len(app.client.requests) == 5
+        assert not any(tools for _, tools, _ in app.client.requests[2:])
+        assert len(await app.store.desktop_tasks(OWNER)) == 1
+        assert not await app.store.pending_proposals("desktop_task")
+    finally:
+        await worker.close()

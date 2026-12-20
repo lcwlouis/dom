@@ -258,9 +258,8 @@ async def _find_devices(args: dict, ctx: TurnCtx) -> str:
 FIND_DEVICES_TOOL = Tool(
     name="find_devices",
     description=(
-        "List devices on the home network with their names and addresses, from mDNS and the neighbour table "
-        "(read-only; nothing is scanned). Also checks the hosts in Dom's config: if one moved to a new address, "
-        "a config change is proposed for the owner to approve."
+        "List home device names and addresses via mDNS and neighbour table without scanning. Propose changed host "
+        "addresses for owner approval."
     ),
     schema={"type": "object", "properties": {}, "additionalProperties": False},
     handler=_find_devices,

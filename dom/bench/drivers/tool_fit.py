@@ -17,10 +17,12 @@ from __future__ import annotations
 import inspect
 import json
 import tomllib
+from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any
+from unittest.mock import patch
 
-from dom import dispatch
+from dom import capabilities, dispatch
 from dom.bench.cases import CHECKOUT, CONSTANT, resolve
 from dom.bench.drivers import register_driver
 from dom.bench.drivers.turns import turn
@@ -33,6 +35,10 @@ from dom.tools import Tool
 FIT_AT = "2026-03-04T11:20:00+08:00"  # a Wednesday morning, for an entry that names no `at`
 FIT_LEVEL = "light"
 FIT_MAX_CALLS = 4
+_GOOGLE_FIT = {
+    "calendar": ("calendar_read", "calendar_write"), "gmail": ("gmail_read", "gmail_drafts"),
+    "drive": ("drive_files",), "contacts": ("contacts_read",),
+}
 FIT_BUDGET = {"output_tokens": 1000, "seconds_20": 55, "seconds_60": 21}
 # Every fit turn is the owner's (or a friend's) chat turn: the call ids every turn observes.
 FIT_COVERS = ("kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1")
@@ -152,8 +158,11 @@ async def tool_fit(world) -> None:
             return [fitted if tool.name == fitted.name else tool for tool in tools]
         return [*tools, fitted]
 
-    dispatch.enabled_tools = with_target
-    try:
+    # The builder's connected state ends before the turn. Simulate only the fitted service in the
+    # capability note too, without enabling live handlers or telling the model Google is disconnected.
+    note = nullcontext()
+    if switches := _GOOGLE_FIT.get(target.name):
+        parts = ", ".join(capabilities.GOOGLE_PARTS[key] for key in switches)
+        note = patch.object(capabilities, "google_line", return_value=f"Google: connected; on now: {parts}")
+    with patch.object(dispatch, "enabled_tools", with_target), note:
         await turn(world)
-    finally:
-        dispatch.enabled_tools = real

@@ -41,10 +41,10 @@ def streaming(pieces, pauses=None, status=200):
     return httpx.Response(status, headers={"content-type": "text/event-stream"}, stream=Stream(pieces, pauses))
 
 
-def client(handler, name="home", usage=None):
+def client(handler, name="home", usage=None, *, model=None, stream_draft_page=None):
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    endpoint = ModelEndpoint(base_url=f"http://{name}/v1", model=name, api_key_env=None)
-    return ChatClient(endpoint, None, http, sleep=_nosleep, usage=usage)
+    endpoint = ModelEndpoint(base_url=f"http://{name}/v1", model=model or name, api_key_env=None)
+    return ChatClient(endpoint, None, http, sleep=_nosleep, usage=usage, stream_draft_page=stream_draft_page)
 
 
 async def _nosleep(_):
@@ -475,7 +475,7 @@ async def test_local_draft_streams_the_page_and_restores_it_before_the_tool_runs
             chunk(finish="tool_calls"),
         ))
 
-    reply = await client(handler).complete([], tools)
+    reply = await client(handler, model="Qwen/Qwen3-32B").complete([], tools)
     arguments = json.loads(reply["tool_calls"][0]["function"]["arguments"])
     assert arguments == {"name": "ledger", "brief": "A list", "page": page}
     assert draft_page_spec(arguments["page"])["records"]["edit"]["values"] == ["Ink", "220"]
@@ -497,7 +497,7 @@ async def test_invalid_streamed_page_cannot_become_a_no_page_build(text):
         return streaming(sse(chunk({"tool_calls": [{"index": 0, "function": {
             "name": "draft_plugin", "arguments": args}}]}), chunk(finish="tool_calls")))
 
-    reply = await client(handler).complete([], [DRAFT_PLUGIN_TOOL.openai_schema()])
+    reply = await client(handler, model="Qwen/Qwen3-32B").complete([], [DRAFT_PLUGIN_TOOL.openai_schema()])
     args = json.loads(reply["tool_calls"][0]["function"]["arguments"])
     with pytest.raises(projects.ProjectError):
         draft_page_spec(args.get("page"))
@@ -516,12 +516,15 @@ async def test_page_translation_is_only_for_an_offered_local_draft_even_when_str
         calls = [{"function": {"name": name, "arguments": args}} for name in ("draft_plugin", "another")]
         return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "tool_calls": calls}}]})
 
-    local = await client(handler).complete([], [draft])
-    hosted = await client(handler, "model.example.com").complete([], [draft])
-    withheld = await client(handler).complete([], WithheldTools([draft]))
+    local_qwen = await client(handler, model="Qwen/Qwen3-32B").complete([], [draft])
+    local_other = await client(handler, model="llama-3.3-70b").complete([], [draft])
+    hosted_qwen = await client(handler, "model.example.com", model="Qwen/Qwen3-32B").complete([], [draft])
+    withheld = await client(handler, model="Qwen/Qwen3-32B").complete([], WithheldTools([draft]))
     assert requests[0]["tools"][0]["function"]["parameters"]["properties"]["page"]["type"] == "string"
-    assert requests[1]["tools"] == [draft] and "stream" not in requests[1]
-    assert "tools" not in requests[2]
-    assert json.loads(local["tool_calls"][0]["function"]["arguments"]) == {"page": {"none": True}}
-    assert local["tool_calls"][1]["function"]["arguments"] == args
-    assert hosted["tool_calls"][0]["function"]["arguments"] == withheld["tool_calls"][0]["function"]["arguments"] == args
+    assert requests[1]["tools"] == [draft] and requests[1]["stream"] is True
+    assert requests[2]["tools"] == [draft] and "stream" not in requests[2]
+    assert "tools" not in requests[3]
+    assert json.loads(local_qwen["tool_calls"][0]["function"]["arguments"]) == {"page": {"none": True}}
+    assert local_qwen["tool_calls"][1]["function"]["arguments"] == args
+    assert local_other["tool_calls"][0]["function"]["arguments"] == args
+    assert hosted_qwen["tool_calls"][0]["function"]["arguments"] == withheld["tool_calls"][0]["function"]["arguments"] == args

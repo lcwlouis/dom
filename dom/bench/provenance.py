@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from dom import turn_log
 from dom.actions import NOTHING_LEFT, Actions
-from dom.agent import NO_STICKER, _actions, _objects, parse_actions, unfence
+from dom.agent import HISTORY_EMPTY, HISTORY_UNVERIFIED, NO_STICKER, _actions, _objects, parse_actions, unfence
 from dom.bench.transport import OVER_BUDGET
 from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
 from dom.turn_ledger import (
@@ -56,6 +56,14 @@ FIXED_LINES = (
     NOTHING_LEFT, NO_STICKER, NOT_DONE, UNSET_REMINDER, GOAL_UNCHANGED, FOLLOW_UP_OPEN, NOTHING_TO_BACK, WAITING_LINE,
     WAITING_TASK_LINE,
 )
+# Steps where Dom replaces the whole Actions object with one fixed history-search reply (agent.py:567-572).
+# Kept separate from CUTS/FIXED_LINES so attribution requires BOTH the matching marker AND exact text/default fields.
+HISTORY_UNVERIFIED_STEP = "History search unverified"
+HISTORY_EMPTY_STEP = "History search empty"
+HISTORY_REPLACES = {
+    HISTORY_UNVERIFIED_STEP: HISTORY_UNVERIFIED,
+    HISTORY_EMPTY_STEP: HISTORY_EMPTY,
+}
 # What a kept style repair leaves as the first answer had it: every field but the bubbles.
 FIELDS = ("no_response", "private", "react", "sticker", "gif", "voice", "image", "video_note")
 # Dom's own stream deadlines (dom.llm: `ModelCall.deadline`): a call cut at one failed, whatever the transport saw.
@@ -111,6 +119,12 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
         return result("stand-in")
     if named.candidate is None:
         return result("unattributed", "no candidate")
+    if named.replaced_by is not None:
+        if len(sent.bubbles) != 1 or sent.bubbles[0].text != HISTORY_REPLACES[named.replaced_by]:
+            return result("unattributed", "text matches no named call")
+        if _fields(sent) != _fields(Actions()):
+            return result("unattributed", "fields match no named call")
+        return result("edited", named.replaced_by, bubbles=named.bubbles_from, fields=named.fields_from)
     bubbles, fields = named.parsed[named.bubbles_from], named.parsed[named.fields_from]
     if _fields(sent) != _fields(fields):
         return result("unattributed", "fields match no named call")
@@ -131,6 +145,7 @@ class _Named:
     fields_from: int | None = None
     ambiguous: bool = False
     cut: bool = False
+    replaced_by: str | None = None
     after_malformed: bool = False  # the first answer came after an answer Dom could not read
 
 
@@ -149,6 +164,8 @@ def _named(calls: list[dict], steps: list[str]) -> _Named:
                 pending = step
             elif step in CUTS:
                 named.cut = True
+            elif step in HISTORY_REPLACES:
+                named.replaced_by = step
             elif stack and (drop := DROPS.get(stack[-1][2] or "")) and step.startswith(drop):
                 stack.pop()
         seen = max(seen, upto)

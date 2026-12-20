@@ -227,11 +227,8 @@ async def _set_preferred_name(args: dict, ctx: TurnCtx) -> str:
 SET_PREFERRED_NAME_TOOL = Tool(
     name="set_preferred_name",
     description=(
-        "Use whenever the owner asks to be called something else (\"call me Lou\") or to call someone by another name "
-        "(\"call Robin Rob from now on\"): this is the only way a name changes, and a reply or a note alone changes nothing. "
-        "It sends him a confirm card in his DM; the name changes only when he taps it, so until then say you've sent "
-        "him the card, never that it's done. Leave `person` out for the owner; otherwise give it as he named them (a "
-        "name or a Telegram handle), or `user_id` if you know it."
+        "Required for owner naming requests (\"call me Lou\", \"call Robin Rob\"). Replies and notes cannot rename. "
+        "Report the confirmation card, never claim a change until the owner confirms."
     ),
     schema={
         "type": "object",

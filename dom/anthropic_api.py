@@ -7,6 +7,8 @@ import logging
 import re
 from typing import Any
 
+from dom.config import TruncatedToolCallsError
+
 log = logging.getLogger("dom.anthropic")
 
 ANTHROPIC_VERSION = "2023-06-01"
@@ -365,29 +367,45 @@ def build_request(
     return body
 
 
+TRUNCATED_STOP_REASONS = frozenset(("max_tokens", "refusal", "model_context_window_exceeded"))
+
+
+def _is_truncated_stop_reason(reason: object) -> bool:
+    return isinstance(reason, str) and reason.strip().lower() in TRUNCATED_STOP_REASONS
+
+
 def parse_response(payload: dict[str, Any], model: str = "") -> dict[str, Any]:
     """Convert an Anthropic `/v1/messages` response into an OpenAI-style assistant message dict.
 
     A reply with thinking blocks also keeps all its content blocks under `CONTENT_KEY`, tagged with the model that wrote
     them: the agent appends the reply to the history verbatim, and the next request of a tool loop sends the blocks
-    back (`_kept_content`)."""
+    back (`_kept_content`).
+
+    A truncated response (`stop_reason` in `max_tokens`, `refusal`, or `model_context_window_exceeded`) carrying any
+    `tool_use` block is rejected with `TruncatedToolCallsError` before tool execution; non-tool responses remain usable."""
     texts: list[str] = []
     tool_calls: list[dict[str, Any]] = []
     blocks = [block for block in payload.get("content") or () if isinstance(block, dict)]
+    has_tool_use = False
     for block in blocks:
         kind = block.get("type")
         if kind == "text" and isinstance(block.get("text"), str):
             texts.append(block["text"])
-        elif kind == "tool_use" and isinstance(block.get("name"), str):
-            args = block.get("input")
-            tool_calls.append({
-                "id": str(block.get("id") or f"call_{len(tool_calls)}"),
-                "type": "function",
-                "function": {
-                    "name": block["name"],
-                    "arguments": json.dumps(args if isinstance(args, dict) else {}, ensure_ascii=False),
-                },
-            })
+        elif kind == "tool_use":
+            has_tool_use = True
+            if isinstance(block.get("name"), str):
+                args = block.get("input")
+                tool_calls.append({
+                    "id": str(block.get("id") or f"call_{len(tool_calls)}"),
+                    "type": "function",
+                    "function": {
+                        "name": block["name"],
+                        "arguments": json.dumps(args if isinstance(args, dict) else {}, ensure_ascii=False),
+                    },
+                })
+    stop_reason = payload.get("stop_reason")
+    if has_tool_use and _is_truncated_stop_reason(stop_reason):
+        raise TruncatedToolCallsError(f"truncated tool call response (stop_reason={stop_reason})")
     message: dict[str, Any] = {"role": "assistant", "content": "\n".join(texts) if texts else None}
     if tool_calls:
         message["tool_calls"] = tool_calls

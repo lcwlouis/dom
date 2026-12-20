@@ -68,8 +68,12 @@ async def test_private_option_is_only_offered_on_enabled_owner_group_turns(make_
         assert "assistant" in context
 
 
-async def test_owner_group_private_action_uses_ephemeral_bubbles_and_stays_out_of_group_history(make_app):
-    app = make_app(contents=(PRIVATE,))
+@pytest.mark.parametrize("answer", [
+    PRIVATE,
+    '{"private":true,"bubbles":["Owner-only answer."],"react":"👍","sticker":"📚"}',
+])
+async def test_owner_group_private_action_uses_ephemeral_bubbles_and_stays_out_of_group_history(make_app, answer):
+    app = make_app(contents=(answer,))
     app.config = app.config.model_copy(update={"ephemeral_replies": True})
     put(app.home, "private/USER.md", "PRIVATE OWNER NOTE")
     own_book_sticker(app)

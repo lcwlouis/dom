@@ -76,6 +76,23 @@ async def test_a_same_name_tool_is_replaced_by_the_one_the_case_fits(tmp_path, b
     assert coverage.schema_hash(files[0]["parameters"]) == shared.schema_hash
 
 
+async def test_google_fit_note_agrees_with_the_one_simulated_service(tmp_path, bench_template):
+    services = {"calendar": "reading his calendar", "drive": "Drive files", "gmail": "reading his mail",
+                "contacts": "contacts"}
+    for name in (*services, "own-code"):
+        case = case_by_id(f"tools.fit.{name}")
+        calls, _ = await run_case(case, 0, scripted_settings(tmp_path, bench_template))
+        first = calls[0]["request"]
+        note, = [line for m in first["messages"] for line in m["content"].splitlines() if line.startswith("Google:")]
+        offered = {tool["function"]["name"] for tool in first["tools"]} & services.keys()
+        if name in services:
+            assert offered == {name}
+            assert note.startswith("Google: connected") and services[name] in note
+            assert all(part not in note for other, part in services.items() if other != name)
+        else:
+            assert not offered and "no Google Calendar" in note
+
+
 def test_a_canned_result_is_shaped_as_the_handler_would():
     shaped = canned({"tool": "calendar", "result": "Picnic, Sat 10:00", "note": "dom.google_tools.DATA_NOTE",
                      "fenced": True})
