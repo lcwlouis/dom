@@ -1,0 +1,1 @@
+- **Fewer retried replies.** When the chat model leaves a GIF, sticker, voice, picture or outfit field blank, Dom now reads it as no media instead of asking the model to answer again.

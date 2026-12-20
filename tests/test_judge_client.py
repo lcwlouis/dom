@@ -119,3 +119,39 @@ def test_thinking_is_off_so_the_answer_gets_the_whole_budget(model, thinking):
     with JudgeClient(api_key=KEY, transport=transport(seen)) as client:
         client.ask(model, "sys", "hi")
     assert json.loads(seen[0].content)["thinking"] == thinking
+
+
+SCHEMA = {"type": "object", "properties": {"better": {"type": "string", "enum": ["A", "B", "tie"]}},
+          "required": ["better"], "additionalProperties": False}
+
+
+def test_the_worst_case_counts_the_schema_at_one_character_a_token():
+    canonical = json.dumps(SCHEMA, sort_keys=True, separators=(",", ":"))
+    with JudgeClient(api_key=KEY, transport=transport()) as client:
+        plain = client.worst_case("claude-sonnet-5-5", "sys", "hi", 400)
+        with_schema = client.worst_case("claude-sonnet-5-5", "sys", "hi", 400, schema=SCHEMA)
+        as_prompt = client.worst_case("claude-sonnet-5-5", "sys", "hi" + "x" * len(canonical), 400)
+    assert with_schema > plain
+    assert with_schema == pytest.approx(as_prompt)
+
+
+def test_ask_checks_the_cap_with_the_schema_counted():
+    seen = []
+    probe = JudgeClient(api_key=KEY, transport=transport())
+    plain = probe.worst_case("claude-sonnet-5-5", "sys", "hi", 400)
+    with_schema = probe.worst_case("claude-sonnet-5-5", "sys", "hi", 400, schema=SCHEMA)
+    probe.close()
+    with JudgeClient(api_key=KEY, cap_usd=(plain + with_schema) / 2, transport=transport(seen)) as client:
+        with pytest.raises(SpendCapReached):
+            client.ask("claude-sonnet-5-5", "sys", "hi", schema=SCHEMA)
+        assert not seen
+        client.ask("claude-sonnet-5-5", "sys", "hi")
+    assert len(seen) == 1
+
+
+def test_mask_lives_here_and_keeps_names():
+    masked = judge_client.mask("ask Maple at maple@example.com or +65 9123 4567, see www.example.com, cc @pip")
+    assert "Maple" in masked
+    for gone in ("maple@example.com", "9123", "www.example.com", "@pip"):
+        assert gone not in masked
+    assert "[email]" in masked and "[phone]" in masked and "[link]" in masked and "[handle]" in masked

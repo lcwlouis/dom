@@ -30,6 +30,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -534,7 +535,11 @@ class CDP:
 
         to_browser, from_us = os.pipe()
         to_us, from_browser = os.pipe()
-        high = [fcntl.fcntl(fd, fcntl.F_DUPFD, 10) for fd in (to_browser, from_browser)]
+        # Close-on-exec copies above the child's 3 and 4, which the child alone makes inheritable with dup2. Not
+        # `pass_fds=(3, 4)`: Popen marks those inheritable in the parent's fd table first, so it fails with EBADF
+        # whenever the parent happens to have no fd 3 or 4 open. Every fd Python opens is close-on-exec already
+        # (PEP 446), so `close_fds=False` hands the browser only these two.
+        high = [fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 10) for fd in (to_browser, from_browser)]
         for fd in (to_browser, from_browser):
             os.close(fd)
 
@@ -543,7 +548,7 @@ class CDP:
             os.dup2(high[1], 4)
 
         self.process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL, pass_fds=(3, 4), preexec_fn=child,
+                                        stderr=subprocess.DEVNULL, close_fds=False, preexec_fn=child,
                                         start_new_session=True)
         for fd in high:
             os.close(fd)
@@ -599,11 +604,24 @@ class CDP:
         return answer.get("result") or {}
 
     def close(self):
+        # Let Chromium stop its profile writers before the caller removes the directory.
+        # DevTools can acknowledge the command while Chromium is still shutting down.
+        if self.out.closed:
+            return
         try:
-            self.process.kill()
-        except OSError:
-            pass
-        self.process.wait()
+            with self.out:
+                if self.process.poll() is None:
+                    os.set_blocking(self.out.fileno(), False)
+                    self.send("Browser.close")
+                    self.process.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            # A wedged browser may even have stopped reading the pipe. It has its own session.
+            if self.process.poll() is None:
+                try:
+                    os.killpg(self.process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            self.process.wait()
 
 
 class Width:
@@ -782,6 +800,9 @@ def open_browser(req, work):
                "--disable-dev-shm-usage", "--disable-extensions", "--disable-background-networking", "--disable-sync",
                "--hide-scrollbars", "--mute-audio", "--deny-permission-prompts", "--no-proxy-server", "--remote-debugging-pipe",
                f"--user-data-dir={os.path.join(work, 'profile')}", "about:blank"]
+    if sys.platform == "darwin":
+        # A disposable test profile must not wait for access to the user's login keychain.
+        command.insert(1, "--use-mock-keychain")
     return CDP(command, command_env(home), work)
 
 

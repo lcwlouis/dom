@@ -41,6 +41,7 @@ include = ["dom*"]
 
 [tool.setuptools.package-data]
 dom = [
+    "bench/coverage.toml",
     "desktop/seccomp-chromium.json",
     "desktop/gateway/*",
     "desktop/browser-policy.json",

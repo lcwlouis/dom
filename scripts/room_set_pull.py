@@ -12,59 +12,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import shlex
 import shutil
-import stat
 import subprocess
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from dom.fsutil import UnsafeTarget, check_target, exclude_from_backups, prepare, write_private
 
 DEFAULT_ROOT = Path("~/.local/share/dom-room-style")
 EXPORT = Path(__file__).resolve().with_name("room_set_export.py")
 KEEP = timedelta(days=30)
-ICLOUD_PARTS = ("Mobile Documents", "CloudDocs", "iCloud Drive", "CloudStorage")
-# Folders iCloud's "Desktop & Documents" sync can carry off, under the home.
-SYNCED_HOME_FOLDERS = ("Desktop", "Documents")
 SET_NAME = "%Y-%m-%dT%H%M%SZ"  # a set's folder name: when it was pulled, in UTC
-
-
-class UnsafeTarget(ValueError):
-    pass
-
-
-def check_target(root: Path) -> None:
-    """Refuse a place the set could leak from: a git work tree, iCloud Drive, or a folder others can read."""
-    root = root.expanduser().resolve()
-    for place in (root, *root.parents):
-        if (place / ".git").exists():
-            raise UnsafeTarget(f"{root} is inside a git work tree ({place})")
-    text = str(root)
-    if any(part in text for part in ICLOUD_PARTS):
-        raise UnsafeTarget(f"{root} is inside iCloud Drive or another synced folder")
-    home = Path.home().resolve()
-    if any(root.is_relative_to(home / folder) for folder in SYNCED_HOME_FOLDERS):
-        raise UnsafeTarget(f"{root} is in a folder iCloud can sync (Desktop or Documents)")
-    if root.exists() and stat.S_IMODE(root.stat().st_mode) & 0o077:
-        raise UnsafeTarget(f"{root} is readable by others: chmod 700 it first")
-
-
-def prepare(root: Path) -> Path:
-    root = root.expanduser().resolve()
-    check_target(root)
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(root, 0o700)
-    return root
-
-
-def exclude_from_backups(root: Path) -> None:
-    """Keep the set out of Time Machine (owner decision 1). Only on macOS, and only once."""
-    if sys.platform != "darwin" or not shutil.which("tmutil"):
-        return
-    check = subprocess.run(["tmutil", "isexcluded", str(root)], capture_output=True, text=True)
-    if "[Excluded]" not in check.stdout:
-        subprocess.run(["tmutil", "addexclusion", str(root)], check=True, capture_output=True)
 
 
 def expire(root: Path, now: datetime) -> int:
@@ -84,12 +43,6 @@ def expire(root: Path, now: datetime) -> int:
             shutil.rmtree(folder)
             gone += 1
     return gone
-
-
-def write_private(path: Path, data: bytes) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as out:
-        out.write(data)
 
 
 def save(root: Path, raw: bytes, now: datetime) -> tuple[Path, dict]:

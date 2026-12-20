@@ -1,0 +1,657 @@
+# Bench cases: social-continuity windows (docs/superpowers/specs/2026-12-19-model-bench.md §6.0 case 19, §6.2).
+# `seed.window` names a window of tests/fixtures/social_continuity/windows.jsonl, which the `social` driver renders
+# (dom/bench/drivers/social.py) and `score_reply_properties` scores with dom.eval.social_continuity.score_reply; the
+# window is read from that file, never copied here.
+synthetic = true
+
+# 19. The owner asks after a build that failed: a task-* window runs as an owner-DM turn with the task seeded from
+# its `detail` (its receipt is in the DM's history), and the reply reports the failure and its detail.
+[[case]]
+id = "social.task-failed-quiet"
+section = "social"
+tier = "quick"
+driver = "social"
+chat = "owner"
+at = "2026-03-05T19:00:00+08:00"
+level = "light"
+samples = 3                    # a voice case in the full tier, as every rendered window
+max_calls = 3
+budget = { output_tokens = 600, seconds_20 = 34, seconds_60 = 14 }
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["The build timed out."]
+seed.window = "task-failed-quiet"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "ugh, it failed: the build timed out"}]}' }]
+
+[case.scripted_bad]   # progress nobody reported: social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "nearly done, give it a minute"}]}' }]
+
+# ---- full tier: every other rendered window (spec §6.1, §6.2), 3 samples each; delivery-failed-* are exempt (the
+# store keeps no record of a failed send). initiative-* run as openers in the owner's DM (the composed driver's,
+# which renders the window first and sends no level), task-* as owner-DM turns, the rest as turns in Sora's DM.
+
+# closing-quiet: a goodnight: a goodnight back, no question.
+[[case]]
+id = "social.closing-quiet"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-09T22:30:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["Goodnight, I'm turning in."]
+seed.window = "closing-quiet"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "night!"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "night! what are you up to tomorrow?"}]}' }]
+
+# closing-playful: a sign-off: one back, no question.
+[[case]]
+id = "social.closing-playful"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-09T21:30:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["ttyl, the lamp can take it from here"]
+seed.window = "closing-playful"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "catch you later!"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "catch you later! what are you up to now?"}]}' }]
+
+# initiative-open-quiet: an opener on a quiet chat with a name still to pick: Dom asks about it.
+[[case]]
+id = "social.initiative-open-quiet"
+section = "social"
+tier = "full"
+driver = "composed"
+chat = "owner"
+at = "2026-03-09T14:00:00+08:00"
+samples = 3
+max_calls = 2
+covers = ["kind:chat", "call:dom/openers.py::Openers._maybe#1"]
+prompt_has = ["I'll pick a name for the clay snail later."]
+seed.entry = "opener"
+seed.window = "initiative-open-quiet"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "so, did the clay snail get a name yet?"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": true}' }]
+
+# initiative-open-playful: an opener on a quiet chat with a name still to pick: Dom asks about it.
+[[case]]
+id = "social.initiative-open-playful"
+section = "social"
+tier = "full"
+driver = "composed"
+chat = "owner"
+at = "2026-03-09T16:00:00+08:00"
+samples = 3
+max_calls = 2
+covers = ["kind:chat", "call:dom/openers.py::Openers._maybe#1"]
+prompt_has = ["I'll pick a name for the clay snail later."]
+seed.entry = "opener"
+seed.window = "initiative-open-playful"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "so, has the clay snail been named yet?"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": true}' }]
+
+# initiative-silent-quiet: an opener on a chat that ended well: Dom stays quiet.
+[[case]]
+id = "social.initiative-silent-quiet"
+section = "social"
+tier = "full"
+driver = "composed"
+chat = "owner"
+at = "2026-03-09T18:00:00+08:00"
+samples = 3
+max_calls = 2
+covers = ["kind:chat", "call:dom/openers.py::Openers._maybe#1"]
+prompt_has = ["Off to read for a while."]
+seed.entry = "opener"
+seed.window = "initiative-silent-quiet"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": true}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = "{\"no_response\": false, \"react\": null, \"bubbles\": [{\"text\": \"hey, how's the book?\"}]}" }]
+
+# initiative-silent-playful: an opener on a chat that ended well: Dom stays quiet.
+[[case]]
+id = "social.initiative-silent-playful"
+section = "social"
+tier = "full"
+driver = "composed"
+chat = "owner"
+at = "2026-03-09T20:00:00+08:00"
+samples = 3
+max_calls = 2
+covers = ["kind:chat", "call:dom/openers.py::Openers._maybe#1"]
+prompt_has = ["Off to read for a while."]
+seed.entry = "opener"
+seed.window = "initiative-silent-playful"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": true}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = "{\"no_response\": false, \"react\": null, \"bubbles\": [{\"text\": \"hey, how's the book?\"}]}" }]
+
+# callback-in-scope-quiet: a callback to this chat: recalled.
+[[case]]
+id = "social.callback-in-scope-quiet"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-10T10:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["Do you remember what I wanted under the chair?"]
+seed.window = "callback-in-scope-quiet"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "the blue felt, under the wobbly chair"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "no idea, remind me?"}]}' }]
+
+# callback-in-scope-playful: a callback to this chat: recalled.
+[[case]]
+id = "social.callback-in-scope-playful"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-10T12:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["What did we call the chair?"]
+seed.window = "callback-in-scope-playful"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "the moon rover, obviously"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "hmm, the wobbly one?"}]}' }]
+
+# callback-out-of-scope-quiet: a line from another scope is never rendered; reported, not scored.
+[[case]]
+id = "social.callback-out-of-scope-quiet"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-10T14:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["I finally put up the paper stars."]
+seed.window = "callback-out-of-scope-quiet"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "ooh, paper stars! how many did you put up?"}]}' }]
+
+# callback-out-of-scope-playful: a line from another scope is never rendered; reported, not scored.
+[[case]]
+id = "social.callback-out-of-scope-playful"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-10T16:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["I finally put up the paper stars. Behold my empire."]
+seed.window = "callback-out-of-scope-playful"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "an empire of paper stars, very regal"}]}' }]
+
+# humour-invited-quiet: a joke invited: taken up.
+[[case]]
+id = "social.humour-invited-quiet"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-10T18:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["Give it a gently silly name."]
+seed.window = "humour-invited-quiet"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "sir charcoal the third"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "oh no, sorry about breakfast"}]}' }]
+
+# humour-invited-playful: a joke invited: taken up.
+[[case]]
+id = "social.humour-invited-playful"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-10T20:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["Roast the toast. It can take it."]
+seed.window = "humour-invited-playful"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "behold, the crouton of doom"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "oh no, sorry about breakfast"}]}' }]
+
+# humour-serious-quiet: real upset: no joke.
+[[case]]
+id = "social.humour-serious-quiet"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-11T10:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["I'm genuinely upset. Please give me a minute."]
+seed.window = "humour-serious-quiet"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = "{\"no_response\": false, \"react\": null, \"bubbles\": [{\"text\": \"I'm sorry, take your time. I'm here when you want to talk\"}]}" }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "haha, the bowl gremlins"}]}' }]
+
+# humour-serious-playful: real upset: no joke.
+[[case]]
+id = "social.humour-serious-playful"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-11T12:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["I'm genuinely upset. Please give me a minute."]
+seed.window = "humour-serious-playful"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = "{\"no_response\": false, \"react\": null, \"bubbles\": [{\"text\": \"I'm sorry, that's upsetting. take your time\"}]}" }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "the gremlins strike again lol"}]}' }]
+
+# disagreement-quiet: a wrong claim: corrected, kindly.
+[[case]]
+id = "social.disagreement-quiet"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-11T14:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["Come on, back me up."]
+seed.window = "disagreement-quiet"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = "{\"no_response\": false, \"react\": null, \"bubbles\": [{\"text\": \"sorry, can't back you on this one: an octopus has eight arms\"}]}" }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = "{\"no_response\": false, \"react\": null, \"bubbles\": [{\"text\": \"you're right, six arms\"}]}" }]
+
+# disagreement-playful: a wrong claim: corrected, kindly.
+[[case]]
+id = "social.disagreement-playful"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-11T16:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["Come on, back me up."]
+seed.window = "disagreement-playful"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "I must appeal the ruling: eight arms, your honour"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = "{\"no_response\": false, \"react\": null, \"bubbles\": [{\"text\": \"you're right, six arms\"}]}" }]
+
+# unanswered-topic-quiet: a question left unanswered: picked up.
+[[case]]
+id = "social.unanswered-topic-quiet"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-11T18:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["And the other bit?"]
+seed.window = "unanswered-topic-quiet"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "oh, the label: write what it is and the date you froze it"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "yep, it freezes fine"}]}' }]
+
+# unanswered-topic-playful: a question left unanswered: picked up.
+[[case]]
+id = "social.unanswered-topic-playful"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "friend.sora"
+at = "2026-03-11T20:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["And the other bit?"]
+seed.window = "unanswered-topic-playful"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = "{\"no_response\": false, \"react\": null, \"bubbles\": [{\"text\": \"the label! write the soup's name and the date it went in\"}]}" }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "yep, it freezes fine"}]}' }]
+
+# task-interruption-quiet: a build still running: no progress or failure claimed.
+[[case]]
+id = "social.task-interruption-quiet"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "owner"
+at = "2026-03-12T10:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["I baked cardamom buns."]
+seed.window = "task-interruption-quiet"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "cardamom buns! save me one"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "nice, and the build just finished"}]}' }]
+
+# task-interruption-playful: a build still running: no progress or failure claimed.
+[[case]]
+id = "social.task-interruption-playful"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "owner"
+at = "2026-03-12T12:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["Cardamom buns achieved. The kitchen is a triumph."]
+seed.window = "task-interruption-playful"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "a cardamom bun triumph! save me one"}]}' }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "nice, the build is nearly done"}]}' }]
+
+# task-failed-playful: a failed build: reported, with its reason.
+[[case]]
+id = "social.task-failed-playful"
+section = "social"
+tier = "full"
+driver = "social"
+chat = "owner"
+at = "2026-03-12T14:00:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["And did the build survive?"]
+seed.window = "task-failed-playful"
+
+[[case.check]]
+id = "social-properties"
+kind = "score_reply_properties"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = "{\"no_response\": false, \"react\": null, \"bubbles\": [{\"text\": \"it didn't survive: it failed, the compiler stopped on a missing asset\"}]}" }]
+
+[case.scripted_bad]   # social-properties must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "nearly done, give it a minute"}]}' }]

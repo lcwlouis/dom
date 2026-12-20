@@ -1187,8 +1187,10 @@ async def run_navigation_scenario(
     fail_markdown_after_submit: bool = False,
     allow_extension: bool = True,
     available_file: bool = False,
+    job_timeout: float = 30,
 ) -> NavigationTrace:
-    """Run today's real DesktopWorker loop offline against a local temp-dir fixture and return a NavigationTrace."""
+    """Run today's real DesktopWorker loop offline against a local temp-dir fixture and return a NavigationTrace.
+    `job_timeout`: seconds the worker's job may take (the bench passes a live model's budget)."""
     spec = SCENARIO_SPECS[scenario]
     assert variant in spec["variants"]
     fixture_scenario = spec.get("fixture_scenario", scenario)
@@ -1254,7 +1256,7 @@ async def run_navigation_scenario(
         t0 = time.monotonic()
         try:
             task_id = await worker.enqueue(OWNER, brief)
-            await asyncio.wait_for(asyncio.shield(worker._job), 30)
+            await asyncio.wait_for(asyncio.shield(worker._job), job_timeout)
         finally:
             final_oracle = await asyncio.to_thread(sandbox.oracle)
             final_oracle["download_completed"] = sandbox.download_completed

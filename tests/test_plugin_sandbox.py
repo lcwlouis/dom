@@ -7,6 +7,7 @@ import ast
 import io
 import json
 import os
+import select
 import shutil
 import socket
 import struct
@@ -670,7 +671,9 @@ def test_the_alarm_ends_a_container_whose_dom_died(tmp_path, kind, monkeypatch):
     home = tmp_path / "home"
     manifest = MANIFEST.replace('version = "1"', 'version = "1"\ntimeout_seconds = 1')
     folder = write_plugin(home, manifest)
-    (folder / "main.py").write_text(f"{ORPHAN}\nfrom _dom import run\nrun()\n")  # never reads its request
+    # Docker running does not imply Python has opened the temporary plugin yet.
+    # In this simulation unwinding the parent removes that bind mount's contents.
+    (folder / "main.py").write_text(f"print('ready', flush=True)\n{ORPHAN}\nfrom _dom import run\nrun()\n")
     plugin = read_plugin(folder)
     instance = make_runner(kind, home)
     assert instance.self_test(), instance.last_failure
@@ -679,9 +682,14 @@ def test_the_alarm_ends_a_container_whose_dom_died(tmp_path, kind, monkeypatch):
 
     def dom_dies(process, *args, **kwargs):  # the docker CLI goes with Dom; the container does not
         name = process.args[process.args.index("--name") + 1]
-        waited = time.monotonic()
-        while not running(name) and time.monotonic() - waited < 20:
-            time.sleep(0.2)
+        try:
+            assert select.select([process.stdout], [], [], 20)[0], "plugin did not start"
+            assert process.stdout.readline() == b"ready\n"
+        except BaseException:
+            process.kill()
+            process.wait()
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+            raise
         # How the container ends, whenever it does: `--rm` removes it right after, so it can't be looked at later.
         waits.append((name, subprocess.Popen(["docker", "wait", name], stdout=subprocess.PIPE, text=True)))
         process.kill()
@@ -702,6 +710,19 @@ def test_the_alarm_ends_a_container_whose_dom_died(tmp_path, kind, monkeypatch):
         # which is set inside the container, so never sooner than `alarm` after the call began.
         assert code.strip() == "124"
         assert alarm <= ended < alarm + 10
+        # docker wait reports exit. Auto-removal is a separate daemon event,
+        # which can still be pending when the fixture checks for leftovers.
+        events = subprocess.Popen(
+            ["docker", "events", "--since", "1m", "--filter", "event=destroy",
+             "--filter", f"container={name}", "--format", "{{.Actor.Attributes.name}}"],
+            stdout=subprocess.PIPE, text=True,
+        )
+        try:
+            assert select.select([events.stdout], [], [], 10)[0], "container was not auto-removed"
+            assert events.stdout.readline().strip() == name
+        finally:
+            events.kill()
+            events.wait()
     finally:
         waiting.kill()
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
