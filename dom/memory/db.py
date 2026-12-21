@@ -319,6 +319,19 @@ def facts(
     return out
 
 
+def fact_audiences(conn: sqlite3.Connection, ids: Sequence[int]) -> list[dict[str, Any]]:
+    """Only the columns visible_facts needs for a batch of recall candidates."""
+    fields = ("id", "about_entity_id", "visibility_override", "source_kind", "source_chat_id",
+              "entity_kind", "entity_default", "entity_chat")
+    rows = conn.execute(
+        "SELECT f.id, f.about_entity_id, f.visibility_override, f.source_kind, f.source_chat_id, "
+        "e.kind, e.default_visibility, e.telegram_chat_id FROM memory_facts f "
+        "JOIN memory_entities e ON e.id = f.about_entity_id "
+        f"WHERE f.id IN ({_marks(ids)}) AND f.status = 'current' AND f.layer IN ('hot', 'warm')", ids,
+    )
+    return [dict(zip(fields, row)) for row in rows]
+
+
 def audience(fact: dict[str, Any], owner_chat_id: str) -> str:
     """`vis.effective` for a row from `facts`."""
     return vis.effective(

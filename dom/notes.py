@@ -287,16 +287,17 @@ _CJK_GRAMMAR = frozenset("的了是我你他她它在就也都很吗呢啊吧哦
 _HIRAGANA = re.compile("[\u3040-\u309f]+")
 
 
-def topic_words(text: str) -> frozenset[str]:
-    """The words that say what a line or a message is about: no tags, date stamps or filler, plurals and possessives
-    folded; Chinese and Japanese as pairs of characters."""
+def topic_words(text: str, *, fold_plurals: bool = True) -> frozenset[str]:
+    """The words that say what a line or a message is about: no tags, date stamps or filler, possessives folded,
+    Chinese and Japanese as pairs of characters. Index queries need the original plural spelling."""
     found = set()
     for token in _TOPIC_WORD.findall(_UNTIL.sub("", _AS_OF.sub("", fact_text(text))).casefold()):
         for index, word in enumerate(_CJK_RUN.split(token.replace("\u2019", "'").removesuffix("'s"))):
             if index % 2:  # a Chinese or Japanese run
                 found.update(word[at:at + 2] for at in range(max(len(word) - 1, 1)))
             elif len(word) >= 2 and word not in _FILLER:
-                found.add(word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word)
+                plural = fold_plurals and len(word) > 3 and word.endswith("s") and not word.endswith("ss")
+                found.add(word[:-1] if plural else word)
     return frozenset(found)
 
 

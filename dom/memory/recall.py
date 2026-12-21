@@ -10,9 +10,11 @@ A plain word match over the facts' full-text index, no model call and no embeddi
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
+from itertools import batched, zip_longest
 from typing import TYPE_CHECKING
 
 from dom import notes
@@ -23,36 +25,113 @@ from dom.memory.prompt import OLD, Views, fact_line, heard, _speakers
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
+log = logging.getLogger(__name__)
+
 LIMIT = 8
 _MAX_WORDS = 24
+_MAX_CANDIDATES = 2048
+_PAIR_SCAN = 8192
+_BATCH = 96
 CHECK_KEY = "memory:stale_check"
 CHECK_REST = timedelta(days=7)  # from one check to the next
 CHECK_AGAIN = timedelta(days=60)  # before the same fact is checked again
 
 
 def query_words(texts: Iterable[str]) -> list[str]:
-    """The words worth matching, in a form FTS5 takes as plain terms (quoted, so no operator can be injected)."""
-    words: list[str] = []
+    """Give each message a turn before taking more terms from a long paste. Unread texts arrive oldest first."""
+    groups = []
     for text in texts:
-        for word in sorted(notes.topic_words(text)):
-            if len(word) >= 3 and word not in words:
-                words.append(word)
-    return words[:_MAX_WORDS]
+        words = notes.topic_words(text, fold_plurals=False)
+        groups.append(sorted(w for w in notes.shared_words(words, words)
+                             if len(w) >= 3 or (len(w) == 2 and notes.cjk_pair(w) and not notes.everyday(w))))
+    chosen: dict[str, None] = {}
+    for row in zip_longest(*reversed(groups)):
+        for word in row:
+            if word:
+                chosen[word] = None
+                if len(chosen) == _MAX_WORDS:
+                    return list(chosen)
+    return list(chosen)
+
+
+def _term(word: str) -> str:
+    """Quote whole tokens for FTS. Include regular plurals without matching arbitrary prefixes."""
+    forms = {word}
+    if word.isalpha():
+        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            if notes.topic_words(word[:-1]):  # don't turn "news" into the filler "new"
+                forms.add(word[:-1])
+            if word.endswith(("xes", "ches", "shes", "zes", "sses")):
+                forms.add(word[:-2])
+            elif word.endswith("ies"):
+                forms.add(word[:-3] + "y")
+        if word.endswith(("s", "x", "ch", "sh", "z")):
+            forms.add(word + "es")
+        elif word.endswith("y") and word[-2] not in "aeiou":
+            forms.add(word[:-1] + "ies")
+        else:
+            forms.add(word + "s")
+    return "(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in sorted(forms)) + ")"
+
+
+def _word_hits(conn: sqlite3.Connection, words: list[str]) -> list[int]:
+    if not words:
+        return []
+    terms = [_term(word) for word in words]
+    # Keep the FTS rowid order so SQLite can stop before ranking the whole index.
+    sql = ("SELECT memory_facts_fts.rowid, bm25(memory_facts_fts) FROM memory_facts_fts "
+           "JOIN memory_facts f ON f.id = memory_facts_fts.rowid WHERE memory_facts_fts MATCH ? "
+           "AND f.status = 'current' AND f.layer IN ('hot', 'warm') ")
+    rows = conn.execute(sql + "ORDER BY memory_facts_fts.rowid DESC LIMIT ?",
+                        (" OR ".join(terms), _MAX_CANDIDATES + 1)).fetchall()
+    if len(rows) > _MAX_CANDIDATES:
+        log.debug("Memory word recall reached the candidate limit")
+        rows.pop()
+        # A common term may fill the recent window. Sample the older matches for each
+        # term separately, adding their BM25 contributions when several match one row.
+        older: dict[int, float] = {}
+        for term in terms:
+            for key, score in conn.execute(
+                sql + "AND memory_facts_fts.rowid < ? ORDER BY memory_facts_fts.rowid LIMIT ?",
+                (term, rows[-1][0], _BATCH),
+            ):
+                older[key] = older.get(key, 0.0) + score
+        rows.extend(older.items())
+    return [i for i, score in sorted(rows, key=lambda r: (r[1], r[0]))]
+
+
+def _pair_hits(conn: sqlite3.Connection, pairs: list[str]) -> list[int]:
+    """FTS indexes a CJK run as one token. Check pairs in SQLite, only on turns using them."""
+    if not pairs:
+        return []
+    score = " + ".join("(instr(text, ?) > 0)" for _ in pairs)
+    # A rowid walk can stop early. The layer index would sort the whole match set first.
+    # Cap the number of active texts inspected independently from the number ranked.
+    rows = conn.execute(
+        f"SELECT id, {score} FROM memory_facts NOT INDEXED "
+        "WHERE status = 'current' AND layer IN ('hot', 'warm') ORDER BY id DESC LIMIT ?",
+        (*pairs, _PAIR_SCAN + 1),
+    )
+    matches = []
+    for n, (key, count) in enumerate(rows):
+        if n == _PAIR_SCAN or len(matches) == _MAX_CANDIDATES:
+            log.debug("Memory pair recall stopped early")
+            break
+        if count:
+            matches.append((count, key))
+    return [key for _, key in sorted(matches, reverse=True)]
 
 
 def _hits(conn: sqlite3.Connection, texts: list[str]) -> list[int]:
-    """Fact ids matching what was said, best first."""
     words = query_words(texts)
-    if not words:
-        return []
-    match = " OR ".join('"' + w.replace('"', '""') + '"' for w in words)
     try:
-        return [row[0] for row in conn.execute(
-            "SELECT rowid FROM memory_facts_fts WHERE memory_facts_fts MATCH ? ORDER BY bm25(memory_facts_fts) LIMIT 60",
-            (match,),
-        )]
+        indexed = _word_hits(conn, [w for w in words if not notes.cjk_pair(w)])
+        pairs = _pair_hits(conn, [w for w in words if notes.cjk_pair(w)])
     except sqlite3.OperationalError:
+        log.debug("Memory lookup unavailable")
         return []
+    # The scores cover different scripts and are not comparable. Alternate for mixed queries.
+    return list(dict.fromkeys(i for row in zip_longest(indexed, pairs) for i in row if i is not None))
 
 
 def strong(text: str, said: frozenset[str]) -> bool:
@@ -66,39 +145,51 @@ def _said(texts: list[str]) -> frozenset[str]:
     return frozenset().union(*(notes.topic_words(t) for t in texts))
 
 
-def mentioned(conn: sqlite3.Connection, texts: list[str], loaded: frozenset[int]) -> list[int]:
-    """Loaded facts the turn talks about: among the best `LIMIT` matches, matching what was said well (`strong`)."""
-    said = _said(texts)
-    found = []
-    for fact_id in [i for i in _hits(conn, texts) if i in loaded][:LIMIT]:
-        row = conn.execute("SELECT text FROM memory_facts WHERE id = ?", (fact_id,)).fetchone()
-        if row and strong(row[0], said):
-            found.append(fact_id)
-    return found
+def _select(
+    conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, participant_ids: list[int],
+    texts: list[str], loaded: frozenset[int], *, include_loaded: bool,
+) -> tuple[list[dict], list[dict]]:
+    """Select by audience before filling either quota. Only hydrate selected facts, then recheck."""
+    hits = _hits(conn, texts)
+    if not hits:
+        return [], []
+    present = db.entities_for_users(conn, participant_ids)
+    where = vis.Where(str(chat_id), scope, frozenset(present.values()))
+    remaining = set(loaded.intersection(hits)) if include_loaded else set()
+    selected: list[int] = []
+    seen: list[int] = []
+    for batch in batched(hits, _BATCH):
+        eligible = db.visible_facts(db.fact_audiences(conn, batch), where, str(owner_id))
+        permitted = {f["id"] for f in eligible}
+        for key in batch:
+            if key in permitted:
+                if key not in loaded and len(selected) < LIMIT:
+                    selected.append(key)
+                elif key in remaining and len(seen) < LIMIT:
+                    seen.append(key)
+        remaining.difference_update(batch)
+        if len(selected) == LIMIT and (not remaining or len(seen) == LIMIT):
+            break
+    facts = db.facts(conn, ids=selected + seen, layers=("hot", "warm"))
+    by_id = {f["id"]: f for f in db.visible_facts(facts, where, str(owner_id))}
+    return [by_id[i] for i in selected if i in by_id], [by_id[i] for i in seen if i in by_id]
 
 
 def recall(
     conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, participant_ids: list[int],
     texts: list[str], loaded: frozenset[int],
 ) -> list[dict]:
-    ids = [i for i in _hits(conn, texts) if i not in loaded]
-    if not ids:
-        return []
-    owner_chat = str(owner_id)
-    present = db.entities_for_users(conn, participant_ids)
-    where = vis.Where(str(chat_id), scope, frozenset(present.values()))
-    rank = {fact_id: n for n, fact_id in enumerate(ids)}
-    found = db.visible_facts(db.facts(conn, ids=ids, layers=("hot", "warm")), where, owner_chat)
-    return sorted(found, key=lambda f: rank[f["id"]])[:LIMIT]
+    found, _ = _select(conn, owner_id, scope, chat_id, participant_ids, texts, loaded, include_loaded=False)
+    return found
 
 
 def _recall_and_touch(
     conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, participant_ids: list[int],
     texts: list[str], loaded: frozenset[int],
 ) -> str:
-    found = recall(conn, owner_id, scope, chat_id, participant_ids, texts, loaded)
-    said = _said(texts)  # a recall shows any match, but only a strong one counts as Dom using the fact
-    db.used(conn, [*(f["id"] for f in found if strong(f["text"], said)), *mentioned(conn, texts, loaded)])
+    found, seen = _select(conn, owner_id, scope, chat_id, participant_ids, texts, loaded, include_loaded=True)
+    said = _said(texts)
+    db.used(conn, [f["id"] for f in found + seen if strong(f["text"], said)])
     if not found:
         return ""
     speakers = _speakers(conn, found)
@@ -197,7 +288,7 @@ async def check_for_turn(
     `<memory_check>` block. The turn calls `checked_in_turn` with what its reply said once it goes out."""
     if views is None or scope != "owner_dm" or str(chat_id) != str(app.config.owner_id):
         return None
-    fact = await app.store.pac_tx(stale_check, app.dispatch.now())
+    fact = await app.store.pac_read(stale_check, app.dispatch.now())
     return ((int(fact["id"]), str(fact["text"])), _check_block(fact)) if fact is not None else None
 
 
