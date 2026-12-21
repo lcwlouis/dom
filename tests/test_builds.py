@@ -1213,3 +1213,10 @@ def test_recovery_advice_only_uses_measured_incomplete_work(item, evidence):
         partial = {**item, "outcome": state, "result": "invented explanation"}
         line = projects.receipt_lines(partial, names=False)[0]
         assert evidence in line and "private-example" not in line and "invented" not in line
+
+
+@pytest.mark.parametrize("checks", [["tests", "plugin"], {"tests": True}, None, "unknown"])
+def test_unknown_check_formats_show_the_receipt_without_guessing_recovery(checks):
+    item = {**receipt(exit=1), "checks": checks, "outcome": "partial"}
+    assert projects.recovery_hint(item) == ""
+    assert projects.receipt_lines(item, names=False)[0].startswith("Built:")

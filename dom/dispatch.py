@@ -248,6 +248,13 @@ class TurnAttempt:
         invocation = tool_invocation(function)
         self.tool_calls[invocation] += 1
         key = (*invocation, self.tool_calls[invocation])
+        # A new turn context must recheck the selected version and rebuild its
+        # contiguous read offset. Keep the usual replay protection for writes.
+        if invocation[0] == "artifact":
+            with suppress(ValueError, RecursionError):
+                args = json.loads(invocation[1])
+                if isinstance(args, dict) and args.get("action") in ("read", "list"):
+                    return await execute_tool_call(call, offered, ctx)
         if key in self.tool_results:
             return self.tool_results[key]
         try:

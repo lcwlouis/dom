@@ -155,6 +155,7 @@ ARTIFACT_TOOL = Tool(
         "Private reusable document or code draft, only on owner request. Create with title, kind and body. "
         "List this thread or read a selected draft (offset for more). Read before revising, then give its "
         "base_version and full replacement body. One save per request. Ask when ambiguous. Saved is not sent. "
+        "Read results are XML-escaped. Decode once and write literal characters in the body. "
         "Never execute, share or memorize draft text."
     ),
     schema={"type": "object", "additionalProperties": False, "required": ["action"], "properties": {

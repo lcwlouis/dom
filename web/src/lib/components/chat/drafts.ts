@@ -10,6 +10,8 @@
 // that destination, keeping anything typed after it. A failure keeps the draft and says where it was going. A send
 // whose answer was lost (`lost`) is never sent again by itself: the owner checks the conversation and decides.
 
+import type { Card } from "$lib/components/artifacts/artifacts";
+
 export type Purpose = "message" | "note" | "side";
 
 export type Destination = {
@@ -29,11 +31,11 @@ export type Destination = {
 export type Attachment = { kind: "photo" | "file"; name: string; data: string; mime: string };
 
 /** A send in flight: what was submitted, and where to. Nothing about it changes once taken. */
-export type Submission = Readonly<{ key: string; text: string; attachment: Attachment | null; to: string; requestId?: string; seq: number }>;
+export type Submission = Readonly<{ key: string; text: string; attachment: Attachment | null; revision: Card | null; to: string; requestId?: string; seq: number }>;
 
 export type SendError = { message: string; lost: boolean; to: string };
 
-type Entry = { retryId?: string; text: string; attachment: Attachment | null; pending: Submission | null; error: SendError | null };
+type Entry = { retryId?: string; text: string; attachment: Attachment | null; revision: Card | null; pending: Submission | null; error: SendError | null };
 
 const part = (value: number | null | undefined) => (value === null || value === undefined ? "-" : String(value));
 
@@ -41,6 +43,20 @@ const part = (value: number | null | undefined) => (value === null || value === 
 export function draftKey(to: Destination): string {
   return `o${to.owner}|c${to.chat}|tp${part(to.topic)}|th${part(to.thread)}|a${part(to.anchor)}|${to.purpose}`;
 }
+
+/** The key a composer writes under. The new look knows the owner; the classic page keys by chat and side thread. */
+export function composerKey(
+  owner: number | undefined,
+  chat: number | null,
+  side: { thread: number | null; from: number | null } | null,
+  purpose: Purpose,
+): string {
+  if (owner !== undefined) return draftKey({ owner, chat: chat ?? owner, thread: side?.thread, anchor: side?.from, purpose });
+  const where = side ? `:side${side.thread ?? `from${side.from}`}` : "";
+  return `${chat ?? "dm"}${where}:${purpose === "note" ? "note" : "message"}`;
+}
+
+const sameRevision = (a: Card | null, b: Card | null) => a?.id === b?.id && a?.version === b?.version;
 
 /** Where a draft goes, in words, for the composer's status and errors. */
 export function destinationLabel(purpose: Purpose, title: string): string {
@@ -60,7 +76,7 @@ export class DraftBook {
 
   #prune(key: string) {
     const entry = this.#entries.get(key);
-    if (entry && !entry.text && !entry.attachment && !entry.pending && !entry.error) this.#entries.delete(key);
+    if (entry && !entry.text && !entry.attachment && !entry.revision && !entry.pending && !entry.error) this.#entries.delete(key);
   }
 
   #trimAttachments() {
@@ -105,7 +121,7 @@ export class DraftBook {
   #entry(key: string): Entry {
     let entry = this.#entries.get(key);
     if (!entry) {
-      entry = { text: "", attachment: null, pending: null, error: null };
+      entry = { text: "", attachment: null, revision: null, pending: null, error: null };
       this.#entries.set(key, entry);
     }
     return entry;
@@ -133,6 +149,20 @@ export class DraftBook {
       this.#trimAttachments();
     } else this.#prune(key);
   }
+  /** The artifact version this draft asks Dom to revise. */
+  revision(key: string): Card | null {
+    return this.#entries.get(key)?.revision ?? null;
+  }
+  setRevision(key: string, revision: Card | null) {
+    const entry = this.#entry(key);
+    // Picking the version already pinned changes nothing, so a lost send's retry keeps its request id.
+    if (!sameRevision(entry.revision, revision)) {
+      entry.retryId = undefined;
+      entry.revision = revision && Object.freeze({ id: revision.id, version: revision.version, title: revision.title });
+    }
+    this.#prune(key);
+    this.#tell(key);
+  }
   pending(key: string): Submission | null {
     return this.#entries.get(key)?.pending ?? null;
   }
@@ -153,14 +183,14 @@ export class DraftBook {
     if (entry.pending || (!text && !entry.attachment)) return null;
     const requestId = firstReply ? entry.retryId ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
       byte => byte.toString(16).padStart(2, "0")).join("") : undefined;
-    const submission: Submission = Object.freeze({ key, text, attachment: entry.attachment, to, requestId, seq: ++this.#seq });
+    const submission: Submission = Object.freeze({ key, text, attachment: entry.attachment, revision: entry.revision, to, requestId, seq: ++this.#seq });
     entry.retryId = undefined;
     entry.pending = submission;
     entry.error = null;
     return submission;
   }
 
-  /** Dom took it: clear the submitted text and attachment from that destination's draft, and nothing else. */
+  /** Dom took it: clear the submitted text, attachment and pinned version from that destination's draft, and nothing else. */
   acknowledge(submission: Submission) {
     const entry = this.#entries.get(submission.key);
     if (!entry || entry.pending?.seq !== submission.seq) return;
@@ -168,6 +198,7 @@ export class DraftBook {
     entry.error = null;
     entry.text = remainder(entry.text, submission.text);
     if (entry.attachment === submission.attachment) entry.attachment = null;
+    if (entry.revision === submission.revision) entry.revision = null;
     this.#prune(submission.key);
     this.#tell(submission.key);
   }
@@ -178,7 +209,8 @@ export class DraftBook {
     if (!entry || entry.pending?.seq !== submission.seq) return;
     entry.pending = null;
     entry.error = { message, lost, to: submission.to };
-    if (lost && entry.text.trim() === submission.text && entry.attachment === submission.attachment) {
+    if (lost && entry.text.trim() === submission.text && entry.attachment === submission.attachment
+      && sameRevision(entry.revision, submission.revision)) {
       entry.retryId = submission.requestId;
     }
     this.#trimAttachments();

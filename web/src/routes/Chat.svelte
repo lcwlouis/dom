@@ -2,7 +2,7 @@
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import PanelRightOpen from "@lucide/svelte/icons/panel-right-open";
   import X from "@lucide/svelte/icons/x";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { getJSON, type ChatList, type ChatListItem, type ChatsData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
@@ -20,7 +20,7 @@
   import { Switch } from "$lib/components/ui/switch";
   import { look } from "$lib/look.svelte";
   import type { Destination, Tab } from "$lib/nav";
-  import { navigate, route } from "$lib/router.svelte";
+  import { backConfirmed, navigate, route, visit } from "$lib/router.svelte";
   import { provideArtifactReader, type Card } from "$lib/components/artifacts/artifacts";
   import LazyPage from "$lib/components/LazyPage.svelte";
   import LookScope from "$lib/components/kit/LookScope.svelte";
@@ -67,7 +67,8 @@
     const url = new URL(location.href);
     url.searchParams.set("artifact", card.id);
     url.searchParams.set("version", String(card.version));
-    navigate(url.href, { replace });
+    // The entry pushed to open the reader is marked, and stays marked across versions: closing goes back over it.
+    navigate(url.href, { replace, state: replace ? history.state : { reader: true } });
   }
   provideArtifactReader((card, button, side, reply) => {
     if (reading) return;
@@ -76,21 +77,35 @@
     select = reply;
     showArtifact(card, false);
   });
+  let closing = false; // Back is on its way: a second close must not go back twice
+  let revising: Card | undefined; // handed over once the conversation shows again
   function closeArtifact(reply?: Card) {
+    if (closing) return;
+    if (reply) {
+      opener = null;
+      revising = reply;
+    }
+    if (history.state?.reader) {
+      closing = true;
+      backConfirmed(); // the reader has already asked about unsaved changes
+      return;
+    }
+    // A direct link has no conversation entry behind it.
     const url = new URL(location.href);
     url.searchParams.delete("artifact");
     url.searchParams.delete("version");
-    if (reply) {
-      opener = null;
-      select?.(reply);
-    }
     navigate(url.href, { replace: true });
   }
   $effect(() => {
     if (reading) return;
     const focus = opener;
+    const card = revising;
+    const reply = select;
     opener = null;
     select = undefined;
+    revising = undefined;
+    closing = false;
+    if (card) untrack(() => reply?.(card)); // its reads are not this effect's
     if (focus) tick().then(() => {
       focus.focus({ preventScroll: true });
       focus.scrollIntoView({ block: "nearest" });
@@ -147,9 +162,7 @@
     const url = new URL(location.href);
     change(url);
     if (url.search === location.search) return;
-    if (push) history.pushState({}, "", url);
-    else history.replaceState(history.state, "", url);
-    route.search = url.search;
+    visit(url.href, push ? {} : { replace: true, state: history.state });
   }
 
   // A row in the switcher switches here without the router's page change (which scrolls to the top and moves focus
@@ -193,6 +206,8 @@
   }
   /** The first message made the thread: the address names it now, in place. */
   function threadMade(id: number) {
+    // The entry behind an open reader still says ?side=: close in place rather than go back to it.
+    if (reading) history.replaceState({ ...history.state, reader: false }, "");
     go((url) => {
       url.searchParams.delete("side");
       url.searchParams.set("thread", String(id));

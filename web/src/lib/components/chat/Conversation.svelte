@@ -19,7 +19,7 @@
   import { useLookScope } from "$lib/look.svelte";
   import { cn } from "$lib/utils";
   import Composer from "./Composer.svelte";
-  import { recordedOutcome, scrolls, viewKey } from "./drafts";
+  import { composerKey, drafts, recordedOutcome, scrolls, viewKey } from "./drafts";
 
   // One chat's conversation, the same as in Telegram: the owner's DM in full, any other approved chat one line a message
   // with who wrote it and the chat's notes (dom/web/api_talk.py). It polls /api/talk with a cursor, every second while
@@ -90,9 +90,10 @@
   const idPrefix = sided ? "side" : "talk";
   const open = openArtifact();
   const reading = $derived(new URLSearchParams(route.search).has("artifact"));
-  let revision = $state<Card | null>(null);
+  // Written to the draft book, not this instance: the composer that reads it may be a later mount.
   function selectRevision(card: Card) {
-    revision = card;
+    const side = sided ? { thread: inThread, from: startFrom } : null;
+    drafts.setRevision(composerKey(owner, asked, side, sided ? "side" : "message"), card);
     tick().then(() => document.getElementById(idPrefix + "-draft")?.focus());
   }
   // A source link belongs only to the specified thread. Polls continue from the page cursor.
@@ -634,7 +635,6 @@
 
   {#if !sided || full}
     <Composer
-      bind:revision
       {full}
       chatId={asked}
       {title}

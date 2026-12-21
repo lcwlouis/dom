@@ -177,6 +177,24 @@ test("Permissions can jump straight to actions without changing a policy", async
   await expect(jump).toHaveValue("");
 });
 
+test("a permissions jump survives late web fonts", async ({ page }) => {
+  let release!: () => void;
+  const delay = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/*.woff2", async route => {
+    await delay;
+    await route.continue();
+  });
+  try {
+    await page.goto(system + "?section=permissions", { waitUntil: "domcontentloaded" });
+    await page.getByLabel("Jump to permission section").selectOption("actions-google");
+    await expect(page.locator('section[aria-labelledby="actions-google"]')).toBeFocused();
+  } finally {
+    release();
+  }
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator("#actions-google")).toBeInViewport();
+});
+
 test("phone settings fit closed rows, keep drafts and restore desktop cards on rotation", async ({ page }) => {
   await page.setViewportSize({width:375, height:667});
   for (const [section, label] of [["models","Voice notes"], ["providers","API keys"], ["permissions","Media limits"], ["services","Local studio"]]) {

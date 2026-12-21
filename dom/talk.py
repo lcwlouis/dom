@@ -246,7 +246,14 @@ async def send_from_dashboard(
                 await app.store.kv_set(f"side_reply:{owner_id}:{side_from}:{request_id}",
                                        json.dumps([sent.message_id, side.thread_id]))
         if artifact_id is not None:
-            await artifacts.select_version(app.store, owner_id, sent.message_id, artifact_id, artifact_version)
+            try:
+                await artifacts.select_version(app.store, owner_id, sent.message_id, artifact_id, artifact_version)
+            except artifacts.ArtifactError as exc:
+                if exc.status != 404:
+                    raise
+                # Deleted during the mirror. Record the accepted message with its
+                # original origin so a missing selection cannot target another draft.
+                log.info("draft deleted during dashboard send (message %s)", sent.message_id)
         person = await app.store.resolve_person(owner_id, None, "")
         msg = IncomingMessage(
             chat_id=owner_id, chat_type="private", chat_title="", msg_id=sent.message_id, sender_id=owner_id,

@@ -23,7 +23,7 @@ export const kind = (item: Metadata) => item.kind === "markdown" ? "Markdown" : 
 export const byline = (item: Revision) => (item.author === "dom" ? "Dom" : "You") + " · " +
   new Date(item.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-// A card can only target its own mounted DM composer. Closing a thread also drops its selection.
+// A card targets only its own DM or side-thread draft, even after its composer remounts.
 export const [openArtifact, provideArtifactReader] = createContext<(
   card: Card, opener: HTMLElement, side: boolean, reply: (card: Card) => void
 ) => void>();

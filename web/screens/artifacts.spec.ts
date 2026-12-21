@@ -113,8 +113,9 @@ for (const width of [390, 1280]) {
     const { bodies, problems } = await fixture(page);
     bodies[0] = itinerary;
     await page.route("**/api/talk?*", async route => {
+      if (new URL(route.request().url()).searchParams.has("after")) return route.continue();
       const data = await (await route.fetch()).json();
-      if (!route.request().url().includes("after=")) data.messages.push({
+      data.messages.push({
         id: 424242, msg_id: 424242, mine: false, who: "Dom", text: "Ready.", at: "2026-11-23T00:00:00Z",
         origin: null, edited: false, media: null, artifact: { id, version: 1, title: "Weekend itinerary" },
       });
@@ -171,11 +172,11 @@ test("a source jump selects an exact version in its own side thread", async ({ p
   const sent: Record<string, unknown>[] = [];
   await page.route("**/api/talk?*", async route => {
     const url = new URL(route.request().url());
-    if (!url.searchParams.has("thread")) return route.continue();
+    if (!url.searchParams.has("thread") || url.searchParams.has("after")) return route.continue();
     reads.push(url.search);
     url.searchParams.delete("message");
     const data = await (await route.fetch({ url: url.href })).json();
-    if (!url.searchParams.has("after")) data.messages.push({
+    data.messages.push({
       id: 42, msg_id: 42, mine: false, who: "Dom", text: "Done.", at: "2026-11-23T00:00:00Z",
       origin: "artifact", edited: false, media: null, artifact: { id: other, version: 1, title: "Weekend itinerary" },
     });
@@ -198,4 +199,43 @@ test("a source jump selects an exact version in its own side thread", async ({ p
   expect(sent[0]).toEqual({ text: "Use headings", artifact_id: other, artifact_version: 1, thread: -1 });
   await expect(page.getByText("Revising Weekend itinerary · v1")).toHaveCount(0);
   expect(problems).toEqual([]);
+});
+
+test("a refused write keeps a readable edit but a revoked read clears it", async ({page}) => {
+  await fixture(page);
+  await page.route("**/api/artifacts/*/edit", route => route.fulfill({status: 403, json: {}}));
+  await page.goto(index + "?id=" + id);
+  await page.getByRole("button", {name: "Edit", exact: true}).click();
+  const editor = page.getByRole("textbox", {name: "Artifact source"});
+  await editor.fill("An unsaved change");
+  await page.getByRole("button", {name: "Save version"}).click();
+  await expect(page.getByText(/Save was refused/)).toBeVisible();
+  await expect(editor).toHaveValue("An unsaved change");
+  await expect(page.getByRole("button", {name: "Copy draft"})).toBeEnabled();
+  await page.route("**/api/artifacts/**", route => route.fulfill({status: 404, json: {}}));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByText("Artifact unavailable")).toBeVisible();
+  await expect(editor).toHaveCount(0);
+});
+
+test("a recovered refresh clears the warning without reloading a pinned comparison", async ({page}) => {
+  await fixture(page);
+  let older = 0, fail = false;
+  await page.route("**/api/artifacts/**", route => {
+    if (new URL(route.request().url()).searchParams.get("version") === "1") older++;
+    return fail ? route.fulfill({status: 503, json: {}}) : route.fallback();
+  });
+  await page.goto(index + "?id=" + id);
+  await page.getByRole("button", {name: "Compare"}).click();
+  await expect(page.getByText("Added: Sunday · museum")).toBeVisible();
+  expect(older).toBe(1);
+  const refresh = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  fail = true;
+  await refresh();
+  await expect(page.getByText(/Couldn’t check this version/)).toBeVisible();
+  fail = false;
+  await refresh();
+  await expect(page.getByText(/Couldn’t check this version/)).toHaveCount(0);
+  await expect(page.getByText("Added: Sunday · museum")).toBeVisible();
+  expect(older).toBe(1);
 });

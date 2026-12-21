@@ -92,3 +92,26 @@ async def test_worker_verifies_one_read_and_never_resubmits(make_app, data, effe
         assert "download_invalid" in row["result"]
         assert "Private sign in" not in row["result"]
         assert any("verify the export" in sent[2] for sent in app.bot.of("send", OWNER))
+
+
+@pytest.mark.parametrize("data", [
+    b"name;amount\nA;1,50\n",
+    b'"name";"amount"\n"A";"1,50"\n',
+    "place,qty\nZürich,1\n".encode("cp1252"),
+    b"Account: Example\nname,amount\nA,2\n",
+    b"item,count,price\nA,1,2\nTotal,2\n",
+    b"Error code\n123\n",
+    b"[id],amount\n1,2\n",
+])
+async def test_regional_and_report_csv_exports_keep_original_bytes(data):
+    await requested(data)
+
+
+@pytest.mark.parametrize("data", [
+    b"Error: access denied\nlogin required", b"[1,2]\n[3,4]",
+    b"item;qty\n", b"item;qty\ntea;3\ncoffee", b"Account: X\nitem,qty\n",
+    b"item,count,price\nTotal,2\n", b"item,count,price\nA,1,2\nTotal,2\nB,1,3",
+])
+async def test_variants_do_not_weaken_export_checks(data):
+    with pytest.raises(files.InvalidExport):
+        await requested(data)

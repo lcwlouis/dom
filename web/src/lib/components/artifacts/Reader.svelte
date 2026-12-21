@@ -27,6 +27,7 @@
 
   let doc = $state<Document | null>(null);
   let unavailable = $state(false);
+  const refreshError = "Couldn’t check this version. Try again.";
   let failure = $state("");
   let mode = $state<"preview" | "source" | "edit" | "history" | "compare" | "restore" | "delete">("preview");
   let draft = $state("");
@@ -63,13 +64,13 @@
     try {
       const result = await read(doc?.version ?? version);
       if (run !== request || controller.signal.aborted) return;
-      if (!doc) failure = "";
+      if (!doc || failure === refreshError) failure = "";
       // Keep a pending edit or confirmation bound to its original base.
       if (!["edit", "restore", "delete"].includes(mode)) doc = result;
     } catch (error) {
       if (run !== request || controller.signal.aborted) return;
       if (error instanceof Error && /^(401|403|404)\b/.test(error.message)) return lostAccess();
-      failure = "Couldn’t check this version. Try again.";
+      failure = refreshError;
     }
   }
 
@@ -87,7 +88,8 @@
 
   $effect(() => { if (dirty) return guardDraft(); });
   $effect(() => {
-    if (!doc || mode !== "compare") return;
+    // A version is immutable. Refreshing its history must not blank the comparison.
+    if (mode !== "compare" || unavailable) return;
     const abort = new AbortController();
     compared = null;
     failure = "";
@@ -141,7 +143,17 @@
       }
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) return lostAccess();
+      if (error instanceof ApiError && [401, 404].includes(error.status)) return lostAccess();
+      if (error instanceof ApiError && error.status === 403) {
+        // Refusing this write need not revoke read access. Session expiry is handled by the API client.
+        try {
+          await read(doc.version);
+        } catch (check) {
+          if (check instanceof Error && /^(401|403|404)\b/.test(check.message)) return lostAccess();
+        }
+        failure = action === "edit" ? "Save was refused. Copy your draft or try again." : "Change refused. Try again.";
+        return;
+      }
       if (error instanceof ApiError && error.status === 409) {
         try {
           const latest = await read(null);
@@ -218,6 +230,7 @@
             <Button disabled={busy || !dirty || tooLarge || !draft.trim()} onclick={() => write("edit")}>
               {conflict ? "Save mine as v" + (conflict.version + 1) : "Save version"}
             </Button>
+            {#if dirty}<Button variant="outline" disabled={busy} onclick={() => copy(draft)}><Copy />Copy draft</Button>{/if}
           {:else if !conflict && mode === "delete"}
             <Button disabled={busy} variant="destructive-solid" onclick={() => write("delete")}>Delete all versions</Button>
           {:else if !conflict}

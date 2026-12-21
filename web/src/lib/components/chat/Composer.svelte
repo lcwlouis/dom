@@ -6,14 +6,13 @@
   import SendIcon from "@lucide/svelte/icons/send";
   import X from "@lucide/svelte/icons/x";
   import { onMount, untrack } from "svelte";
-  import type { Card } from "$lib/components/artifacts/artifacts";
   import { ApiError, send } from "$lib/api";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import { Button } from "$lib/components/ui/button";
   import { useLookScope } from "$lib/look.svelte";
   import { toast } from "$lib/toast.svelte";
   import { cn } from "$lib/utils";
-  import { destinationLabel, draftKey, drafts, type Attachment, type Purpose, type SendError, type Submission } from "./drafts";
+  import { composerKey, destinationLabel, drafts, type Attachment, type Purpose, type SendError, type Submission } from "./drafts";
 
   // The conversation's composer. In your DM it is your own message to Dom, the same as typing it in Telegram (with a
   // photo or a file, POST /api/talk/send). In any other chat nothing goes to the chat from here: it adds a note to that
@@ -23,7 +22,6 @@
   // What is being written is kept in the page's draft book (drafts.ts), by destination, so switching chats and back
   // never loses it. Sending locks the destination; the answer clears only what was sent, and a failure keeps it.
   let {
-    revision = $bindable(null),
     full,
     chatId,
     title,
@@ -39,7 +37,6 @@
     blocked = "",
     recheck,
   }: {
-    revision?: Card | null;
     full: boolean;
     chatId: number | null;
     title: string;
@@ -66,15 +63,11 @@
   const fresh = $derived(look() === "new");
 
   // Where this composer writes, fixed for its life: the page mounts one per chat and side thread (Conversation).
-  const where = untrack(() => (side ? `:side${side.thread ?? `from${side.from}`}` : ""));
   const lockedSide = untrack(() => (side ? { ...side } : null));
   const lockedChat = untrack(() => chatId);
   const keyed = untrack(() => owner);
   // The new look keys a draft by owner, chat, topic, thread or anchor, and purpose; the classic page keeps its keys.
-  const keyFor = (purpose: Purpose) =>
-    keyed === undefined
-      ? `${lockedChat ?? "dm"}${where}:${purpose === "note" ? "note" : "message"}`
-      : draftKey({ owner: keyed, chat: lockedChat ?? keyed, thread: lockedSide?.thread, anchor: lockedSide?.from, purpose });
+  const keyFor = (purpose: Purpose) => composerKey(keyed, lockedChat, lockedSide, purpose);
   const messagePurpose: Purpose = untrack(() => (side ? "side" : "message"));
   const messageKey = keyFor(messagePurpose);
   const noteKey = keyFor("note");
@@ -91,6 +84,8 @@
   // with the draft for this destination; the classic page lets it go with the chat.
   const LIMITS = { photo: 8_000_000, file: 20_000_000 } as const;
   let attachment = $state.raw<Attachment | null>(untrack(() => (fresh ? drafts.attachment(messageKey) : null)));
+  // The pinned version lives with the draft, so a remounted composer still sends to it.
+  let revision = $state.raw(drafts.revision(messageKey));
   function attach(value: Attachment | null) {
     attachment = value;
     if (fresh) drafts.setAttachment(messageKey, value);
@@ -121,6 +116,7 @@
     if (!alive) return;
     draft = drafts.text(messageKey);
     note = drafts.text(noteKey);
+    revision = drafts.revision(messageKey);
     if (fresh) attachment = drafts.attachment(messageKey);
     pending = drafts.pending(messageKey) ?? drafts.pending(noteKey);
     failure = drafts.error(messageKey) ?? drafts.error(noteKey);
@@ -149,7 +145,7 @@
           ? { text: submission.text, file: submission.attachment.data, name: submission.attachment.name }
           : { text: submission.text };
     const target = lockedSide?.thread != null ? { thread: lockedSide.thread } : lockedSide?.from != null ? { side_from: lockedSide.from, request_id: submission.requestId } : {};
-    const selected = revision;
+    const selected = submission.revision;
     const artifact = selected ? { artifact_id: selected.id, artifact_version: selected.version } : {};
     let res: { command?: boolean; thread?: number | null };
     try {
@@ -172,15 +168,12 @@
     drafts.acknowledge(submission);
     if (lockedSide?.from != null && res.thread != null) {
       const thread = res.thread;
-      const threadKey = keyed === undefined
-        ? `${lockedChat ?? "dm"}:side${thread}:message`
-        : draftKey({ owner: keyed, chat: lockedChat ?? keyed, thread, purpose: "side" });
+      const threadKey = composerKey(keyed, lockedChat, { thread, from: null }, "side");
       // Only the composer currently showing this anchor should change the address.
       drafts.move(messageKey, threadKey, thread);
       return;
     }
     if (!alive) return;
-    if (revision === selected) revision = null;
     if (carried) clearAttachment();
     done = `Sent to ${submission.to}.`;
     await sent(res.command);
@@ -290,7 +283,7 @@
 {#if revision && full}
   <div class="flex items-center gap-2 border-t bg-tint px-3 py-1 text-meta">
     <span class="min-w-0 flex-1 truncate">Revising {revision.title} · v{revision.version}</span>
-    <IconButton label="Remove artifact" icon={X} onclick={() => revision = null} />
+    <IconButton label="Remove artifact" icon={X} onclick={() => drafts.setRevision(messageKey, null)} />
   </div>
 {/if}
 

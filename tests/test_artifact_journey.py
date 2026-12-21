@@ -228,3 +228,49 @@ async def test_saved_and_sent_claims_have_independent_evidence(make_app):
     assert "couldn't confirm the Telegram card" in await checked("Sent the draft card.")
     ledger.record(function, json.dumps(dict(data, card_confirmed=True)), ("artifact", "create", 0))
     assert "Sent the draft card." == await checked("Sent the draft card.")
+
+
+async def test_delete_during_dashboard_send_still_records_the_accepted_message(make_app, monkeypatch):
+    from dom import artifacts, talk
+
+    app = make_app()
+    handler = await capability(app)
+    doc = json.loads(await handler(CREATE, await request_turn(app, 1)))
+    send = app.bot.send_message
+
+    async def during_send(*args, **kwargs):
+        sent = await send(*args, **kwargs)
+        await artifacts.delete(app.store, OWNER, doc["id"], 1)
+        return sent
+
+    monkeypatch.setattr(app.bot, "send_message", during_send)
+    outcome = await talk.send_from_dashboard(app, "Change the heading", artifact_id=doc["id"], artifact_version=1)
+    recorded = await app.store.get_message(OWNER, outcome.msg_id)
+    assert recorded.origin == "dashboard-artifact" and recorded.text == "Change the heading"
+    assert not await artifacts.listing(app.store, OWNER)
+
+
+async def test_restarted_read_rebuilds_progress_and_rechecks_deletion(make_app):
+    from dom import artifacts, turn_log
+    from dom.artifact_tool import ARTIFACT_TOOL
+    from dom.dispatch import TurnAttempt
+    from test_agent import call
+
+    app = make_app()
+    handler = await capability(app)
+    doc = json.loads(await handler({**CREATE, "kind": "code", "body": "if (a < b && c > d) {}"}, await request_turn(app, 1)))
+    ctx = await request_turn(app, 2)
+    offered = {"artifact": ARTIFACT_TOOL}
+    cache = {}
+
+    async def read(turn):
+        attempt = TurnAttempt(asyncio.current_task(), 2, turn_log.TurnTrace(), app.dispatch.now(), tool_results=cache)
+        return await attempt.run_tool(call("artifact", {"action": "read"}), offered, turn)
+
+    result = await read(ctx)
+    restarted = replace(ctx, artifact_reads={})
+    assert await read(restarted) == result
+    assert restarted.artifact_reads == ctx.artifact_reads != {}
+    assert "literal" in ARTIFACT_TOOL.description and "&lt;" in result and "&amp;" in result
+    await artifacts.delete(app.store, OWNER, doc["id"], 1)
+    assert (await read(replace(ctx, artifact_reads={}))).startswith("error:")

@@ -25,9 +25,10 @@ for (const theme of ["light", "dark"] as const) {
       }, png.toString("base64"));
     };
     const canvas = await page.locator(".dashboard-new").evaluate(el => getComputedStyle(el).backgroundColor);
+    if (theme === "dark") expect(canvas).toBe("rgb(21, 23, 25)");
     await expect(page.locator("html")).toHaveCSS("background-color", canvas);
     const normal = theme === "light" ? "rgb(110, 135, 123)" : "rgb(121, 162, 142)";
-    const active = theme === "light" ? "rgb(36, 96, 74)" : "rgb(167, 225, 190)";
+    const active = theme === "light" ? "rgb(36, 96, 74)" : "rgb(157, 217, 184)";
     const row = (border: number, fill: string) =>
       Array.from({length: 16}, (_, i) => i < border || i >= 16 - border ? canvas : fill);
     await page.mouse.move(640, 48);

@@ -1782,7 +1782,9 @@ def _acceptance_summary(found: object) -> dict:
 
 def recovery_hint(receipt: dict) -> str:
     """One next step for incomplete work. Only use check evidence, never the worker's conclusions."""
-    required = CHECKS.get(receipt.get("checks"))
+    # Older receipts can list individual checks rather than a named suite.
+    suite = receipt.get("checks")
+    required = CHECKS.get(suite) if isinstance(suite, str) else None
     if receipt.get("outcome") not in ("partial", "blocked") or not required:
         return ""
     if receipt.get("secrets"):

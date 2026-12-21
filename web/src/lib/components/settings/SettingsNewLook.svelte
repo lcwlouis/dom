@@ -1233,6 +1233,15 @@
             queueMicrotask(() => { jumpTarget = ""; });
             target?.focus({preventScroll: true});
             target?.scrollIntoView({block: "start"});
+            // Web fonts can reflow all the rows above a deep jump.
+            if (target && document.fonts.status === "loading") {
+              const y = window.scrollY;
+              void document.fonts.ready.then(() => {
+                if (document.activeElement === target && window.scrollY === y) {
+                  target.scrollIntoView({block: "start"});
+                }
+              });
+            }
           }}>
             <option value="">Jump to section…</option>
             {#each visibleSections as group (group.id)}

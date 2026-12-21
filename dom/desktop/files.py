@@ -146,6 +146,20 @@ class InvalidExport(SandboxError):
 def _verify_table(data: bytes, delimiter: str, populated: bool) -> None:
     """Check the downloaded table once, including the last record. No site interaction."""
     encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    try:
+        _read_table(data, delimiter, populated, encoding)
+    except UnicodeDecodeError as exc:
+        # A cut-off multibyte character is evidence of truncation. Some
+        # spreadsheet exports use Windows Western text instead of UTF-8.
+        if encoding != "utf-8-sig" or exc.reason == "unexpected end of data":
+            raise InvalidExport from None
+        try:
+            _read_table(data, delimiter, populated, "cp1252")
+        except UnicodeDecodeError:
+            raise InvalidExport from None
+
+
+def _read_table(data: bytes, delimiter: str, populated: bool, encoding: str) -> None:
     with TextIOWrapper(BytesIO(data), encoding=encoding, newline="") as stream:
         # Bound a single record before csv.reader allocates a list of cells. Quoted fields can span lines.
         remaining = 0
@@ -158,9 +172,20 @@ def _verify_table(data: bytes, delimiter: str, populated: bool) -> None:
                     raise InvalidExport
                 yield line
 
+        # Recognise a regional CSV separator from the header alone. Decimal
+        # commas in the data must not change the delimiter.
+        header = stream.readline(256 * 1024 + 1)
+        if re.match(r"(?i)^account:\s+[^,;\t]+$", header.strip()):
+            header_start = stream.tell()
+            header = stream.readline(256 * 1024 + 1)
+            stream.seek(header_start)
+        else:
+            stream.seek(0)
+        if delimiter == "," and ";" in header and "," not in header:
+            delimiter = ";"
         rows = csv.reader(lines(), delimiter=delimiter, strict=True)
         width = None
-        has_data = False
+        has_data = footer = False
         try:
             while True:
                 remaining = 256 * 1024
@@ -169,22 +194,28 @@ def _verify_table(data: bytes, delimiter: str, populated: bool) -> None:
                     break
                 if not row:
                     continue
+                if footer:
+                    raise InvalidExport
                 if width is None:
                     first = row[0].lstrip()
-                    if not any(cell.strip() for cell in row) or first.startswith(("<", "{", "[")):
+                    if (not any(cell.strip() for cell in row) or first.startswith(("<", "{"))
+                            or first.startswith("[") and not re.fullmatch(r"\[[A-Za-z_]\w*\]", first)):
                         raise InvalidExport
                     # Plain login errors and a table using the wrong separator can parse as one column.
                     if len(row) == 1 and (
-                        ("\t" if delimiter == "," else ",") in first
-                        or re.match(r"(?:please\s+)?(?:sign in|log in|access denied|unauthorized|error|forbidden)\b", first, re.I)
+                        ("\t" if delimiter != "\t" else ",") in first
+                        or re.match(r"(?:please\s+)?(?:sign in|log in|access denied|unauthorized|error(?! code$)|forbidden)\b", first, re.I)
                     ):
                         raise InvalidExport
                     width = len(row)
                 elif len(row) != width:
-                    raise InvalidExport
+                    # Some reports end with a short summary, never a data row.
+                    if not (has_data and 1 < len(row) < width and row[0].strip().casefold() == "total"):
+                        raise InvalidExport
+                    footer = True
                 elif any(cell.strip() for cell in row):
                     has_data = True
-        except (UnicodeError, csv.Error):
+        except csv.Error:
             raise InvalidExport from None
         if width is None or (populated and not has_data):
             raise InvalidExport
