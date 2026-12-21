@@ -85,12 +85,15 @@ def inbox_row(conn: sqlite3.Connection, inbox_id: int) -> dict[str, Any] | None:
 
 def waiting_changes(conn: sqlite3.Connection) -> dict[int, str]:
     """Fact id -> the words a change waiting for the owner's OK would give it ("" for one that takes it out): an open
-    Disputed card or a pending memory-edit card on the fact. Each fact has one such question (R3-1)."""
+    Disputed card or a pending memory-edit card. Ignore an edit whose recorded version no longer matches, even
+    before stale proposals are closed. Unversioned cards still count as a waiting question (R3-1)."""
     found: dict[int, str] = {}
     for fact_id, text in conn.execute(
         "SELECT json_extract(body_json, '$.fact'), json_extract(body_json, '$.new') FROM proposals "
         "WHERE kind = 'memory_edit' AND status = 'pending' AND json_valid(body_json) "
-        "AND json_type(body_json, '$.fact') = 'integer' ORDER BY id",
+        "AND json_type(body_json, '$.fact') = 'integer' AND (json_extract(body_json, '$.version') IS NULL OR "
+        "json_extract(body_json, '$.version') = (SELECT content_hash FROM memory_facts "
+        "WHERE id = json_extract(body_json, '$.fact'))) ORDER BY id",
     ):
         found[int(fact_id)] = str(text or "")
     for fact_id, text, payload in conn.execute(

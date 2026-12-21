@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from dom import notes
 from dom.memory import db
 from dom.memory import visibility as vis
-from dom.memory.prompt import OLD, Views, fact_line, heard, _speakers
+from dom.memory.prompt import OLD, Views, fact_line, heard, _speakers, waiting_for_chat
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -224,7 +224,8 @@ def _recall(
     if not found:
         return "", uses
     speakers = _speakers(conn, found)
-    lines = [f"{fact_line(f, speakers)} (about {f['entity_label'] if f['entity_kind'] != 'owner' else 'you'})"
+    waiting = waiting_for_chat(conn, owner_id, scope, chat_id)
+    lines = [f"{fact_line(f, speakers, waiting)} (about {f['entity_label'] if f['entity_kind'] != 'owner' else 'you'})"
              for f in found]
     return (
         "<recalled_memory>\nFacts from your memory that may bear on what was just said; not loaded above.\n"

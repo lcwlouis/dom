@@ -143,6 +143,11 @@ def shared_fact(fact: dict[str, Any], owner_chat: str) -> bool:
     return db.audience(fact, owner_chat) == vis.ANY and fact["entity_kind"] not in ("person", "owner")
 
 
+def waiting_for_chat(conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str) -> dict[int, str]:
+    """A proposed change may quote a different chat, even when the underlying fact is shared."""
+    return db.waiting_changes(conn) if scope == "owner_dm" and str(chat_id) == str(owner_id) else {}
+
+
 def render(
     conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, participant_ids: list[int],
 ) -> Views:
@@ -158,7 +163,7 @@ def render(
     speakers = _speakers(conn, [*shared, *chat_hot, *warm])
     # The waiting words can come from any chat, so only the owner's DM reads them. The shared block stays the same in
     # every chat, so a shared fact with a change waiting is repeated, marked, in the DM's own Always in mind block.
-    waiting = db.waiting_changes(conn) if scope == "owner_dm" else {}
+    waiting = waiting_for_chat(conn, owner_id, scope, chat_id)
     chat_lines = [*chat_hot, *(f for f in shared if f["id"] in waiting)]
     notes: dict[str, str] = {}
     if chat_lines:

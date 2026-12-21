@@ -6,9 +6,10 @@ from datetime import date, timedelta, timezone
 
 import pytest
 from test_memory_prompt import BASE, OTHER, _msg, _turn, add, everything, human, layered_app, tx, view
-from tghelpers import FRIEND, GROUP, OWNER, turn_requests
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, turn_requests
 
-from dom.memory import db, demotion, engine, recall
+from dom import side_threads
+from dom.memory import dashboard, db, demotion, edits, engine, recall
 from dom.presence import parse_habits
 from dom.prompt import PromptCache
 
@@ -214,6 +215,118 @@ def test_a_moved_day_moves_the_plans_end_so_ageing_keeps_it(store):
     assert "Thursday 24 Dec" not in group_text(store)
 
 
+def test_a_rehearsal_added_to_the_plan_does_not_expire_the_meeting_early(store):
+    with store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "Meeting")
+        meeting = unit.add(db.owner_entity(conn, OWNER), "Lantern club on 24 Dec 2026", voice="said",
+                           source_kind="owner", kind="plan", valid_until="2026-12-24", event_date="2026-12-24")
+    correct(store, meeting, "Lantern club on 24 Dec 2026, rehearsal on 22 Dec 2026")
+    assert tx(store, lambda c: demotion.age_plans(c, date(2026, 12, 23))) == 0
+    assert db.fact_row(store._conn, meeting)["event_date"] == "2026-12-24"
+    assert tx(store, lambda c: demotion.age_plans(c, date(2026, 12, 25))) == 1
+
+
+@pytest.mark.parametrize("new", [
+    "Lantern club moved from 22 Dec 2026 to 24 Dec 2026",
+    "Lantern club on 24 Dec 2026, moved from 22 Dec",
+])
+def test_the_old_day_named_as_the_origin_of_a_move_does_not_keep_the_old_end(new):
+    assert engine.moved_day("2026-12-22", "Lantern club on 22 Dec 2026", new) == "2026-12-24"
+
+
+def test_only_live_facts_move_up_and_a_correction_survives_both_moves_and_restart(make_app):
+    now = BASE.replace(year=2026, day=23)
+    store = make_app().store
+    club = add(store, "topic", OLD, override=f"chat:{GROUP}")
+    correction = correct(store, club, NEW)
+    forgotten = add(store, "topic", "Lantern club parade", override=f"chat:{GROUP}")
+    with store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "Opening night")
+        expired = unit.add(db.owner_entity(conn, OWNER), "Lantern club rehearsal on 22 Dec 2026", voice="said",
+                           source_kind="owner", kind="plan", valid_until="2026-12-22", override=f"chat:{GROUP}")
+        for days in (3, 2, 1):
+            db.used(conn, [club, forgotten, expired], (now - timedelta(days=days)).isoformat())
+        engine.forget_fact(conn, forgotten)
+        result = demotion.upkeep(conn, now.date(), 5000, now)
+        assert (result["aged"], result["promoted"]) == (1, 1)
+        assert db.fact_row(conn, expired)["status"] == "past"
+        assert db.fact_row(conn, club)["layer"] == "hot"
+        assert forgotten not in db.recent_uses(conn, BASE.isoformat())
+    assert_current(store, shown=NEW, hidden=OLD)
+    assert NEW not in everything(view(store, "friend_dm", FRIEND, [FRIEND]))
+    store.close()
+
+    back = make_app().store
+    later = now + demotion.UNUSED
+    assert tx(back, lambda c: demotion.upkeep(c, later.date(), 5000, later))["moved"] == 1
+    assert club not in view(back, "group", GROUP, [FRIEND]).loaded
+    assert recalled(back, "group", GROUP, [FRIEND], "lantern club") == [NEW]
+    assert recalled(back, "friend_dm", FRIEND, [FRIEND], "lantern club") == []
+    tx(back, lambda c: engine.undo_unit(c, correction))
+    assert recalled(back, "group", GROUP, [FRIEND], "lantern club") == [OLD]
+    assert db.fact_row(back._conn, club)["layer"] == "warm"
+
+
+@pytest.mark.parametrize("policy", ["ask", "locked"])
+def test_accepting_a_disputed_plan_keeps_the_owners_move_policy(store, policy):
+    with store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "Meeting")
+        meeting = unit.add(db.owner_entity(conn, OWNER), "Lantern club on 22 Dec 2026", voice="said",
+                           source_kind="owner", kind="plan", valid_until="2026-12-22", layer="hot", policy=policy)
+        card = unit.inbox_create("disputed", "Lantern club on 24 Dec 2026", "New day", target_fact_id=meeting)
+        dashboard.resolve(conn, OWNER, card, "accept", None, BASE)
+        replacement = db.fact_row(conn, meeting)["superseded_by_fact_id"]
+        assert db.fact_row(conn, replacement)["demote_policy"] == policy
+        assert demotion.age_plans(conn, date(2026, 12, 25)) == (0 if policy == "locked" else 1)
+
+
+@pytest.mark.parametrize("outdated", [False, True])
+def test_recall_marks_a_pending_change_only_for_the_owner(store, outdated):
+    club = add(store, "topic", OLD, override="any")
+    with store._tx() as conn:
+        unit = engine.open_unit(conn, "memory_pass", "Venue disputed")
+        card = unit.inbox_create("disputed", NEW, "Check venue", target_fact_id=club,
+                                 payload='{"op":"outdated"}' if outdated else '{"op":"update"}')
+
+    def block(scope, chat, people):
+        loaded = view(store, scope, chat, people).loaded
+        assert club not in loaded
+        return tx(store, lambda c: recall._recall(c, OWNER, scope, chat, people, ["lantern club"], loaded))[0]
+
+    for scope, chat in (("group", GROUP), ("friend_dm", FRIEND)):
+        public = block(scope, chat, [FRIEND])
+        assert OLD in public and "Mill Annex" not in public and "pending" not in public
+    owner = block("owner_dm", OWNER, [OWNER])
+    if outdated:
+        assert f"(pending the owner's OK to drop this: {OLD})" in owner
+    else:
+        assert "(pending the owner's OK: Harbour Hall → Mill Annex)" in owner and OLD not in owner
+    tx(store, lambda c: dashboard.resolve(c, OWNER, card, "dismiss", None, BASE))
+    settled = block("owner_dm", OWNER, [OWNER])
+    assert OLD in settled and "pending" not in settled and "Mill Annex" not in settled
+
+
+async def test_an_edit_overtaken_by_a_correction_stops_qualifying_the_new_words(store):
+    club = add(store, "owner", OLD)
+    request = {"op": "replace", "fact": club, "text": "the lantern club meets at Pier Shed", "reason": "New venue"}
+    title, body = tx(store, lambda c: edits.prepare(c, OWNER, request))
+    await store.create_proposal("memory_edit", title, body, "chat", BASE.isoformat())
+    assert "Pier Shed" in everything(view(store, "owner_dm", OWNER))
+    correct(store, club, NEW)
+    assert tx(store, lambda c: edits.overtaken(c, body)) == "superseded"
+    # Between the edit and the next proposal cleanup, the old card cannot be applied.
+    prompt = everything(view(store, "owner_dm", OWNER))
+    assert NEW in prompt and "Pier Shed" not in prompt and "pending" not in prompt
+
+
+def test_only_the_actual_owner_dm_sees_disputed_words_on_a_shared_fact(store):
+    club = add(store, "topic", OLD, override="any", layer="hot")
+    with store._tx() as conn:
+        engine.open_unit(conn, "memory_pass", "Venue").inbox_create("disputed", NEW, "Check", target_fact_id=club)
+    assert "Mill Annex" in everything(view(store, "owner_dm", OWNER))
+    assert "Mill Annex" not in everything(view(store, "owner_dm", FRIEND))
+
+
 # ---- a real scripted turn -------------------------------------------------------------------------------------------
 
 REPLY = '{"no_response": false, "react": null, "bubbles": [{"text": "Mill Annex, bring the lanterns then."}]}'
@@ -226,10 +339,56 @@ def prompt_of(request):
     return "\n".join(m["content"] for m in request["messages"] if isinstance(m["content"], str))
 
 
+def recall_block(prompt):
+    # The frame also names the tag, before the chat history and the actual turn note.
+    _, start, rest = prompt.rpartition("<recalled_memory>\n")
+    block, end, _ = rest.partition("</recalled_memory>")
+    assert start and end
+    return block
+
+
 async def ready_chats(app):
     for chat, title in ((OWNER, "Owner"), (GROUP, "Study Group")):
         await app.store.set_chat_auth_status(chat, "approved", title=title)
         await app.dispatch.presence.wake(chat, parse_habits(""))
+
+
+async def test_reopening_a_group_thread_after_a_restart_uses_the_new_day_and_the_right_fran(make_app):
+    app = await layered_app(make_app, ())
+    await ready_chats(app)
+    with app.store._tx() as conn:
+        db.person_entity(conn, OWNER, OTHER, "Fran")
+    add(app.store, "other", "Fran brings red lanterns", override="any")
+    add(app.store, "friend", "Fran brings blue lanterns", voice="inferred", override="any")
+    add(app.store, "owner", PRIVATE)
+    old = "Lantern club on Tuesday 22 Dec 2026"
+    new = "Lantern club on Thursday 24 Dec 2026"
+    club = add(app.store, "topic", old, override=f"chat:{GROUP}")
+    anchor = _msg(1, chat_id=GROUP, sender=OTHER, text="Packing list for the club")
+    await app.store.record_new_message(anchor)
+    thread = await side_threads.start(app.store, GROUP, anchor, "telegram")
+    earlier = _msg(2, chat_id=GROUP, sender=FRIEND, text=old)
+    await app.store.record_new_message(earlier.model_copy(update={"thread_id": thread.thread_id}))
+    await app.store.mark_chat_read(GROUP, 2)
+    await app.store.advance_memory_cursor(GROUP, 2)
+    correct(app.store, club, new)
+    app.store.close()
+
+    back = await layered_app(make_app, ('{"bubbles":[{"text":"Thursday 24 Dec."}]}',))
+    await ready_chats(back)
+    question = _msg(3, chat_id=GROUP, sender=FRIEND, text="When do we bring the lanterns to the club?")
+    await back.store.record_new_message(question.model_copy(update={"thread_id": thread.thread_id}))
+    await back.dispatch.tick()
+    await drain_dispatch(back.dispatch)
+    request, = turn_requests(back)
+    sent = prompt_of(request)
+    assert "This is a side thread here" in sent and "Packing list for the club" in sent
+    assert old in sent.partition("<chat_window ")[2].partition("</chat_window>")[0]
+    block = recall_block(sent)
+    assert new in block and old not in block
+    assert "[Dom inferred] Fran brings blue lanterns" in sent
+    assert "red lanterns" not in sent and PRIVATE not in sent
+    assert [call[2] for call in back.bot.of("send", GROUP)] == ["Thursday 24 Dec."]
 
 
 async def test_a_scripted_turn_sends_the_corrected_venue_to_the_model_and_the_reply_stays_out_of_memory(make_app):
@@ -298,8 +457,7 @@ async def test_a_short_follow_up_after_a_long_message_reaches_the_recall_block(m
     request, = turn_requests(app)
     prompt = prompt_of(request)
     assert paste in prompt and "Where do we bring the lanterns?" in prompt
-    block = prompt.partition("<recalled_memory>")[2].partition("</recalled_memory>")[0]
-    assert NEW in block
+    assert NEW in recall_block(prompt)
 
 
 async def test_when_the_conversation_trims_recall_still_supplies_the_correction(make_app):
@@ -318,4 +476,4 @@ async def test_when_the_conversation_trims_recall_still_supplies_the_correction(
     prompt = prompt_of(request)
     window = prompt.partition("<chat_window ")[2].partition("</chat_window>")[0]
     assert "Different subject 20" in window and OLD not in window and NEW not in window
-    assert OLD not in prompt and NEW in prompt.partition("<recalled_memory>")[2].partition("</recalled_memory>")[0]
+    assert OLD not in prompt and NEW in recall_block(prompt)
