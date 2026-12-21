@@ -27,7 +27,9 @@ from dom.bench.transport import OVER_BUDGET
 from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
 from dom.salvage import lookup_reply
 from dom.turn_ledger import (
-    FOLLOW_UP_OPEN, GOAL_UNCHANGED, NOT_DONE, NOTHING_TO_BACK, UNSET_REMINDER, WAITING_LINE, WAITING_TASK_LINE,
+    FOLLOW_UP_OPEN, GOAL_UNCHANGED, NO_TIMINGS, NOT_DONE, NOTHING_TO_BACK, PENDING_REPORT, QUEUE_REPORT,
+    TIMING_LIMIT, UNSET_REMINDER,
+    WAITING_LINE, WAITING_TASK_LINE,
 )
 
 Label = Literal["first", "repair", "edited", "silent", "stand-in", "call-failed", "over-call-budget", "unattributed"]
@@ -120,6 +122,11 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
     # for this receipt, even if it happened to propose the same words.
     if "Queued build receipt" in steps and sent == Actions(bubbles=[Bubble(text=QUEUED_BUILD)]):
         return result("stand-in", "queued build receipt")
+    if "Queue receipt" in steps and text in (QUEUE_REPORT, PENDING_REPORT) and sent == Actions(bubbles=[Bubble(text=text)]):
+        return result("stand-in", "queue receipt")
+    if ("Timing receipt" in steps and len(sent.bubbles) == 1 and sent == Actions(bubbles=[Bubble(text=text)])
+            and (text.endswith(TIMING_LIMIT) or text == NO_TIMINGS)):
+        return result("stand-in", "timing receipt")
     if len(sent.bubbles) == 1 and sent.bubbles[0].text in STAND_INS:
         return result("stand-in")
     if named.candidate is None:

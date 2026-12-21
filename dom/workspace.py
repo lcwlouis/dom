@@ -98,6 +98,10 @@ def safe_name(raw: str | None) -> str:
     """A file name safe to create: no folders, nothing hidden, plain characters, a bounded length."""
     base = PurePosixPath((raw or "").replace("\\", "/")).name
     cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", base).strip("._-")
+    # When the entire stem was replaced, keep a real extension for previews.
+    original, _, ext = base.rpartition(".")
+    if original and re.fullmatch(r"[a-zA-Z0-9]{1,10}", ext) and cleaned == ext and any(not ch.isascii() for ch in original):
+        return "document." + ext
     stem, dot, suffix = cleaned.rpartition(".")
     if dot and len(suffix) <= 10 and stem:
         return stem[: MAX_NAME - len(suffix) - 1] + "." + suffix

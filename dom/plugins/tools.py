@@ -89,7 +89,33 @@ def _money_examples(fields: list[str], total: str) -> dict:
     return cases
 
 
-def draft_page_spec(value: object) -> dict | None:
+# A bare dollar sign does not choose a country. Only simplify the generated
+# shorthand on a new page, before creating examples. Never rename stored fields.
+_DOLLAR_NAMES = {
+    "usd": (r"(?-i:US)|u\.s\.|american|united states", "US"),
+    "sgd": ("singapore|singaporean|sg", "S|SG"),
+    "cad": ("canadian|canada|ca", "C|CA"), "aud": ("australian|australia|au", "A|AU"),
+    "nzd": ("new zealand|nz", "NZ"), "hkd": ("hong kong|hk", "HK"),
+    "twd": ("taiwan|new taiwan", "NT"), "bnd": ("brunei", "B"),
+}
+
+
+def _neutral_total(name: str, owner_text: str) -> str:
+    """On fresh shorthand only, strip a dollar denomination the owner did not supply."""
+    if not owner_text:
+        return name  # existing manifest or replay
+    for code, (country, symbol) in _DOLLAR_NAMES.items():
+        if not (name.endswith("_" + code) or name.startswith(code + "_")):
+            continue
+        # Don't read "us $40" as US dollars or match S$ inside US$.
+        if re.search(rf"\b(?:{re.escape(name)}|{code})\b|\b(?:{country})[ -]+dollars?\b"
+                     rf"|\b(?:{symbol})\$|\b(?:{country})\s*\$", owner_text, re.I):
+            return name
+        return name.removesuffix("_" + code).removeprefix(code + "_")
+    return name
+
+
+def draft_page_spec(value: object, *, owner_text: str = "") -> dict | None:
     """Compile fixed template copy before approval. Never rewrite a saved contract during acceptance."""
     if isinstance(value, str):
         value = _page_object(value)
@@ -109,6 +135,11 @@ def draft_page_spec(value: object) -> dict | None:
                 and all(isinstance(key, str) and key.isascii() for key in fields)):
             proposed = {**records, "fields": [key.lower() for key in fields], "list_total": total.lower()}
             if set(records) == {"fields", "list_total"} and len(fields) <= 12:
+                fields = [_neutral_total(key, owner_text) for key in proposed["fields"]]
+                if len(set(fields)) < len(set(proposed["fields"])):
+                    raise projects.ProjectError("Use a distinct money field without guessing the currency")
+                proposed["fields"] = fields
+                proposed["list_total"] = _neutral_total(proposed["list_total"], owner_text)
                 proposed.update(_money_examples(proposed["fields"], proposed["list_total"]))
             reject = records.get("reject")
             if isinstance(reject, dict):
@@ -174,7 +205,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         urls = projects.check_samples(args.get("sample_urls"))
         if isinstance(requested_page, str):
             requested_page = _page_object(requested_page)
-        spec = draft_page_spec(requested_page)
+        existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
+        spec = draft_page_spec(requested_page, owner_text="\n".join(ctx.owner_texts or ()) if existing is None else "")
         page = spec or {}
         if money_total and preflight and not page.get("records", {}).get("list_total"):
             raise ValueError("The checked money total is missing. Give the requested field as records.list_total")
@@ -188,7 +220,6 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
                 labels.extend([*case["values"], *case.get("input", []), case.get("row") or case["message"]])
         check_local_private_text(app.config, app.home, [name, brief, why or "", *labels])
         check_url_private_text(app.config, app.home, urls)
-        existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
     except (ValueError, projects.ProjectError) as error:
         page_requested = args.get("page") not in (None, False, projects.NO_PAGE)
         retry = " Before retrying this page, call page_capabilities again." if page_requested else ""
@@ -294,8 +325,8 @@ async def try_again(app: App, task_id: int) -> tuple[bool, str]:
 
 
 QUEUED_NOTE = ("A build was queued; it has not run yet. No plugin card exists: one appears only if the build ends done, "
-               "with a plugin that loads and passes your checks. Don't tell the owner a card is waiting; say the build "
-               "is on and that you'll tell him how it went.")
+               "with a plugin that loads and passes your checks. Don't tell the owner a card is waiting; say it is queued, "
+               "not running, and that you'll tell him how it went.")
 
 
 async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
@@ -314,6 +345,8 @@ async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
     ctx.page_preflight.needs = (ctx.chat_id, scope, state, image)
     ctx.page_preflight.expires = time.monotonic() + 300
     lines = [f"Shared state: {'required' if state != 'none' else 'not requested'}."]
+    if state == "records":
+        lines.append("Keep amount names neutral unless the owner names a currency. Dollars alone do not imply USD.")
     if money_total:
         lines.append("Use group scope, shared_state=true and records with just fields (lowercase, in order) "
                      "and list_total (the requested money field). Dom generates all examples.")

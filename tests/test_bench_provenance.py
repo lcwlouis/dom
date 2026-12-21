@@ -246,3 +246,15 @@ def test_queued_build_receipt_is_a_stand_in_only_with_exact_evidence():
     assert attribute(calls, steps, sent("another line")).label == "unattributed"
     assert attribute(calls, ["final"], sent(line)).label == "unattributed"
     assert attribute([chat(answer(line))], ["final"], sent(line)).label == "first"
+
+
+def test_receipt_replacing_entire_answer_gets_no_model_credit():
+    from dom.turn_ledger import QUEUE_REPORT, TIMING_LIMIT
+
+    calls = [chat(answer("Already running."))]
+    for step, line in [("Queue receipt", QUEUE_REPORT),
+                       ("Timing receipt", f"The median was 2 seconds and the slowest was 4 seconds. {TIMING_LIMIT}")]:
+        steps = ["Unsupported action claim blocked", step, "final"]
+        assert attribute(calls, steps, sent(line)).label == "stand-in"
+        assert attribute(calls, steps, sent(line, private=True)).label == "unattributed"
+        assert attribute(calls, ["final"], sent(line)).label == "unattributed"

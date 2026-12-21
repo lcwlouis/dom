@@ -575,7 +575,8 @@ class ProposalsMixin:
             if item_id is not None:
                 predicate, order, params = "WHERE c.id = ?", "", (item_id,)
             return [dict(row) for row in self._conn.execute(
-                "SELECT c.*, p.status AS approval_status, p.created_at AS card_created_at, p.body_json AS proposal_body_json, "
+                "SELECT c.*, json_extract(c.status_history, '$[#-1].retry_at') AS retry_at, "
+                "p.status AS approval_status, p.created_at AS card_created_at, p.body_json AS proposal_body_json, "
                 "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title, "
                 "(SELECT shadow FROM mind WHERE id = c.mind_id) AS mind_shadow, "
                 "(SELECT state FROM mind WHERE id = c.mind_id) AS mind_state, "
@@ -605,6 +606,7 @@ class ProposalsMixin:
         self, item_id: int, before: str, after: str, at: str, *, target: int | None = None,
         day_start: str | None = None, reason: str | None = None, sent_msg_id: int | None = None,
         text: str | None = None, quiet: bool = False, note: str | None = None, held: bool = False,
+        retry_at: str | None = None,
     ) -> bool:
         """Move one delivery from `before` to `after`. `held` (a drop that is a wait): the follow-up it carries goes back
         to waiting for its moment instead of being dropped with it. `text` replaces what it says (a ping sent in Dom's own words);
@@ -614,7 +616,8 @@ class ProposalsMixin:
             event = None
             with self._tx() as conn:
                 row = conn.execute(
-                    "SELECT c.*, p.status AS approval_status, p.created_at AS card_created_at, "
+                    "SELECT c.*, json_extract(c.status_history, '$[#-1].retry_at') AS retry_at, "
+                    "p.status AS approval_status, p.created_at AS card_created_at, "
                     f"COALESCE({OPENER_BODY}, 0) AS opener, p.body_json AS approved_body, "
                     "(SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
                     "FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id WHERE c.id = ? AND c.status = ?",
@@ -622,6 +625,8 @@ class ProposalsMixin:
                 ).fetchone()
                 if row is None or (target is not None and target != row["target_chat_id"]):
                     return False
+                if after == "sending" and row["retry_at"] and datetime.fromisoformat(at) < datetime.fromisoformat(row["retry_at"]):
+                    return False  # even a worker holding a stale queue row must respect Telegram's wait
                 if after == "sending" and row["send_after"] is not None and (
                     row["preview_msg_id"] is None or datetime.fromisoformat(at) < datetime.fromisoformat(row["send_after"])
                 ):
@@ -668,6 +673,12 @@ class ProposalsMixin:
                     "status_history = json_insert(status_history, '$[#]', json_object('status', ?, 'at', ?)) WHERE id = ?",
                     (status, at, why, sent_msg_id, status, at, status, at, status, status, at, item_id),
                 )
+                if retry_at and status == "queued":
+                    # Persist the delay on this transition only. send_after is reserved for undo previews.
+                    conn.execute(
+                        "UPDATE cross_chat SET status_history = json_set(status_history, '$[#-1].retry_at', ?) WHERE id = ?",
+                        (retry_at, item_id),
+                    )
                 if text is not None:
                     conn.execute("UPDATE cross_chat SET text = ? WHERE id = ?", (text, item_id))
                 if quiet:

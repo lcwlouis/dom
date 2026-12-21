@@ -274,3 +274,42 @@ async def test_delivery_rechecks_the_card_and_target_after_typing(make_app, chan
     assert [step["status"] for step in json.loads(row["status_history"])] == [
         "awaiting_approval", "queued", "sending", "dropped",
     ]
+
+
+@pytest.mark.parametrize("after", ["ready", "expired", "changed"])
+async def test_explicit_long_flood_wait_keeps_only_the_approved_delivery(make_app, monkeypatch, after):
+    app = make_app()
+    await approve_chat(app, GROUP)
+    await draft(app)
+    [card] = await app.proposals.pending()
+    await app.proposals.decide(card["id"], True, revision=SERVER)
+
+    async def flood(*args, **kwargs):
+        raise TelegramRetryAfter(method=SendMessage(chat_id=GROUP, text="Test"), message="Wait", retry_after=60)
+
+    monkeypatch.setattr(app.bot, "send_message", flood)
+    assert await app.dispatch.cross_chat.process_one()
+    [item] = await app.store.cross_chat_items()
+    assert item["status"] == "queued"
+    assert not await app.dispatch.cross_chat.process_one()
+    assert not await app.store.change_cross_chat(item["id"], "queued", "sending", app.dispatch.now().isoformat())
+
+    await app.dispatch.close()
+    app.store.close()
+    restarted = make_app()
+    clock = restarted.dispatch.now
+    clock.at = app.dispatch.now() + timedelta(seconds=59)
+    await restarted.dispatch.cross_chat.reconcile()
+    await process_ready(restarted)
+    assert not restarted.bot.of("send", GROUP)
+    if after == "changed":
+        def edit():
+            with restarted.store._tx() as conn:
+                conn.execute("UPDATE cross_chat SET text = 'Other text' WHERE id = ?", (item["id"],))
+        await restarted.store._run(edit)
+    clock.advance(seconds=1 if after != "expired" else 7200)
+    await process_ready(restarted)
+    await process_ready(restarted)
+    [done] = await restarted.store.cross_chat_items()
+    assert done["status"] == ("sent" if after == "ready" else "dropped")
+    assert len(restarted.bot.of("send", GROUP)) == int(after == "ready")

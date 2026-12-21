@@ -153,6 +153,8 @@ async def upload_file(request: Request) -> dict:
 async def delete_file(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Remove)
+    if PurePosixPath(update.path).parts == (workspace.SHARED_DIR,):
+        raise HTTPException(422, "The shared folder is part of the workspace. You can delete its contents.")
     try:
         kind = await asyncio.to_thread(workspace.workspace(app.home.root).delete, update.path)
     except WorkspaceError as error:
