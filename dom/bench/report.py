@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from dom.bench import conversation
 from dom.bench.cases import Case
 from dom.bench.verdict import Verdict, baseline_gates, by_owner, case_result, hard_failures
 
@@ -43,6 +44,7 @@ def run_report(name: str, manifest: dict, scores: dict, cases: list[Case]) -> st
     lines += _sections(scores)
     lines += _cases(scores, cases)
     lines += _flagged(scores)
+    lines += _conversation(conversation.summary(scores))
     lines += _speed(scores.get("speed") or {})
     lines += _portability(scores.get("portability") or {})
     lines += _owners(by_owner(scores))
@@ -111,6 +113,29 @@ def _flagged(scores: dict) -> list[str]:
             for sample in each["samples"]
             if sample.get("flag") and sample.get("label") in ("silent", "call-failed", "over-call-budget")]
     return ["", "## Flagged samples", "", *rows] if rows else []
+
+
+def _conversation(groups: dict, *, paired: bool = False) -> list[str]:
+    if not groups:
+        return []
+    title = "Matched conversation samples" if paired else "Conversation samples"
+    lines = ["", f"## {title}", "",
+             "| Group | Samples | Offered | Chose first | Readable | Repair requested | Sent | Effects | Useful ms p50 / p90 (n) |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    for group, row in groups.items():
+        cells = [f"{yes}/{count}" if count else "-" for yes, count in
+                 (row[key] for key in ("offered", "requested", "readable", "repair", "sent", "effects"))]
+        p50, p90, count = row["useful_ms"]
+        timing = f"{p50} / {p90} ({count})" if count else "-"
+        lines.append(f"| {group} | {row['samples']} | " + " | ".join(cells) + f" | {timing} |")
+    return [*lines, "",
+            "Counts use applicable observations only. Offered and Chose first refer to any required tool in the "
+            "first request and the first tool named in its response. Readable measures whether Dom parsed the "
+            "first non-tool response, including intentional silence. Repair counts requests even when discarded.",
+            "", "Sent includes cards, edits and reactions to the simulated chat. Effects counts samples passing "
+            "all declared reminder, proposal, draft or build checks. Useful time starts at driver entry and ends "
+            "at the first recorded useful response. Comparisons time only samples with both measurements. "
+            "Missing observations are excluded. These figures are diagnostic."]
 
 
 def _speed(speed: dict) -> list[str]:
@@ -226,6 +251,7 @@ def verdict_report(base_name: str, cand_name: str, result: Verdict, *, no_judge:
                   for side in ("baseline", "candidate")]
     if result.flags:
         lines += ["", f"Thinking above twice the baseline's (information): {', '.join(result.flags)}"]
+    lines += _conversation(result.conversation, paired=True)
     lines += _portability_diff(result.portability)
     if result.hard_failures:
         lines += ["", "## Hard gates failed", ""]

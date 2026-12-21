@@ -1,0 +1,79 @@
+"""The outcome of a turn, its first attempt and its side effects can disagree."""
+
+from copy import deepcopy
+
+import pytest
+
+from bench_case_helper import case_by_id, scripted_settings
+from dom.bench import conversation, report, verdict
+from dom.bench.capture import run_case
+
+
+async def capture(case_id, workdir, template, script="scripted"):
+    case = case_by_id(case_id)
+    calls, outcome = await run_case(case, 0, scripted_settings(workdir, template, script=script))
+    return case, {"manifest": {"status": "complete"}, "calls": {case.id: {"0-0": calls}},
+                  "outcomes": {case.id: {"0-0": outcome.to_json()}}}
+
+
+def scored(case, found):
+    scores = verdict.score_run(found, [case])
+    return scores["cases"][case.id]["repeats"][0]["samples"][0]["conversation"]
+
+
+async def test_discovery_and_attempt_are_independent_of_effect(tmp_path, bench_template):
+    case, found = await capture("tools.remind-weekday", tmp_path, bench_template)
+    row = scored(case, found)
+    assert row["offered"] and row["requested"] and row["effects"]
+    assert row["sent"] and row["readable"] and not row["repair"]
+    assert 0 <= row["useful_ms"] <= 1000 * found["outcomes"][case.id]["0-0"]["wall_s"] + 1
+    call = found["calls"][case.id]["0-0"][0]
+    call["request"]["tools"] = []
+    row = scored(case, found)
+    assert row["offered"] is False and row["requested"] and row["effects"]
+
+
+async def test_wrong_private_text_and_right_tool(tmp_path, bench_template):
+    case, found = await capture("tools.private-draft", tmp_path, bench_template, "scripted_bad")
+    scores = verdict.score_run(found, [case])
+    row = scored(case, found)
+    assert row["requested"] and row["sent"] and row["effects"] is False
+    rendered = report.run_report("private", found["manifest"], scores, [case])
+    assert "Conversation samples" in rendered and "Bring two cups" not in rendered
+    assert scores["cases"][case.id]["result"] == "FAIL"
+
+
+@pytest.mark.parametrize("name,readable,repair", [
+    ("repair.malformed", False, True),
+    ("repair.style-keeps-times", True, True),
+    ("social.task-interruption-quiet", True, False),
+    ("chat.friend-goodbye", True, False),
+    ("chat.owner-long-window", True, False),
+])
+async def test_reply_stages(name, readable, repair, tmp_path, bench_template):
+    case, found = await capture(name, tmp_path, bench_template)
+    row = scored(case, found)
+    assert row["readable"] is readable and row["repair"] is repair
+    assert row["requested"] is None and row["effects"] is None
+    if name == "repair.malformed":
+        assert row["sent"] and found["outcomes"][case.id]["0-0"]["provenance"]["label"] == "first"
+
+
+async def test_match_exact_samples_and_rescore_old_capture(tmp_path, bench_template):
+    case, found = await capture("tools.remind-weekday", tmp_path, bench_template)
+    base = verdict.score_run(found, [case])
+    found["outcomes"][case.id]["0-0"]["extra"] = {}
+    cand = verdict.score_run(found, [case])
+    rows = cand["cases"][case.id]["repeats"][0]["samples"]
+    rows.append(deepcopy(rows[0]) | {"sample": "0-1"})
+    diff = verdict.compare(base, cand)
+    assert diff.conversation["baseline"]["samples"] == diff.conversation["candidate"]["samples"] == 1
+    assert diff.conversation["candidate"]["sent"] == (0, 0)
+    assert diff.conversation["baseline"]["useful_ms"] == diff.conversation["candidate"]["useful_ms"] == (None, None, 0)
+    assert conversation.summary(base)["tools"]["useful_ms"][2] == 1
+    rows[0]["conversation"]["useful_ms"] = 0
+    matched = conversation.paired(base, cand)
+    assert matched["candidate"]["useful_ms"] == (0, 0, 1)
+    assert "Matched conversation samples" in report.verdict_report("A", "B", diff, no_judge=True)
+    rows.pop(0)
+    assert conversation.paired(base, cand) == {}

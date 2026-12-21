@@ -140,6 +140,12 @@ async def run_case(case: Case, sample: int, settings: Settings, *, repeat: int =
                     error = type(exc).__name__
                 wall = monotonic() - started
             outcome = await _outcome(world, name, trace, performed, wall, error, extra)
+            if case.driver in ATTRIBUTED:
+                outcome.extra["sent_to_chat"] = any(item["chat_id"] == world.chat_id for item in outcome.sent)
+                # A fast repair can round to zero milliseconds. Count spans before rounding.
+                outcome.extra["repair_requested"] = any(phase == "repair_retry" for phase, _, _ in trace.phase_spans)
+                phases = trace.phases(started, started + wall)
+                outcome.extra["first_useful_response_ms"] = phases["first_useful_response_ms"]
         finally:
             await close_world(world)
     finally:
