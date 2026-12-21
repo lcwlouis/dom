@@ -4,13 +4,15 @@ Use this reference for commands you send to Dom in Telegram and for the local CL
 
 ## Owner commands
 
-After claiming the bot, send owner commands in the owner DM or on the dashboard's Talk page. Telegram lists
-them in its command menu and shows the numbered action buttons on command cards.
+After claiming the bot, send owner commands in the owner DM or on the dashboard's Talk page.
+Your Telegram `/` menu starts with `/status`, `/wake`, `/sleep`, `/chats`, `/reminders`, `/proposals` and `/help`.
+Approved plugin commands follow. Type any command by name, even if it isn't in the menu.
+Telegram also shows the numbered action buttons on command cards.
 
 | Command | What it does |
 | --- | --- |
 | `/claim <code>` | Claim a new bot from a private chat using the code from `dom init`. |
-| `/help` | Lists the owner commands and approved plugin commands, the same list as Telegram's menu. |
+| `/help` | Groups all commands by topic, including approved plugin commands. Talk leaves out the Telegram-only `/side`. |
 | `/status` | Shows presence, unread messages and usage. |
 | `/setup` | Shows what is set up and what isn't, as a card that closes itself, with a dashboard link when `web.public_url` is set. It never takes a secret and refuses anything shaped like a key. Change a part in **Settings → Setup**, or with `dom setup <home> <module>`. |
 | `/chats` | Lists groups and DMs Dom knows about. |

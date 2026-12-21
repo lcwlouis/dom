@@ -11,7 +11,7 @@ from dom.plugins.manifest import RESERVED_COMMANDS, Manifest
 from dom.plugins.runner import PluginBusy, PluginError
 from dom.presence import read_habits
 from dom.telegram import handlers
-from dom.telegram.owner import OWNER_COMMANDS
+from dom.telegram.owner import HELP_GROUPS, OWNER_COMMANDS, help_text
 from test_owner_events import press
 from test_plugin_tools import JSON, decide, draft, read_review, review_code, status
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
@@ -56,7 +56,7 @@ def test_a_plugin_may_offer_only_commands_or_only_panels():
 
 
 def test_core_commands_are_reserved():
-    assert {command.command for command in OWNER_COMMANDS} <= RESERVED_COMMANDS
+    assert {c.command for group in HELP_GROUPS.values() for c in group} <= RESERVED_COMMANDS
     assert {"claim", "desktop", "start", "help", "update"} <= RESERVED_COMMANDS
 
 
@@ -371,9 +371,11 @@ async def test_owner_menu_lists_approved_owner_dm_commands(make_app, browser, mo
     assert scope.chat_id == OWNER
     assert commands[:len(OWNER_COMMANDS)] == OWNER_COMMANDS
     assert [(c.command, c.description) for c in commands[len(OWNER_COMMANDS):]] == [("weather", "Weather right now")]
+    assert "Plugin commands\n/weather - Weather right now" in await help_text(app)
     row = await status(app)
     await press(app, f"plugin:disable:{row['name']}")
     assert app.bot.of("set_commands")[-1][1] == OWNER_COMMANDS
+    assert "/weather" not in await help_text(app)
 
 
 # ---- panels ---------------------------------------------------------------------------------

@@ -168,9 +168,9 @@ key works.
 - Outside the owner DM a chat can run one plugin command every 10 seconds.
   Extra commands in that window are ignored without a reply.
 - Network plugins can only declare `owner_dm` commands, like their tools.
-- Approved `owner_dm` commands appear in the owner's `/` menu after the core
-  commands. Dom shows no menu in other chats, so commands for friends and groups
-  are typed by name.
+- Approved `owner_dm` commands follow the seven shortcuts in the owner's Telegram
+  `/` menu, up to 100 entries in total. The owner's `/help` lists them all.
+  Dom shows no menu in other chats, so commands for friends and groups are typed by name.
 
 ## Panels
 
