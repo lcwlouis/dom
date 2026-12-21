@@ -71,6 +71,8 @@
   const currentAttempt = $derived(snapshot.attempt === snapshot.activeAttempt);
   const tabs = $derived(inspectorTabs(snapshot));
   const currentTab = $derived(tabs.some((t) => t.id === activeTab) ? activeTab : tabs[0].id);
+  const featuredChange = $derived(currentTab === "receipt" ? changeHistory.at(-1) : undefined);
+  const otherChanges = $derived(featuredChange ? changeHistory.slice(0, -1) : changeHistory);
   const ageLabel = $derived(formatObservationAge(scopedInspect, now));
   const headlineSentence = $derived(inspectHeadlineSentence(scopedInspect));
   const budgetSummary = $derived(formatStepBudget({ ...snapshot.budget, steps: snapshot.steps }));
@@ -119,14 +121,28 @@
       {/if}
     </div>
 
-    <div class="grid gap-1 rounded-xl bg-raised px-3 py-2 [overflow-wrap:anywhere]">
-      <p class="text-sm font-medium text-foreground">{headlineSentence}</p>
-      {#if scopedInspect?.last_at}
-        <p class="text-xs text-muted-foreground">
-          Last observed <time datetime={scopedInspect.last_at}>{moment(scopedInspect.last_at)}</time>{ageLabel ? ` · ${ageLabel}` : ""}
-        </p>
-      {/if}
-    </div>
+    {#if currentTab === "receipt" && snapshot.receiptLines.length}
+      <section class="grid gap-1 rounded-xl bg-raised px-3 py-2 text-sm" aria-label="Final checks">
+        <h3 class="font-medium">Final checks · {snapshot.steps} steps</h3>
+        {#if snapshot.finalChecks?.length}
+          <ul class="flex flex-wrap gap-x-3 gap-y-1 text-sm">
+            {#each snapshot.finalChecks as check}
+              <li>{check}</li>
+            {/each}
+          </ul>
+        {/if}
+        <p class="text-xs text-muted-foreground">Recorded at build time. Approval and sharing may have changed since.</p>
+      </section>
+    {:else}
+      <div class="grid gap-1 rounded-xl bg-raised px-3 py-2 [overflow-wrap:anywhere]">
+        <p class="text-sm font-medium text-foreground">{headlineSentence}</p>
+        {#if scopedInspect?.last_at}
+          <p class="text-xs text-muted-foreground">
+            Last observed <time datetime={scopedInspect.last_at}>{moment(scopedInspect.last_at)}</time>{ageLabel ? ` · ${ageLabel}` : ""}
+          </p>
+        {/if}
+      </div>
+    {/if}
 
     {#if refreshError || snapshot.disconnected}
       <p role="status" class="flex items-start gap-2 rounded-xl bg-look-attention-tint px-3 py-2 text-xs text-look-attention-ink">
@@ -175,11 +191,19 @@
       {@render revisionDetails(pendingChange)}
     </section>
   {/if}
-  {#if changeHistory.length}
+  {#if !scopedInspect && !refreshError && !snapshot.disconnected && currentTab === "receipt"}
+    <p role="status" class="text-sm text-muted-foreground">Loading revision history…</p>
+  {/if}
+  {#if featuredChange}
+    <section class="grid gap-1 rounded-xl border px-3 py-2 text-sm" aria-label="Requested change">
+      {@render revisionDetails(featuredChange)}
+    </section>
+  {/if}
+  {#if otherChanges.length}
     <details class="rounded-xl border px-3 text-sm">
-      <summary class="cursor-pointer py-2 font-medium">{changeHistory.length} {changeHistory.length === 1 ? "change" : "changes"}</summary>
+      <summary class="cursor-pointer py-2 font-medium">{otherChanges.length} {featuredChange ? "earlier " : ""}{otherChanges.length === 1 ? "change" : "changes"}</summary>
       <ol class="grid gap-3 pb-3">
-        {#each changeHistory as revision (revision.number)}
+        {#each otherChanges as revision (revision.number)}
           <li class="grid gap-1 border-l-2 pl-3">
             {@render revisionDetails(revision)}
           </li>

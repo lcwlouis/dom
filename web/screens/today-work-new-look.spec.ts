@@ -446,3 +446,25 @@ test("a phone can go from Own work to desktop traces without guessing the task t
   await expect(page.getByRole("tab", {name:"Activity"})).toHaveAttribute("aria-selected", "true");
   await fit(page);
 });
+
+test("Agenda date and time stay aligned with the other fields on a narrow phone", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 600 });
+  const { form } = await openForm(page);
+  // Exercise native controls that add padding outside their declared width, as on iOS.
+  await page.evaluate(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(':where(input[type=date], input[type=time]) { box-sizing: content-box; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  });
+  for (const width of [375, 320, 390]) {
+    await page.setViewportSize({ width, height: 600 });
+    const reference = (await form.getByLabel("Reminder", { exact: true }).boundingBox())!;
+    for (const label of ["Date", "Time"]) {
+      const field = form.getByLabel(label, { exact: true });
+      const box = (await field.boundingBox())!;
+      expect(Math.abs(box.x - reference.x)).toBeLessThan(1);
+      expect(Math.abs(box.width - reference.width)).toBeLessThan(1);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+  }
+});

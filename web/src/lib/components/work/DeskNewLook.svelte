@@ -192,11 +192,14 @@
   }
 
   onMount(() => {
-    Promise.all([desk.load(query()), own.load(ownQuery())]).then(() => {
+    // A linked build already has its receipt in the desk response. Own work can finish independently.
+    const deskReady = desk.load(query());
+    const ownReady = own.load(ownQuery());
+    void (taskId ? deskReady : Promise.all([deskReady, ownReady])).then(() => {
       resolvingLink = false;
       if (shell.expired || !linked || inspectOpen) return;
-      if (desk.data?.linked) linked = deskKey(desk.data.linked);
-      else if (own.data?.linked) linked = ownKey(own.data.linked);
+      if (taskId && desk.data?.linked) linked = deskKey(desk.data.linked);
+      else if (ownId && own.data?.linked) linked = ownKey(own.data.linked);
       if (items.some((item) => item.key === linked)) {
         if (linked.startsWith("task-") && activeDesk) {
           const resolvedId = linked.slice(5);
@@ -209,7 +212,7 @@
             openInspect(hist.id, attempt, attempt === (hist.attempt ?? 1) ? "receipt" : "activity");
           }
         } else selected = linked;
-      } else if (desk.data && own.data) {
+      } else if (desk.data && (taskId || own.data)) {
         selected = null;
         gone = true;
       }
@@ -498,8 +501,9 @@
       {/snippet}
       {#snippet details(item)}
         {#if item.kind === "desk"}
-          <Button class="mb-3" variant="secondary" onclick={() => openInspect(item.task.id, item.task.attempt ?? 1, "activity")}>
-            <Eye data-icon="inline-start" aria-hidden="true" /> Inspect activity
+          {@const hasReceipt = "receipt_lines" in item.task && !!item.task.receipt_lines?.length}
+          <Button class="mb-3" variant="secondary" onclick={() => openInspect(item.task.id, item.task.attempt ?? 1, hasReceipt ? "receipt" : "activity")}>
+            <Eye data-icon="inline-start" aria-hidden="true" /> {hasReceipt ? "Inspect build" : "Inspect activity"}
           </Button>
         {:else}
           <div class="mb-3 rounded-lg bg-raised px-3 py-2 text-sm">

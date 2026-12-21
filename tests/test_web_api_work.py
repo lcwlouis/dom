@@ -1167,3 +1167,25 @@ async def test_inspector_drops_idle_capture_without_read_or_tool(make_app, monke
         latest = weakref.ref(current.screen)
         timers[1][1]()
         assert current.screen is None and latest() is None
+
+
+@pytest.mark.parametrize(("result", "ran", "verified"), [
+    ("passed", ["record_order"], True),
+    ("passed", ["records"], False),
+    ("failed", ["record_order"], False),
+    ("unverified", ["record_order"], False),
+    ("skipped", [], False),
+])
+def test_inspect_only_reports_verified_order_from_completed_checks(result, ran, verified):
+    import json
+    from dom.web.api_work import _receipt_fields
+
+    receipt = {
+        "tests": {"exit": 0},
+        "plugin": {"name": "catalog", "hash": "a" * 64, "acceptance": {"result": result, "ran": ran}},
+    }
+    fields = _receipt_fields({"project": "owner/catalog", "receipt_json": json.dumps(receipt)})
+    assert fields["final_checks"] == [
+        "Tests passed", f"Acceptance {result}", *(["List order verified"] if verified else []),
+    ]
+    assert _receipt_fields({"project": "owner/catalog"}) == {"receipt_lines": []}

@@ -114,7 +114,7 @@
   <h2 class="text-title font-semibold">New reminder</h2>
   <fieldset disabled={pending} oninput={edit} class="grid min-w-0 gap-3">
     <label>Reminder<textarea required maxlength="1000" rows="2" bind:value={text}></textarea></label>
-    <div class="grid gap-3 sm:grid-cols-2">
+    <div class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
       <label>Date<input required type="date" bind:value={date} /></label>
       <label>Time<input required type="time" bind:value={time} /></label>
       <label>Repeat<select bind:value={repeat} onchange={() => { different = false; }}>
@@ -157,4 +157,12 @@
     margin-top: .25rem; padding: .55rem .75rem; font-size: 1rem; font-weight: 400; line-height: 1.4;
     background: var(--background); border: 1px solid var(--border); border-radius: .75rem;
   }
+  /* Keep native picker padding within the field on narrow iOS layouts. */
+  input[type=date], input[type=time] {
+    box-sizing: border-box;
+    max-width: 100%;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  input::-webkit-date-and-time-value { min-width: 0; text-align: left; }
 </style>

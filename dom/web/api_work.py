@@ -119,14 +119,31 @@ def _short(text: str | None) -> str:
 # --- desk -------------------------------------------------------------------------------------------------------
 
 
-def _receipt_lines(row: dict) -> list[str]:
-    if not row.get("project"):
-        return []
-    receipt = projects.receipt_of(row)
+def _receipt_fields(row: dict) -> dict:
+    """Keep the final checks separate from the worker's last activity event."""
+    receipt = projects.receipt_of(row) if row.get("project") else None
     if receipt is None:
-        return []
+        return {"receipt_lines": []}
+    checks = []
+    tests = receipt.get("tests")
+    if isinstance(tests, dict):
+        if tests.get("timed_out"):
+            checks.append("Tests timed out")
+        elif tests.get("exit") is not None:
+            checks.append("Tests passed" if projects.tests_pass(receipt) else "Tests failed")
+        else:
+            checks.append("Tests unavailable")
+    plugin = receipt.get("plugin")
+    acceptance = plugin.get("acceptance") if isinstance(plugin, dict) else None
+    if isinstance(acceptance, dict):
+        result = acceptance.get("result")
+        if result in ("passed", "failed", "skipped", "unverified"):
+            checks.append(f"Acceptance {result}")
+        ran = acceptance.get("ran")
+        if result == "passed" and isinstance(ran, list) and "record_order" in ran:
+            checks.append("List order verified")
     safe_receipt = {key: value for key, value in receipt.items() if key != "manifest"}
-    return projects.receipt_lines(safe_receipt, names=False)
+    return {"receipt_lines": projects.receipt_lines(safe_receipt, names=False), "final_checks": checks}
 
 
 async def _inspect_payload(app, row: dict, *, requested_attempt: int | None = None) -> dict:
@@ -245,7 +262,7 @@ async def _desk(app, lane, focus: int | None = None, *, attempt: int | None = No
             "attempt": int(row.get("attempt") or 1), "project": row.get("project"),
             "is_build": bool(row.get("project") or row.get("build_json")),
             "headless": _headless(row),
-            "receipt_lines": _receipt_lines(row),
+            **_receipt_fields(row),
             **_budget(row), **_guest(row), "brief": row["brief"], "result": _short(row.get("result")), "error": _short(row.get("error")),
             "finished": row["finished_local"], "created_at": row["created_at"],
             "finished_at": row.get("finished_at"),

@@ -30,6 +30,7 @@ export type InspectSnapshot = {
   isBuild: boolean;
   headless: boolean;
   receiptLines: string[];
+  finalChecks?: string[];
   budget: StepBudget;
   inspect: Evidence | null;
   screen?: InspectScreen;
@@ -179,6 +180,7 @@ function buildSnapshotFromHistory(row: DeskHistory, target: InspectTarget): Insp
     project: row.project ?? null,
     isBuild: Boolean(row.is_build || row.project),
     headless: Boolean(row.headless),
+    finalChecks: activeAttempt === target.attempt ? row.final_checks : undefined,
     receiptLines: activeAttempt === target.attempt ? row.receipt_lines ?? [] : [],
     budget: {
       steps_budget: row.steps_budget,

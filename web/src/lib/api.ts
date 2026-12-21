@@ -792,6 +792,7 @@ export type DeskHistory = {
   is_build?: boolean;
   headless?: boolean;
   receipt_lines?: string[];
+  final_checks?: string[];
   inspect?: TaskInspect;
   brief: string;
   result: string;
