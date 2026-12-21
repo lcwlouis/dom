@@ -29,7 +29,7 @@ def assets(tmp_path, monkeypatch):
 
 
 def assert_cacheable(response):
-    assert set(response.headers["cache-control"].split(", ")) == {"private", "max-age=31536000", "immutable"}
+    assert set(response.headers["cache-control"].split(", ")) == {"private", f"max-age={31_536_000}", "immutable"}
     assert "accept-encoding" in response.headers["vary"].lower()
     assert response.headers["x-content-type-options"] == "nosniff"
     assert "default-src 'self'" in response.headers["content-security-policy"]
