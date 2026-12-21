@@ -447,7 +447,9 @@ test.describe("held message entry points, deep links, refuse, and G1/G2", () => 
     server.cards[0] = bookClubCard("Book club moved to Friday 19:30.", "book-r2");
     server.cards[2] = printerCard("192.0.2.10", "192.0.2.99", "printer-r2");
     controls.holdNextRead = true;
-    await page.getByRole("link", { name: /Waiting for you/ }).click();
+    // Wait for the active task too. Its status includes “Waiting for you” but it links to Tasks.
+    await expect(page.getByRole("link", { name: /Active task · Waiting for you/ })).toBeVisible();
+    await page.getByRole("link", { name: /^Waiting for you/ }).and(page.locator('a[href="/app/waiting"]')).click();
     await page.getByRole("button", { name: /Send a message to "Book club"/ }).click();
 
     const dialog = page.getByRole("dialog", { name: 'Send a message to "Book club"' });
