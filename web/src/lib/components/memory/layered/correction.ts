@@ -19,7 +19,13 @@ export type CorrectionReview = {
 };
 
 export function reviewCorrection(fact: FactLike, draft: string): CorrectionReview {
-  const after = draft.trim();
+  // Mirror dom.memory.db.normalise_text. The server still receives the original draft
+  // and decides what to store. Tags in the wording never change the audience.
+  const after = draft.trim()
+    .replace(/\{(?:any|chat -?\p{Nd}+|core (?:owner|dom) [^{}\n]*|entities [^{}\n]*)\}/gu, " ")
+    .replace(/[\p{White_Space}\x1c-\x1f]+/gu, " ")
+    .replace(/^ | $/g, "")
+    .replace(/^(?:[-*+] |[•·◦▪‣●] ?|\p{Nd}{1,3}[.)] )+/u, "");
   const pending = draft !== fact.text;
   const savable = after !== "" && after !== fact.text;
   const audience = fact.audience_label?.trim() || "Audience unavailable";

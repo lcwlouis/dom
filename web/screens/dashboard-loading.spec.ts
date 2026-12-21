@@ -81,3 +81,41 @@ test("a mismatch between the settings reads cannot pair old permissions with a n
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(page.getByRole("heading", { name: "Model routes" })).toBeVisible();
 });
+
+test("a successful shell response opens Memory even with the next poll in flight", async ({ page }) => {
+  await page.clock.install();
+  const pending: Array<() => Promise<void>> = [];
+  await page.route("**/api/shell", route => {
+    pending.push(() => route.fulfill({ json: { waiting: 0, version: "test", memory_layered: false } }));
+  });
+  await page.goto("/app/memory");
+  await expect.poll(() => pending.length).toBe(1);
+  await page.clock.fastForward(11_000);
+  await expect.poll(() => pending.length).toBe(2);
+  await pending[0]();
+  await expect(page.locator('a[href="/app/memory?file=SOUL.md"]').first()).toBeVisible();
+});
+
+for (const action of ["Edit", "Remove"]) {
+  test(`a delayed settings refresh invalidates an open provider ${action} on revision change`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await page.goto("/app/system?section=providers");
+    const button = page.getByRole("button", { name: action + " Spare box" });
+    await expect(button).toBeVisible();
+    await page.getByRole("link", { name: "Services", exact: true }).click();
+    await expect(page.locator("#google-title")).toBeVisible();
+    const pending: Array<() => Promise<void>> = [];
+    await page.route("**/api/models", async route => {
+      const data = await (await route.fetch()).json();
+      pending.push(() => route.fulfill({ json: { ...data, revision: "changed" } }));
+    });
+    await page.getByRole("link", { name: "Providers", exact: true }).click();
+    await expect.poll(() => pending.length).toBe(1);
+    await button.click();
+    const form = action === "Edit" ? page.getByLabel("Base URL") : page.getByRole("alertdialog");
+    await expect(form).toBeVisible();
+    await pending[0]();
+    await expect(form).toBeHidden();
+    await expect(button).toBeEnabled();
+  });
+}

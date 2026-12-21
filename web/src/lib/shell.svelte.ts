@@ -29,12 +29,16 @@ class Shell {
 
   unavailable = $state(false);
   private generation = 0;
+  private applied = 0;
 
   async refresh(): Promise<void> {
     const generation = ++this.generation;
     try {
       const answer = await getJSON<ShellData>("/api/shell");
-      if (generation !== this.generation) return;
+      // A slow successful read can open Library while the next poll is still in flight.
+      // Once a newer answer lands, an older one must never roll it back.
+      if (generation <= this.applied || this.expired) return;
+      this.applied = generation;
       this.unavailable = false;
       this.carried = answer.carried ?? false;
       this.waiting = answer.waiting;

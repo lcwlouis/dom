@@ -10,7 +10,7 @@ matches a fresh one. Without a build, `/app` shows "Dashboard not built" and `do
 
 Only Vite scripts and styles with an eight-character build hash under `/static/app/assets/` get a private,
 immutable browser cache entry. The first gzip request for a file compresses it on a worker thread. Dom keeps
-up to eight compressed files in memory, keyed by path and file validator. A new build changes the asset URLs.
+up to 64 compressed files in memory, keyed by path and file validator. A new build changes the asset URLs.
 The HTML and API responses stay uncached, and each request to the server still requires authentication.
 The browser may retain the application code after sign-out. No personal data belongs in the bundle.
 

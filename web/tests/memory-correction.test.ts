@@ -18,6 +18,13 @@ describe("reviewCorrection", () => {
     assert.deepEqual(review.notes, ["Same audience · Only your DM", "Saving marks it confirmed"]);
   });
 
+  it("previews the plain line that will be stored and rejects empty or unchanged wording", () => {
+    assert.equal(reviewCorrection(fact, "- Walks on Sundays {any}").savable, false);
+    assert.equal(reviewCorrection(fact, "{any}").savable, false);
+    assert.equal(reviewCorrection(fact, "1. • Walks  on\nFridays {chat -123} {entities A} {core owner B}").after, "Walks on Fridays");
+    assert.equal(reviewCorrection(fact, "• {literal} {chatty}").after, "{literal} {chatty}");
+  });
+
   it("never claims a confirmation that already happened", () => {
     assert.deepEqual(reviewCorrection({ ...fact, confirmed: true }, "Walks daily").notes, ["Same audience · Only your DM"]);
   });

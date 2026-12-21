@@ -146,6 +146,23 @@
   // Models also owns the page-wide restart notice. On Services and Permissions use the
   // response only for that flag in the background, never to advance an editor's revision.
   let generation = 0;
+  // A cached form or confirmation belongs to the config it opened against.
+  // Remount panel-local drafts only on a changed read, never on an ordinary save.
+  let snapshot = $state(0);
+  function refreshSnapshot(stamp: string) {
+    if (!revision || stamp === revision) return;
+    if (editing || removing || removingBackup || pending || candidate) {
+      toast.show("error", "Settings changed elsewhere. Review the latest values before trying again.");
+    }
+    editing = null;
+    removing = null;
+    removingBackup = null;
+    pending = null;
+    candidate = null;
+    tests = {};
+    snapshot++;
+  }
+
   async function load() {
     const request = ++generation;
     const target = section;
@@ -168,6 +185,7 @@
         throw new Error("Settings changed while loading. Reload to see the latest values");
       }
       const stamp = routes?.revision ?? controls!.revision;
+      refreshSnapshot(stamp);
       if (stamp !== revision) {
         if (!routes) models = null;
         if (!controls) havePermissions = false;
@@ -980,6 +998,7 @@
 <PageHeader kicker={`${destination.label} / Configuration`} title="Settings" subtitle="Fine-tune how Dom thinks and what he may do." />
 <SettingsSurface {destination} {tab} current={section}>
 
+{#key snapshot}
 {#if !ready && failed}
   <StatusNote tone="error" title="Couldn't load settings" detail={`Dom's dashboard answered: ${failed}.`}>
     <Button variant="secondary" onclick={load}>Retry</Button>
@@ -1313,6 +1332,8 @@
       <Services bind:revision bind:restartNeeded={servicesRestart} />
     {/if}
 {/if}
+
+{/key}
 
 <AlertDialog.Root open={pending !== null} onOpenChange={(open) => !open && (pending = null)}>
   <AlertDialog.Content>
