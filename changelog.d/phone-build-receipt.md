@@ -1,1 +1,1 @@
-- Finished builds open on the receipt with the latest requested change and final checks. A task link can open while Dom’s own work is still loading. Agenda keeps its date and time pickers inside the reminder form on narrow screens.
+- **Build receipts and Agenda on phones.** Finished builds open on the receipt with the latest requested change and final checks. A task link can open while Dom’s own work is still loading. Agenda keeps its date and time pickers inside the reminder form on narrow screens.
