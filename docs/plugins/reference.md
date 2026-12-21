@@ -417,6 +417,38 @@ and checks a second group separately. The receipt reports which checks ran.
 This covers the supplied examples. The plugin's own tests should cover other
 inputs and domain rules.
 
+### Measuring page acceptance locally
+
+From a development checkout with headless Chromium, run these synthetic cases
+one at a time. The tests use disposable storage, a local plugin subprocess and
+a browser on loopback. They exercise the second viewer, group isolation and
+the retry after a lost write response.
+
+```sh
+DOM_REQUIRE_BROWSER=1 .venv/bin/python -m pytest -n 0 -q -s tests/test_plugin_acceptance.py \
+  -k 'reference_tally or editable_records_from_confirmed_fields or (expense_list_accepts_decimal_input and False) or late_reply'
+```
+
+The timing report gives seconds for the first sample and the median of later
+samples in that browser. The first open uses a fresh profile. Every plugin call
+still starts its own subprocess. The measurements exclude the rest of the build.
+
+- `open`, `press` and `confirm` include the time for the page to settle. Only a
+  Save that opens the confirmation sheet adds a separate `confirm` step. The
+  custom records example has 18 waits, with no confirmation sheet. The expenses
+  template has 21 waits, including six confirmations.
+- `storage_reply` measures a browser call through the plugin and back to the
+  helper, including the storage exchange. It excludes direct backend probes.
+  `confirm_reply` measures the separate approval token exchange.
+- `quiet` measures the final uninterrupted idle period inside each `settle`.
+  A late reply restarts the wait. These durations overlap the actions above,
+  so use `total` for elapsed time.
+- `teardown` covers the browser and local server. `runner_stop` measures the
+  subsequent helper cleanup.
+
+Timing is opt-in. Only the test harness receives the duration samples.
+The acceptance verdict and build receipt contain no timing report.
+
 ## Limits shared by every surface
 
 Tools, commands and panels run the same way:

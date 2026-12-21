@@ -1195,3 +1195,21 @@ def test_a_folder_where_a_file_should_be_never_stops_the_host_reads(tmp_path):
     assert after != before and after[".git/info/exclude"] == "not a file"  # a change, and no crash
     (folder / "notes").mkdir()
     assert projects.read_in(tmp_path, ("owner", "tides"), "notes", 100) is None
+
+
+@pytest.mark.parametrize("item, evidence", [
+    (receipt(), "Compare the result"),
+    (receipt(built=False), "No new commit"),
+    (receipt(exit=1), "test results"),
+    (receipt(checks="build_run"), "start command"),
+    (receipt(checks="build_plugin"), "plugin checks"),
+    ({**receipt(), "recheck": {"matches": False}}, "repeat check"),
+    ({**receipt(), "offline": {"held": False}}, "isolation report"),
+    ({**receipt(exit=1), "secrets": ["private-example"]}, "flagged files"),
+])
+def test_recovery_advice_only_uses_measured_incomplete_work(item, evidence):
+    assert not projects.recovery_hint({**item, "outcome": "done"})
+    for state in ("partial", "blocked"):
+        partial = {**item, "outcome": state, "result": "invented explanation"}
+        line = projects.receipt_lines(partial, names=False)[0]
+        assert evidence in line and "private-example" not in line and "invented" not in line

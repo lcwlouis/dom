@@ -34,7 +34,7 @@ from dom.desktop.build_shadow import BuildShadow
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, ActionNotDispatched, FileMissing, NotRemoved, SandboxClient, SandboxError, url_host
 from dom.desktop.receipts import record_task_receipt
 from dom.desktop.files import (
-    OUTBOX_DIR, EmptyExport, bind_inbox, discard_bound, download_results, drop_stale, inbox_dir, safe_filename, upload_inbox,
+    OUTBOX_DIR, EmptyExport, InvalidExport, bind_inbox, discard_bound, download_results, drop_stale, inbox_dir, safe_filename, upload_inbox,
 )
 from dom.desktop.permissions import ALLOWANCE_ACTIONS, DesktopAction, host_matches_site, normalize_site
 from dom.desktop.sandbox import DEFAULT, NetworkUntouched, Refused
@@ -83,6 +83,7 @@ _INSPECT_NAV = {
     navigation.Blocked.EXPORT_STALLED: "no_effect",
     navigation.Blocked.HANDOFF_UNVERIFIED: "unverified",
     navigation.Blocked.DOWNLOAD_EMPTY: "unverified",
+    navigation.Blocked.DOWNLOAD_INVALID: "unverified",
     navigation.Blocked.DOWNLOAD_MISSING: "unavailable",
 }
 WORKER_SYSTEM_PROMPT = (
@@ -2273,6 +2274,8 @@ class DesktopWorker:
                                         documents = await run.result_files(client, requested_files)
                                 except EmptyExport:
                                     return progress.unverified(navigation.Blocked.DOWNLOAD_EMPTY)
+                                except InvalidExport:
+                                    return progress.unverified(navigation.Blocked.DOWNLOAD_INVALID)
                                 except FileMissing as exc:
                                     expected = run.navigation.download_name if run.navigation is not None else None
                                     if not expected or exc.path != f"{OUTBOX_DIR}/{expected}":
@@ -2531,6 +2534,8 @@ class DesktopWorker:
                     progress.files = tuple(downloaded)
         except EmptyExport:
             progress.note, progress.files, _ = progress.unverified(navigation.Blocked.DOWNLOAD_EMPTY)
+        except InvalidExport:
+            progress.note, progress.files, _ = progress.unverified(navigation.Blocked.DOWNLOAD_INVALID)
         except Exception as exc:  # TimeoutError, a skipped call or a bad answer: the bare step count stands
             log.info("desktop task %s wrap-up gave nothing (%s)", run.task_id, type(exc).__name__)
 

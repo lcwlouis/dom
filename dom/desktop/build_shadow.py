@@ -3,7 +3,7 @@
 Like the offline supervisor replay, look for short repeating paths. Here we
 have real check transitions, but no fixture's ground truth or page snapshots.
 Keep only opaque equality fingerprints and fixed check labels, and report the
-first suspected detour with what happened later. No signal enters the prompt.
+first suspected detour between passes. No signal enters the prompt.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 WINDOW = 6
-MAX_PERIOD = 6
+MAX_PERIOD = 7
 
 
 @dataclass
@@ -28,6 +28,16 @@ class _Alert:
     kind: str
     step: int
     later_pass: int | None = None
+
+    @property
+    def signal(self) -> str:
+        return f"step={self.step} {self.kind}"
+
+
+@dataclass
+class _Episode:
+    short: _Alert | None
+    long: _Alert | None
 
 
 def _pattern(window: list[tuple[bytes, set[str]]]) -> str:
@@ -46,21 +56,29 @@ class BuildShadow:
         self.passed: set[str] = set()
         self.short: _Alert | None = None
         self.long: _Alert | None = None
+        self.cleared: list[_Episode] = []
         self.revisions = self.retired_short = self.retired_long = 0
 
     @property
     def signal(self) -> str:
-        return f"step={self.short.step} {self.short.kind}" if self.short else ""
+        return self.short.signal if self.short else ""
+
+    def _episodes(self) -> list[_Episode]:
+        if self.short or self.long:
+            return [*self.cleared, _Episode(self.short, self.long)]
+        return self.cleared
 
     def evidence(self) -> dict:
         """Only final-objective alerts can be compared with the receipt. A later draft pass
         is not verification. The independently assigned receipt outcome remains authoritative."""
+        # Keep the latest pair in the original receipt fields even after a pass.
+        episodes = self._episodes()
+        latest = episodes[-1] if episodes else _Episode(None, None)
         return {
             "revisions": self.revisions, "retired_short": self.retired_short, "retired_long": self.retired_long,
-            "short": asdict(self.short) if self.short else None,
-            # A later check clears the suspicion. Retain the historical pair for evaluation.
-            "sustained": self.long is not None and self.long.later_pass is None,
-            "long": asdict(self.long) if self.long else None,
+            "earlier": [asdict(episode) for episode in episodes[:-1]],
+            "sustained": self.long is not None,
+            **asdict(latest),
         }
 
     def revised(self) -> None:
@@ -69,8 +87,10 @@ class BuildShadow:
 
     def retire(self) -> None:
         """Neither a new brief nor a new fix attempt inherits a warning."""
-        self.retired_short += int(self.short is not None)
-        self.retired_long += int(self.long is not None)
+        for episode in self._episodes():
+            self.retired_short += int(episode.short is not None)
+            self.retired_long += int(episode.long is not None)
+        self.cleared.clear()
         self.window.clear()
         self.passed.clear()
         self.short = self.long = None
@@ -82,8 +102,11 @@ class BuildShadow:
         if progress:
             self.window.clear()
             for alert in (self.short, self.long):
-                if alert and alert.later_pass is None:
+                if alert:
                     alert.later_pass = step
+            if self.short or self.long:
+                self.cleared.append(_Episode(self.short, self.long))
+                self.short = self.long = None
         return bool(progress)
 
     def observe(self, step: int, signature: tuple, checks: dict[str, tuple[int, bool]]) -> None:
@@ -124,10 +147,11 @@ class BuildShadow:
         try:
             yield
         finally:
-            if (self.short or self.long) and run.build is not None:
+            if (self.short or self.long or self.cleared) and run.build is not None:
                 # A successful finish returns directly from the tool loop.
                 self.measured_progress(progress.steps, run.build.last_checks)
-                if self.short:
-                    log.info("Build %d shadow redirect %s later_pass=%s end_step=%d reported=%s",
-                             run.task_id, self.signal, self.short.later_pass or "none", progress.steps,
-                             progress.outcome or "none")
+                for episode in self._episodes():
+                    if short := episode.short:
+                        log.info("Build %d shadow redirect %s later_pass=%s end_step=%d reported=%s",
+                                 run.task_id, short.signal, short.later_pass or "none", progress.steps,
+                                 progress.outcome or "none")

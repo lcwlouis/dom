@@ -285,6 +285,7 @@ class DesktopReports:
                 (navigation.Blocked.SUBMITTED_UNCONFIRMED, navigation.UNCONFIRMED_DETAIL),
                 (navigation.Blocked.SUBMIT_UNVERIFIED, navigation.UNVERIFIED_DETAIL),
                 (navigation.Blocked.DOWNLOAD_EMPTY, navigation.EMPTY_EXPORT_DETAIL),
+                (navigation.Blocked.DOWNLOAD_INVALID, navigation.INVALID_EXPORT_DETAIL),
             ):
                 if (row.get("result") or "").startswith(f"Blocked [{reason}]."):
                     return details

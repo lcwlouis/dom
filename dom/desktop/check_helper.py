@@ -403,10 +403,11 @@ class Calls:
     """The page's calls, relayed to Dom over this container's stdout and stdin, one at a time: Dom runs the plugin's
     tool in its plugin sandbox and writes the answer back. No plugin code runs in this container."""
 
-    def __init__(self, limit=PAGE_CALLS):
+    def __init__(self, limit=PAGE_CALLS, *, timings=None):
         import threading
 
         self.lock = threading.Lock()
+        self.timings = timings
         self.limit = limit
         self.count = 0
         self.last = time.monotonic()
@@ -416,6 +417,7 @@ class Calls:
 
     def ask(self, tool, args, tab=None, *, confirm=False, confirmation=None):
         with self.lock:
+            started = None
             self.busy += 1
             try:
                 if self.count >= self.limit:
@@ -423,6 +425,8 @@ class Calls:
                 self.count += 1
                 if self.broken:
                     return {"ok": False, "error": "The call failed."}
+                if self.timings is not None:
+                    started = time.monotonic()
                 call = {"id": self.count, "tool": tool, "args": args}
                 if tab is not None:  # the acceptance run: which viewer asked, in which step, so Dom answers from their chat
                     call.update(tab=tab, step=self.step, confirm=confirm, confirmation=confirmation)
@@ -444,6 +448,8 @@ class Calls:
             finally:
                 self.busy -= 1
                 self.last = time.monotonic()
+                if started is not None:
+                    self.timings["confirm_reply" if confirm else "storage_reply"].append(self.last - started)
 
 
 def _route(spec, path):
@@ -706,7 +712,8 @@ def close_target(cdp, target):
 def settle(cdp, watchers, calls, waiting=None):
     """Hand the browser's events to every tab's `Width` until the tab `waiting` on (if any) has loaded and the page's
     calls have been quiet a while, or the limits pass."""
-    end = time.monotonic() + PAGE_LOAD_SECONDS
+    started = time.monotonic()
+    end = started + PAGE_LOAD_SECONDS
     since = None if waiting is not None else time.monotonic()
     while time.monotonic() < end:
         try:
@@ -722,6 +729,12 @@ def settle(cdp, watchers, calls, waiting=None):
         if since is not None and (now - since > PAGE_QUIET_LIMIT or (
                 not calls.busy and now - max(since, calls.last) >= PAGE_SETTLE_SECONDS)):
             break
+    if calls.timings is not None:
+        finished = time.monotonic()
+        # Only the final uninterrupted idle tail counts. A call can reset it after load.
+        quiet = max(0, finished - max(since, calls.last)) if since is not None and not calls.busy else 0
+        calls.timings["settle"].append(finished - started)
+        calls.timings["quiet"].append(quiet)
 
 
 def look(cdp, origin, width, height, axe, calls):
@@ -1002,10 +1015,16 @@ def accept(req):
     work = req["work"]
     os.makedirs(work, 0o700, exist_ok=True)
     spec = json.loads(sys.stdin.buffer.readline(PAGE_REQUEST_BYTES))
-    calls = Calls(ACCEPT_CALLS)
+    # Opt-in synthetic benchmarks only. Record durations without any page, viewer or call data.
+    timings = {key: [] for key in ("browser_start", "open", "press", "confirm", "storage_reply", "confirm_reply",
+                                   "settle", "quiet", "close", "teardown")} if spec.get("measure") else None
+    calls = Calls(ACCEPT_CALLS, timings=timings)
+    started = time.monotonic()
     server, strays = serve_page(spec, calls)
     origin = f"http://127.0.0.1:{server.server_address[1]}"
     cdp = open_browser(req, work)
+    if timings is not None:
+        timings["browser_start"].append(time.monotonic() - started)
     tabs = {}
 
     def say(line):
@@ -1019,13 +1038,18 @@ def accept(req):
                 raise Failed("checks")
             calls.step = index
             tab, do = step["tab"], step["do"]
+            started = time.monotonic()
             if do == "open":
                 found = Width(origin)
                 target, session = open_target(cdp, f"{origin}/{tab}/", 390, 844, found)
                 tabs[tab] = (target, session, found)
                 settle(cdp, [item[2] for item in tabs.values()], calls, found)
+                if timings is not None:
+                    timings["open"].append(time.monotonic() - started)
             elif do == "close":
                 close_target(cdp, tabs.pop(tab)[0])
+                if timings is not None:
+                    timings["close"].append(time.monotonic() - started)
             elif do == "picker":
                 _, session, found = tabs[tab]
                 passed = check_picker(cdp, calls, session, found, step)
@@ -1034,10 +1058,15 @@ def accept(req):
                 _, session, found = tabs[tab]
                 pressed = in_frame(cdp, session, found, PRESS % json.dumps(step))
                 settle(cdp, [item[2] for item in tabs.values()], calls)
+                if timings is not None:
+                    timings["press"].append(time.monotonic() - started)
                 if step.get("label") == "Save" and step.get("names"):
                     if shell_value(cdp, session, "document.querySelector('#dom-sheet')?.open"):
+                        started = time.monotonic()
                         shell_value(cdp, session, "document.querySelector('#dom-confirm').click()")
                         settle(cdp, [item[2] for item in tabs.values()], calls)
+                        if timings is not None:
+                            timings["confirm"].append(time.monotonic() - started)
                 say({"pressed": index, "found": pressed == "pressed", "unusable": pressed == "unusable"})
             elif do == "read":
                 _, session, found = tabs[tab]
@@ -1050,13 +1079,18 @@ def accept(req):
                 say({"read": index, "text": text[:ACCEPT_TEXT] if text is not None else None,
                      "cut": text is not None and len(text) > ACCEPT_TEXT})
     finally:
+        started = time.monotonic()
         for target, _, _ in tabs.values():
             close_target(cdp, target)
         cdp.close()
         server.shutdown()
     with calls.lock:  # a page thread may still be in a call
         calls.broken = True  # and no call after this one is relayed
-        sys.stdout.write(json.dumps({"done": True, "calls": calls.count, "strays": len(strays)}) + "\n")
+        done = {"done": True, "calls": calls.count, "strays": len(strays)}
+        if timings is not None:
+            timings["teardown"].append(time.monotonic() - started)
+            done["timings"] = timings
+        sys.stdout.write(json.dumps(done) + "\n")
         sys.stdout.flush()
     return None
 

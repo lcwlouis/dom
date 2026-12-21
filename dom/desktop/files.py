@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import csv
 import logging
 import re
 import shutil
 from collections.abc import Callable
-from io import BytesIO
+from io import BytesIO, TextIOWrapper
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 
 from dom.actions import SendFile
 from dom.desktop.client import SandboxClient, SandboxError
+from dom.desktop.navigation import DownloadCheck
 
 MAX_FILE_BYTES = 20_000_000
 MAX_RESULT_FILES = 5
@@ -136,8 +139,59 @@ class EmptyExport(SandboxError):
     """The file API answered, but a requested export had no content."""
 
 
+class InvalidExport(SandboxError):
+    """The downloaded bytes are insufficient evidence. Never echo a page or a data row."""
+
+
+def _verify_table(data: bytes, delimiter: str, populated: bool) -> None:
+    """Check the downloaded table once, including the last record. No site interaction."""
+    encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    with TextIOWrapper(BytesIO(data), encoding=encoding, newline="") as stream:
+        # Bound a single record before csv.reader allocates a list of cells. Quoted fields can span lines.
+        remaining = 0
+
+        def lines():
+            nonlocal remaining
+            while line := stream.readline(remaining + 1):
+                remaining -= len(line)
+                if remaining < 0 or "\x00" in line:
+                    raise InvalidExport
+                yield line
+
+        rows = csv.reader(lines(), delimiter=delimiter, strict=True)
+        width = None
+        has_data = False
+        try:
+            while True:
+                remaining = 256 * 1024
+                row = next(rows, None)
+                if row is None:
+                    break
+                if not row:
+                    continue
+                if width is None:
+                    first = row[0].lstrip()
+                    if not any(cell.strip() for cell in row) or first.startswith(("<", "{", "[")):
+                        raise InvalidExport
+                    # Plain login errors and a table using the wrong separator can parse as one column.
+                    if len(row) == 1 and (
+                        ("\t" if delimiter == "," else ",") in first
+                        or re.match(r"(?:please\s+)?(?:sign in|log in|access denied|unauthorized|error|forbidden)\b", first, re.I)
+                    ):
+                        raise InvalidExport
+                    width = len(row)
+                elif len(row) != width:
+                    raise InvalidExport
+                elif any(cell.strip() for cell in row):
+                    has_data = True
+        except (UnicodeError, csv.Error):
+            raise InvalidExport from None
+        if width is None or (populated and not has_data):
+            raise InvalidExport
+
+
 async def download_results(
-    client: SandboxClient, paths: list[str], *, requires_content: Callable[[str], bool] | None = None,
+    client: SandboxClient, paths: list[str], *, requires_content: Callable[[str], DownloadCheck | bool] | None = None,
 ) -> list[SendFile]:
     if len(paths) > MAX_RESULT_FILES:
         raise ValueError("finish can send at most 5 files")
@@ -146,7 +200,12 @@ async def download_results(
     result = []
     for path in paths:
         data = await client.download_file(path, max_bytes=MAX_FILE_BYTES)
-        if not data and requires_content and requires_content(path):
+        check = requires_content(path) if requires_content else False
+        if check and not data:
             raise EmptyExport
+        suffix = PurePosixPath(path).suffix.lower()
+        if check and suffix in {".csv", ".tsv"}:
+            delimiter = "," if suffix == ".csv" else "\t"
+            await asyncio.to_thread(_verify_table, data, delimiter, check == DownloadCheck.POPULATED)
         result.append(SendFile(safe_filename(path), data))
     return result

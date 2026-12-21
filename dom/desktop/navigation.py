@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from pathlib import PurePosixPath
 from urllib.parse import parse_qsl, urlsplit
 
@@ -18,6 +18,7 @@ class Blocked(StrEnum):
     EXPORT_STALLED = "export_stalled"
     HANDOFF_UNVERIFIED = "handoff_unverified"
     DOWNLOAD_EMPTY = "download_empty"
+    DOWNLOAD_INVALID = "download_invalid"
     DOWNLOAD_MISSING = "download_missing"
 
 
@@ -27,6 +28,10 @@ UNCONFIRMED_DETAIL = (
 )
 
 
+INVALID_EXPORT_DETAIL = (
+    "I couldn't verify the export. Check the file's format, columns and rows.",
+    "Check the original export and its status before trying again.",
+)
 EMPTY_EXPORT_DETAIL = ("The export was empty.", "Check the source and export status before trying again.")
 UNVERIFIED_DETAIL = (
     "I found no proof that the requested action completed.",
@@ -42,6 +47,7 @@ _MESSAGES = {
     Blocked.EXPORT_STALLED: "The export stopped reporting progress.",
     Blocked.HANDOFF_UNVERIFIED: "The browser page was not checked after the handoff.",
     Blocked.DOWNLOAD_EMPTY: " ".join(EMPTY_EXPORT_DETAIL),
+    Blocked.DOWNLOAD_INVALID: " ".join(INVALID_EXPORT_DETAIL),
     Blocked.DOWNLOAD_MISSING: "The requested download was not available.",
 }
 _PAGE = re.compile(r"(?im)^\s*(?:#+\s*)?page\s+(\d+)\s+of\s+(\d+)\b")
@@ -249,6 +255,12 @@ EXPORT_STALL_SECONDS = 2.0
 EXPORT_STALL_POLLS = 3
 
 
+class DownloadCheck(IntEnum):
+    OPTIONAL = 0
+    NONEMPTY = 1
+    POPULATED = 2  # The owner asked for data. A CSV template alone is insufficient.
+
+
 @dataclass
 class Navigation:
     blocked: Blocked | None = None
@@ -407,11 +419,15 @@ class Navigation:
     def submit_problem(self) -> Blocked:
         return Blocked.SUBMIT_UNVERIFIED if self.baseline_url else Blocked.SUBMITTED_UNCONFIRMED
 
-    def requires_content(self, path: str) -> bool:
+    def requires_content(self, path: str) -> DownloadCheck:
         artifact = PurePosixPath(path)
         if self.download_name and artifact.name != self.download_name:
-            return False
-        return self.populated_export or artifact.suffix.lower() in {".csv", ".tsv", ".xlsx", ".xls", ".pdf", ".json", ".zip"}
+            return DownloadCheck.OPTIONAL
+        if self.populated_export:
+            return DownloadCheck.POPULATED
+        if artifact.suffix.lower() in {".csv", ".tsv", ".xlsx", ".xls", ".pdf", ".json", ".zip"}:
+            return DownloadCheck.NONEMPTY
+        return DownloadCheck.OPTIONAL
 
     def finish_problem(self, evidence: str, files: list[str] | None = None) -> Blocked | None:
         if problem := self.pending_problem():

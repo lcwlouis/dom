@@ -1,0 +1,2 @@
+- **Desktop build diagnostics.** Dom now records separate loops when work stalls again after a passing check. The monitor also recognizes three identical passes over the same seven files. These observations leave spending limits and extension approvals unchanged.
+- **Incomplete builds.** A partial or blocked build receipt now suggests a next step based on what the checks established. It never starts another attempt on its own.

@@ -173,8 +173,11 @@ def test_progress_and_wait_split_long_observation(pause):
             continue
         checks = {"project tests": (7, True)} if step >= 7 and not pause else {}
         shadow.observe(step, ("read", step % 2, "", b""), checks)
-    assert shadow.evidence()["short"]["later_pass"] == (None if pause else 7)
-    assert shadow.evidence()["long"] is None
+    evidence = shadow.evidence()
+    assert evidence["short"] == {"kind": "cycle=2", "step": 6 if pause else 13, "later_pass": None}
+    assert evidence["long"] is None
+    if not pause:
+        assert evidence["earlier"] == [{"short": {"kind": "cycle=2", "step": 6, "later_pass": 7}, "long": None}]
 
 
 @pytest.mark.parametrize(("name", "count", "outcome"), [
@@ -217,7 +220,7 @@ async def test_fix_round_receipt_tracks_the_current_attempt(make_app, monkeypatc
     assert evidence["revisions"] == 0
 
 
-@pytest.mark.parametrize("period", [5, 6])
+@pytest.mark.parametrize("period", [5, 6, 7])
 def test_three_full_repetitions_and_no_cross_boundary_match(period):
     shadow = BuildShadow()
     for step in range(1, 3 * period):
@@ -240,3 +243,62 @@ def test_two_different_short_loops_are_not_one_sustained_loop():
     for step in range(12):
         shadow.observe(step + 1, ("read", (step // 6, step % 2), "", b""), {})
     assert shadow.short and shadow.long is None
+
+
+@pytest.mark.parametrize("period", [2, 6])
+def test_later_stall_scores_independently_after_a_pass(period):
+    shadow = BuildShadow()
+    for step in range(1, 29):
+        shadow.observe(step, ("read_file", step % period, "unchanged", None), {})
+    checks = {"project tests": (29, True)}
+    for step in range(29, 58):
+        shadow.observe(step, ("read_file", step % 2, "new", None), checks)
+    evidence = shadow.evidence()
+    assert evidence["sustained"] is True
+    assert evidence["short"] == {"kind": "cycle=2", "step": 35, "later_pass": None}
+    assert evidence["long"] == {"kind": "cycle=2", "step": 41, "later_pass": None}
+    assert evidence["earlier"] == [{
+        "short": {"kind": "cycle=2", "step": 6, "later_pass": 29} if period == 2 else None,
+        "long": {"kind": f"cycle={period}", "step": 12 if period == 2 else 18, "later_pass": 29},
+    }]
+
+    # A second pass clears only the second episode. A new brief inherits neither.
+    shadow.measured_progress(58, {**checks, "plugin self-test": (58, True)})
+    assert shadow.evidence()["sustained"] is False
+    assert shadow.evidence()["long"]["later_pass"] == 58
+    assert shadow.evidence()["earlier"] == evidence["earlier"]
+    shadow.revised()
+    retired = shadow.evidence()
+    assert retired["retired_long"] == 2 and retired["retired_short"] == (2 if period == 2 else 1)
+    assert retired["earlier"] == []
+    assert retired["short"] is retired["long"] is None
+
+
+def test_productive_reads_of_the_same_seven_files_are_not_a_stall():
+    shadow = BuildShadow()
+    for step in range(1, 29):
+        shadow.observe(step, ("read_file", step % 7, f"version {step // 7}", None), {})
+    shadow.observe(29, ("run_tests", "", "", None), {"project tests": (29, True)})
+    evidence = shadow.evidence()
+    assert evidence["short"] is evidence["long"] is None
+    assert evidence["earlier"] == []
+
+
+async def test_slow_page_with_explicit_waits_does_not_trigger_a_warning(make_app, monkeypatch, caplog):
+    app = make_app()
+    caplog.set_level(logging.INFO)
+    polling = [call("read_page"), call("run_shell", command="sleep 1")] * 12
+    await exercise(app, monkeypatch, [*polling, call("run_tests")], [0])
+    assert "shadow redirect" not in caplog.text
+
+
+async def test_worker_logs_both_episodes_without_directing_the_model(make_app, monkeypatch, caplog):
+    app = make_app()
+    caplog.set_level(logging.INFO)
+    reads = [call("read_file", path=f"/private-{n % 2}") for n in range(12)]
+    await exercise(app, monkeypatch, [*reads, call("run_tests"), *reads], [0])
+    first, second = [r.message for r in caplog.records if "shadow redirect" in r.message]
+    assert "step=6 cycle=2 later_pass=13" in first
+    assert "step=19 cycle=2 later_pass=none" in second
+    assert "private" not in first + second
+    assert "redirect" not in str(app.client.requests)
