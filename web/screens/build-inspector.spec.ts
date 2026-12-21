@@ -335,7 +335,7 @@ test.describe("build inspector history receipt fetch and query priority", () => 
 
     await page.goto("/app/work?task=d000000000000042&attempt=1");
     await page.getByRole("button", { name: /Second finished build/ }).click();
-    await page.getByRole("button", { name: "Inspect activity" }).click();
+    await page.getByRole("button", { name: "Inspect build" }).click();
 
     await expect.poll(() => askedQueries.some((q) => q.includes("task=d000000000000099") && q.includes("attempt=2"))).toBe(true);
     const panel = page.getByRole("complementary", { name: /Build inspector/ });
@@ -434,4 +434,35 @@ test("a fresh phone opens Inspect and can switch attempts without mixing activit
   await expect(panel.getByText(active.summary)).toBeVisible();
   await expect(panel.getByText(first.summary, { exact: true })).toHaveCount(0);
   await expect(page).toHaveURL(new RegExp(`task=${task.id}&attempt=2$`));
+});
+
+test("a completed build opens its checks and revision before unrelated own work loads", async ({ page }) => {
+  await lookOn(page);
+  await page.setViewportSize({ width: 375, height: 568 });
+  const data = buildDeskFixture({ finished: true });
+  const row = data.history[0];
+  row.inspect!.summary = "Outcome unconfirmed while finishing.";
+  row.inspect!.last_outcome = "unknown";
+  row.final_checks = ["Tests passed", "Acceptance passed", "List order verified"];
+  await page.route("**/api/work/desk*", route => route.fulfill({ json: data }));
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/work/own*", async route => {
+    await waiting;
+    await route.fulfill({ json: { tasks: [] } });
+  });
+  try {
+    await page.goto(`/app/work?task=${row.id}&attempt=1`);
+    const panel = page.getByRole("dialog");
+    await expect(panel.getByRole("tab", { name: "Receipt" })).toHaveAttribute("aria-selected", "true");
+    await expect(panel.getByText("List order verified")).toBeInViewport();
+    await expect(panel.getByText("Use indigo.")).toBeInViewport();
+    await expect(panel.getByText("Other attempt.")).toHaveCount(0);
+    await expect(panel.getByText(row.inspect!.summary)).toHaveCount(0);
+    await expect(panel).toContainText("Plugin: tally, checks passed");
+    await panel.getByRole("tab", { name: "Activity" }).click();
+    await expect(panel.getByText(row.inspect!.summary)).toBeVisible();
+  } finally {
+    release();
+  }
 });
