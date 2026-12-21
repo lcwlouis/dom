@@ -14,9 +14,9 @@ from urllib.parse import urlsplit
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse
-from fastapi.staticfiles import StaticFiles
 
 from dom.web import APP_INDEX, NOT_BUILT
+from dom.web.assets import BUNDLE, BUNDLE_CACHE, DashboardFiles
 from dom.web.api import GUARDED_GETS as HOME_GETS, router as api_router
 from dom.web.api_access import GUARDED_GETS as ACCESS_GETS, JSON_POSTS as ACCESS_POSTS, router as access_router
 from dom.web.api_chats import GUARDED_GETS as CHAT_GETS, JSON_POSTS as CHAT_POSTS, STICKER_PREVIEWS, STICKER_SETS, router as chats_router
@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from dom.telegram.handlers import App
 
 log = logging.getLogger("dom.web")
+STATIC = Path(__file__).with_name("static")
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -161,6 +162,8 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
                     )
         else:
             response.headers.update(SECURITY_HEADERS)
+            if identity and response.status_code in (200, 304) and BUNDLE.fullmatch(request.url.path):
+                response.headers["Cache-Control"] = BUNDLE_CACHE
             if identity and request.url.path == PICKER_PATH and response.status_code < 300:
                 response.headers.update(PICKER_HEADERS)  # the one page that loads Google's Picker
         return response
@@ -202,7 +205,7 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
     web.include_router(spend_settings_router)
     web.include_router(assistant_router)
     web.include_router(services_settings_router)
-    web.mount("/static", StaticFiles(directory=Path(__file__).with_name("static")), name="static")
+    web.mount("/static", DashboardFiles(directory=STATIC), name="static")
 
     return web
 
