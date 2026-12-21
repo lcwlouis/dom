@@ -98,6 +98,24 @@ func family(level: String = "full") -> World {
         #expect(!text.contains(secret) && !text.contains("lunch") && !text.contains("@"))
     }
 
+    @Test func listingCountsDistinctTextMembersOfEachGroupAcrossBatches() {
+        let world = World()
+        for i in 0...500 {
+            let id = world.chat("team\(i)\(group)", 1, "Team \(i)")
+            if i != 0 {
+                world.member(id, "same\(lid)")
+                world.member(id, "same\(lid)")
+                world.member(id, nil)
+            }
+        }
+        let result = world.ask("chats")
+        let chats = result["chats"] as! [[String: Any]]
+        #expect(chats.count == 501)
+        for item in chats {
+            #expect(item["members"] as? Int == (item["name"] as? String == "Team 0" ? 0 : 1))
+        }
+    }
+
     @Test func dryRunAndDoctorNeverReportContentOrNames() {
         let world = family()
         let dry = world.ask("dry-run")

@@ -1,0 +1,1 @@
+- **Less work behind the scenes.** Dom looks up recent replies, media and side threads more efficiently. Context checks your installed plugins once across the three chat types. The Mac reader counts group members in batches and Studio checks its memory reserve without launching helper processes on every sample.
