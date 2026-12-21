@@ -71,6 +71,7 @@ _MUTATIONS = {
     "gmail": {"draft", "send"},
     "set_preferred_name": {"run"},
     "write_brief": {"run"},
+    "artifact": {"create", "revise"},
     "propose_job": {"run"},
     "propose_memory_edit": {"run"},
     "jobs": {"pause", "resume"},
@@ -157,6 +158,9 @@ def receipt(function: dict, result: str) -> Receipt:
         parsed = None
     data = parsed if isinstance(parsed, dict) else {}
     facts = {key: data[key] for key in _RECEIPT_FIELDS if key in data}
+    if name == "artifact" and action in _MUTATIONS[name]:
+        facts["version"] = data.get("version")
+        facts["card_confirmed"] = data.get("card_confirmed") is True
     if name == "self_inspect" and args.get("include_timings") is True:
         facts["timing_report"] = _timing_report(data, result)
     if name == "goals" and isinstance(args.get("target_date"), str):
@@ -191,6 +195,11 @@ def receipt(function: dict, result: str) -> Receipt:
     mutation = action in _MUTATIONS.get(name, ())
     outcome: Outcome = "done"
     if not lower or lower.startswith(_REFUSED_PREFIX) or data.get("error") or data.get("ok") is False:
+        outcome = "refused"
+    elif name == "artifact" and mutation and (
+        data.get("saved") is not True or type(data.get("version")) is not int or data["version"] < 1
+        or not isinstance(data.get("id"), str) or not re.fullmatch("[0-9a-f]{32}", data["id"])
+    ):
         outcome = "refused"
     elif name == "search" and not (isinstance(args.get("query"), str) and args["query"].strip() and "hits" in facts):
         outcome = "refused"
@@ -673,6 +682,11 @@ _COUNT = re.compile(r"\b(no|zero|one|two|three|four|five|six|seven|eight|nine|te
 _NO_REMINDER_HERE = re.compile(r"\b(?:no|zero)\s+(?:reminder|ping|nudge)\b(?!s)[^,.;!?\n]*", re.I)
 _COUNT_WORDS = {word: i for i, word in enumerate("zero one two three four five six seven eight nine ten".split())}
 _CLAUSE = re.compile(r"[,;\u2014]|\b(?:but|and then)\b")
+_DRAFT_SAVED = re.compile(
+    r"^(?:i(?:'ve| have)?\s+)?(?:just\s+)?(?:saved|created|updated|revised|edited)\b"
+    r"[^.!?\n]{0,100}\b(?:artifact|private draft|library → artifacts)\b", re.I,
+)
+_DRAFT_SENT = re.compile(r"^(?:i(?:'ve| have)?\s+)?(?:just\s+)?(?:sent|posted)\b[^.!?\n]{0,80}\b(?:artifact|draft card)\b", re.I)
 # Only apply this check on a Drive turn. An approval card, a failed edit or a
 # successful read cannot substantiate a claim to have changed a document.
 _DRIVE_CHANGE = re.compile(
@@ -1414,6 +1428,15 @@ def _verdict(
         "?" in owner_text and UNSUPPORTED_NAG.search(owner_text) and _AFFIRM.fullmatch(clean)
     ):
         return False, "continued reminders"
+    if ctx.scope == "owner_dm":
+        saved = ledger.match("artifact", "create", "revise")
+        if _DRAFT_SENT.search(clean) and not any(item.facts.get("card_confirmed") for item in saved):
+            return False, "artifact"
+        if not saved and (_DRAFT_SAVED.search(clean) or (
+            _BARE_DONE.fullmatch(clean) and any(item.tool == "artifact" and item.mutation for item in ledger.entries)
+            and not any(item.mutation and item.outcome == "done" for item in ledger.entries)
+        )):
+            return False, "artifact"
     if any(item.tool == "drive" for item in ledger.entries):
         if change := _DRIVE_CHANGE.search(clean):
             verb = change[1].lower()
@@ -1691,6 +1714,9 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     if ledger.job_proposed() and reasons <= {"job", "reminder", "unset reminder"} and not reminder_changes:
         return [Bubble(text="that job card is waiting on your ok. nothing runs until you approve it.")]
+    if reasons == {"artifact"}:
+        saved = ledger.match("artifact", "create", "revise")
+        return [Bubble(text=_receipt_line(saved[-1]) if saved else "i couldn't confirm a save. check Library → Artifacts.")]
     if reasons == {"drive"}:
         if any(item.tool == "drive" and item.facts.get("uncertain") for item in ledger.entries):
             return [Bubble(text="i couldn't confirm the Drive change. check the file before trying again.")]
@@ -1845,6 +1871,10 @@ _REPEAT_WORDS = {"daily": ", every day", "weekdays": ", on weekdays", "weekly": 
 
 
 def _receipt_line(item: Receipt) -> str:
+    if item.tool == "artifact":
+        return f"saved v{item.facts['version']} in Library → Artifacts." + (
+            "" if item.facts["card_confirmed"] else " i couldn't confirm the Telegram card."
+        )
     if item.tool == "jobs":
         return f"{'paused' if item.action == 'pause' else 'resumed'} {shorten(item.facts.get('title') or 'that job', 80)}."
     if item.tool == "remind":

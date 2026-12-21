@@ -384,6 +384,10 @@ def encode(
     if not isinstance(secrets, Secrets):
         values = sorted(set(secrets), key=len, reverse=True)
         secrets = Secrets(tuple(v for v in values if len(v) >= MIN_SECRET_CHARS), tuple(v for v in values if 0 < len(v) < MIN_SECRET_CHARS))
+    # A draft can occur in the provider response, tool call and every following request. Retain timings
+    # without keeping another copy of any version in traces after the owner deletes it.
+    if any(item.get("type") == "tool" and item.get("name") == "artifact" for item in trace.events):
+        stub = True
     meta = meta_of(trace)
     started = trace.started
     events = [_event(item, started, drop_bodies) for item in sorted(trace.events, key=lambda item: item.get("at", started))]

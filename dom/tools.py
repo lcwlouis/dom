@@ -29,7 +29,7 @@ from dom.desktop.receipts import describe_task, shown_status
 from dom.guard import check_local_private_text, check_url_private_text
 
 from dom.home import Home
-from dom.models import Scope
+from dom.models import Scope, StoredMessage
 from dom.notice import shorten
 from dom.owner_time import day_label
 from dom.presence import Habits, Presence
@@ -107,6 +107,8 @@ class TurnCtx:
     taint: Taint = field(default_factory=Taint)
     page_preflight: PagePreflight = field(default_factory=PagePreflight)
     thread_id: int | None = None
+    artifact_request: StoredMessage | None = None
+    artifact_reads: dict[tuple[str, int], int] = field(default_factory=dict)  # contiguous characters read this turn
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
 
     @property
@@ -1699,6 +1701,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     and shared plugins sit at the end of the shared block, and desktop, T3 and owner-only plugins at
     the end of the owner block, so a change there reshapes only what follows it."""
     from dom import booking, files_tools, google_files, google_tools
+    from dom.artifact_tool import ARTIFACT_TOOL
     from dom.devices import FIND_DEVICES_TOOL
     from dom.memory_checkup import MEMORY_CHECKUP_TOOL
     from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
@@ -1727,6 +1730,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         PAGE_CAPABILITIES_TOOL,
         PLUGIN_PITCHES_TOOL,
         WRITE_BRIEF_TOOL,
+        ARTIFACT_TOOL,
         SELF_INSPECT_TOOL,
         OWN_CODE_TOOL,
         FIND_DEVICES_TOOL,

@@ -9,9 +9,10 @@
     text,
     breaks = false,
     file = false,
+    inertLinks = false,
     class: className = "",
-  }: { text: string; breaks?: boolean; file?: boolean; class?: string } = $props();
-  const blocks = $derived(tokens(file ? withoutFrontmatter(text) : text, breaks));
+  }: { text: string; breaks?: boolean; file?: boolean; inertLinks?: boolean; class?: string } = $props();
+  const blocks = $derived(tokens(file ? withoutFrontmatter(text) : text, breaks, inertLinks));
 </script>
 
 <div class={cn("markdown", className)}><Blocks tokens={blocks} /></div>

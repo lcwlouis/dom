@@ -14,9 +14,10 @@
   let {
     lines,
     all = false,
+    label = "Proposed changes",
     language = null,
     path = null,
-  }: { lines: DiffRow[]; all?: boolean; language?: string | null; path?: string | null } = $props();
+  }: { lines: DiffRow[]; label?: string; all?: boolean; language?: string | null; path?: string | null } = $props();
   // Headers sit in known places: "--- " and "+++ " as the first two lines, hunks as "@@ -a,b +c,d @@". A removed
   // Markdown rule ("----") or any other changed line that starts the same way still shows.
   const header = (line: DiffRow, index: number) =>
@@ -26,7 +27,7 @@
   const signed = (line: string) => /^[-+ ]/.test(line);
 </script>
 
-<div role="group" aria-label="Proposed changes" class="code grid gap-1 font-mono text-[0.8rem] leading-relaxed">
+<div role="group" aria-label={label} class="code grid gap-1 font-mono text-[0.8rem] leading-relaxed">
   {#each shown as line, index (index)}
     {#if typeof line !== "string"}
       <p class="grid grid-cols-[1ch_minmax(0,1fr)] gap-x-2 rounded-lg border bg-raised/50 px-3 py-1.5">

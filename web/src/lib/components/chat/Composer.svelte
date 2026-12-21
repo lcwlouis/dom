@@ -6,6 +6,7 @@
   import SendIcon from "@lucide/svelte/icons/send";
   import X from "@lucide/svelte/icons/x";
   import { onMount, untrack } from "svelte";
+  import type { Card } from "$lib/components/artifacts/artifacts";
   import { ApiError, send } from "$lib/api";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -22,6 +23,7 @@
   // What is being written is kept in the page's draft book (drafts.ts), by destination, so switching chats and back
   // never loses it. Sending locks the destination; the answer clears only what was sent, and a failure keeps it.
   let {
+    revision = $bindable(null),
     full,
     chatId,
     title,
@@ -37,6 +39,7 @@
     blocked = "",
     recheck,
   }: {
+    revision?: Card | null;
     full: boolean;
     chatId: number | null;
     title: string;
@@ -146,9 +149,11 @@
           ? { text: submission.text, file: submission.attachment.data, name: submission.attachment.name }
           : { text: submission.text };
     const target = lockedSide?.thread != null ? { thread: lockedSide.thread } : lockedSide?.from != null ? { side_from: lockedSide.from, request_id: submission.requestId } : {};
+    const selected = revision;
+    const artifact = selected ? { artifact_id: selected.id, artifact_version: selected.version } : {};
     let res: { command?: boolean; thread?: number | null };
     try {
-      res = await send("/api/talk/send", { ...body, ...target }, { quiet: fresh });
+      res = await send("/api/talk/send", { ...body, ...target, ...artifact }, { quiet: fresh });
     } catch (error) {
       // The draft stays so nothing is lost; a lost answer is never sent again by itself.
       if (keyed === undefined) drafts.setAttachment(messageKey, null);
@@ -175,6 +180,7 @@
       return;
     }
     if (!alive) return;
+    if (revision === selected) revision = null;
     if (carried) clearAttachment();
     done = `Sent to ${submission.to}.`;
     await sent(res.command);
@@ -280,6 +286,13 @@
         : "Goes to your Telegram DM with Dom, as if you typed it there.",
   );
 </script>
+
+{#if revision && full}
+  <div class="flex items-center gap-2 border-t bg-tint px-3 py-1 text-meta">
+    <span class="min-w-0 flex-1 truncate">Revising {revision.title} · v{revision.version}</span>
+    <IconButton label="Remove artifact" icon={X} onclick={() => revision = null} />
+  </div>
+{/if}
 
 {#snippet status()}
   <!-- What became of the last send here: polite while it goes and once it went, assertive when it didn't. -->

@@ -1609,6 +1609,7 @@ export type WorldData = {
 
 /** One message in the owner DM, as the Talk page shows it. */
 export type TalkMessage = {
+  artifact?: import("./components/artifacts/artifacts").Card | null;
   id: number;
   msg_id: number | null;
   /** "event": a note in the chat's history that Dom reads (another chat's only; the owner's own notes among them). */

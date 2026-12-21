@@ -1,0 +1,1 @@
+- **Private artifacts.** Create private Markdown and code drafts in your DM. Open a saved version from chat or Library, compare edits, restore earlier versions and download the exact text. Back up your home before upgrading to schema 85.

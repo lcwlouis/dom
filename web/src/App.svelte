@@ -220,6 +220,8 @@
           {#key route.path}<LazyPage page={import("./routes/PluginReview.svelte")} props={{ destination: where.destination, tab: where.tab, name: review[0], digest: review[1] }} />{/key}
         {:else if where.tab?.id === "plugins"}
           <LazyPage page={import("./routes/Plugins.svelte")} props={{ destination: where.destination, tab: where.tab }} />
+        {:else if where.tab?.id === "artifacts"}
+          <LazyPage page={import("./routes/Artifacts.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "library"}
           <LazyPage page={import("./routes/Library.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "spend"}

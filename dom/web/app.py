@@ -13,9 +13,10 @@ from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
-from dom.web import APP_INDEX, NOT_BUILT
+from dom import artifacts
+from dom.web import APP_INDEX, NOT_BUILT, api_artifacts
 from dom.web.assets import BUNDLE, BUNDLE_CACHE, DashboardFiles
 from dom.web.api import GUARDED_GETS as HOME_GETS, router as api_router
 from dom.web.api_access import GUARDED_GETS as ACCESS_GETS, JSON_POSTS as ACCESS_POSTS, router as access_router
@@ -130,19 +131,19 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
             request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | ONBOARDING_GETS | TALK_GETS | JOBS_GETS | CHAT_GETS | BETWEEN_GETS | ACCESS_GETS
             or request.url.path == STICKER_PREVIEWS
             or request.url.path.startswith((
-                MEDIA_GET_PREFIX, TRACE_GET_PREFIX, WORLD_GET_PREFIX, FILES_GET_PREFIX, GUEST_FILES_GET_PREFIX, JOBS_GET_PREFIX,
+                api_artifacts.PREFIX, MEDIA_GET_PREFIX, TRACE_GET_PREFIX, WORLD_GET_PREFIX, FILES_GET_PREFIX, GUEST_FILES_GET_PREFIX, JOBS_GET_PREFIX,
                 f"{STICKER_PREVIEWS}/", f"{STICKER_SETS}/",
             ))
         ) and not fetch_site_ok(request, identity):
             response = PlainTextResponse("Forbidden", status_code=403)
         elif request.method not in ("GET", "HEAD") and not (
             request.method == "POST"
-            and request.url.path in (
+            and (api_artifacts.WRITE_PATH.fullmatch(request.url.path) or request.url.path in (
                 JSON_POSTS | PROVIDER_POSTS | STUDIO_POSTS | SPEND_POSTS | SERVICES_POSTS | VIEWER_JSON_POSTS | CHAT_POSTS
                 | MEMORY_POSTS | ACTIVITY_POSTS | WORK_POSTS | JOBS_POSTS | WAITING_POSTS | SYSTEM_POSTS | GOALS_POSTS | NOTICINGS_POSTS | MEDIA_POSTS | BETWEEN_POSTS
                 | WORLD_POSTS | TALK_POSTS | ACCESS_POSTS | GOOGLE_POSTS | ASSISTANT_POSTS | FILES_POSTS | GUEST_FILES_POSTS
                 | ONBOARDING_POSTS | (LOGIN_POSTS if login else set())
-            )
+            ))
             and is_json(request) and "Origin" in request.headers
             and same_origin(request, identity, auth.public_url)
         ):
@@ -168,6 +169,10 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
                 response.headers.update(PICKER_HEADERS)  # the one page that loads Google's Picker
         return response
 
+    @web.exception_handler(artifacts.ArtifactError)
+    async def artifact_error(request: Request, error: artifacts.ArtifactError):
+        return JSONResponse({"detail": str(error)}, status_code=error.status)
+
     @web.exception_handler(Exception)
     async def server_error(request: Request, error: Exception):
         return PlainTextResponse("Internal server error", status_code=500, headers=SECURITY_HEADERS)
@@ -190,6 +195,7 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
     web.include_router(search_router)
     web.include_router(work_router)
     web.include_router(jobs_router)
+    web.include_router(api_artifacts.router)
     web.include_router(files_router)
     web.include_router(guest_files_router)
     web.include_router(waiting_router)

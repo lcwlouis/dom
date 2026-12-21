@@ -31,6 +31,7 @@
   let {
     list,
     listFailed,
+    readerPane,
     chatId,
     owner,
     title,
@@ -55,6 +56,7 @@
   }: {
     list: ChatList | null;
     listFailed: boolean;
+    readerPane: "talk" | "inspector" | null;
     chatId: number | null;
     /** The signed-in owner: their DM's id, known once the list is read. */
     owner: number | undefined;
@@ -172,7 +174,7 @@
     infoOpen = false;
   }
   function onkeydown(event: KeyboardEvent) {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (readerPane || event.key !== "Escape" || event.defaultPrevented) return;
     // A dialog, menu or popover open over the workspace closes itself first.
     if (event.target instanceof Element && event.target.closest("[role=dialog],[role=alertdialog],[role=menu],[role=listbox]")) return;
     if (inspector) {
@@ -192,10 +194,12 @@
 </script>
 
 {#snippet talkBar(_title: string)}
+  {#if !readerPane}
   <IconButton label="All chats" icon={ArrowLeft} size="icon-lg" class="phone-only size-11 shrink-0" onclick={() => {
     roomsShown = true;
     focusPane('.rooms [aria-current="page"]');
   }} />
+  {/if}
   {#if currentRoom && currentRoom.scope !== "owner_dm"}
     <div class="mr-1"><ChatAvatar chat={currentRoom} /></div>
   {/if}
@@ -207,6 +211,7 @@
       {:else}<span class="max-sm:sr-only">{sub ? `${sub} · ` : ""}</span>Read along{/if}
     </p>
   </div>
+  {#if !readerPane}
   <IconButton
     label={traced ? "Trace" : "Trace is off: Dom couldn't open its trace store"}
     icon={Route}
@@ -227,6 +232,7 @@
       infoOpen = !infoOpen;
     }}
   />
+  {/if}
 {/snippet}
 
 {#snippet threadBar(threadTitle: string)}
@@ -234,7 +240,7 @@
     <h2 class="truncate text-title font-semibold tracking-tight">Side thread</h2>
     <p class="truncate text-meta text-muted-foreground">{threadTitle || (chatId === null ? "In your DM" : `In ${title}`)}</p>
   </div>
-  <IconButton label="Close the side thread" icon={X} size="icon-lg" class="size-11 shrink-0" onclick={onclosethread} />
+  {#if !readerPane}<IconButton label="Close the side thread" icon={X} size="icon-lg" class="size-11 shrink-0" onclick={onclosethread} />{/if}
 {/snippet}
 
 <svelte:window onkeydowncapture={onkeydown} />
@@ -248,7 +254,7 @@
     bind:this={root}
     data-chat-workspace
     data-inspect={inspector ?? undefined}
-    data-phone={phonePane}
+    data-phone={readerPane ?? phonePane}
     class="chat-ws relative grid min-h-0 overflow-hidden rounded-[1.25rem] border bg-surface max-lg:flex-1"
   >
     <nav class="pane rooms flex min-h-0 flex-col overflow-y-auto border-r px-2.5 py-4" aria-label="Chats">
