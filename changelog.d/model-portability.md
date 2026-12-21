@@ -1,1 +1,0 @@
-- **Model compatibility.** Dom rejects tool calls cut short by the provider, checks for incomplete arguments before starting a batch and checks reminder confirmations against saved results. Local models can use the standard page format or opt into streaming page text. Benchmark reports flag differences in tool formats and serving settings.

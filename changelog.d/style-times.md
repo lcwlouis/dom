@@ -1,1 +1,0 @@
-- **Keeping times intact.** When shortening a reply would change a date or time, Dom keeps the original answer.

@@ -1,1 +1,0 @@
-- **Task progress by ID.** When you ask for progress with a public task ID, Dom can use that task’s Inspect summary even when other tasks are queued. This saves a chat model call.

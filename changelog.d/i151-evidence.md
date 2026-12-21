@@ -1,1 +1,0 @@
-- **More evidence in Inspect.** In the new Desk, you can see earlier failed checks after a retry, review draft check results and view recent permitted page captures without opening desktop controls.

@@ -4,6 +4,112 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.13.0] - 2026-12-21
+
+### Dashboard and phone
+
+- **Dashboard.** New look opens by default, including Inspect on a phone. An explicit Classic preference is kept.
+- **Chat in the new look.** With the New look switch on, Chat (`/app`) becomes one workspace: your chats on the left, the conversation in the middle and, on demand, a side thread or the chat's info beside it, folding to one pane at a time on a phone where Back returns you to the pane, draft and place you left. Each composer says where your words go: your DM goes to Telegram, a group takes a private note only Dom reads on his next turn there and never posts anything, and a side thread keeps the message it started from pinned in view. Unsent drafts and attachments are kept per chat, thread and purpose while the page is open (never in browser storage), a failed send keeps your draft and names its destination, and a send whose answer was lost is never repeated without you. Chat checks for an accepted first reply after a lost response and disables sending when access is revoked.
+- **More room for chats and settings.** In the new look, opening a conversation leaves the keyboard closed. Chats show the Telegram picture Dom can see for each group or friend, with initials when a picture is unavailable. Today keeps the waiting list compact even on a busy calendar day. Settings has one navigation row, with Setup under More.
+- **Today and work in the New look.** Review decisions and upcoming events, preview reminders before saving, resume handoffs and preview the displayed job revision. Agenda refreshes reminders while open and on return.
+- **Today and Jobs.** Today says when a task is waiting for you. With scheduling off, Jobs shows saved schedules without promising another run. Paused jobs stay marked as paused.
+- **Build receipts and Agenda on phones.** Finished builds open on the receipt with the latest requested change and final checks. A task link can open while Dom’s own work is still loading. Agenda keeps its date and time pickers inside the reminder form on narrow screens.
+- **Dashboard previews.** Files opens Markdown in preview. Task details put Inspect first for desktop work. The context meter distinguishes stored history from the next turn after trimming. Settings and attachment choices take less room, section menus skip visible tabs, and Today lets you dismiss optional calendar setup.
+- **A folder tree in Files.** In New look, keep folders open beside a file preview, use the arrow keys to navigate, and return to the same file on a phone. Task results are easier to scroll, Permissions has a section picker, and Spend separates the 30-day total from the selected day.
+- **More room on small screens.** Open the folder tree from a file preview, copy a text preview, and switch between Today, Tasks and Agenda directly. Section menus keep labels whole. A task that needs you now has one viewer link, with resume and cancel beside it.
+- **Smoother page changes.** Quick reads skip the loading cards, closing a fact keeps its contents steady as it slides out, and the collapsed sidebar gets out of the way when you choose a page.
+- **Slim desktop scrollbars.** In New look, rounded scrollbars match the light and dark themes and widen on hover without shifting the page. Touch and high-contrast modes keep their system scrollbars.
+- **Phone and keyboard navigation.** The DM header keeps the full availability time, login help stays beside the task, and Activities brings focused chat controls clear of the pinned column.
+
+### Memory and Library
+
+- **Library in the New look** groups memory by audience, keeps moves private when a page would widen access, checks for stale edits, previews restored audiences before undo, labels fictional journal entries and brings media and grouped search results into compact views.
+- **Dom’s life in New look.** Read the latest journal entry, open earlier dates and search feelings by name or wording. Switch to the life sheet and places without losing a draft. On phones, jump straight to places and manage photos below each note.
+
+### Changes during a build
+
+- **Change a running build in chat.** You can revise an owner-controlled task even during startup. Dom keeps the rest of the brief and remaining budget. Changes that widen the scope wait for approval. Name a task by its public ID when several are running. Dom asks for clarification when needed, and ordinary chat still works if the revision classifier is unavailable. Inspect shows the current attempt, revisions and repeated page check failures.
+- **Renewable builds.** A build you request can continue automatically from 100 to 150 steps when a new check passed in the last 20 steps. After 150, each extra 50 steps needs your approval in Telegram. The card shows progress, remaining checks, working time and estimated spend. Spending limits and loop protection still apply.
+- **Build progress cards.** When a draft check fails and then passes again, the request for more steps shows the recovery. A repeat pass still earns no extra steps.
+- **Inspect a build.** See the latest action, result, age and remaining steps at a glance. Open Inspect from Tasks, Waiting or a Telegram notice. On phones, the tabs and queued change appear above earlier revisions. You can review earlier failed checks, draft results and permitted page captures without opening desktop controls.
+- **Task progress by ID.** When you ask for progress with a public task ID, Dom can use that task’s Inspect summary even when other tasks are queued. This saves a chat model call.
+- **Long builds.** When Dom trims older tool results, he keeps a short record of draft checks and what still needs verification. Changing the brief clears the record.
+- **Repeated steps.** Dom flags repeated sequences of up to six actions. Build receipts keep brief and sustained warnings even on successful runs. A later successful check can clear a warning, and a revised brief retires earlier warnings. These observations stay out of model prompts and never stop or extend a build.
+
+### Shared pages and lists
+
+- **Plugin pages.** Open a shared group page from Settings → Plugins when Telegram confirms you belong to the group. The group sees your edits, and stopping the share ends dashboard access too.
+- **Editable group records** are checked across viewers, retries, conflicts and separate groups before review. Dom now renders image-enabled pages from trusted templates. Images stay local and only manually confirmed fields are shared. Older upload pages need rebuilding.
+- **Dropdowns on custom lists.** Dom can build a list with fixed choices such as Read and Unread. He checks the options and tries an unlisted value before asking you to approve the plugin. He also avoids repeating a successful browser check on an unchanged draft and checks the committed version separately.
+- **List order during builds.** Ask Dom to show a particular value first on a custom group list, such as unread books. Dom checks the order after edits and reopening the page while keeping saved records in their original order.
+- **Shared money lists.** Trusted records pages can declare a money field to total across the list, with decimal entry and confirmation and item labels visible beside amounts. Existing pages keep cents entry and their per-record totals; to get decimal entry and a list total, update the page's manifest with `list_total` and approve it again.
+- **Decimal expense list checks.** Dom verifies that trusted records pages send and store whole cents, show the declared list total, and keep each group's list separate.
+- **Editing a shared list.** Decimal entry checks use the form's warning text. Stale edits reload the current rows while keeping your draft. An obsolete warning check calls for a fresh draft.
+- **Money list validation.** New money list drafts use the built-in page's row labels and required-field warnings before approval.
+- **Money list drafts.** New proposals accept matching capitalised field names and a single complete rejection example. Missing examples still need correction, and existing approved checks stay unchanged.
+- **Page diagnostics.** Inspect distinguishes a missing validation message from incorrect wording. Builders get guidance on handling Save in a sandbox and retaining a draft after a conflicting edit.
+- **Shared list drafts.** When a draft mixes a list with counter settings or adds text after the page, Dom can spot a problem in the example records in the same check. A corrected draft still needs a fresh capability check before the build starts.
+- **Plugin drafts.** When a list example is invalid, Dom now identifies which example needs fixing and when to repeat the page capability check. Money lists keep decimal entries separate from stored cents.
+- **Local page drafts.** Dom now gives the local model one complete money-list example and a shorter description of the record format. The page check distinguishes list totals from counter controls before the model writes the draft.
+- **Expense trackers.** Dom can generate test rows for a requested money total, keeping decimal input and stored cents consistent. A mistaken page check now explains how to retry a command-only plugin directly.
+- **Plugin builds.** Dom can read a page description that the drafting model sent as quoted JSON, including an extra closing brace. The usual checks and approvals still apply.
+- **Plugin drafts on local models.** Dom can now receive a long page specification as the model writes it. This prevents a server buffering the entire page from triggering a timeout and switching providers during an active draft.
+- **On-demand page fields.** Dom loads detailed Mini App fields after checking what the page needs. Plugins without a page can still be drafted directly.
+
+### Conversation and delivery
+
+- **Chat.** In your main Telegram DM, send `/modelchoice` before a question to request a fresh switch card for that reply. Dom remembers a recent offer and keeps a progress question separate from build edits.
+- **Picking up a conversation.** When you reply to your original question, Dom can connect it to the part he already sent. During a build, he gets a cue to follow your change of subject. When considering a follow-up in a DM, he can check your recent message for an invitation.
+- **Conversation during work.** Dom gets a short reminder to follow a change of subject, answer outstanding questions and let goodbyes stand. His own follow-up no longer counts as an answer to a visible opener.
+- **Fewer empty check-ins.** Before Dom texts first after a quiet stretch, Jev reads what he wrote. When Jev is sure it says nothing, such as "survived the afternoon yet?", Dom stays quiet. Openers with a real follow-up, news or plan still go out, and so does everything when Jev is unsure or unavailable. `scripts/turn_report.py` counts the dropped openers.
+- **Dom finds your chats by part of their name.** "Tell the hikers I'm late" now reaches Weekend Hikers when it is the only approved chat with that word in its name; the card or undo notice still shows the full name before anything goes, and two matches still make Dom ask which. In your DM Dom also knows the names of your approved chats, so he tries instead of saying he can't see the group.
+- **Clearer updates on messages to other chats.** Dom tells you when a message needs your approval or is queued with time to cancel, and no longer calls either one sent.
+- **Interrupted replies.** When you follow up on a failed or partial answer, Dom gets a reminder to check what happened. This also works when you use Telegram’s Reply on the part that arrived. The reminder stays in the same conversation and carries no unsent text.
+- **Interrupted lookups.** When Dom recognises your follow-up about an interrupted lookup, he can offer to verify the result without guessing whether the search succeeded or repeating it.
+- **Drafting lists and recovering replies.** Dom gets the field and example format before drafting a group list. After a delivery interruption, Dom is prompted to check what happened before saying a search came up empty.
+- **Keeping times intact.** When shortening a reply would change a date or time, Dom keeps the original answer.
+- **Fewer retried replies.** When the chat model leaves a GIF, sticker, voice, picture or outfit field blank, Dom now reads it as no media instead of asking the model to answer again.
+
+### Reminders, recovery and desktop tasks
+
+- **One alert for the same request.** If you repeat a reminder request in your DM, Dom confirms the matching active reminder instead of scheduling it twice. Moving a goal also keeps consecutive check-ins together when one takes a time the other vacates.
+- **Safer schedule controls.** Jobs reject stale pause and resume requests, calendar reads flag incomplete results and label ongoing all-day events as today, and reminders include the owner clock and support checked cancellation.
+- **Scheduled jobs recover after restart.** Dom can deliver a saved result once, confirm delivery from Telegram receipts, and show an uncertain outcome when the evidence is incomplete. Edited, paused, and deleted jobs cannot continue an interrupted run under a different revision.
+- **Recover interrupted changes.** Dom checks goal, rule, file, calendar and message records after a restart, and reports uncertain delivery without sending the message again. Approved calendar changes stay linked to the request, edits require a verified revision, and Dom asks before retrying an uncertain file write. Numbered follow-ups refer to the list in the current thread.
+- **Desktop task verification.** Dom checks that forms keep their values and looks for saved records showing the requested result. He avoids repeating uncertain submissions and flags page loops, stalled or empty exports and missing files.
+- **Accurate desktop tools.** Dom hides plugin builds and desktop task starts when your setup cannot run them, and can tell you why when you ask.
+
+### Settings and permissions
+
+- **Setup opens while Plugins is checking.** You can read the checklist and use the other controls immediately. If the plugin check fails to load, retry it without losing your place.
+- **Compact settings.** Studio, providers, services, permissions and chat context open from compact rows. Key status and warnings stay visible. Closing a row or rotating the screen preserves your draft. Studio and provider lists stay compact in landscape and on tablets.
+- **Settings in the New look.** Inspect model fallbacks and service status, including whether a desktop has passed its health check, check setup, and explore 30 days of spending with keyboard controls and editable limits.
+- **Permission choices in Settings.** Review each change before saving. New editors pick up saves from other settings panels. With the opener rollout enabled, you can require approval before Dom starts a conversation with a friend or group.
+
+### Models and tools
+
+- **Smaller tool catalogue.** Dom sends shorter tool descriptions to chat models while keeping the same actions, arguments and approval rules.
+- **Chat replies.** Dom now shows models a shorter JSON example for everyday messages. Replies with message links, reactions or disappearing text keep their existing options.
+- **Model compatibility.** Dom rejects tool calls cut short by the provider, checks for incomplete arguments before starting a batch and checks reminder confirmations against saved results. Local models can use the standard page format or opt into streaming page text. Benchmark reports flag differences in tool formats and serving settings.
+- **Tool results.** Dom distinguishes pending approval and uncertain changes from completed work, skips duplicate lookups and pending requests within a turn, and shows models only the relevant page fields after a Mini App check. Google searches explain how to use the returned IDs.
+- **Tool replies.** Plugin drafts no longer prompt for an unrelated memory edit or group announcement after a page check or a build request. Starting a build or desktop task also keeps unrelated reminders and cross-chat rules out of the follow-up. A queued task alone cannot confirm that a website opened. Changelog summaries can describe changes to how reminders appear. With only one local chat provider, an initial tool request that stalls mid-stream can recover once without streaming, within its existing deadline.
+- **Plain text after tools.** Without Jev, a short reply about a local self-check or changelog in your DM can avoid a second request for formatting.
+- **No false "takes no photos" after a model swap.** A home model that is briefly not served no longer gets marked
+  as text-only for 30 minutes; the photo check simply tries again later.
+- **Model bench.** `dom bench quick` tells you, in about 8 to 19 minutes, whether another home chat model can stand
+  in for the current one, and `dom bench full` adds a blind voice judge, the desktop course and the between-chats
+  simulator. Results stay outside the repo; only the judge on your Anthropic key costs anything (capped at $1). A
+  check the current home model fails every time is listed first as a known gap, so it no longer blocks a comparison;
+  a candidate that fails it another way still does.
+
+### Timing and diagnostics
+
+- **Build and reply status.** Dom distinguishes a queued build from one already running and reports observed reply timings without guessing which device caused a delay. New expense lists keep a neutral amount field when the owner asks for dollars without naming a currency.
+- **Reply timing.** The turn report separates first text from early reactions and away waits. Compare turns with and without a running build or a chat model response. See queue time, generation, tools, retries, delivery, store operations and available costs. For replies over 30 seconds, check attempts, failures and successful fallbacks. The report also counts discarded style edits.
+- **Fewer repeated reads.** Dom reads Markdown memory once per prompt snapshot. He checks live and pending plugin versions together and skips unrelated reminder lookups when rechecking work.
+- **Social continuity evaluation.** Added offline checks for how Dom handles closings, callbacks, and conversation during long tasks.
+- **Smarter offline supervisor replay.** The offline desktop supervisor replay now recognizes near-repeat loops and lost form values, keeps verified milestones, and discards stale shadow advice.
+
 ## [0.12.0] - 2026-12-14
 
 - **You approve exactly what you saw.** Every Approve and Reject, in Telegram and on the dashboard, now names the version it was shown. If a card changed after you looked (a draft was edited, a message's words or chat changed, or another device acted first), nothing is approved or sent: Dom says it changed, marks the old card, and shows the current version with a fresh Approve. Approve all approves the rest and lists the ones that changed. An Approve button from before this update shows the card again instead of acting; an old Reject still rejects, since a reject sends nothing. An approved message is reported apart from its approval: a settled card says when its message is still waiting to queue, or will not be sent (and Dom notes why). Nothing to migrate. After rolling back to 0.10.2, buttons on cards sent by this release do nothing; send /proposals or use the dashboard.

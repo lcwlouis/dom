@@ -1,1 +1,0 @@
-- **Interrupted replies.** If you follow up soon after a reply failed or stopped partway through, Dom gets a reminder to check what actually happened. The reminder stays in the same conversation and carries no unsent text.

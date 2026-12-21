@@ -1,1 +1,0 @@
-- **Build inspector.** Active builds and desktop tasks now show their latest observed action, result, observation age, and step budget in the New look Desk, with a one-tap Inspect panel or sheet and direct task links from Waiting and Telegram notices.

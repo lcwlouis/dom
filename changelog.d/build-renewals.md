@@ -1,1 +1,0 @@
-- **Build progress cards.** When a draft check fails and then passes again, the request for more steps shows the recovery. A repeat pass still earns no extra steps.

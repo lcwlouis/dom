@@ -1,1 +1,0 @@
-- **Renewable builds.** A build you request can continue automatically from 100 to 150 steps when a new check passed in the last 20 steps. After 150, each extra 50 steps needs your approval in Telegram. The card shows progress, remaining checks, working time and estimated spend. Spending limits and loop protection still apply.

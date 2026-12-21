@@ -1,3 +1,0 @@
-- **Smaller tool catalogue.** Dom sends shorter tool descriptions to chat models while keeping the same actions, arguments and approval rules.
-- **Plugin drafts.** Dom loads detailed Mini App fields after checking what the page needs. Plugins without a page can still be drafted directly.
-- **Expense trackers.** Dom can generate test rows for a requested money total, keeping decimal input and stored cents consistent. A mistaken page check now explains how to retry a command-only plugin directly.

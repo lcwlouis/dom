@@ -1,3 +1,0 @@
-- **Settings on phones.** Studio, providers, services, permission panels and chat context now open from compact rows. You can see key status and warnings before expanding a row. Closing it keeps your unsaved fields.
-- **Build changes.** Owner-controlled tasks accept changes during desktop startup. The first worker step picks up an approved change without restarting the task.
-- **Plugin pages.** Inspect distinguishes a missing validation message from incorrect wording. Builders get guidance on handling Save in a sandbox and retaining a draft after a conflicting edit.

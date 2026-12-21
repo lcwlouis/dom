@@ -1,2 +1,0 @@
-- **Plugin pages.** Open a shared group page from Settings → Plugins when Telegram confirms you belong to the group. The group sees your edits, and stopping the share ends dashboard access too.
-- **Settings.** Studio and provider lists now stay compact on phones in landscape and on tablets. Expand a row to edit it. Your draft survives a rotation.
