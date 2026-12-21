@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any, Callable, Iterable
 from xml.sax.saxutils import escape, quoteattr
@@ -73,6 +74,18 @@ _MAYBE_UNREAD = (
     "(SELECT t.thread_id FROM chat_topic_reads t WHERE t.chat_id = :chat))"
 )
 _UNREAD_ROW = "m.chat_id = :chat AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user'"
+
+
+@dataclass
+class TopicRows:
+    """Request-local row IDs for Context. Keep shared events once, even with many side threads."""
+
+    chat_id: str
+    changes: tuple[int, int]
+    floor: int | None
+    limit: int
+    by_topic: dict[int, list[int]]
+    events: list[int]
 
 
 class ReadingMixin:
@@ -233,10 +246,12 @@ class ReadingMixin:
             dict(row) for row in self._conn.execute(
                 f"SELECT m.chat_id, CASE WHEN m.pac_seen = 2 THEN '{REMOVED_REPLY}' ELSE m.text END AS text, "
                 "m.created_at, m.role, CASE WHEN m.pac_seen = 2 THEN NULL ELSE m.media_json END AS media_json "
-                "FROM messages m "
-                "JOIN chats c ON c.chat_id = m.chat_id AND c.authorization_status = 'approved' "
-                "WHERE m.id IN (SELECT MAX(id) FROM messages WHERE role = 'assistant' AND is_deleted = 0 "
-                "AND is_command = 0 AND msg_id IS NOT NULL GROUP BY chat_id) ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
+                # Seek backwards on (chat_id, id) until the first qualifying reply. Arrival order selects
+                # each chat's row even if an older Telegram message was recorded late.
+                "FROM chats c JOIN messages m ON m.id = ("
+                "SELECT id FROM messages WHERE chat_id = c.chat_id AND role = 'assistant' AND is_deleted = 0 "
+                "AND is_command = 0 AND msg_id IS NOT NULL ORDER BY id DESC LIMIT 1) "
+                "WHERE c.authorization_status = 'approved' ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
                 (max(1, min(limit, 20)),),
             )
         ])
@@ -452,23 +467,80 @@ class ReadingMixin:
         ).fetchall()
         return [_row_to_message(r) for r in reversed(rows)]
 
+    def _window_version(self) -> tuple[int, int]:
+        # total_changes covers writes through this store, data_version covers other connections.
+        return self._conn.total_changes, self._conn.execute("PRAGMA data_version").fetchone()[0]
+
+    async def topic_rows(
+        self, chat_id: int, topics: list[int], limit: int, floor: tuple[int, str] | None,
+    ) -> TopicRows:
+        """Find the newest eligible IDs for all topic windows in one backwards pass. A window's start can only
+        remove older rows. The newest `limit` shared events and `limit` topic rows therefore suffice for any start."""
+        lower = floor[0] if floor else None
+        version = await self._run(self._window_version)
+        snapshot = TopicRows(str(chat_id), version, lower, limit, {t: [] for t in topics}, [])
+        batch = 2048  # release the shared lock between batches in long histories
+
+        def read(before: int | None) -> list[sqlite3.Row]:
+            if version != self._window_version():
+                return []  # a write invalidates the hint, so each preview will use its usual read
+            where, args = self._window_where(str(chat_id), None)
+            if lower is not None:
+                where += " AND id >= ?"
+                args += (lower,)
+            if before is not None:
+                where += " AND id < ?"
+                args += (before,)
+            return self._conn.execute(
+                f"SELECT id, thread_id FROM messages WHERE {where} AND (thread_id IS NOT NULL OR role = 'event') "
+                "ORDER BY id DESC LIMIT ?", (*args, batch),
+            ).fetchall()
+
+        remaining = len(topics)
+        before = None
+        while rows := await self._run(read, before):
+            for row_id, thread in rows:
+                ids = snapshot.events if thread is None else snapshot.by_topic.get(thread)
+                if ids is not None and len(ids) < limit:
+                    ids.append(row_id)
+                    if thread is not None and len(ids) == limit:
+                        remaining -= 1
+                        if not remaining:
+                            return snapshot  # older shared events can't displace any of those rows
+            if len(rows) < batch:
+                break
+            before = rows[-1]["id"]
+        return snapshot
+
     async def get_window_from(
         self, chat_id: int | str, start: tuple[int, str] | None, limit: int, *, through_id: int | None = None,
-        thread_id: int | None = None, filter_thread: bool = False,
+        thread_id: int | None = None, filter_thread: bool = False, topic_rows: TopicRows | None = None,
     ) -> list[StoredMessage]:
         """The model's chat window in arrival order, anchored by row ID even if that row was edited or deleted."""
-        return await self._run(self._get_window_from, str(chat_id), start, limit, through_id, thread_id, filter_thread)
+        return await self._run(self._get_window_from, str(chat_id), start, limit, through_id, thread_id, filter_thread, topic_rows)
 
     def _get_window_from(
         self, chat_id: str, start: tuple[int, str] | None, limit: int, through_id: int | None,
-        thread_id: int | None = None, filter_thread: bool = False,
+        thread_id: int | None = None, filter_thread: bool = False, topic_rows: TopicRows | None = None,
     ) -> list[StoredMessage]:
         where, args = self._window_where(chat_id, through_id, thread_id=thread_id, filter_thread=filter_thread)
         if start is not None:
             where += " AND id >= ?"
             args += (start[0],)
+        # A write while Context was rendering can change the newest rows. Fall back to the ordinary read
+        # then. Even with the hint, always apply the window's current visibility and topic conditions.
+        source = "messages"
+        if (topic_rows is not None and topic_rows.chat_id == chat_id and filter_thread and through_id is None
+                and thread_id in topic_rows.by_topic and topic_rows.limit >= limit
+                and (topic_rows.floor is None or (start is not None and start[0] >= topic_rows.floor))
+                and topic_rows.changes == self._window_version()):
+            # Seek by the integer primary key. The secondary (chat_id, id) index would require a second
+            # lookup for each ID and a temporary sort of the full message bodies.
+            source = "messages NOT INDEXED"
+            where += " AND id IN (SELECT value FROM json_each(?))"
+            args += (json.dumps(topic_rows.by_topic[thread_id] + topic_rows.events),)
         rows = self._conn.execute(
-            f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE {where} ORDER BY id DESC LIMIT ?",
+            f"SELECT {_MESSAGE_COLUMNS} FROM {source} WHERE {where} ORDER BY id DESC LIMIT ?",
             (*args, max(0, limit)),
         ).fetchall()
         return [_row_to_message(r) for r in reversed(rows)]

@@ -154,7 +154,7 @@ def _search_archive(
 
 
 def _search_files(
-    home: Home, tokens: list[str], whole: bool = False, layered: bool = False,
+    home: Home, tokens: list[str], keep_days: frozenset[str] | None, whole: bool, layered: bool,
 ) -> tuple[list[Hit], list[Hit], list[Hit]]:
     excerpt = whole_lines if whole else snippet
     found_briefs = [
@@ -165,7 +165,8 @@ def _search_files(
         Hit("skill", str(item["name"]), snippet(f"{item['description']} {item['body']}", tokens), str(item["name"]))
         for item in skills.skills_inventory(home) if _matches(tokens, str(item["name"]), str(item["description"]), str(item["body"]))
     ]
-    keep_days = home.scoped(allow_private=True).core_days()
+    if keep_days is None:
+        return [], found_briefs, found_skills
     memory = [
         *_search_memory(home, tokens, excerpt, layered),
         *_search_archive(home.scoped(allow_private=True), tokens, keep_days, snippet),  # never edit targets
@@ -203,23 +204,25 @@ async def search_all(
         return result
     titles = chat_titles or {}
 
-    keep_days = await asyncio.to_thread(home.scoped(allow_private=True).core_days)
-    for row in await store.search_chat_history(query, str(owner), PER_KIND, keep_days):
-        chat_id = str(row["chat_id"])
-        mine = chat_id == str(owner)
-        text = row["text"] or ""
-        result["chat"].append(Hit(
-            "chat", "Your DM" if mine else titles.get(chat_id, chat_id),
-            text if mine else _line(row["role"], row["media_json"], text), chat_id, row["created_at"], full=mine,
-        ))
+    # Meaning and entity searches take chat and memory hits solely from the index. It handles its own
+    # keyword fallback. Briefs and skills still come from files in every mode.
+    keep_days = None
+    if knowledge is None or mode == "keyword":
+        keep_days = await asyncio.to_thread(home.scoped(allow_private=True).core_days)
+        for row in await store.search_chat_history(query, str(owner), PER_KIND, keep_days):
+            chat_id = str(row["chat_id"])
+            mine = chat_id == str(owner)
+            text = row["text"] or ""
+            result["chat"].append(Hit(
+                "chat", "Your DM" if mine else titles.get(chat_id, chat_id),
+                text if mine else _line(row["role"], row["media_json"], text), chat_id, row["created_at"], full=mine,
+            ))
 
-    memory, found_briefs, found_skills = await asyncio.to_thread(_search_files, home, tokens, whole_notes, layered)
+    memory, found_briefs, found_skills = await asyncio.to_thread(_search_files, home, tokens, keep_days, whole_notes, layered)
     result["memory"] = memory
 
     if knowledge is not None:
         indexed = await knowledge.search(query, requester_chat_id=owner, owner=True, mode=mode, limit=PER_KIND * 2)
-        if mode != "keyword":
-            result["chat"], result["memory"] = [], []
         seen_chat = {(hit.ref, hit.text, hit.at) for hit in result["chat"]}
         media = await store.message_media([
             hit.message_id for hit in indexed

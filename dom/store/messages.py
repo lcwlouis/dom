@@ -375,7 +375,7 @@ class MessagesMixin:
 
     def _media_library(self, chat_id: str | None, limit: int, before: tuple[str, int] | None) -> list[dict[str, Any]]:
         where = [  # media whose status was withdrawn is hidden here too, as its file is (PAC §6.5)
-            "role = 'assistant'", "is_deleted = 0", "pac_seen < 2", "json_valid(media_json)",
+            "media_json IS NOT NULL", "role = 'assistant'", "is_deleted = 0", "pac_seen < 2", "json_valid(media_json)",
             "(json_extract(media_json, '$.file') IS NOT NULL OR json_extract(media_json, '$.file_id') IS NOT NULL)",
         ]
         args: list[Any] = []
@@ -408,7 +408,7 @@ class MessagesMixin:
         self, chat_id: str | None, oldest_first: bool, limit: int | None, before: tuple[str, int] | None,
     ) -> list[dict[str, Any]]:
         where = [
-            "json_valid(media_json)",
+            "media_json IS NOT NULL", "json_valid(media_json)",
             "(json_extract(media_json, '$.file') IS NOT NULL OR json_extract(media_json, '$.strips') IS NOT NULL)",
         ]
         args: list[Any] = []
