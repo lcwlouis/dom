@@ -23,6 +23,7 @@ from dom.store.store import (
     _read_media_json,
     _roles,
     _row_to_message,
+    _topic_key,
     format_chat_window_xml,
     render_chat_window,
     style_lines,
@@ -33,16 +34,62 @@ from dom.store.store import (
 from dom.style import BASELINE, TURN_GAP, Line, RoomStyle, measure_room
 
 
+# ---- the unread rule, as bounds on the (chat_id, msg_id) index ---------------------------------------------------------
+# A message is unread when its id is past its topic's cursor (`chat_topic_reads`, the topic being COALESCE(thread_id, 0)).
+# A topic without a row has cursor 0, but a chat with no rows at all has one cursor, `chats.last_read_msg_id` (0 when
+# missing). Every piece below reads the cursors inside the statement that uses it, so a read is one snapshot. An id that
+# is zero or negative (a retired bot's) is never past a cursor of 0 or more, so it is never unread.
+_CHAT_CURSOR = "COALESCE((SELECT c0.last_read_msg_id FROM chats c0 WHERE c0.chat_id = :chat), 0)"
+_DEFAULT_CURSOR = (  # a topic without a row of its own
+    f"(CASE WHEN EXISTS (SELECT 1 FROM chat_topic_reads r0 WHERE r0.chat_id = :chat) THEN 0 ELSE {_CHAT_CURSOR} END)"
+)
+_TOPIC_CURSOR = (  # the cursor of topic `:key`
+    "COALESCE((SELECT t.last_read_msg_id FROM chat_topic_reads t WHERE t.chat_id = :chat AND t.thread_id = :key), "
+    f"{_DEFAULT_CURSOR})"
+)
+_ROW_CURSOR = (  # the cursor of the topic the row `m` is in
+    "COALESCE((SELECT t.last_read_msg_id FROM chat_topic_reads t WHERE t.chat_id = :chat "
+    f"AND t.thread_id = COALESCE(m.thread_id, 0)), {_DEFAULT_CURSOR})"
+)
+# For every topic at once, the one bound that excludes only read rows: the lowest topic cursor, or lower where a topic
+# without a row has unread messages under it (they are unread from id 1, and only a scan can tell). That scan stops at
+# the first such message, counts only rows a read could count, and is skipped when no cursor is above 0.
+_LOWEST = "(SELECT MIN(t.last_read_msg_id) FROM chat_topic_reads t WHERE t.chat_id = :chat)"
+_FIRST_ROWLESS = (
+    "(SELECT u.msg_id FROM messages u WHERE u.chat_id = :chat AND u.msg_id > 0 "
+    f"AND u.msg_id <= {_LOWEST} "
+    "AND COALESCE(u.thread_id, 0) NOT IN (SELECT t.thread_id FROM chat_topic_reads t WHERE t.chat_id = :chat) "
+    "AND u.is_deleted = 0 AND u.is_command = 0 AND u.role = 'user' "
+    "ORDER BY u.msg_id LIMIT 1)"
+)
+_FLOOR = (
+    f"(CASE WHEN {_LOWEST} IS NULL THEN {_CHAT_CURSOR} "
+    f"ELSE MIN({_LOWEST}, COALESCE({_FIRST_ROWLESS} - 1, {_LOWEST})) END)"
+)
+# A row at or under the lowest cursor can only be unread if its topic has no row: a cheap test that spares most of the
+# rows the floor could not exclude (those under it, when it was lowered) their lookup of their own cursor.
+_MAYBE_UNREAD = (
+    f"(m.msg_id > {_LOWEST} OR COALESCE(m.thread_id, 0) NOT IN "
+    "(SELECT t.thread_id FROM chat_topic_reads t WHERE t.chat_id = :chat))"
+)
+_UNREAD_ROW = "m.chat_id = :chat AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user'"
+
+
 class ReadingMixin:
     # ---- reading ----------------------------------------------------------
 
     @staticmethod
-    def _thread_filter(thread_id: int | None, filter_thread: bool, alias: str = "m") -> tuple[str, tuple[Any, ...]]:
-        if not filter_thread:
-            return "", ()
-        if thread_id is None:
-            return f" AND {alias}.thread_id IS NULL", ()
-        return f" AND {alias}.thread_id = ?", (thread_id,)
+    def _unread_clause(thread_id: int | None, filter_thread: bool) -> tuple[str, dict[str, Any]]:
+        """`AND ...` for the rows of chat `:chat` (alias `m`) that are unread, in the topic asked for or in every one.
+        The same rule as `_UNREAD_SQL` (dom/store/store.py), which stays the reference it is tested against, but
+        with the cursor taken once as a bound on `(chat_id, msg_id)` instead of once per row."""
+        if filter_thread:
+            # One topic: its cursor is one value, so every row it can return lies past it.
+            clause = f" AND m.msg_id > {_TOPIC_CURSOR}"
+            if thread_id is None:
+                return clause + " AND m.thread_id IS NULL", {"key": 0}
+            return clause + " AND m.thread_id = :thread", {"key": _topic_key(thread_id), "thread": thread_id}
+        return f" AND m.msg_id > {_FLOOR} AND {_MAYBE_UNREAD} AND m.msg_id > {_ROW_CURSOR}", {}
 
     async def get_unread(
         self, chat_id: int | str, *, thread_id: int | None = None, filter_thread: bool = False,
@@ -53,12 +100,14 @@ class ReadingMixin:
         self, chat_id: str, thread_id: int | None = None, filter_thread: bool = False,
     ) -> tuple[int, StoredMessage | None]:
         hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
-        t_sql, t_args = self._thread_filter(thread_id, filter_thread)
+        unread, args = self._unread_clause(thread_id, filter_thread)
+        # Count ids first. A window over the full message rows would buffer the entire unread backlog.
         row = self._conn.execute(
-            f"SELECT {_MESSAGE_COLUMNS_M}, COUNT(*) OVER () AS unread_count FROM messages m "
-            f"WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide}{t_sql} "
-            "ORDER BY m.msg_id DESC LIMIT 1",
-            (chat_id, *t_args),
+            "WITH summary AS (SELECT COUNT(*) AS unread_count, MAX(m.msg_id) AS newest "
+            f"FROM messages m WHERE {_UNREAD_ROW}{unread}{hide}) "
+            f"SELECT {_MESSAGE_COLUMNS_M}, s.unread_count FROM summary s JOIN messages m "
+            "ON m.chat_id = :chat AND m.msg_id = s.newest",
+            {"chat": chat_id, **args},
         ).fetchone()
         return (row["unread_count"], _row_to_message(row)) if row is not None else (0, None)
 
@@ -75,17 +124,16 @@ class ReadingMixin:
 
     def _unread_human_turn(self, chat_id: str, through_msg_id: int, thread_id: int | None) -> list[UnreadText]:
         hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
-        t_sql, t_args = self._thread_filter(thread_id, True)
+        unread, args = self._unread_clause(thread_id, True)
         rows = self._conn.execute(
             f"SELECT m.text, m.sender_user_id, m.created_at, m.authored, m.msg_id, "
             # The media's kind; 'unknown' for media whose kind can't be read, so it counts as outside (dom.desktop.tools).
             "CASE WHEN m.media_json IS NULL THEN NULL WHEN NOT json_valid(m.media_json) THEN 'unknown' "
             "ELSE COALESCE(NULLIF(json_extract(m.media_json, '$.kind'), ''), "
             "NULLIF(json_extract(m.media_json, '$.type'), ''), 'unknown') END "
-            f"FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 "
-            f"AND m.is_command = 0 AND m.role = 'user' AND m.is_bot = 0 AND m.msg_id <= ? AND {_UNREAD_SQL}{hide}{t_sql} "
-            f"ORDER BY m.msg_id DESC LIMIT ?",
-            (chat_id, through_msg_id, *t_args, ANSWERED_MOST),
+            f"FROM messages m WHERE {_UNREAD_ROW} AND m.is_bot = 0 AND m.msg_id <= :through{unread}{hide} "
+            "ORDER BY m.msg_id DESC LIMIT :most",
+            {"chat": chat_id, "through": through_msg_id, "most": ANSWERED_MOST, **args},
         ).fetchall()
         run: list[UnreadText] = []
         sender, later = None, None
@@ -110,15 +158,16 @@ class ReadingMixin:
 
     def _get_unread_topics(self, chat_id: str) -> list[tuple[int | None, int, StoredMessage]]:
         hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        unread, _ = self._unread_clause(None, False)
         # One row per topic: its newest unread message joined back by the unique (chat_id, msg_id).
         rows = self._conn.execute(
             "WITH topics AS ("
             "SELECT m.thread_id, MIN(m.msg_id) AS first_id, MAX(m.msg_id) AS last_id, COUNT(*) AS unread_count "
-            f"FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide} "
+            f"FROM messages m WHERE {_UNREAD_ROW}{unread}{hide} "
             "GROUP BY m.thread_id) "
             f"SELECT {_MESSAGE_COLUMNS_M}, t.unread_count FROM topics t "
-            "JOIN messages m ON m.chat_id = ? AND m.msg_id = t.last_id ORDER BY t.first_id ASC",
-            (chat_id, chat_id),
+            "JOIN messages m ON m.chat_id = :chat AND m.msg_id = t.last_id ORDER BY t.first_id ASC",
+            {"chat": chat_id},
         ).fetchall()
         return [(row["thread_id"], row["unread_count"], _row_to_message(row)) for row in rows]
 
@@ -128,11 +177,10 @@ class ReadingMixin:
         return await self._run(self._has_unread_human, str(chat_id), thread_id, filter_thread)
 
     def _has_unread_human(self, chat_id: str, thread_id: int | None = None, filter_thread: bool = False) -> bool:
-        t_sql, t_args = self._thread_filter(thread_id, filter_thread)
+        unread, args = self._unread_clause(thread_id, filter_thread)
         return self._conn.execute(
-            f"SELECT 1 FROM messages m WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' "
-            f"AND m.is_bot = 0 AND {_UNREAD_SQL}{t_sql} LIMIT 1",
-            (chat_id, *t_args),
+            f"SELECT 1 FROM messages m WHERE {_UNREAD_ROW} AND m.is_bot = 0{unread} LIMIT 1",
+            {"chat": chat_id, **args},
         ).fetchone() is not None
 
     async def get_unread_media_to_describe(
@@ -149,12 +197,11 @@ class ReadingMixin:
         include_bots: bool = False,
     ) -> list[tuple[int, dict]]:
         hide = "" if self._is_owner_chat(chat_id) else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
-        t_sql, t_args = self._thread_filter(thread_id, filter_thread)
+        unread, args = self._unread_clause(thread_id, filter_thread)
         rows = self._conn.execute(
             "SELECT m.msg_id, m.media_json, m.is_bot FROM messages m "
-            f"WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user' AND {_UNREAD_SQL}{hide}{t_sql} "
-            "ORDER BY m.msg_id DESC LIMIT ?",
-            (chat_id, *t_args, limit),
+            f"WHERE {_UNREAD_ROW}{unread}{hide} ORDER BY m.msg_id DESC LIMIT :limit",
+            {"chat": chat_id, "limit": limit, **args},
         ).fetchall()
         found = []
         for row in reversed(rows):
