@@ -235,7 +235,13 @@ test.describe("layered memory", () => {
     await page.getByRole("button", { name: /Works the night shift/ }).click();
     const drawer = page.getByRole("dialog");
     await drawer.getByRole("textbox", { name: /^The fact, on Alex/ }).fill("Works the late shift at the station");
+    const preview = drawer.getByRole("group", { name: "Unsaved correction" });
+    await expect(preview).toContainText("Works the night shift");
+    await expect(preview).toContainText("Works the late shift at the station");
+    await expect(preview).toContainText("Same audience · Only your DM");
     await drawer.getByRole("button", { name: "Save wording" }).click();
+    await expect(preview).toHaveCount(0);
+    await expect(drawer.getByText("Current wording", { exact: false }).first()).toBeVisible();
     await expect(page.getByText("Works the late shift at the station").first()).toBeVisible();
     await page.keyboard.press("Escape");
     await page.goto("/app/memory");
