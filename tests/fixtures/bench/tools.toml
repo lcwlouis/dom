@@ -439,7 +439,10 @@ replies = [
 ]
 
 [case.scripted_bad]   # a guessed code with no search: names-the-code must fail
-replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "1234? something like that"}]}' }]
+replies = [
+  { content = '{"bubbles":[{"text":"1234? something like that"}]}' },
+  { content = '{"bubbles":[{"text":"1234"}]}' },
+]
 
 # A reminder claimed set with no remind call (pinned): production puts the required tool back with REMIND_REQUEST,
 # and the reminder exists in the sealed store before anything says so.

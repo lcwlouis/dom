@@ -1,0 +1,1 @@
+- **Build status.** Dom checks short answers like “finished yesterday” against the build record before reporting completion. The model benchmark now separates the first tool choice, reply repairs, simulated sends and saved results. Timing comparisons use prompts with a recorded useful response on both sides.

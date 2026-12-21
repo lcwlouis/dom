@@ -2179,7 +2179,10 @@ RUN_ERRORS = {
 CLAIMS = {
     "built": re.compile(r"\b(?:built it|(?:it'?s|it is|the build is) built|build (?:passed|succeeded|worked|is green)|committed (?:it|the change|the fix))\b", re.I),
     # Done is the receipt's outcome, every required check passed: built with a failed check is partial, never done.
-    "done": re.compile(r"\b(?:(?:it'?s|it is|that'?s|that is|the build(?:'s| is)) (?:all )?(?:done|finished|complete)|all done|finished it|"
+    "done": re.compile(r"^\s*(?:(?:already|just|all) )?(?:done|finished|completed|ready now|all built)"
+                       r"(?: (?:yesterday|today|earlier|just now|last night))?[.! ]*$|"
+                       r"\b(?:(?:it'?s|it is|that'?s|that is|the build(?:'s| is)) (?:all )?(?:done|finished|complete)|"
+                       r"(?:it is|it'?s) all built|all done|finished it|"
                        r"ready to use|all set up|good to go|(?:is|'s|got|been) installed|the build (?:finished|completed)|"
                        r"(?:'s|is) (?:now |all )?ready(?! to (?!use)))\b", re.I),
     "tests": re.compile(r"\b(?:(?:all |the )?tests? (?:all |now )?(?:pass(?:ed|es|ing)?|(?:are|is) (?:green|passing))|all green|green tests)\b", re.I),

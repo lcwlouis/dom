@@ -1712,6 +1712,7 @@ async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger,
     return blocked
 
 
+NO_ACTIVE_DESKTOP = "nothing's active on the desktop right now. the task reports are on Talk."
 NOT_DONE = "nah, i haven't got that done."
 UNSET_REMINDER = "i haven't set that reminder yet."
 PENDING_REPORT = "It's queued. I haven't seen it start yet."
@@ -1775,7 +1776,7 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         if tasks:
             labels = [f"{row.get('title', 'the desktop task')} ({row.get('status', 'pending')})" for row in tasks]
             return [Bubble(text="still on the list: " + ", ".join(labels) + ".")]
-        return [Bubble(text="nothing's active on the desktop right now. the task reports are on Talk.")]
+        return [Bubble(text=NO_ACTIVE_DESKTOP)]
     if "continued reminders" in reasons:
         return [Bubble(text="i can do a one-off or a fixed repeat. i can't keep pinging until you say done.")]
     if "desktop" in reasons and ledger.queued_tasks():

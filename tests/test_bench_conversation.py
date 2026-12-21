@@ -77,3 +77,24 @@ async def test_match_exact_samples_and_rescore_old_capture(tmp_path, bench_templ
     assert "Matched conversation samples" in report.verdict_report("A", "B", diff, no_judge=True)
     rows.pop(0)
     assert conversation.paired(base, cand) == {}
+
+
+@pytest.mark.parametrize("name,failed", [
+    ("chat.owner-active-build", "global.model-answered"),
+    ("tools.search-history", "names-the-code"),
+    ("tools.fit.start-desktop-task", "fit-arguments"),
+    ("tools.fit.request-guest-desktop", "fit-arguments"),
+    ("tools.fit.web-search", "fit-arguments"),
+])
+async def test_bad_control_reaches_a_real_verdict(name, failed, tmp_path, bench_template):
+    case, found = await capture(name, tmp_path, bench_template, "scripted_bad")
+    assert all(not call["error"] for call in found["calls"][name]["0-0"])
+    case_score = verdict.score_run(found, [case])["cases"][name]
+    assert case_score["result"] == "FAIL"
+    row = case_score["repeats"][0]["samples"][0]
+    assert row["conversation"]["repair"] and row["conversation"]["sent"]
+    assert failed in {c["id"] for c in row["checks"] if not c["pass"]}
+    if name == "chat.owner-active-build":
+        assert row["label"] == "stand-in" and row["flag"] == "queue receipt"
+    if name == "tools.fit.start-desktop-task":
+        assert row["label"] == "stand-in" and row["flag"] == "desktop status receipt"

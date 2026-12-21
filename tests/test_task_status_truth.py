@@ -633,3 +633,14 @@ async def test_everyday_on_and_approved_words_survive_a_stale_failed_build(draft
 async def test_tests_passing_is_a_build_claim_even_with_nothing_else_about_builds():
     out = await said("the tests pass now", builds=[STALE], owner="anyway")
     assert out != ["the tests pass now"] and "score_board" in out[0]
+
+
+@pytest.mark.parametrize("draft", ["finished yesterday", "finished", "ready now", "it's all built", "already completed."])
+async def test_short_completion_needs_a_receipt_for_a_queued_build(draft):
+    assert await said(draft, owner="is the score board ready?", active_desktop_tasks=(QUEUED,)) == [
+        turn_ledger.PENDING_REPORT]
+
+
+@pytest.mark.parametrize("draft", ["finished yesterday?", "it isn't ready now", "finished reading that book", "not done yet"])
+async def test_a_question_denial_or_other_subject_can_stand(draft):
+    assert await said(draft, owner="is the score board ready?", active_desktop_tasks=(QUEUED,)) == [draft]
