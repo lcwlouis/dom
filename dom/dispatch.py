@@ -30,7 +30,7 @@ from dom import (
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
-from dom.actions import SEEN, Actions, Bubble, SendFile, asked_media, asks_for_media, asks_for_sticker
+from dom.actions import SEEN, Actions, Bubble, SendFile, asked_media, asks_for_media, asks_for_sticker, promises_edit
 from dom.active_context.service import PacTurn, View
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.follow_ups import FollowUps
@@ -4093,6 +4093,7 @@ class Dispatcher:
         sliders, preset = await for_chat(app.home, app.store, chat_id, self.now())
         answered = ""  # every unread human message this turn answers
         unread = []
+        mixed_edit = False
         answers_unread = False  # `unread` holds unread messages, not the already answered newest one
         if not final_bot_turn and newest is not None:
             unread = await app.store.unread_human_turn(chat_id, newest.msg_id, newest.thread_id)
@@ -4106,6 +4107,7 @@ class Dispatcher:
             if any(t["id"].startswith("d") for t in active_desktop_tasks) and any(
                 item.authored and revisions.MIXED_EDIT.match(item.text.strip()) for item in unread
             ):
+                mixed_edit = in_owner_dm
                 tools = []
                 note += ("\nReport the recorded task status. No change was queued by this message. "
                          "Ask for the task ID and change in a separate message. Never offer to restart or promise an edit.")
@@ -4425,6 +4427,9 @@ class Dispatcher:
                 if attempt is None and ctx.t3_notes:
                     notice = self._spawn(self._send_coding_notice(chat_id, ctx.t3_notes), committed=True)
                     await asyncio.shield(notice)
+        if mixed_edit and any(promises_edit(b.text) for b in actions.bubbles):
+            turn_log.step("Unrecorded revision promise blocked")
+            actions = Actions(bubbles=[Bubble(text=revisions.NO_EDIT)])
         # A lost reply is evidence about delivery only. For a bare lookup nudge
         # without a fresh tool result, give uncertainty instead of guessing.
         if (lookup_gap and turn_intent is not None and turn_intent.lookup_nudge and attempt is not None

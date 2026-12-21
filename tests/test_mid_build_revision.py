@@ -492,3 +492,29 @@ async def test_mixed_progress_and_edit_cannot_replace_an_active_task(make_app, c
         assert not await app.store.pending_proposals("desktop_task")
     finally:
         await worker.close()
+
+
+@pytest.mark.parametrize("answer,blocked", [
+    ("I'll make the dates bold tomorrow.", True),
+    ("Still running. I’ll change the dates later.", True),
+    ("I haven't made a change. Can you send it separately?", False),
+    ('You asked “I’ll make the dates bold tomorrow”. What should I change?', False),
+    ("If you confirm, I'll change the dates.", False),
+    ("I'll make sure I understand. Which task?", False),
+])
+async def test_mixed_edit_never_promises_work_without_a_revision(make_app, answer, blocked):
+    app = make_app()
+    worker, task, _ = await running(app)
+    app.dispatch.jev = None
+    before = await task_row(app, task)
+    app.client.replies = iter([{"content": json.dumps({"bubbles": [{"text": answer}]})}])
+    try:
+        line = await request(app, "Is the draft ready yet? And make the dates bold while you're at it")
+        if blocked:
+            assert "haven't queued" in line and "task ID" in line
+        else:
+            assert line == answer
+        assert await task_row(app, task) == before
+        assert not await app.store.pending_proposals("desktop_task")
+    finally:
+        await worker.close()

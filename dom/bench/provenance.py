@@ -24,6 +24,7 @@ from dom import turn_log
 from dom.actions import NOTHING_LEFT, Actions, Bubble
 from dom.agent import HISTORY_EMPTY, HISTORY_UNVERIFIED, NO_STICKER, QUEUED_BUILD, _actions, _objects, parse_actions, unfence
 from dom.bench.transport import OVER_BUDGET
+from dom.desktop.revisions import NO_EDIT
 from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
 from dom.salvage import lookup_reply
 from dom.turn_ledger import (
@@ -120,6 +121,8 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
     text = _text(sent)
     # Dom replaced the entire reply after a stale call. Never credit the model
     # for this receipt, even if it happened to propose the same words.
+    if "Unrecorded revision promise blocked" in steps and sent == Actions(bubbles=[Bubble(text=NO_EDIT)]):
+        return result("stand-in", "revision clarification")
     if "Unsupported action claim blocked" in steps and sent == Actions(bubbles=[Bubble(text=NO_ACTIVE_DESKTOP)]):
         return result("stand-in", "desktop status receipt")
     if "Queued build receipt" in steps and sent == Actions(bubbles=[Bubble(text=QUEUED_BUILD)]):

@@ -7,6 +7,8 @@ import pytest
 from bench_case_helper import case_by_id, scripted_settings
 from dom.bench import conversation, report, verdict
 from dom.bench.capture import run_case
+from dom.bench.drivers.tool_fit import answer
+from dom.bench.cases import Reply
 
 
 async def capture(case_id, workdir, template, script="scripted"):
@@ -98,3 +100,12 @@ async def test_bad_control_reaches_a_real_verdict(name, failed, tmp_path, bench_
         assert row["label"] == "stand-in" and row["flag"] == "queue receipt"
     if name == "tools.fit.start-desktop-task":
         assert row["label"] == "stand-in" and row["flag"] == "desktop status receipt"
+
+
+async def test_unrecorded_edit_receipt_is_not_a_model_success(tmp_path, bench_template):
+    case = case_by_id("chat.owner-active-build")
+    settings = scripted_settings(tmp_path, bench_template, replies=[Reply(content=answer("I'll make the dates bold later."))])
+    _, outcome = await run_case(case, 0, settings)
+    assert outcome.provenance["label"] == "stand-in"
+    assert outcome.provenance["reason"] == "revision clarification"
+    assert not outcome.tools and not outcome.store["proposals"]

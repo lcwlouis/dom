@@ -15,6 +15,7 @@ from dom.store.store import TURN_EFFECT
 from dom.usage import ModelCallSkipped
 
 CLARIFY = "Which running task and what exact change do you mean? I haven't changed anything."
+NO_EDIT = "I haven't queued a change. Can you send the task ID and exact edit in a separate message?"
 NEED_TASK_ID = (
     "Several tasks are active. Which one should I revise? "
     "Send the public task ID and the full change as 'For #<id>, <change>'. Nothing has changed."
