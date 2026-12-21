@@ -83,6 +83,12 @@ def inbox_row(conn: sqlite3.Connection, inbox_id: int) -> dict[str, Any] | None:
     return _row(conn, f"SELECT {', '.join(INBOX_COLUMNS)} FROM memory_inbox WHERE id = ?", (inbox_id,), INBOX_COLUMNS)
 
 
+def live_dispute(conn: sqlite3.Connection, fact_id: int, payload: dict[str, Any]) -> bool:
+    fact = fact_row(conn, fact_id)
+    return bool(fact and fact["status"] in ("current", "disputed")
+                and payload.get("version", fact["content_hash"]) == fact["content_hash"])
+
+
 def waiting_changes(conn: sqlite3.Connection) -> dict[int, str]:
     """Fact id -> the words a change waiting for the owner's OK would give it ("" for one that takes it out): an open
     Disputed card or a pending memory-edit card. Ignore an edit whose recorded version no longer matches, even
@@ -100,17 +106,20 @@ def waiting_changes(conn: sqlite3.Connection) -> dict[int, str]:
         "SELECT target_fact_id, proposed_text, payload_json FROM memory_inbox WHERE kind = 'disputed' "
         "AND state IN ('needs_owner', 'waiting') AND target_fact_id IS NOT NULL ORDER BY id",
     ):
-        op = (loads(payload) or {}).get("op")
+        request = loads(payload) or {}
+        if not live_dispute(conn, fact_id, request):
+            continue
+        op = request.get("op")
         found.setdefault(int(fact_id), "" if op == "outdated" else str(text or ""))
     return found
 
 
 def disputed(conn: sqlite3.Connection, fact_id: int) -> bool:
     """Whether an open Disputed card asks the owner about the fact (`waiting_changes`)."""
-    return conn.execute(
-        "SELECT 1 FROM memory_inbox WHERE kind = 'disputed' AND state IN ('needs_owner', 'waiting') AND target_fact_id = ?",
-        (fact_id,),
-    ).fetchone() is not None
+    return any(live_dispute(conn, fact_id, loads(row[0]) or {}) for row in conn.execute(
+        "SELECT payload_json FROM memory_inbox WHERE kind = 'disputed' AND state IN ('needs_owner', 'waiting') "
+        "AND target_fact_id = ?", (fact_id,),
+    ))
 
 
 def sources(conn: sqlite3.Connection, fact_id: int) -> list[dict[str, Any]]:

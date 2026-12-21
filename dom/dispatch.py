@@ -156,6 +156,7 @@ class _MigratedReply:
     pac_turn: PacTurn | None = None  # what the reply was composed with: re-checked and linked when it is sent again
     follow_ups: list[int] = field(default_factory=list)  # the follow-up it was offered, not yet settled (dom.follow_ups)
     memory_uses: memory_recall.Uses | None = None
+    count_memory: bool = True
 
 
 @dataclass
@@ -358,6 +359,9 @@ def _reply_json(
 
 def _cut_off(chat_id: int, text: str) -> _CutOff:
     data = json.loads(text)
+    uses = memory_recall.Uses.from_json(data.get("memory_uses"))
+    if "memory_uses" in data and uses is None:
+        raise ValueError("Invalid memory dependencies for pending reply")
     # model_copy, not validation: the reply was validated when composed, and validating it again could fold or
     # reinterpret its bubbles, so it would no longer be word for word.
     actions = Actions().model_copy(update={
@@ -372,7 +376,7 @@ def _cut_off(chat_id: int, text: str) -> _CutOff:
             chat_id, View(chat_id, lines=tuple(pac["lines"])), pac["withdrawn_mark"], "",
         ),
         tell_effects=tuple(int(effect_id) for effect_id in (data.get("tell_effects") or ())),
-        memory_uses=memory_recall.Uses.from_json(data.get("memory_uses")),
+        memory_uses=uses,
     )
 
 
@@ -1647,6 +1651,11 @@ class Dispatcher:
         async with self._dispatch_slot(target_id, wait_media=False):
             if not await self._approved(target_id):
                 return
+            if reply.memory_uses is not None and not await app.store.pac_read(
+                memory_recall.still_valid, reply.memory_uses, app.config.owner_id, target_id, "group",
+            ):
+                await self._tell_cut_off(target_id, "The memory behind the reply changed during the group upgrade.")
+                return
             in_group = reply.ephemeral_recipient is None or await self._is_admin(target_id)
             pac_heard: tuple[int, ...] = ()
             if reply.pac_turn is not None:
@@ -1676,7 +1685,7 @@ class Dispatcher:
                         ephemeral_ineligible_reason=reply.ephemeral_ineligible_reason,
                         typed_already=executor.MAX_REPLY_TYPING_SECONDS, typing_cps=reply.typing_cps,
                         before_send=commit, on_sent=on_sent,
-                        commit_with=_counts_once(app.config.owner_id, target_id, reply.memory_uses),
+                        commit_with=_counts_once(app.config.owner_id, target_id, reply.memory_uses) if reply.count_memory else None,
                     )
                 except Exception:
                     log.warning("could not deliver migrated reply in chat %s", target_id, exc_info=True)
@@ -2113,6 +2122,11 @@ class Dispatcher:
             if cut.pac is not None and not await app.active_context.still_valid(cut.pac)
             else None
         )
+        scope = store.scope_for(chat_id, "group" if chat_id < 0 else "private")
+        if why is None and cut.memory_uses is not None and not await store.pac_read(
+            memory_recall.still_valid, cut.memory_uses, app.config.owner_id, chat_id, scope,
+        ):
+            why = "the memory behind the reply changed or is no longer available to this chat"
         if why is not None:
             await self._give_up_send(chat_id, pending, cut, why)
             return False
@@ -2129,7 +2143,6 @@ class Dispatcher:
                 settled = True
                 await self._settle_carried(chat_id, cut)
 
-        scope = store.scope_for(chat_id, "group" if chat_id < 0 else "private")
         hooks = [
             store.marks_read(chat_id, trigger, thread_id),
             _counts_uses(app.config.owner_id, chat_id, thread_id, cut.memory_uses),
@@ -3113,8 +3126,8 @@ class Dispatcher:
                         typing_cps=typing_cps,
                         pac_turn=attempt.pac_turn,
                         follow_ups=weaves(actions),
-                        # A bubble recorded before the upgrade already counted this turn.
-                        memory_uses=None if confirmed or private_in_group else attempt.memory_uses,
+                        # Even after a recorded bubble, recheck the rest without counting this turn twice.
+                        memory_uses=attempt.memory_uses, count_memory=not confirmed and not private_in_group,
                     )
 
             if self._beat_reactions.get(chat_id) == newest.msg_id and actions.react:

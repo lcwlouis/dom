@@ -5,7 +5,7 @@
 // earlier wordings. Pure, so it can be tested without the drawer.
 
 type FactLike = { text: string; audience: string; audience_label: string; confirmed: boolean };
-type HistoryLike = { op: string; undone: boolean; event: number };
+type HistoryLike = { inverse?: boolean; op: string; undone: boolean; event: number };
 
 export type CorrectionReview = {
   /** Something unsaved that differs from what is saved. */
@@ -42,7 +42,7 @@ export function historyMarks(history: HistoryLike[]): Map<number, HistoryMark> {
   const marks = new Map<number, HistoryMark>();
   let seenCurrent = false;
   for (const entry of history) {
-    if (entry.op !== "correct") {
+    if (entry.inverse || entry.op !== "correct") {
       marks.set(entry.event, entry.undone ? "undone" : null);
     } else if (entry.undone) {
       marks.set(entry.event, "undone");

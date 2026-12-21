@@ -43,6 +43,12 @@ class Views:
     shared: str
     notes: dict[str, str]
     loaded: frozenset[int]
+    versions: tuple[tuple[int, str], ...] = ()
+
+
+def prompt_version(fact: dict, waiting: dict[int, str]) -> str:
+    """Bind a saved reply to the fact and any proposed wording actually offered to the owner."""
+    return db.content_hash(db.revision(fact) + repr(waiting.get(fact["id"])))
 
 
 OLD = timedelta(days=182)
@@ -175,7 +181,8 @@ def render(
             notes[f"{PAGE_PREFIX}{entity_id}:{label}"] = "\n".join(fact_line(f, speakers, waiting) for f in mine)
             loaded.update(f["id"] for f in mine)
     body = "\n".join(fact_line(f, speakers) for f in shared)
-    return Views(f"{SHARED_OPEN}\n{body}\n</always_in_mind>", notes, frozenset(loaded))
+    versions = tuple((f["id"], prompt_version(f, waiting)) for f in (*hot, *warm) if f["id"] in loaded)
+    return Views(f"{SHARED_OPEN}\n{body}\n</always_in_mind>", notes, frozenset(loaded), versions)
 
 
 def _top(facts: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:

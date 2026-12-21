@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from dom import notes
 from dom.memory import db
 from dom.memory import visibility as vis
-from dom.memory.prompt import OLD, Views, fact_line, heard, _speakers, waiting_for_chat
+from dom.memory.prompt import OLD, Views, fact_line, heard, _speakers, prompt_version, waiting_for_chat
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -58,10 +58,10 @@ def query_words(texts: Iterable[str]) -> list[str]:
     return list(chosen)
 
 
-def _term(word: str) -> str:
-    """Quote whole tokens for FTS. Include regular plurals without matching arbitrary prefixes."""
+def _forms(word: str) -> set[str]:
+    """Use the same whole-word forms for retrieval and use counting."""
     forms = {word}
-    if word.isalpha():
+    if len(word) >= 2 and word.isalpha() and not notes.cjk_pair(word):
         if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
             if notes.topic_words(word[:-1]):  # don't turn "news" into the filler "new"
                 forms.add(word[:-1])
@@ -75,20 +75,24 @@ def _term(word: str) -> str:
             forms.add(word[:-1] + "ies")
         else:
             forms.add(word + "s")
-    return "(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in sorted(forms)) + ")"
+    return forms
 
 
-def _word_hits(conn: sqlite3.Connection, words: list[str]) -> list[int]:
+def _term(word: str) -> str:
+    return "(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in sorted(_forms(word))) + ")"
+
+
+def _word_hits(conn: sqlite3.Connection, words: list[str]) -> tuple[list[int], bool]:
     if not words:
-        return []
+        return [], False
     terms = [_term(word) for word in words]
     # Keep the FTS rowid order so SQLite can stop before ranking the whole index.
     sql = ("SELECT memory_facts_fts.rowid, bm25(memory_facts_fts) FROM memory_facts_fts "
-           "JOIN memory_facts f ON f.id = memory_facts_fts.rowid WHERE memory_facts_fts MATCH ? "
-           "AND f.status = 'current' AND f.layer IN ('hot', 'warm') ")
+           "WHERE memory_facts_fts MATCH ? ")  # active status and layer checked in fact_audiences after LIMIT
     rows = conn.execute(sql + "ORDER BY memory_facts_fts.rowid DESC LIMIT ?",
                         (" OR ".join(terms), _MAX_CANDIDATES + 1)).fetchall()
-    if len(rows) > _MAX_CANDIDATES:
+    incomplete = len(rows) > _MAX_CANDIDATES
+    if incomplete:
         log.debug("Memory word recall reached the candidate limit")
         rows.pop()
         # A common term may fill the recent window. Sample the older matches for each
@@ -101,47 +105,49 @@ def _word_hits(conn: sqlite3.Connection, words: list[str]) -> list[int]:
             ):
                 older[key] = older.get(key, 0.0) + score
         rows.extend(older.items())
-    return [i for i, score in sorted(rows, key=lambda r: (r[1], r[0]))]
+    return [i for i, score in sorted(rows, key=lambda r: (r[1], r[0]))], incomplete
 
 
-def _pair_hits(conn: sqlite3.Connection, pairs: list[str]) -> list[int]:
+def _pair_hits(conn: sqlite3.Connection, pairs: list[str]) -> tuple[list[int], bool]:
     """FTS indexes a CJK run as one token. Check pairs in SQLite, only on turns using them."""
     if not pairs:
-        return []
+        return [], False
     score = " + ".join("(instr(text, ?) > 0)" for _ in pairs)
     # A rowid walk can stop early. The layer index would sort the whole match set first.
-    # Cap the number of active texts inspected independently from the number ranked.
+    # Cap the number of rows inspected independently from the number ranked.
     rows = conn.execute(
-        f"SELECT id, {score} FROM memory_facts NOT INDEXED "
-        "WHERE status = 'current' AND layer IN ('hot', 'warm') ORDER BY id DESC LIMIT ?",
+        f"SELECT id, CASE WHEN status = 'current' AND layer IN ('hot', 'warm') THEN {score} ELSE 0 END "
+        "FROM memory_facts NOT INDEXED ORDER BY id DESC LIMIT ?",
         (*pairs, _PAIR_SCAN + 1),
     )
     matches = []
+    incomplete = False
     for n, (key, count) in enumerate(rows):
         if n == _PAIR_SCAN or len(matches) == _MAX_CANDIDATES:
+            incomplete = True
             log.debug("Memory pair recall stopped early")
             break
         if count:
             matches.append((count, key))
-    return [key for _, key in sorted(matches, reverse=True)]
+    return [key for _, key in sorted(matches, reverse=True)], incomplete
 
 
-def _hits(conn: sqlite3.Connection, texts: list[str]) -> list[int]:
+def _hits(conn: sqlite3.Connection, texts: list[str]) -> tuple[list[int], bool]:
     words = query_words(texts)
     try:
-        indexed = _word_hits(conn, [w for w in words if not notes.cjk_pair(w)])
-        pairs = _pair_hits(conn, [w for w in words if notes.cjk_pair(w)])
+        indexed, word_limit = _word_hits(conn, [w for w in words if not notes.cjk_pair(w)])
+        pairs, pair_limit = _pair_hits(conn, [w for w in words if notes.cjk_pair(w)])
     except sqlite3.OperationalError:
         log.debug("Memory lookup unavailable")
-        return []
+        return [], True
     # The scores cover different scripts and are not comparable. Alternate for mixed queries.
-    return list(dict.fromkeys(i for row in zip_longest(indexed, pairs) for i in row if i is not None))
+    return list(dict.fromkeys(i for row in zip_longest(indexed, pairs) for i in row if i is not None)), word_limit or pair_limit
 
 
 def strong(text: str, said: frozenset[str]) -> bool:
     """What was said matches a fact well: two of its topic words (or its only one). One shared everyday word ("violin"
     for a fact about a violin case) is no use of the fact."""
-    own = notes.topic_words(text)
+    own = notes.topic_words(text, fold_plurals=False)
     return bool(own) and len(notes.shared_words(own, said)) >= min(2, len(own))
 
 
@@ -152,11 +158,11 @@ def _said(texts: list[str]) -> frozenset[str]:
 def _select(
     conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, participant_ids: list[int],
     texts: list[str], loaded: frozenset[int], *, include_loaded: bool,
-) -> tuple[list[dict], list[dict]]:
+) -> tuple[list[dict], list[dict], bool]:
     """Select by audience before filling either quota. Only hydrate selected facts, then recheck."""
-    hits = _hits(conn, texts)
+    hits, incomplete = _hits(conn, texts)
     if not hits:
-        return [], []
+        return [], [], incomplete
     present = db.entities_for_users(conn, participant_ids)
     where = vis.Where(str(chat_id), scope, frozenset(present.values()))
     remaining = set(loaded.intersection(hits)) if include_loaded else set()
@@ -176,14 +182,14 @@ def _select(
             break
     facts = db.facts(conn, ids=selected + seen, layers=("hot", "warm"))
     by_id = {f["id"]: f for f in db.visible_facts(facts, where, str(owner_id))}
-    return [by_id[i] for i in selected if i in by_id], [by_id[i] for i in seen if i in by_id]
+    return [by_id[i] for i in selected if i in by_id], [by_id[i] for i in seen if i in by_id], incomplete
 
 
 def recall(
     conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, participant_ids: list[int],
     texts: list[str], loaded: frozenset[int],
 ) -> list[dict]:
-    found, _ = _select(conn, owner_id, scope, chat_id, participant_ids, texts, loaded, include_loaded=False)
+    found, _, _ = _select(conn, owner_id, scope, chat_id, participant_ids, texts, loaded, include_loaded=False)
     return found
 
 
@@ -195,9 +201,14 @@ class Uses:
     facts: tuple[tuple[int, str], ...]
     scope: str
     people: tuple[int, ...]
+    # Weak matches and already-loaded facts must also be checked before a resend, but never promoted for that.
+    shown: tuple[tuple[int, str], ...] = ()
 
     def as_json(self) -> dict:
-        return {"facts": [[i, h] for i, h in self.facts], "scope": self.scope, "people": list(self.people)}
+        data = {"facts": [[i, h] for i, h in self.facts], "scope": self.scope, "people": list(self.people)}
+        if self.shown:
+            data["shown"] = list(self.shown)
+        return data
 
     @classmethod
     def from_json(cls, data: object) -> Uses | None:
@@ -206,31 +217,52 @@ class Uses:
             return None
         try:
             facts = tuple((int(i), str(h)) for i, h in data.get("facts") or ())
+            shown = tuple((int(i), str(h)) for i, h in data.get("shown") or ())
             people = tuple(int(p) for p in data.get("people") or ())
         except (TypeError, ValueError):
             return None
-        return cls(facts, data["scope"], people) if facts else None
+        return cls(facts, data["scope"], people, shown) if facts or shown else None
 
 
 def _recall(
     conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, participant_ids: list[int],
-    texts: list[str], loaded: frozenset[int],
+    texts: list[str], loaded: frozenset[int], versions: tuple[tuple[int, str], ...] = (),
 ) -> tuple[str, Uses | None]:
     """The `<recalled_memory>` block and what its turn counts as used once its reply goes out. Read only."""
-    found, seen = _select(conn, owner_id, scope, chat_id, participant_ids, texts, loaded, include_loaded=True)
-    said = _said(texts)
+    found, seen, incomplete = _select(conn, owner_id, scope, chat_id, participant_ids, texts, loaded, include_loaded=True)
+    said = frozenset(form for text in texts for word in notes.topic_words(text, fold_plurals=False)
+                     for form in _forms(word))
     strong_ = tuple(dict.fromkeys((f["id"], f["content_hash"]) for f in found + seen if strong(f["text"], said)))
-    uses = Uses(strong_, scope, tuple(int(p) for p in participant_ids)) if strong_ else None
-    if not found:
+    waiting = waiting_for_chat(conn, owner_id, scope, chat_id) if found else {}
+    shown = versions + tuple((f["id"], prompt_version(f, waiting)) for f in found)
+    uses = Uses(strong_, scope, tuple(int(p) for p in participant_ids), shown) if strong_ or shown else None
+    if not found and not incomplete:
         return "", uses
     speakers = _speakers(conn, found)
-    waiting = waiting_for_chat(conn, owner_id, scope, chat_id)
     lines = [f"{fact_line(f, speakers, waiting)} (about {f['entity_label'] if f['entity_kind'] != 'owner' else 'you'})"
              for f in found]
+    if incomplete:
+        lines.append("Memory lookup was incomplete. Do not infer that something was never said from a missing match.")
     return (
         "<recalled_memory>\nFacts from your memory that may bear on what was just said; not loaded above.\n"
         + "\n".join(lines) + "\n</recalled_memory>"
     ), uses
+
+
+def still_valid(conn: sqlite3.Connection, uses: Uses, owner_id: int, chat_id: int, scope: str) -> bool:
+    """Validate all prompt dependencies before resuming a saved reply, independently of use counting."""
+    if scope != uses.scope:
+        return False
+    present = db.entities_for_users(conn, uses.people)
+    where = vis.Where(str(chat_id), scope, frozenset(present.values()))
+    ids = {i for i, _ in uses.shown + uses.facts}
+    rows = db.visible_facts(db.facts(conn, ids=ids, layers=("hot", "warm")), where, str(owner_id))
+    by_id = {f["id"]: f for f in rows}
+    if ids != by_id.keys():
+        return False
+    waiting = waiting_for_chat(conn, owner_id, scope, chat_id)
+    return (all(prompt_version(by_id[i], waiting) == version for i, version in uses.shown)
+            and all(by_id[i]["content_hash"] == version for i, version in uses.facts))
 
 
 def count_uses(conn: sqlite3.Connection, uses: Uses | None, owner_id: int | str, chat_id: int | str) -> list[int]:
@@ -321,12 +353,12 @@ def _check_block(fact: dict) -> str:
 async def block_for_turn(
     app: App, chat_id: int, scope: str, participant_ids: list[int], texts: list[str], views: Views | None,
 ) -> tuple[str, Uses | None]:
-    """The turn note's `<recalled_memory>` block, or "" (layered memory off, nothing said, nothing found), and the
-    facts its reply counts as used when it reaches the chat (`count_uses`), or None. Writes nothing."""
-    if views is None or not any(t.strip() for t in texts):
+    """The turn note, strong matches to count on delivery, and versions to recheck on resend.
+    A turn without recall can still have facts already loaded in its prompt. Writes nothing."""
+    if views is None:
         return "", None
     return await app.store.pac_read(
-        _recall, int(app.config.owner_id), scope, chat_id, list(participant_ids), texts, views.loaded,
+        _recall, int(app.config.owner_id), scope, chat_id, list(participant_ids), texts, views.loaded, views.versions,
     )
 
 

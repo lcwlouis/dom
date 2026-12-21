@@ -140,3 +140,27 @@ async def test_context_drops_its_row_hint_after_a_write_or_undo(store):
     assert await preview(None) == [1, 2, 3]
     messages(store, -12, [(4, {"topic": 7})])
     assert await preview((2, AT)) == [2, 3, 4]
+
+
+async def test_context_rechecks_the_hint_after_a_concurrent_commit(store, monkeypatch):
+    import sqlite3
+
+    messages(store, -12, [(1, {"topic": 7})])
+    hints = await store.topic_rows(-12, [7], 3, None)
+    path = store._conn.execute("PRAGMA database_list").fetchone()[2]
+    original = store._window_version
+
+    def interleaved():
+        before = original()
+        monkeypatch.setattr(store, "_window_version", original)
+        writer = sqlite3.connect(path)
+        try:
+            with writer:
+                writer.execute("UPDATE messages SET id=9, msg_id=9 WHERE msg_id=1")
+        finally:
+            writer.close()
+        return before
+
+    monkeypatch.setattr(store, "_window_version", interleaved)
+    rows = await store.get_window_from(-12, None, 3, thread_id=7, filter_thread=True, topic_rows=hints)
+    assert [row.msg_id for row in rows] == [9]

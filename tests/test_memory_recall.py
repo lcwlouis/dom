@@ -145,3 +145,13 @@ def test_clutter_beyond_the_ranking_window(store, monkeypatch, query, distractor
     for n in range(30):
         add(store, "owner", f"{distractor} {n}", layer=layer)
     assert group_hits(store, [query]) == [wanted]
+
+
+@pytest.mark.parametrize("query", ["observatory", "茶壶"])
+def test_archived_hits_still_consume_the_scan_budget(store, monkeypatch, query):
+    monkeypatch.setattr(recall, "_MAX_CANDIDATES", 20)
+    monkeypatch.setattr(recall, "_PAIR_SCAN", 20)
+    for n in range(40):
+        add(store, "topic", f"{query} {n}", layer="cold", override="any")
+    note, uses = recall._recall(store._conn, OWNER, "group", GROUP, [FRIEND], [query], frozenset())
+    assert "incomplete" in note and query not in note and uses is None

@@ -543,6 +543,9 @@ class ReadingMixin:
             f"SELECT {_MESSAGE_COLUMNS} FROM {source} WHERE {where} ORDER BY id DESC LIMIT ?",
             (*args, max(0, limit)),
         ).fetchall()
+        if source != "messages" and topic_rows is not None and topic_rows.changes != self._window_version():
+            # Another connection can commit between checking the hint and reading the rows.
+            return self._get_window_from(chat_id, start, limit, through_id, thread_id, filter_thread)
         return [_row_to_message(r) for r in reversed(rows)]
 
     def format_chat_window_xml(

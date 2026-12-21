@@ -275,7 +275,8 @@ async def test_only_a_delivered_voice_note_counts_and_text_and_voice_together_co
 
 
 @pytest.mark.parametrize("cut_at", [1, 2])
-async def test_mid_reply_group_upgrade_counts_once(make_app, cut_at):
+@pytest.mark.parametrize("withdraw", [False, True])
+async def test_mid_reply_group_upgrade_counts_once(make_app, cut_at, withdraw):
     app = await ready(make_app, TWO)
     fact = venue(app)
     target = -10556
@@ -283,6 +284,8 @@ async def test_mid_reply_group_upgrade_counts_once(make_app, cut_at):
 
     async def upgrade(chat_id, text, **kw):
         if chat_id == GROUP and len(app.bot.of("send", GROUP)) == cut_at - 1:
+            if withdraw:
+                tx(app.store, lambda c: engine.open_unit(c, "owner", "Private").set_visibility(fact, "owner_dm"))
             raise TelegramMigrateToChat(
                 method=SendMessage(chat_id=chat_id, text=text),
                 message="Bad Request: group chat was upgraded to a supergroup chat",
@@ -292,5 +295,43 @@ async def test_mid_reply_group_upgrade_counts_once(make_app, cut_at):
 
     app.bot.send_message = upgrade
     await _turn(app, GROUP, FRIEND, 1, ASK)
-    assert len(app.bot.of("send", target)) == 3 - cut_at
-    assert uses(app, fact) == 1
+    assert len(app.bot.of("send", target)) == (0 if withdraw else 3 - cut_at)
+    assert uses(app, fact) == int(not withdraw or cut_at == 2)
+
+
+@pytest.mark.parametrize("change", ["correct", "hide", "unchanged"])
+@pytest.mark.parametrize("query,layer", [(ASK, "warm"), ("Lantern?", "warm"), ("When?", "hot")])
+async def test_restart_rechecks_the_facts_shown_to_a_group(make_app, query, layer, change):
+    from test_memory_prompt import view
+
+    app = await ready(make_app)
+    fact = venue(app, layer=layer)
+    await user_message(app, GROUP, 1, query)
+    views = view(app.store, "group", GROUP, [FRIEND])
+    note, carried = await recall.block_for_turn(app, GROUP, "group", [FRIEND], [query], views)
+    assert fact in views.loaded or VENUE in note
+    await app.store.begin_send(GROUP, None, 1, at=app.dispatch.now(), reply_json=dispatch_module._reply_json(
+        Actions(bubbles=[Bubble(text="Mill Annex.")]), pac_turn=None, follow_ups=[], memory_check=None,
+        memory_uses=carried,
+    ))
+    if change != "unchanged":
+        with app.store._tx() as conn:
+            unit = engine.open_unit(conn, "owner", "Update venue")
+            if change == "hide":
+                unit.set_visibility(fact, "owner_dm")
+            else:
+                unit.correct(fact, "The lantern club meets at Ferry Loft")
+    restart(app, minutes=1)
+    await app.dispatch.tick()
+    assert sent_texts(app, GROUP) == (["Mill Annex."] if change == "unchanged" else [])
+    assert uses(app, fact) == int(change == "unchanged" and query == ASK)
+    assert not await app.store.pending_sends(GROUP)
+
+
+@pytest.mark.parametrize("word,plural", [("box", "boxes"), ("berry", "berries"), ("glass", "glasses")])
+async def test_a_plural_match_counts_on_delivery(make_app, word, plural):
+    app = await ready(make_app, REPLY)
+    fact = add(app.store, "topic", f"{word} storage", override="any")
+    await _turn(app, OWNER, OWNER, 1, f"{plural} storage?")
+    assert sent_texts(app)
+    assert uses(app, fact) == log_rows(app, fact) == 1

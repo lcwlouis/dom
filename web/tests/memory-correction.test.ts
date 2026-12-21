@@ -47,13 +47,14 @@ describe("historyMarks", () => {
 
   it("marks the newest live correction current and older ones earlier, skipping undone ones", () => {
     const marks = historyMarks([
+      { ...entry(6, "correct", "Undone: Corrected: Walks on Mondays"), inverse: true },
       entry(5, "correct", "Corrected: Walks on Mondays", true),
       entry(4, "set_visibility", "Shown in Group A"),
       entry(3, "correct", "Corrected: Walks on Saturdays"),
       entry(2, "correct", "Corrected: Walks on Sundays"),
       entry(1, "add", "Noted: Walks"),
     ]);
-    assert.deepEqual([...marks], [[5, "undone"], [4, null], [3, "current"], [2, "earlier"], [1, null]]);
+    assert.deepEqual([...marks], [[6, null], [5, "undone"], [4, null], [3, "current"], [2, "earlier"], [1, null]]);
   });
 
   it("leaves a history without corrections unmarked", () => {

@@ -477,3 +477,46 @@ async def test_when_the_conversation_trims_recall_still_supplies_the_correction(
     window = prompt.partition("<chat_window ")[2].partition("</chat_window>")[0]
     assert "Different subject 20" in window and OLD not in window and NEW not in window
     assert OLD not in prompt and NEW in recall_block(prompt)
+
+
+def test_undo_history_distinguishes_the_inverse_from_the_current_correction(store):
+    club = add(store, "topic", OLD)
+    correct(store, club, NEW)
+    last = correct(store, club, "Lantern club at Ferry Loft")
+    tx(store, lambda c: engine.undo_unit(c, last))
+    rows = dashboard.fact_detail(store._conn, OWNER, club)["history"]
+    assert rows[0]["inverse"] and rows[1]["undone"]
+    assert not rows[2]["inverse"] and NEW in rows[2]["summary"]
+
+
+def test_dispute_does_not_override_a_new_owner_correction(store):
+    club = add(store, "topic", OLD)
+    with store._tx() as conn:
+        card = engine.open_unit(conn, "memory_pass", "Venue").inbox_create(
+            "disputed", NEW, "Check venue", target_fact_id=club)
+    correct(store, club, "Lantern club at Ferry Loft")
+    assert club not in db.waiting_changes(store._conn)
+    assert not db.disputed(store._conn, club)
+    with pytest.raises(engine.Refused):
+        tx(store, lambda c: dashboard.resolve(c, OWNER, card, "accept", None, BASE))
+    assert "Ferry Loft" in db.fact_row(store._conn, club)["text"]
+
+
+@pytest.mark.parametrize("first,existing", [("locked", "auto"), ("auto", "locked"), ("ask", "auto")])
+def test_disputed_duplicate_keeps_the_stricter_policy(store, first, existing):
+    with store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "Meeting")
+        page = db.owner_entity(conn, OWNER)
+        club = unit.add(page, OLD, voice="said", source_kind="owner", policy=first)
+        duplicate = unit.add(page, NEW, voice="said", source_kind="owner", policy=existing)
+        card = unit.inbox_create("disputed", NEW, "Venue", target_fact_id=club)
+        dashboard.resolve(conn, OWNER, card, "accept", None, BASE)
+        assert db.fact_row(conn, club)["superseded_by_fact_id"] == duplicate
+        assert db.fact_row(conn, duplicate)["demote_policy"] == ("locked" if "locked" in (first, existing) else "ask")
+
+
+def test_postponement_names_the_old_day_but_a_venue_move_does_not_reschedule():
+    old = "Lantern club on 24 Dec 2026"
+    assert engine.moved_day("2026-12-24", old, "Lantern club postponed from 24 Dec 2026 to 26 Dec 2026") == "2026-12-26"
+    assert engine.moved_day("2026-12-24", old, "Lantern club moved from Pier to Hall on 24 Dec 2026, "
+                            "rehearsal 26 Dec 2026") == "2026-12-24"

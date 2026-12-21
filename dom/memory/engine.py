@@ -208,6 +208,13 @@ class Unit:
         if confirmed is not None:
             changes["confirmed_by_owner"] = int(confirmed)
         self._update(fact_id, "correct", changes, "Corrected: {text}", reason)
+        if old["content_hash"] != changes["content_hash"]:
+            # Retire the question alongside its old wording. Undo restores both in the same unit.
+            for (card,) in self.conn.execute(
+                "SELECT id FROM memory_inbox WHERE kind='disputed' AND target_fact_id=? "
+                "AND state IN ('needs_owner','waiting','refused')", (fact_id,),
+            ).fetchall():
+                self.inbox_resolve(card, "dismissed", reason="The fact was corrected")
 
     def replace(self, old_id: int, new_id: int, *, reason: str = "") -> None:
         """`old_id` is outdated by `new_id`: kept as Replaced, pointing at the newer fact."""
@@ -403,6 +410,9 @@ class Unit:
         errors: int = 0,
         retry_at: str | None = None,
     ) -> int:
+        if kind == "disputed" and target_fact_id is not None:
+            target = self._fact(target_fact_id)
+            payload = db.dumps({**(db.loads(payload) or {}), "version": target["content_hash"]})
         stamp = db.now()
         cur = self.conn.execute(
             "INSERT INTO memory_inbox (kind, state, import_batch_id, target_fact_id, candidate_entity_id, "
@@ -1005,8 +1015,12 @@ def moved_day(day: str | None, old: str, new: str) -> str | None:
         kept_day = next((d for d in after if d[:2] == (filed.month, filed.day) and d[2] in (None, filed.year)), None)
         if kept_day:
             # "Moved from 22 Dec to 24 Dec" and "24 Dec, moved from 22 Dec" both name the old day as history.
-            move = re.search(r"\b(?:moved|changed|rescheduled)\s+from\b", new, re.IGNORECASE)
-            if len(after) != 2 or not move or fact_match.named_dates(new[move.end():])[:1] != [kept_day]:
+            move = re.search(r"\b(?:moved|changed|rescheduled|postponed)\s+from\s+", new, re.IGNORECASE)
+            if len(after) != 2 or not move:
+                return day
+            # The origin itself must name the old date. A venue move can also have two dates.
+            origin = re.split(r"\b(?:to|until)\b", new[move.end():], maxsplit=1, flags=re.IGNORECASE)[0]
+            if fact_match.named_dates(origin) != [kept_day]:
                 return day
         before = {(filed.month, filed.day, filed.year)}
     if len(before) != 1:
