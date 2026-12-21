@@ -15,6 +15,14 @@ from dom.models import StoredMessage
 from dom.presence import parse_habits
 from dom.prompt import FRAME_LAYERED, PromptCache
 
+
+def recall_and_count(conn, owner, scope, chat, people, texts, loaded):
+    """A turn's recall whose reply then reached the chat: the block, with its uses counted."""
+    block, uses = recall._recall(conn, owner, scope, chat, people, texts, loaded)
+    recall.count_uses(conn, uses, owner, chat)
+    return block
+
+
 BASE = datetime(2025, 12, 1, 10, 0, tzinfo=timezone.utc)
 OTHER = 333
 
@@ -310,7 +318,7 @@ def test_recall_does_not_reshuffle_a_full_page(store):
     before = view(store, "group", GROUP, [FRIEND])
     shown = before.notes[next(k for k in before.notes if k.startswith(layered.PAGE_PREFIX))]
     hidden = next(n for n in range(layered.PERSON_PAGE_CAP + 5) if f"wq{n:02d}q" not in shown)
-    out = tx(store, lambda c: recall._recall_and_touch(c, OWNER, "group", GROUP, [FRIEND], [f"wq{hidden:02d}q"], before.loaded))
+    out = tx(store, lambda c: recall_and_count(c, OWNER, "group", GROUP, [FRIEND], [f"wq{hidden:02d}q"], before.loaded))
     assert f"wq{hidden:02d}q" in out
     assert view(store, "group", GROUP, [FRIEND]).notes == before.notes
 

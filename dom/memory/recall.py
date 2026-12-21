@@ -3,8 +3,11 @@ said, in the turn note after the chat window (uncached).
 
 A plain word match over the facts' full-text index, no model call and no embedding on the reply path, at most
 `LIMIT` facts, each one passed through `dom.memory.visibility` for this chat first. A recalled fact that matches well
-(`strong`) counts as used, so it stays in mind longer; so does a fact already loaded (Always in mind, the chat's pages) that the turn talks about
-(`mentioned`), or nightly upkeep could never tell which of those Dom actually uses.
+(`strong`) counts as used, so it stays in mind longer; so does a fact already loaded (Always in mind, the chat's pages)
+that the turn talks about, or nightly upkeep could never tell which of those Dom actually uses. Building the note only
+reads: the turn carries what it would count (`Uses`), and the reply's first message recorded in the chat counts it, in
+the transaction recording it (`count_uses`). A turn that fails to send, says nothing or is cancelled counts nothing,
+so asking once and retrying is one use.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from itertools import batched, zip_longest
 from typing import TYPE_CHECKING
@@ -183,22 +187,65 @@ def recall(
     return found
 
 
-def _recall_and_touch(
+@dataclass(frozen=True)
+class Uses:
+    """The facts a turn's note would count as used once its reply reaches the chat: each fact's id and the version
+    (`content_hash`) it matched as, and the audience it was checked for. Ids and hashes only, never what a fact says,
+    so a reply noted before its send (`dom.dispatch._reply_json`) carries no memory text."""
+    facts: tuple[tuple[int, str], ...]
+    scope: str
+    people: tuple[int, ...]
+
+    def as_json(self) -> dict:
+        return {"facts": [[i, h] for i, h in self.facts], "scope": self.scope, "people": list(self.people)}
+
+    @classmethod
+    def from_json(cls, data: object) -> Uses | None:
+        """What `as_json` wrote, or None (nothing, or a note from before uses were carried)."""
+        if not isinstance(data, dict) or not isinstance(data.get("scope"), str):
+            return None
+        try:
+            facts = tuple((int(i), str(h)) for i, h in data.get("facts") or ())
+            people = tuple(int(p) for p in data.get("people") or ())
+        except (TypeError, ValueError):
+            return None
+        return cls(facts, data["scope"], people) if facts else None
+
+
+def _recall(
     conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, participant_ids: list[int],
     texts: list[str], loaded: frozenset[int],
-) -> str:
+) -> tuple[str, Uses | None]:
+    """The `<recalled_memory>` block and what its turn counts as used once its reply goes out. Read only."""
     found, seen = _select(conn, owner_id, scope, chat_id, participant_ids, texts, loaded, include_loaded=True)
     said = _said(texts)
-    db.used(conn, [f["id"] for f in found + seen if strong(f["text"], said)])
+    strong_ = tuple(dict.fromkeys((f["id"], f["content_hash"]) for f in found + seen if strong(f["text"], said)))
+    uses = Uses(strong_, scope, tuple(int(p) for p in participant_ids)) if strong_ else None
     if not found:
-        return ""
+        return "", uses
     speakers = _speakers(conn, found)
     lines = [f"{fact_line(f, speakers)} (about {f['entity_label'] if f['entity_kind'] != 'owner' else 'you'})"
              for f in found]
     return (
         "<recalled_memory>\nFacts from your memory that may bear on what was just said; not loaded above.\n"
         + "\n".join(lines) + "\n</recalled_memory>"
-    )
+    ), uses
+
+
+def count_uses(conn: sqlite3.Connection, uses: Uses | None, owner_id: int | str, chat_id: int | str) -> list[int]:
+    """In the transaction recording a reply's first message: count `uses` (`db.used`). Only a fact still current, in
+    Always in mind or a loaded layer, still readable by that chat's audience, and still worded as it was matched: one
+    deleted, corrected, reworded, moved away or hidden while the reply was on its way doesn't count. The ids counted."""
+    if uses is None or not uses.facts:
+        return []
+    present = db.entities_for_users(conn, uses.people)
+    where = vis.Where(str(chat_id), uses.scope, frozenset(present.values()))
+    version = dict(uses.facts)
+    rows = db.visible_facts(db.facts(conn, ids=list(version), layers=("hot", "warm")), where, str(owner_id))
+    still = {f["id"] for f in rows if version.get(f["id"]) == f["content_hash"]}
+    counted = [i for i in version if i in still]
+    db.used(conn, counted)
+    return counted
 
 
 def _stale(fact: dict, now: datetime) -> bool:
@@ -272,12 +319,13 @@ def _check_block(fact: dict) -> str:
 
 async def block_for_turn(
     app: App, chat_id: int, scope: str, participant_ids: list[int], texts: list[str], views: Views | None,
-) -> str:
-    """The turn note's `<recalled_memory>` block, or "" (layered memory off, nothing said, nothing found)."""
+) -> tuple[str, Uses | None]:
+    """The turn note's `<recalled_memory>` block, or "" (layered memory off, nothing said, nothing found), and the
+    facts its reply counts as used when it reaches the chat (`count_uses`), or None. Writes nothing."""
     if views is None or not any(t.strip() for t in texts):
-        return ""
-    return await app.store.pac_tx(
-        _recall_and_touch, int(app.config.owner_id), scope, chat_id, list(participant_ids), texts, views.loaded,
+        return "", None
+    return await app.store.pac_read(
+        _recall, int(app.config.owner_id), scope, chat_id, list(participant_ids), texts, views.loaded,
     )
 
 

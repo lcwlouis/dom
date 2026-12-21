@@ -11,6 +11,14 @@ from dom.memory import dashboard, db, demotion, engine, recall
 from dom.memory.migrate import tokens
 from dom.store import Store
 
+
+def recall_and_count(conn, owner, scope, chat, people, texts, loaded):
+    """A turn's recall whose reply then reached the chat: the block, with its uses counted."""
+    block, uses = recall._recall(conn, owner, scope, chat, people, texts, loaded)
+    recall.count_uses(conn, uses, owner, chat)
+    return block
+
+
 OWNER = 7
 NOW = datetime(2026, 12, 9, 2, 0, tzinfo=timezone.utc)
 TODAY = date(2026, 12, 9)
@@ -230,7 +238,7 @@ def test_a_loaded_fact_the_chat_talks_about_counts_as_used(store):
     cello = add(store, "Plays the cello in an orchestra", used=NOW - timedelta(days=30))
     other = add(store, "Allergic to peanuts", used=NOW - timedelta(days=30))
     loaded = frozenset({cello, other})
-    tx(store, lambda c: recall._recall_and_touch(c, OWNER, "owner_dm", OWNER, [OWNER],
+    tx(store, lambda c: recall_and_count(c, OWNER, "owner_dm", OWNER, [OWNER],
                                                  ["orchestra rehearsal tonight, cello is heavy"], loaded))
     assert row(store, cello)["use_count"] == 1
     assert row(store, other)["use_count"] == 0
@@ -313,8 +321,8 @@ def test_one_shared_word_is_not_a_use_and_old_uses_do_not_count(store):
     old = add(store, "Plays the cello on Sundays", used=NOW - timedelta(days=20), uses=9, layer="warm")
     for text in ("violin lessons were rough today", "my violin teacher Mira says lessons go well",
                  "more violin lessons with Mira tomorrow"):
-        tx(store, lambda c, t=text: recall._recall_and_touch(c, OWNER, "owner_dm", OWNER, [OWNER], [t], frozenset()))
-    tx(store, lambda c: recall._recall_and_touch(c, OWNER, "owner_dm", OWNER, [OWNER], ["cello on Sundays"],
+        tx(store, lambda c, t=text: recall_and_count(c, OWNER, "owner_dm", OWNER, [OWNER], [t], frozenset()))
+    tx(store, lambda c: recall_and_count(c, OWNER, "owner_dm", OWNER, [OWNER], ["cello on Sundays"],
                                                  frozenset()))
     night(store, 10_000, datetime.now(timezone.utc) + timedelta(minutes=1))
     assert layer(store, case) == "warm"

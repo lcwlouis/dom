@@ -1,0 +1,1 @@
+- **Memory follows delivered replies.** Failed sends no longer make a fact seem more important during overnight upkeep. Each strong match counts once per delivered reply, even when it arrives in several bubbles.

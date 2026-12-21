@@ -7,6 +7,13 @@ from dom.memory import db, engine, recall
 from dom.store import Store
 
 
+def recall_and_count(conn, owner, scope, chat, people, texts, loaded):
+    """A turn's recall whose reply then reached the chat: the block, with its uses counted."""
+    block, uses = recall._recall(conn, owner, scope, chat, people, texts, loaded)
+    recall.count_uses(conn, uses, owner, chat)
+    return block
+
+
 @pytest.fixture
 def store(tmp_path):
     s = Store(tmp_path, owner_id=OWNER)
@@ -83,7 +90,7 @@ def test_one_turn_shows_only_unloaded_matches_and_counts_only_visible_ones(store
     statements = []
     store._conn.set_trace_callback(statements.append)
     try:
-        block = tx(store, lambda c: recall._recall_and_touch(
+        block = tx(store, lambda c: recall_and_count(
             c, OWNER, "group", GROUP, [FRIEND], ["coral orchard"], before.loaded))
     finally:
         store._conn.set_trace_callback(None)
@@ -121,7 +128,7 @@ def test_mixed_scripts_count_a_fact_once_and_skip_common_pairs(store):
 
 def test_an_outdated_loaded_set_cannot_credit_a_private_fact(store):
     hidden = add(store, "topic", "Private orchard")
-    assert not tx(store, lambda c: recall._recall_and_touch(
+    assert not tx(store, lambda c: recall_and_count(
         c, OWNER, "group", GROUP, [FRIEND], ["private orchard"], frozenset([hidden])))
     assert db.fact_row(store._conn, hidden)["use_count"] == 0
 
