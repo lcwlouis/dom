@@ -121,10 +121,12 @@ async def test_inbox_cards_are_answered(make_app, browser):
     async with browser(app) as client:
         items = (await client.get(f"{P}/inbox")).json()["items"]
         assert {i["kind"] for i in items} == {"unfiled", "disputed"}
+        assert (await client.get("/api/memory/badges")).json()["inbox"] == len(items)
         me = next(p["id"] for p in (await client.get(f"{P}/inbox")).json()["pages"] if p["label"] == "You")
         assert (await client.post(f"{P}/inbox", json={"id": loose, "action": "file", "page": me}, headers=JSON)).status_code == 200
         assert (await client.post(f"{P}/inbox", json={"id": dispute, "action": "accept"}, headers=JSON)).status_code == 200
         assert (await client.get(f"{P}/inbox")).json()["items"] == []
+        assert (await client.get("/api/memory/badges")).json()["inbox"] == 0
     texts = {f["text"]: f for f in db.facts(app.store._conn, layers=db.LAYERS, statuses=db.STATUSES)}
     assert texts["Plays the cello"]["about_entity_id"] == me and texts["Plays the cello"]["confirmed_by_owner"] == 1
     assert texts["Moving to Oslo"]["status"] == "replaced" and texts["Moved to Bergen"]["status"] == "current"

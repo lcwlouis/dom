@@ -337,31 +337,23 @@ test.describe("held message entry points, deep links, refuse, and G1/G2", () => 
     const server = await createServer(page);
     await server.install(page);
 
-    // Override /api/home so Owner's DM and Today list the exact held item target
-    const homeBase = await (await page.request.get("/api/home")).json();
-    await page.route("**/api/home", async (route) => {
-      await route.fulfill({
-        json: {
-          ...homeBase,
-          waiting: {
-            ...homeBase.waiting,
-            count: 2,
-            decisions: 2,
-            automatic_sends: 0,
-            items: [
-              {
-                label: "Message to another chat",
-                detail: 'Send a message to "Book club"',
-                title: 'Send a message to "Book club"',
-                units: 1,
-                mode: "requires_decision",
-                target: { type: "proposal", publicId: "p0000000000000a1" },
-              },
-            ],
-          },
-        },
-      });
+    // Both entry points must select the same card from their respective summaries.
+    const waiting = {
+      count: 2, decisions: 2, automatic_sends: 0,
+      items: [{
+        label: "Message to another chat",
+        detail: 'Send a message to "Book club"',
+        title: 'Send a message to "Book club"',
+        units: 1,
+        mode: "requires_decision",
+        target: { type: "proposal", publicId: "p0000000000000a1" },
+      }],
+    };
+    await page.route("**/api/home", async route => {
+      const data = await (await route.fetch()).json();
+      await route.fulfill({ json: { ...data, waiting: { ...data.waiting, ...waiting } } });
     });
+    await chatWaiting(page, waiting);
 
     // 1. Entry point: Owner's DM view (/app -> DomNow panel)
     await page.goto("/app");
@@ -706,17 +698,22 @@ test.describe("phone Inspect layout (390x844)", () => {
   });
 });
 
+async function chatWaiting(page: Page, waiting: Record<string, unknown>) {
+  await page.route("**/api/chats/list", async route => {
+    const data = await (await route.fetch()).json();
+    Object.assign(data.summary.waiting, waiting);
+    await route.fulfill({ json: data });
+  });
+}
+
 test("Owner DM keeps two held targets distinct across room switches", async ({ page }) => {
   await lookOn(page);
   const server = await createServer(page);
   await server.install(page);
-  const home = await (await page.request.get("/api/home")).json();
   const items = server.cards.map(({ id, label, title }) => ({
     label, title: label, detail: title, units: 1, mode: "requires_decision", target: { type: "proposal", publicId: id },
   }));
-  await page.route("**/api/home", (route) => route.fulfill({ json: {
-    ...home, waiting: { ...home.waiting, count: 2, decisions: 2, items },
-  } }));
+  await chatWaiting(page, { count: 2, decisions: 2, items });
   await page.goto("/app");
   await page.locator("#talk-draft").fill("Sample DM draft");
   const rooms = page.getByRole("navigation", { name: "Chats" });

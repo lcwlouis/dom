@@ -6,7 +6,8 @@
   import Mic from "@lucide/svelte/icons/mic";
   import Video from "@lucide/svelte/icons/video";
   import { onMount } from "svelte";
-  import { getJSON, onWrite, type BriefsData, type MediaFile, type MediaFiles, type MediaPart, type MediaUsage, type OwnData } from "$lib/api";
+  import { LibraryExtras } from "$lib/components/work/library-extras.svelte";
+  import { getJSON, onWrite, type MediaFile, type MediaFiles, type MediaPart, type MediaUsage } from "$lib/api";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import Panel from "$lib/components/kit/Panel.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
@@ -25,8 +26,8 @@
   let files = $state<MediaFile[]>([]);
   let next = $state<string | null>(null);
   let usage = $state<MediaUsage | null>(null);
-  let own = $state<OwnData | null>(null);
-  let briefs = $state<BriefsData | null>(null);
+  const extras = new LibraryExtras();
+  let links: HTMLDivElement;
   let failed = $state("");
   let loaded = $state(false);
   let selected = $state<string | null>(null);
@@ -92,10 +93,7 @@
     document.addEventListener("visibilitychange", refresh);
     const unsubscribe = onWrite(refresh);
     const timer = setInterval(() => { if (!document.hidden && loaded) void load(); }, 30000);
-    // The side lists are extras: each failing quietly leaves its section out.
     getJSON<MediaUsage>("/api/media/usage").then((value) => (usage = value), () => (usage = null));
-    getJSON<OwnData>("/api/work/own").then((value) => (own = value), () => (own = null));
-    getJSON<BriefsData>("/api/work/briefs").then((value) => (briefs = value), () => (briefs = null));
     return () => {
       read?.abort();
       unsubscribe();
@@ -103,6 +101,10 @@
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
+  });
+
+  $effect(() => {
+    if (loaded) return extras.observe(links);
   });
 
   const KIND: Record<string, { label: string; icon: typeof Image }> = {
@@ -132,9 +134,9 @@
   const source = (part: MediaPart) => (part.source === "local" ? "Local studio" : `Cloud backup${part.host ? ` · ${part.host}` : ""}`);
   const lasted = (seconds: number) => (seconds < 60 ? `${seconds.toFixed(1)} s` : `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`);
   const when = (at: string) => new Date(at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
-  const taskFiles = $derived((own?.tasks ?? []).filter((task) => task.files.length));
+  const taskFiles = $derived((extras.own?.tasks ?? []).filter((task) => task.files.length));
   // Build nights that ended done, re-checked and kept: Dom's finished pieces.
-  const pieces = $derived((own?.tasks ?? []).filter((task) => task.build?.piece));
+  const pieces = $derived((extras.own?.tasks ?? []).filter((task) => task.build?.piece));
   const fileUrl = (task: { id: string }, name: string) => `/api/work/own/${task.id}/files/${encodeURIComponent(name)}`;
 </script>
 
@@ -258,7 +260,7 @@
   {/if}
 </section>
 
-<div class="grid gap-4 md:grid-cols-2">
+<div bind:this={links} class="grid gap-4 md:grid-cols-2">
   {#if pieces.length}
     <Card.Root aria-labelledby="library-pieces" class="md:col-span-2">
       <Card.Header>
@@ -321,7 +323,11 @@
       <Card.Title id="library-task-files" class="text-lg">Files from Dom's own work</Card.Title>
     </Card.Header>
     <Card.Content>
-      {#if taskFiles.length}
+      {#if extras.own === undefined}
+        <p class="text-sm text-muted-foreground">Loading files…</p>
+      {:else if !extras.own}
+        <a class="text-sm underline" href="/app/work/own-work">Open Dom’s own work</a>
+      {:else if taskFiles.length}
         <ul class="grid gap-3">
           {#each taskFiles as task (task.id)}
             <li>
@@ -358,7 +364,7 @@
     </Card.Header>
     <Card.Content class="grid gap-3 text-sm">
       <p>
-        {#if briefs}{briefs.briefs.length} {briefs.briefs.length === 1 ? "brief" : "briefs"} for a coding agent.{:else}Briefs for a coding agent.{/if}
+        {#if extras.briefCount !== null}{extras.briefCount} {extras.briefCount === 1 ? "brief" : "briefs"} for a coding agent.{:else}Briefs for a coding agent.{/if}
         <a href="/app/work/briefs" class="font-medium text-signal-strong underline underline-offset-2">Open briefs</a>
       </p>
       <p class="flex flex-wrap items-center gap-2">

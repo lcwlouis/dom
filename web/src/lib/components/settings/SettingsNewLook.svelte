@@ -23,7 +23,7 @@
   import SearchIcon from "@lucide/svelte/icons/search";
   import Server from "@lucide/svelte/icons/server";
   import Trash from "@lucide/svelte/icons/trash";
-  import { onMount, untrack, type Component } from "svelte";
+  import { untrack, type Component } from "svelte";
   import {
     getJSON, remembered,
     send,
@@ -138,17 +138,48 @@
   let review = $state(false);
   let servicesRestart = $state(false); // a saved service (desktop hosts, T3) waits for a restart
 
+  let havePermissions = $state(false);
+  let modelRestart = $state(false);
+  const ready = $derived(section === "services" || (section === "permissions" ? havePermissions
+    : models !== null && (section === "providers" || havePermissions)));
+
+  // Models also owns the page-wide restart notice. On Services and Permissions use the
+  // response only for that flag in the background, never to advance an editor's revision.
+  let generation = 0;
   async function load() {
+    const request = ++generation;
+    const target = section;
+    failed = "";
+    const modelRead = getJSON<ModelSettings>("/api/models", undefined, { keep: true });
+    if (target === "permissions" || target === "services") {
+      void modelRead.then(result => {
+        if (request === generation) modelRestart = result.restart_required;
+      }, () => {});
+    }
+    if (target === "services") return;
     try {
-      const [loadedModels, loadedPermissions] = await Promise.all([
-        getJSON<ModelSettings>("/api/models", undefined, { keep: true }),
-        getJSON<Permissions>("/api/permissions", undefined, { keep: true }),
+      const [routes, controls] = await Promise.all([
+        target === "permissions" ? null : modelRead,
+        target === "providers" ? null : getJSON<Permissions>("/api/permissions", undefined, { keep: true }),
       ]);
-      take(loadedModels, loadedPermissions);
-      void loadStudio();
-      failed = "";
+      if (request !== generation || section !== target) return;
+      // Do not pair a previous section's stale fields with an unrelated, newer save revision.
+      if (routes && controls && routes.revision !== controls.revision) {
+        throw new Error("Settings changed while loading. Reload to see the latest values");
+      }
+      const stamp = routes?.revision ?? controls!.revision;
+      if (stamp !== revision) {
+        if (!routes) models = null;
+        if (!controls) havePermissions = false;
+      }
+      if (routes) {
+        models = routes;
+        modelRestart = routes.restart_required;
+      }
+      if (controls) take(controls);
+      revision = stamp;
     } catch (error) {
-      failed = error instanceof Error ? error.message : "Unknown error";
+      if (request === generation) failed = error instanceof Error ? error.message : "Unknown error";
     }
   }
 
@@ -157,8 +188,8 @@
     return result && result !== "running" ? result.ok : undefined;
   }
 
-  function take(loadedModels: ModelSettings, loadedPermissions: Permissions) {
-    models = loadedModels;
+  function take(loadedPermissions: Permissions) {
+    havePermissions = true;
     permissions = loadedPermissions.items;
     actions = loadedPermissions.actions;
     desktopSteps = loadedPermissions.desktop_steps;
@@ -168,17 +199,22 @@
     followUps = loadedPermissions.between_chats_follow_ups;
     passOn = loadedPermissions.between_chats_pass_on;
     profileEvery = loadedPermissions.profile_photo_every_days;
-    revision = loadedModels.revision;
   }
 
-  // What the last visit read shows at once while a fresh read runs (stale-while-revalidate, $lib/api). A save made
-  // in the meantime still carries a revision, so one against settings that moved is refused, not lost.
+  // A remembered snapshot can paint immediately. Only pair matching config revisions.
   {
     const keptModels = remembered<ModelSettings>("/api/models");
     const keptPermissions = remembered<Permissions>("/api/permissions");
-    if (keptModels && keptPermissions) take(keptModels, keptPermissions);
+    if (keptModels) {
+      modelRestart = keptModels.restart_required;
+      models = keptModels;
+      revision = keptModels.revision;
+    }
+    if (keptPermissions && (!keptModels || keptPermissions.revision === keptModels.revision)) {
+      take(keptPermissions);
+      revision = keptPermissions.revision;
+    }
   }
-  onMount(load);
 
   async function loadStudio() {
     try {
@@ -191,12 +227,14 @@
   $effect(() => {
     const current = section;
     untrack(() => {
-      if (current === "models" && models !== null) void loadStudio();
+      void load();
+      if (current === "models") void loadStudio();
     });
   });
 
   function saved(result: ModelSettings, message = "Saved.") {
     models = result;
+    modelRestart = result.restart_required;
     revision = result.revision;
     editing = null;
     tests = {};
@@ -472,6 +510,7 @@
   let refreshingPermissions = $state(false);
   $effect(() => {
     const expected = revision;
+    if (section === "services" || section === "providers") return;
     if (!expected || !permissions.some(item => item.level_revision !== expected)) return;
     const request = new AbortController();
     refreshingPermissions = true;
@@ -941,23 +980,23 @@
 <PageHeader kicker={`${destination.label} / Configuration`} title="Settings" subtitle="Fine-tune how Dom thinks and what he may do." />
 <SettingsSurface {destination} {tab} current={section}>
 
-{#if models === null && failed}
+{#if !ready && failed}
   <StatusNote tone="error" title="Couldn't load settings" detail={`Dom's dashboard answered: ${failed}.`}>
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
-{:else if models === null}
+{:else if !ready}
   <Skeleton shape="cards" label="Loading settings…" />
 {:else}
-  {@const settings = models}
-  {#if settings.restart_required || servicesRestart}
+  {#if modelRestart || servicesRestart}
     <RestartBanner
       title="Restart Dom to apply"
-      detail={settings.restart_required ? "The running model routes differ from config.toml." : "A saved service is used only after a restart."}
+      detail={modelRestart ? "The running model routes differ from config.toml." : "A saved service is used only after a restart."}
       class="mb-5"
     />
   {/if}
 
-    {#if section === "models"}
+    {#if section === "models" && models}
+      {@const settings = models}
       <section aria-labelledby="routing-title" class="mb-8">
         <h2 id="routing-title" class="sr-only">Model routes</h2>
         <Card.Root class="py-0">
@@ -1099,7 +1138,8 @@
           {/each}
         </div>
       </section>
-    {:else if section === "providers"}
+    {:else if section === "providers" && models}
+      {@const settings = models}
       <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
         <p class="flex items-center gap-1 text-sm text-muted-foreground">
           {settings.providers.length} {settings.providers.length === 1 ? "provider" : "providers"}

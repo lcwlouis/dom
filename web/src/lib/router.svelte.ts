@@ -32,7 +32,10 @@ export function navigate(href: string, { replace = false }: { replace?: boolean 
   route.search = url.search;
   window.scrollTo({ top: 0 });
   // Move focus to the new page's heading so keyboard and screen-reader users land on it.
-  queueMicrotask(() => document.querySelector<HTMLElement>("main h1")?.focus());
+  queueMicrotask(() => {
+    const main = document.getElementById("main");
+    (main?.querySelector<HTMLElement>("h1") ?? main)?.focus({ preventScroll: true });
+  });
 }
 
 export function isAppLink(anchor: HTMLAnchorElement): boolean {

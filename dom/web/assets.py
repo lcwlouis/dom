@@ -36,7 +36,7 @@ def _encoding(headers: Headers) -> str | None:
     return "gzip"
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=64)
 def _compressed(path: str, etag: str) -> tuple[bytes, str]:
     """Key by the resolved build file and its current validator. Never store request or user data."""
     data = gzip.compress(Path(path).read_bytes(), compresslevel=4, mtime=0)
@@ -78,3 +78,27 @@ class DashboardFiles(StaticFiles):
         if self.is_not_modified(response.headers, headers):
             return NotModifiedResponse(response.headers)
         return response
+
+# Optional cold-start hints only. The browser router is authoritative. Never
+# interpolate request data into a URL or guess whether Memory has migrated.
+_PAGE_CHUNKS = {
+    "today": "Home", "work": "Desk", "work/reminders": "Reminders", "work/jobs": "Jobs",
+    "today/between": "BetweenChats", "work/own-work": "OwnWork", "work/briefs": "Briefs",
+    "work/files": "Files", "work/library": "Library", "chats": "Chats", "waiting": "Waiting",
+    "memory/inbox": "LayeredMemory", "memory/dom": "LayeredMemory", "secret": "SecretEntry",
+    "onboarding": "Onboarding", "memory/activities": "Activities", "memory/carried": "Carried", "search": "Search",
+    "system": "Settings", "system/access": "Access", "system/setup": "Setup",
+    "system/usage": "Usage", "system/spend": "Spend", "system/context": "Context",
+    "system/plugins": "Plugins", "system/turns": "Turns",
+}
+
+
+def page_hint(index: Path, page: str) -> dict[str, str]:
+    """Let a deep link load its page chunk alongside the shell, even after an in-place rebuild."""
+    name = _PAGE_CHUNKS.get(page.rstrip("/"))
+    if name:
+        for path in (index.parent / "assets").glob(f"{name}-*.js"):
+            url = f"/static/app/assets/{path.name}"
+            if BUNDLE.fullmatch(url):
+                return {"Link": f"<{url}>; rel=modulepreload; crossorigin"}
+    return {}

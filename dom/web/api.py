@@ -24,10 +24,11 @@ from dom.google_tools import next_calendar_events
 from dom.models import media_label
 from dom.presence import parse_habits
 from dom.web import APP_INDEX, NOT_BUILT
+from dom.web.assets import page_hint
 from dom.web.home_presence import home_habits, preview as _preview, surfacing, upcoming_row, when as _when
 from dom.noticings import format_card
 from dom.review import noticing_revision
-from dom.web.shared import _chats, owner_app, presence_line, presence_rows
+from dom.web.shared import owner_app, presence_line, presence_rows
 from dom.web import owner_queue
 
 if TYPE_CHECKING:
@@ -114,51 +115,59 @@ async def status(app: App, waiting: int, automatic: int = 0) -> dict:
     return {"activity": pose, "presence": state, "line": line, "tone": tone, "href": href}
 
 
+async def chat_summary(app: App, rows: list[dict], now: datetime, *, queue: dict, vibe: traits.Vibe) -> dict:
+    """The DM panel, also part of Today. Only a turn in the owner's DM counts as replying here."""
+    state, title, detail = presence_line([row for row in rows if row["scope"] == "owner_dm"], now)
+    tasks = await app.store.desktop_tasks(app.owner_id, active=True) if app.desktop_worker is not None else []
+    task = {"brief": tasks[0]["brief"], "status": tasks[0]["status"]} if tasks else None
+    return {
+        "dm_presence": {"state": state, "title": title, "detail": detail},
+        "dm_activity": activity(
+            replying=app.dispatch.turn_running(app.owner_id), desktop_task=bool(tasks),
+            presence=state, job=app.scheduled.current is not None,
+        ),
+        "vibe": {"mode": vibe.mode, "title": vibe.preset.title if vibe.preset else ""},
+        "desktop": {"enabled": app.desktop_worker is not None, "task": task},
+        "waiting": queue,
+    }
+
+
 async def home(app: App) -> dict:
     tz = ZoneInfo(app.config.timezone)
     now = app.dispatch.now().astimezone(tz)
     habits = home_habits(app)
-    chats = await _chats(app, habits=habits if habits is not None else parse_habits(""))
-    state, title, detail = presence_line(chats["rows"], now)
-    # Awake is per chat. The line above is Dom across all of them (Home); Talk is the owner's DM, so it reads that chat's own.
-    dm_state, dm_title, dm_detail = presence_line([row for row in chats["rows"] if row["scope"] == "owner_dm"], now)
-    vibe = chats["vibe"]
+    rows = await presence_rows(app, habits=habits if habits is not None else parse_habits(""))
+    state, title, detail = presence_line(rows, now)
+    vibe = await traits.vibe(app.home, app.store, now)
     start = datetime.combine(now.date(), time.min, tz)
     turns, replies = await app.store.turn_counts(start, start + timedelta(days=1))
     _, spent = await app.dispatch.usage.today(tz)
-    reminders = [row for row in await app.dispatch.reminders.active() if not row.get("undeliverable")]
-    titles = {str(row["id"]): row["title"] for row in chats["rows"]}
-    desktop_tasks = (
-        await app.store.desktop_tasks(app.owner_id, active=True) if app.desktop_worker is not None else []
-    )
+    active = await app.dispatch.reminders.active()
+    reminders = [row for row in active if not row.get("undeliverable")]
+    titles = {str(row["id"]): row["title"] for row in rows}
     pending_noticings = await app.noticings.pending(limit=None)  # all: the count is true and older nights fold open
     active_goals = await app.goals.active()
     queue = await owner_queue.read(app, summaries=True)
     sending = queue.pop("sending")
-    desktop = {"brief": desktop_tasks[0]["brief"], "status": desktop_tasks[0]["status"]} if desktop_tasks else None
+    summary = await chat_summary(app, rows, now, queue=queue, vibe=vibe)
+    desktop = summary["desktop"]["task"]
     replying = app.dispatch.turn_running()
     job = app.scheduled.current is not None
     estimated = await app.dispatch.usage.today_estimated(tz)
     items, memory_failed = await surfacing(
-        app, start, now, chats["rows"], desktop, replying, reminders, active_goals, sending, spent, estimated, habits,
+        app, start, now, rows, desktop, replying, reminders, active_goals, sending, spent, estimated, habits,
     )
     return {
         "now": {"greeting": _greeting(now), "date": f"{now:%A} {now.day} {now:%b}", "clock": f"{now:%H:%M}", "iso": now.isoformat(timespec="seconds")},
         "presence": {"state": state, "title": title, "detail": detail},
-        "dm_presence": {"state": dm_state, "title": dm_title, "detail": dm_detail},
+        **summary,
         "provider_budget": await app.dispatch.provider_budget_status(),
-        "activity": activity(replying=replying, desktop_task=bool(desktop_tasks), presence=state, job=job),
+        "activity": activity(replying=replying, desktop_task=bool(desktop), presence=state, job=job),
         "surfacing": items,
         "memory_failed": memory_failed,
         "daily_cap_reached": 0 < app.config.daily_spend_cap_usd <= spent,
-        # The DM's own, to sit beside dm_presence: a turn running in a group is not Dom replying to the owner. The desktop
-        # tasks and scheduled jobs are the owner's, so they count here too.
-        "dm_activity": activity(
-            replying=app.dispatch.turn_running(app.owner_id), desktop_task=bool(desktop_tasks), presence=dm_state, job=job,
-        ),
         "vibe": {
-            "mode": vibe.mode,
-            "title": vibe.preset.title if vibe.preset else "",
+            **summary["vibe"],
             "description": vibe.preset.description if vibe.preset else "",
             "reason": vibe.reason,
             "since": _when(vibe.since.astimezone(tz), now) if vibe.since else "",
@@ -173,8 +182,9 @@ async def home(app: App) -> dict:
                 "One tap adds a moods line (calm, content, relaxed, thoughtful) and leaves the rest of the file as it is."
             ) if vibe.mode == "auto" and traits.classic_without_moods(app.home) else "",
         },
-        "waiting": queue,
         "today": {
+            # Match Agenda, including active reminders whose previous delivery failed.
+            "overdue": sum(datetime.fromisoformat(row["due_at"]) < now for row in active),
             "turns": turns, "replies": replies, "spend": round(spent, 4), "spend_estimated": estimated, "cap": app.config.daily_spend_cap_usd,
             "hourly": await app.store.hourly_message_counts(tz=tz, now=now),
             "next_reminder": {
@@ -187,10 +197,6 @@ async def home(app: App) -> dict:
              "text": _preview(row["text"]) if row["chat_id"] == str(app.owner_id) else _line(SimpleNamespace(**row))}
             for row in await app.store.recent_replies(3) if row["chat_id"] in titles
         ],
-        "desktop": {
-            "enabled": app.desktop_worker is not None,
-            "task": desktop,
-        },
         "for_you": {
             "count": len(pending_noticings),
             "items": [
@@ -297,6 +303,10 @@ async def shell_api(request: Request) -> dict:
         "waiting": waiting_count,
         "queue": queue,
         "memory_layered": app.owner_id is not None and await memory_layered(app),
+        "carried": app.owner_id is not None and (
+            app.config.active_context.mode != "off"
+            or await app.store.pac_read(lambda conn: conn.execute("SELECT 1 FROM pac_history LIMIT 1").fetchone() is not None)
+        ),
         # Signed in with a sign-in link's cookie this dashboard still takes: the Access page offers Sign out.
         "session": auth is not None and await auth.signed_in(request),
         "status": now,
@@ -314,4 +324,4 @@ async def new_app(path: str = "") -> Response:
         raise HTTPException(status_code=404)
     if not APP_INDEX.is_file():
         return HTMLResponse(NOT_BUILT_PAGE, status_code=503)
-    return FileResponse(APP_INDEX, media_type="text/html")
+    return FileResponse(APP_INDEX, media_type="text/html", headers=await asyncio.to_thread(page_hint, APP_INDEX, path))

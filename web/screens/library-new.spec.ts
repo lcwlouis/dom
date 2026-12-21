@@ -21,7 +21,16 @@ for (const colorScheme of ["light", "dark"] as const) {
       await page.keyboard.press("Enter");
       await page.getByRole("button", {name:"Edit fact"}).click();
       await expect(page.locator("#fact-text")).toBeVisible();
-      await page.locator("#fact-text").focus();
+      const field = page.locator("#fact-text");
+      const saved = await field.inputValue();
+      await field.fill("Works the afternoon shift");
+      const preview = page.getByRole("group", { name: "Unsaved correction" });
+      await expect(preview).toContainText(saved);
+      await expect(preview).toContainText("Works the afternoon shift");
+      await expect(preview).toContainText("Same audience");
+      await field.fill(saved);
+      await expect(preview).toHaveCount(0);
+      await field.focus();
       await page.keyboard.press("Tab");
       await expect(page.locator(":focus")).toBeInViewport();
       const forget = page.getByRole("button", {name:"Forget…"});
@@ -334,4 +343,27 @@ test("closing a fact never paints a second loading state", async ({page}) => {
   await page.getByRole("button", {name:"Close the fact"}).click();
   await expect(dialog).toHaveCount(0);
   expect(await page.locator("body").getAttribute("data-reloaded")).toBeNull();
+});
+
+test("Library waits for memory mode and recovers without reading the wrong notes", async ({ page }) => {
+  const paths: string[] = [];
+  page.on("request", req => paths.push(new URL(req.url()).pathname));
+  await page.route("**/api/shell", route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await page.goto(layered);
+  await expect(page.getByText("Couldn’t open Library")).toBeVisible();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator("[data-shelf-label]")).toHaveCount(3);
+  expect(paths.filter(p => p === "/api/shell")).toHaveLength(2);
+  expect(paths.filter(p => p === "/api/memory/badges")).toHaveLength(1);
+  expect(paths).not.toContain("/api/memory");
+  expect(paths).not.toContain("/api/memory/activities");
+});
+
+test("a missing route bundle offers a reload and recovers", async ({ page }) => {
+  await page.route("**/assets/Jobs-*.js", route => route.abort());
+  await page.goto("/app/work/jobs");
+  await expect(page.getByText("Couldn’t load this page")).toBeVisible();
+  await page.unroute("**/assets/Jobs-*.js");
+  await page.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Jobs", exact: true })).toBeVisible();
 });

@@ -129,8 +129,10 @@
         getJSON<ModelSettings>("/api/models", undefined, { keep: true }),
         getJSON<Permissions>("/api/permissions", undefined, { keep: true }),
       ]);
+      if (loadedModels.revision !== loadedPermissions.revision) {
+        throw new Error("Settings changed while loading. Reload to see the latest values");
+      }
       take(loadedModels, loadedPermissions);
-      void loadStudio();
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -155,7 +157,7 @@
   {
     const keptModels = remembered<ModelSettings>("/api/models");
     const keptPermissions = remembered<Permissions>("/api/permissions");
-    if (keptModels && keptPermissions) take(keptModels, keptPermissions);
+    if (keptModels && keptPermissions && keptModels.revision === keptPermissions.revision) take(keptModels, keptPermissions);
   }
   onMount(load);
 
@@ -170,7 +172,7 @@
   $effect(() => {
     const current = section;
     untrack(() => {
-      if (current === "models" && models !== null) void loadStudio();
+      if (current === "models") void loadStudio();
     });
   });
 

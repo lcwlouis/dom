@@ -6,7 +6,7 @@
   import Route from "@lucide/svelte/icons/route";
   import X from "@lucide/svelte/icons/x";
   import { tick, untrack } from "svelte";
-  import type { ChatList, ChatListItem, ChatsData, HomeData } from "$lib/api";
+  import type { ChatList, ChatListItem, ChatsData, ChatSummary } from "$lib/api";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import ChatInfo from "$lib/components/chat/ChatInfo.svelte";
   import { chatHref } from "$lib/components/chat/ChatList.svelte";
@@ -66,7 +66,7 @@
     thread: number | null;
     sideFrom: number | null;
     chats: ChatsData | null;
-    home: HomeData | null;
+    home: ChatSummary | null;
     onswitch: (chat: ChatListItem, event: MouseEvent) => void;
     ontrace: (value: boolean) => void;
     onopenthread: (id: number) => void;
@@ -310,7 +310,7 @@
           <div class="grid gap-3 p-4" aria-hidden="true" data-skeleton>{#each [0, 1, 2] as index (index)}<div class={cn("skeleton h-12 w-2/3 rounded-2xl", index % 2 && "ml-auto")}></div>{/each}</div>
         {/if}
       {:else}
-        {#if chatId === null && home && !home.setup}
+        {#if chatId === null && home}
           {@const held = home.waiting.items.filter((item) => item.target?.type === "proposal" && item.target.publicId && item.label.startsWith("Message to another chat"))}
           {#if held.length}
             <div class="grid max-h-28 shrink-0 gap-1 overflow-y-auto border-b px-4 py-2 text-meta">

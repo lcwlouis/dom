@@ -1,6 +1,6 @@
 <script lang="ts">
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
-  import { send, type Chat, type ChatsData, type HomeData } from "$lib/api";
+  import { send, type Chat, type ChatsData, type ChatSummary } from "$lib/api";
   import ChatMedia from "$lib/components/ChatMedia.svelte";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import { Button } from "$lib/components/ui/button";
@@ -20,7 +20,7 @@
     data,
     home,
     onchange,
-  }: { chat: Chat | undefined; data: ChatsData | null; home: HomeData | null; onchange: (fresh: ChatsData) => void } = $props();
+  }: { chat: Chat | undefined; data: ChatsData | null; home: ChatSummary | null; onchange: (fresh: ChatsData) => void } = $props();
 
   type Written = ChatsData & { message: string };
   let busy = $state(false);

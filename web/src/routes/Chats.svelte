@@ -27,14 +27,15 @@
   type Written = ChatsData & { message: string; changed?: boolean };
 
   // What the last visit read shows at once while a fresh read runs (stale-while-revalidate, $lib/api).
+  const listPath = "/api/chats/list?panel=false"; // All chats has no DM panel.
   let data = $state<ChatsData | null>(remembered("/api/chats"));
-  let list = $state<ChatListData | null>(remembered("/api/chats/list"));
+  let list = $state<ChatListData | null>(remembered(listPath));
   let failed = $state("");
   let busy = $state(false); // one write at a time: each answer replaces the page data
 
   async function load() {
     try {
-      [data, list] = await Promise.all([getJSON<ChatsData>("/api/chats", undefined, { keep: true }), getJSON<ChatListData>("/api/chats/list", undefined, { keep: true })]);
+      [data, list] = await Promise.all([getJSON<ChatsData>("/api/chats", undefined, { keep: true }), getJSON<ChatListData>(listPath, undefined, { keep: true })]);
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -50,7 +51,7 @@
       const { message, changed, ...fresh } = await send<Written>(path, body);
       data = fresh;
       toast.show(tone(changed), message);
-      getJSON<ChatListData>("/api/chats/list").then((next) => (list = next), () => {});
+      getJSON<ChatListData>(listPath).then((next) => (list = next), () => {});
       return true;
     } catch {
       return false; // the toast says why

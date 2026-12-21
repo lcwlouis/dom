@@ -18,6 +18,17 @@ export default defineConfig({
     // No inline scripts, styles or data: URLs: Dom's CSP allows 'self' only.
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
+    // Keep route code lazy without a request per shared icon or control.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "vendor", test: /node_modules/, minShareCount: 2, priority: 10 },
+            { name: "shared", minShareCount: 2 },
+          ],
+        },
+      },
+    },
     cssCodeSplit: false,
     reportCompressedSize: false,
   },

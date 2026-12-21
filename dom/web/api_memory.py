@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dom import guard, memory_export, memory_import, preferred_name
 from dom.home import LOCAL, MAX_SOUL_EDIT, ROOM_GROWTH, WORLD, content_version, has_room
-from dom.memory.service import export_extra
+from dom.memory.service import export_extra, ready as memory_layered
 from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
 from dom.reminders import reminder_proposal_view
 from dom.telegram import owner
@@ -197,6 +197,36 @@ async def read_memory(request: Request) -> dict:
         "doctor": await app.memory_doctor.summary(),
         **await _waiting(app),
     }
+
+
+@router.get(PREFIX + "/badges")
+async def memory_badges(request: Request) -> dict:
+    """Library tab counts without note listings, chat labels, diffs or the contents of any proposal."""
+    app = owner_app(request)
+    await app.proposals.close_stale()
+    layered = await memory_layered(app)
+
+    def counters(conn):
+        # Mirror _waiting and shared._import_key: a batch of imported facts is one review card.
+        batches = set()
+        edits = 0
+        for kind, source, batch in conn.execute(
+            "SELECT kind, source, json_extract(body_json, '$.import_batch') FROM proposals WHERE status = 'pending'"
+        ):
+            if kind == "memory_fact" and source.startswith("import:"):
+                batches.add((source, batch or ""))
+            elif kind in EDIT_KINDS:
+                edits += 1
+        inbox = conn.execute(
+            "SELECT COUNT(*) FROM memory_inbox WHERE state IN ('needs_owner', 'waiting')"
+        ).fetchone()[0] if layered else 0
+        return edits + len(batches), inbox
+
+    cards, inbox = await app.store.pac_read(counters)
+    queued = await app.memory_import.waiting()
+    needs_look = await asyncio.to_thread(app.home.scoped(allow_private=True).notes_needing_look)
+    review = cards + len(needs_look) + queued["disputed"] + len(queued["full"]) + bool(queued["stuck"])
+    return {"review": review, "inbox": inbox}
 
 
 @router.get(PREFIX + "/core")

@@ -132,3 +132,15 @@ async def test_concurrent_loads_compress_once_and_a_changed_file_is_read_again(m
         (assets.parent / "assets" / JS.split("/")[-1]).write_bytes(CODE + b"/* changed */")
         changed = await client.get(JS, headers={"If-None-Match": first[0].headers["etag"]})
         assert changed.content.endswith(b"/* changed */") and len(calls) == 2
+
+
+async def test_preload_only_the_requested_page_from_the_current_build(make_app, browser, assets):
+    folder = assets.parent / "assets"
+    (folder / "Jobs-invalid.js").write_bytes(CODE)
+    async with browser(make_app()) as client:
+        assert "link" not in (await client.get("/app/work/jobs")).headers
+        (folder / "Jobs-A1b2_C-3.js").write_bytes(CODE)
+        page = await client.get("/app/work/jobs?filter=other")
+        assert page.headers["link"] == "</static/app/assets/Jobs-A1b2_C-3.js>; rel=modulepreload; crossorigin"
+        assert "link" not in (await client.get("/app")).headers
+        assert "link" not in (await client.get("/app/memory")).headers

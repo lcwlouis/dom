@@ -10,7 +10,7 @@ export type ShellStatus = {
   tone: "live" | "waiting" | "idle" | "rest";
   href: string;
 };
-export type ShellData = { waiting: number; queue?: { count: number; decisions: number; automatic_sends: number; as_of: string | null }; version: string; status: ShellStatus | null; memory_layered?: boolean; session?: boolean };
+export type ShellData = { waiting: number; queue?: { count: number; decisions: number; automatic_sends: number; as_of: string | null }; version: string; status: ShellStatus | null; memory_layered?: boolean; carried?: boolean; session?: boolean };
 
 export type Upcoming = {
   at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string;
@@ -65,6 +65,7 @@ export type HomeData =
       };
       waiting: { count: number; decisions: number; automatic_sends: number; imminent_send: boolean; as_of: string; items: { label: string; detail: string; title: string; units: number; mode: "requires_decision" | "automatic_send"; target: { type: string; href?: string; publicId?: string; id?: number; proposalId?: string } }[]; href: string };
       today: {
+        overdue: number;
         turns: number;
         replies: number;
         spend: number;
@@ -1637,7 +1638,11 @@ export type ChatListItem = {
   typing: boolean;
   last: { who: string; text: string; at: string } | null;
 };
-export type ChatList = { chats: ChatListItem[]; more: { unreachable: number; hidden: number } };
+type Today = Extract<HomeData, { setup: false }>;
+export type ChatSummary = Pick<Today, "dm_activity" | "dm_presence" | "desktop" | "waiting"> & {
+  vibe: Pick<Today["vibe"], "mode" | "title">;
+};
+export type ChatList = { summary?: ChatSummary | null; chats: ChatListItem[]; more: { unreachable: number; hidden: number } };
 
 /** One stored trace part (a turn, the work after it, or background work), as listed beside the messages. */
 export type TraceSummary = { id: number; turn_id: number | null; kind: string; label: string; at: string; outcome: string; size: number };

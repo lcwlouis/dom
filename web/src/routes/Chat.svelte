@@ -4,7 +4,7 @@
   import X from "@lucide/svelte/icons/x";
   import { onMount } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
-  import { getJSON, type ChatList, type ChatListItem, type ChatsData, type HomeData } from "$lib/api";
+  import { getJSON, type ChatList, type ChatListItem, type ChatsData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import ChatInfo from "$lib/components/chat/ChatInfo.svelte";
@@ -46,7 +46,7 @@
 
   let list = $state<ChatList | null>(null);
   let chats = $state<ChatsData | null>(null);
-  let home = $state<HomeData | null>(null);
+  const home = $derived(list?.summary ?? null);
   const dm = $derived(list?.chats.find((chat) => chat.scope === "owner_dm"));
   // null is the owner's DM, however a link named it.
   const chatId = $derived(asked !== null && asked === dm?.id ? null : asked);
@@ -83,24 +83,17 @@
       // the info keeps the last answer
     }
   }
-  async function loadHome() {
-    try {
-      home = await getJSON<HomeData>("/api/home", abort.signal);
-    } catch {
-      // Dom right now is a convenience: it keeps the last answer
-    }
-  }
   onMount(() => {
     loadList();
     loadChats();
-    loadHome();
-    const timer = setInterval(() => {
-      if (document.visibilityState !== "visible") return;
-      loadList();
-      loadHome();
-    }, PANEL_MS);
+    const refresh = () => {
+      if (document.visibilityState === "visible") void loadList();
+    };
+    const timer = setInterval(refresh, PANEL_MS);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
       abort.abort();
+      document.removeEventListener("visibilitychange", refresh);
       clearInterval(timer);
     };
   });
@@ -169,7 +162,6 @@
   /** Dom finished a turn or a command: what the list, the info and Dom right now show may have changed. */
   function settled() {
     loadList();
-    loadHome();
   }
 
   const word = { online: "online", asleep: "asleep", offline: "away" } as const;
