@@ -1,1 +1,0 @@
-- **One alert for the same request.** If you repeat a reminder request in your DM, Dom confirms the matching active reminder instead of scheduling it twice. Moving a goal also keeps consecutive check-ins together when one takes a time the other vacates.

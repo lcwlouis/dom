@@ -1,1 +1,0 @@
-- **Desktop task verification.** Dom checks that a new record shows the requested result, keeps uncertain submissions protected from repeat clicks, and flags empty exports before sending them.

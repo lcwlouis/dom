@@ -1,1 +1,0 @@
-- **Fewer empty check-ins.** Before Dom texts first after a quiet stretch, Jev reads what he wrote. When Jev is sure it says nothing, such as "survived the afternoon yet?", Dom stays quiet. Openers with a real follow-up, news or plan still go out, and so does everything when Jev is unsure or unavailable. `scripts/turn_report.py` counts the dropped openers.

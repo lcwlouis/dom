@@ -1,1 +1,0 @@
-- **Long builds.** When Dom trims older tool results, he keeps a short record of draft checks and what still needs verification. Changing the brief clears the record.

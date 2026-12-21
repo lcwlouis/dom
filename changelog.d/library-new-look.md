@@ -1,1 +1,0 @@
-- **Library in the New look** groups memory by audience, keeps moves private when a page would widen access, checks for stale edits, previews restored audiences before undo, labels fictional journal entries and brings media and grouped search results into compact views.

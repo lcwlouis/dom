@@ -1,1 +1,0 @@
-- **Local page drafts.** Dom now gives the local model one complete money-list example and a shorter description of the record format. The page check distinguishes list totals from counter controls before the model writes the draft.

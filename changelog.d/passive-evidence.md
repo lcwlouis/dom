@@ -1,1 +1,0 @@
-- **Owner builds.** Local build receipts now record short and sustained signs of repeated work, even when the build later succeeds. Revising a brief retires earlier warnings. These observations never stop a build, change its budget or enter model prompts.

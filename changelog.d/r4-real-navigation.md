@@ -1,1 +1,0 @@
-- **Desktop tasks check their results.** Dom checks that forms keep their values, looks for saved records before reporting a submission, and tells you when a page loops, an export stalls, or a requested file is missing.

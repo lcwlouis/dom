@@ -1,1 +1,0 @@
-- **Following up on a cut-off answer.** If you use Telegram’s Reply on the part that arrived, Dom now gets the same reminder to check what happened as when you send a new message.

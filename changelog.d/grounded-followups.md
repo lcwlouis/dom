@@ -1,1 +1,0 @@
-- **Build and reply status.** Dom distinguishes a queued build from one already running and reports observed reply timings without guessing which device caused a delay. New expense lists keep a neutral amount field when the owner asks for dollars without naming a currency.

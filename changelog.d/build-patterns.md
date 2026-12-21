@@ -1,1 +1,0 @@
-- **Build loop detection.** For builds you request, Dom flags repeated sequences of up to six actions and records when a later successful check clears the warning. These warnings never stop or extend a build.

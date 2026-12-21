@@ -1,1 +1,0 @@
-- **Editable group records** are checked across viewers, retries, conflicts and separate groups before review. Dom now renders image-enabled pages from trusted templates. Images stay local and only manually confirmed fields are shared. Older upload pages need rebuilding.

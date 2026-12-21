@@ -1,1 +1,0 @@
-- **Interrupted lookups.** When Dom recognises your follow-up about an interrupted lookup, he can offer to verify the result without guessing whether the search succeeded or repeating it.
