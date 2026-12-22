@@ -22,6 +22,7 @@ breakup, a death...) is not followed up anywhere.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -443,8 +444,8 @@ class FollowUps:
             refused = "no time to check back, or more than 14 days out"
         else:
             try:
-                guard.check_local_private_text(self.app.config, self.app.home, [gist])
-            except ValueError:
+                await asyncio.to_thread(guard.check_local_private_text, self.app.config, self.app.home, [gist])
+            except (OSError, ValueError):
                 refused = "private text"
         care = care_of(gist, message.text)
         target = target_for(scope, chat_id, care, await self._dm_of(message.sender_user_id))

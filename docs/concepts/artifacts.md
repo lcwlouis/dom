@@ -1,7 +1,8 @@
 # Private artifacts
 
 An artifact is a Markdown document or a code draft in the owner's private conversation with Dom.
-The Library lists the owner's documents across threads. A card identifies a specific version.
+The Library lists the owner's documents across threads. Dashboard search finds them by title and opens the
+current version. A card identifies a specific version.
 Opening the first card after an edit still shows version 1. A forwarded link grants no access.
 The source is text. Saving it does not run code or add it to the memory index.
 

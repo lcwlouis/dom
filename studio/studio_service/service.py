@@ -73,12 +73,9 @@ class Studio:
         evictable = [self.workers[name] for name in ("image", "video", "stt")
                      if name in self.workers and (kind == "special" or name not in required) and self.workers[name].loaded]
         evictable.sort(key=lambda worker: worker.last_used)
-        if kind == "special":
-            for worker in evictable:
-                await worker.stop()
-            evictable.clear()
         reading = await self.read_memory()
-        while not fits(reading) and evictable:
+        # A failed sample says nothing about which workers to unload. Refuse without discarding warm models.
+        while reading is not None and evictable and (kind == "special" or not fits(reading)):
             await evictable.pop(0).stop()
             reading = await self.read_memory()
         if not fits(reading):

@@ -230,3 +230,18 @@ async def test_a_reimport_skips_facts_learned_after_the_move(make_app):
     app = await seeded(make_app)
     preview = await app.memory_import.preview(f"- {SECRET}\n- Owns a kettle\n")
     assert (preview.facts, preview.duplicates) == (["Owns a kettle"], 1)
+
+
+async def test_privacy_reads_do_not_scan_hearing_history(make_app):
+    app = await seeded(make_app)
+    sql = []
+    conn = app.store._conn
+    conn.set_trace_callback(sql.append)
+    try:
+        assert SECRET in guard.private_note_lines(app.home)
+        assert SECRET in known.private(conn, OWNER, GROUP)
+        assert SHARED in known.shared(conn, OWNER)
+        assert GROUP_FACT in known.known_texts(conn, OWNER)
+    finally:
+        conn.set_trace_callback(None)
+    assert not any("memory_fact_sources" in query for query in sql)

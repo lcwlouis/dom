@@ -257,9 +257,6 @@ class Tokens:
         return frozenset(word for word, _ in self.content | self.fixed | self.predicates)
 
 
-_EMPTY = Tokens()
-
-
 def _stem(word: str) -> str:
     for suffix, keep in _SUFFIXES:
         if word.endswith(suffix) and len(word) - len(suffix) >= 3 and not (suffix == "s" and word.endswith("ss")):

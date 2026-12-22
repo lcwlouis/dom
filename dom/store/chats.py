@@ -753,14 +753,12 @@ class ChatsMixin:
         )]
 
     async def is_listed_chat(self, chat_id: int) -> bool:
-        """Same visibility as list_approved_chats, without loading every room for each thumbnail."""
+        """Whether list_approved_chats would list this chat, without loading every room to find out."""
         return await self._run(self._is_listed_chat, str(chat_id))
 
     def _is_listed_chat(self, chat_id: str) -> bool:
-        return self._conn.execute(
-            f"SELECT 1 FROM chats c WHERE c.chat_id = ? AND {_LISTED_CHAT}",
-            (chat_id,),
-        ).fetchone() is not None
+        row = self._conn.execute(f"SELECT {_LISTED_CHAT} FROM chats c WHERE c.chat_id = ?", (chat_id,)).fetchone()
+        return bool(row[0]) if row is not None else self._is_owner_chat(chat_id)  # the owner's DM needs no row yet
 
     async def list_approved_chats(self) -> list[dict[str, Any]]:
         """Read-only (never creates a row): every approved, reachable chat with its presence columns, when it last

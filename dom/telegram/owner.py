@@ -32,6 +32,7 @@ from dom import lifecycle, memory_export, memory_import, proposals, reflection, 
 from dom import window as chat_window
 from dom.memory.service import export_extra
 from dom.reminders import needs_review
+from dom.side_threads import telegram_thread
 from dom.studio.profile import unserved_note
 from dom.t3 import update as t3_update
 from dom._version import VERSION
@@ -500,6 +501,20 @@ async def show_tasks(app: App) -> None:
     await _send(
         app, "\n\n".join(lines) or "No desktop tasks yet.", literal=True,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None,
+    )
+
+
+async def offer_task_cancel(app: App, rows: list[dict], *, thread_id: int | None = None) -> None:
+    """The Cancel buttons of /tasks and /ownwork for these active tasks, when the owner's words didn't plainly name one
+    (dom.desktop.cancel_intent). Each button names one task, and does nothing once that task has ended."""
+    lines, buttons = ["Nothing has been cancelled. Tap one if you want it cancelled."], []
+    for number, row in enumerate(rows, 1):
+        task, kind = describe_task(row, app.config), "own" if row["public_id"].startswith("s") else "desktop"
+        lines.append(f"{number}. {task['title']}\n    {_task_status(row)}{_container_tag(row)}")
+        buttons.append([InlineKeyboardButton(text=f"Cancel {number}", callback_data=f"{kind}:cancel:{row['public_id']}")])
+    await _send(
+        app, "\n\n".join(lines), literal=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=[*buttons, [CLOSE_BUTTON]]),
+        message_thread_id=telegram_thread(thread_id),
     )
 
 

@@ -21,6 +21,7 @@
   import Facts from "./Facts.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Self from "./ServiceCard.svelte";
+  import StudioDiagnostics from "./StudioDiagnostics.svelte";
   import { send, type Service, type ServicesView, type ServiceTestResult } from "$lib/api";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import { Badge } from "$lib/components/ui/badge";
@@ -153,6 +154,9 @@
   {#if scope()}
     <Facts configured={service.configured} connected={service.connected} permitted={service.permitted}
       working={result?.ok ?? service.working} restart={service.pending_restart ?? service.restart_required} />
+  {/if}
+  {#if service.diagnostics}
+    <StudioDiagnostics diagnostics={service.diagnostics} tested={result?.ok ? result.version : undefined} />
   {/if}
   {#if service.restart_required && !nested}
     <p class="text-sm text-coral">

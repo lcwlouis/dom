@@ -27,7 +27,7 @@ import uvicorn
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from dom import allowances, capabilities, side_threads, traits  # noqa: E402
+from dom import allowances, artifacts, capabilities, side_threads, traits  # noqa: E402
 from dom.active_context import control, db, learning  # noqa: E402
 from dom.config import load_config  # noqa: E402
 from dom.review import SERVER  # noqa: E402
@@ -1173,6 +1173,10 @@ async def main(port: int, layered: bool = False) -> None:
         await seed_talk(app)
         await seed_activities(app)
         await seed_jobs(app)
+        # Real HTTP attachments for the browser's download path, including a superseded version.
+        draft = await artifacts.create(app.store, OWNER, None, 424242, "Station picnic", "markdown", None,
+                                       "# Picnic\n\nCafé at noon.\n", "picnic-create")
+        await artifacts.revise(app.store, OWNER, draft["id"], 1, "# Picnic\n\nMuseum at two.\n", "picnic-edit", "owner")
         if layered:
             await seed_layered(app)
         # The seeded rows stand for rows that existed before v0.9.2, so the screens' `?task=2` style links also

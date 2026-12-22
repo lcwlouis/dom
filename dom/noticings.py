@@ -68,7 +68,6 @@ CLOSED_NEWS = timedelta(days=14)  # a goal closed this recently is shown to the 
 OVER_DAYS = "Expired: its day has passed"
 OVER_GOAL = "Expired: its goal was closed"
 OVER_REPEAT = "Expired: a newer card says the same"
-MAX_OPENERS_PER_DAY = 1
 MAX_TITLE = 140
 MAX_BODY = 500
 MAX_GROUP_PARAPHRASE = 200

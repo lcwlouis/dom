@@ -74,6 +74,7 @@ _MAYBE_UNREAD = (
     "(SELECT t.thread_id FROM chat_topic_reads t WHERE t.chat_id = :chat))"
 )
 _UNREAD_ROW = "m.chat_id = :chat AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user'"
+PREVIEW_BATCH = 8  # rooms per statement of chat_previews; few, as an unread count can scan a long history under the lock
 
 
 @dataclass
@@ -143,14 +144,14 @@ class ReadingMixin:
             # The media's kind; 'unknown' for media whose kind can't be read, so it counts as outside (dom.desktop.tools).
             "CASE WHEN m.media_json IS NULL THEN NULL WHEN NOT json_valid(m.media_json) THEN 'unknown' "
             "ELSE COALESCE(NULLIF(json_extract(m.media_json, '$.kind'), ''), "
-            "NULLIF(json_extract(m.media_json, '$.type'), ''), 'unknown') END "
+            "NULLIF(json_extract(m.media_json, '$.type'), ''), 'unknown') END, m.reply_to_msg_id "
             f"FROM messages m WHERE {_UNREAD_ROW} AND m.is_bot = 0 AND m.msg_id <= :through{unread}{hide} "
             "ORDER BY m.msg_id DESC LIMIT :most",
             {"chat": chat_id, "through": through_msg_id, "most": ANSWERED_MOST, **args},
         ).fetchall()
         run: list[UnreadText] = []
         sender, later = None, None
-        for text, who, at, authored, msg_id, media_kind in rows:
+        for text, who, at, authored, msg_id, media_kind, reply_to in rows:
             try:
                 when = datetime.fromisoformat(at)
             except (TypeError, ValueError):
@@ -161,7 +162,7 @@ class ReadingMixin:
                 break
             sender, later = who, when
             if text:
-                run.append(UnreadText(text, bool(authored), msg_id, who, media_kind))
+                run.append(UnreadText(text, bool(authored), msg_id, who, media_kind, reply_to, at))
         run.reverse()
         return run
 
@@ -260,12 +261,14 @@ class ReadingMixin:
         """Home's local day in one read. Only the owner's own DM can contribute message text or playable media."""
         bounds = {"owner": str(owner_id), "start": start.astimezone(timezone.utc).isoformat(),
                   "now": now.astimezone(timezone.utc).isoformat()}
+        # Start at each visible chat and seek its (chat_id, created_at) range, including on a fresh database
+        # where SQLite has no statistics and otherwise walks every message from every previous day.
         return await self._run(lambda: [dict(row) for row in self._conn.execute("""
             WITH sent AS (
                 SELECT m.id, m.created_at AS at, m.chat_id, m.msg_id,
                        CASE WHEN m.chat_id = :owner THEN m.text ELSE '' END AS text,
                        CASE WHEN json_valid(m.media_json) THEN m.media_json END AS media
-                FROM chats c JOIN messages m ON m.chat_id = c.chat_id
+                FROM chats c CROSS JOIN messages m ON m.chat_id = c.chat_id
                 WHERE c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0 AND m.role = 'assistant'
                   AND m.is_deleted = 0 AND m.pac_seen < 2 AND m.msg_id IS NOT NULL
                   AND m.created_at BETWEEN :start AND :now
@@ -414,6 +417,37 @@ class ReadingMixin:
             (chat_id, after_id, *narrow_args, limit),
         ).fetchall()
         return [_row_to_message(r) for r in rows]
+
+    async def chat_previews(self, chat_ids: Iterable[int | str]) -> dict[str, tuple[int, StoredMessage | None]]:
+        """What the chat list shows of each room: its unread count, as `get_unread` counts it (always 0 for the owner's
+        DM, whose messages are his own), and its newest visible message, as `get_recent_chat_messages` finds it. Each
+        statement reads PREVIEW_BATCH rooms, and the store's lock is free between them."""
+        rooms = [str(chat_id) for chat_id in chat_ids]
+        found: dict[str, tuple[int, StoredMessage | None]] = {}
+        for start in range(0, len(rooms), PREVIEW_BATCH):
+            found.update(await self._run(self._chat_previews, rooms[start:start + PREVIEW_BATCH]))
+        return found
+
+    def _chat_previews(self, rooms: list[str]) -> dict[str, tuple[int, StoredMessage | None]]:
+        # Each room is an arm of its own with its own parameter, so the unread rule stays as it is and SQLite still reads
+        # a room's cursors once. Taking the room from an outer row instead would look them up again for every message.
+        unread, _ = self._unread_clause(None, False)
+        arms = []
+        for place, room in enumerate(rooms):
+            own = self._is_owner_chat(room)
+            hide = "" if own else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+            count = "0" if own else f"(SELECT COUNT(*) FROM messages m WHERE {_UNREAD_ROW}{unread}{hide})"
+            arms.append((
+                f"SELECT :chat AS room, {count} AS unread_count, {_MESSAGE_COLUMNS_M} "
+                "FROM (SELECT 1) LEFT JOIN messages m ON m.id = (SELECT m.id FROM messages m WHERE m.chat_id = :chat "
+                f"AND m.is_deleted = 0 AND m.role IN {_roles(False)}{hide} ORDER BY m.id DESC LIMIT 1)"
+            ).replace(":chat", f":chat{place}"))
+        rows = self._conn.execute(
+            " UNION ALL ".join(arms), {f"chat{place}": room for place, room in enumerate(rooms)},
+        ).fetchall()
+        return {
+            row["room"]: (row["unread_count"], _row_to_message(row) if row["id"] is not None else None) for row in rows
+        }
 
     async def chat_participant_names(self, chat_id: int | str, *, but: int | None = None) -> list[list[str]]:
         """For each person who has written in this chat (`but` one of them), the names and Telegram handles they go by
@@ -640,13 +674,16 @@ class ReadingMixin:
         return await self._run(self._hourly_message_counts, start.isoformat(), end.isoformat(), tz)
 
     def _hourly_message_counts(self, start: str, end: str, tz: tzinfo) -> list[int]:
+        # Seek an inclusive range of calendar dates for each chat first. A legacy timestamp with an offset
+        # can be on an adjacent date. Keep the exact Julian bounds and the local-time grouping below.
         rows = self._conn.execute(
-            "SELECT m.created_at, COALESCE(m.sender_user_id, m.chat_id) FROM messages m "
-            "JOIN chats c ON c.chat_id = m.chat_id "
+            "SELECT m.created_at, COALESCE(m.sender_user_id, m.chat_id) FROM chats c "
+            "CROSS JOIN messages m ON m.chat_id = c.chat_id "
             "WHERE c.authorization_status = 'approved' AND m.role = 'user' "
             "AND m.is_bot = 0 AND m.is_deleted = 0 AND m.is_command = 0 "
-            "AND julianday(m.created_at) >= julianday(?) AND julianday(m.created_at) <= julianday(?)",
-            (start, end),
+            "AND m.created_at >= date(:start, '-1 day') AND m.created_at < coalesce(date(:end, '+2 days'), '9999-12-31Z') "
+            "AND julianday(m.created_at) >= julianday(:start) AND julianday(m.created_at) <= julianday(:end)",
+            {"start": start, "end": end},
         )
         buckets, senders = set(), set()
         for at, sender in rows:
@@ -756,6 +793,20 @@ class ReadingMixin:
     def _kv_get(self, key: str) -> str | None:
         row = self._conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
         return row[0] if row is not None else None
+
+    async def kv_get_many(self, keys: Iterable[str]) -> dict[str, str]:
+        """The requested keys that still exist, in one visit to the store."""
+        wanted = tuple(dict.fromkeys(keys))
+
+        def select() -> dict[str, str]:
+            found = {}
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start:start + 500]
+                marks = ", ".join("?" for _ in chunk)
+                found.update(self._conn.execute(f"SELECT key, value FROM kv WHERE key IN ({marks})", chunk))
+            return found
+
+        return await self._run(select) if wanted else {}
 
     async def kv_set(self, key: str, value: str) -> None:
         await self.kv_set_many({key: value})

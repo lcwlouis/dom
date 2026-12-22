@@ -36,6 +36,21 @@ async def test_gather_keeps_prose_and_isolates_a_failed_query(make_app):
     assert await webread.gather(app, ["news"], OWNER, allowed, include_prose=False) == []
 
 
+@pytest.mark.parametrize(("returns_list", "asked"), [(False, []), (True, ["news"])])
+async def test_without_prose_a_route_that_only_writes_prose_is_not_asked(make_app, returns_list, asked):
+    app = make_app()
+    calls = []
+
+    async def search(query):
+        calls.append(query)
+        return SearchOutcome("Prose.", "openrouter", "Test", "search.test")
+
+    app.search_client = SimpleNamespace(search_with_meta=search, returns_list=returns_list)
+    assert await webread.gather(app, ["news"], OWNER, allowed, include_prose=False) == []
+    assert calls == asked
+    assert await webread.gather(app, ["job"], OWNER, allowed) and calls == [*asked, "job"]  # a job still reads prose
+
+
 async def test_gather_propagates_a_block_instead_of_using_partial_results(make_app):
     app = make_app()
 

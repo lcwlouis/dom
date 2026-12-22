@@ -34,7 +34,7 @@ from dom.models import StoredMessage
 from dom.store import Store
 from dom.store.messages import RecordHook
 from dom.studio import look
-from dom.studio.cloud import png_still, providers as studio_providers
+from dom.studio.cloud import keyed_kinds, png_still, providers as studio_providers
 from dom.studio.policy import Kind, enabled, still_scene
 from dom.traits import for_chat as chat_traits
 from dom.stickers import resolve_sticker, sticker_fallback
@@ -1006,10 +1006,12 @@ async def _deliver_studio(
             return None
         if client is not None:
             await client.probe_early()  # an away studio may be back: look now, rather than keep this request waiting out the backoff
-        local_ready = client is not None and client.ready
+        local_ready = client is not None and client.can(kind)
         cloud = app.cloud_studio
         cloud_ready = cloud is not None and studio_providers(app.config.studio, kind)
-        voice_backup = cloud is not None and studio_providers(app.config.studio, "voice")
+        voice_backup = (client is not None and client.can("voice")) or (
+            cloud is not None and studio_providers(app.config.studio, "voice")
+        )
         if not reuse_video_voice and not local_ready and not cloud_ready and not (
             kind in {"video_note", "special"} and voice_backup
         ):
@@ -1064,7 +1066,7 @@ async def _deliver_studio(
             async def make_video_voice() -> bytes | None:
                 nonlocal video_voice, video_voice_attempted
                 video_voice_attempted = True
-                if client is not None and client.ready:
+                if client is not None and client.can("voice"):
                     with provenance.part(provenance.VOICE):
                         video_voice = await client.voice(text)
                         if video_voice is not None:
@@ -1093,22 +1095,39 @@ async def _deliver_studio(
             async def make_still(prompt: str) -> bytes | None:
                 """A fresh picture of Dom in the scene, made from the outfit's portrait as the identity reference: by
                 the local studio's image worker, else a cloud image backup. It stays inside this note's reservation."""
-                if not await app.studio_quota.has_room_for_still(app.config.studio, scope, chat_id, now()):
-                    return None  # the daily total has no slot left (a retry counts too): the note animates the portrait
+                async with app.studio_quota.reserve_still(app.config.studio, scope, chat_id, now()) as slot:
+                    return await render_still(prompt) if slot else None
+
+            async def render_still(prompt: str) -> bytes | None:
                 prompt = still_scene(prompt)  # every take, a retake after the look included, keeps a face to animate
                 made = None
-                if local_ready and client.takes_still:
+                if client is not None and client.can("photo") and client.takes_still:
                     made = await client.image(prompt, actions.outfit)
                     if made is not None:
                         await asyncio.shield(app.dispatch.usage.record(
                             "studio_image", client.model_for("image"), provenance.LOCAL_HOST, {}, chat_id,
                         ))
                 if made is None and cloud is not None and studio_providers(app.config.studio, "photo"):
+                    if not (client and client.can(kind)):
+                        if not cloud_ready:
+                            return None
+                        # A configured video route can still lack a key or a voice track. Avoid buying an
+                        # optional still if nothing could animate it.
+                        keyed = await asyncio.to_thread(
+                            keyed_kinds, app.config, (kind, "voice"), app.running_chat_keys(),
+                        )
+                        if kind not in keyed or not ("voice" in keyed or (client and client.can("voice"))):
+                            return None
                     made = await cloud.generate(
                         app.config, "photo", prompt, actions.outfit, chat_id, cloud_allowed, await place_reference(),
                     )
                 if made is not None:  # counted at once: the note may still fail, and the still was made
-                    await asyncio.shield(app.store.record_still(chat_id, now()))
+                    record = asyncio.create_task(app.store.record_still(chat_id, now()))
+                    try:
+                        await asyncio.shield(record)
+                    except asyncio.CancelledError:
+                        await record  # keep the slot reserved until the still is in the persisted tally
+                        raise
                 return made
 
             began = monotonic()

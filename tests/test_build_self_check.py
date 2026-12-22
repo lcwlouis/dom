@@ -491,6 +491,26 @@ async def test_try_again_carries_the_page_spec(make_app, records):
     assert started[0]["page"] == projects.check_page_spec(page)
 
 
+async def test_page_and_acceptance_pin_the_same_check_image_even_if_the_tag_moves(make_app, monkeypatch):
+    checker = checks.Docker(make_app().config)
+    images = iter(["invalid", "sha256:" + "a" * 64, "sha256:" + "b" * 64])
+    inspected = []
+
+    async def inspect(*args):
+        assert args[:2] == ("image", "inspect")
+        inspected.append(next(images))
+        await asyncio.sleep(0)
+        return 0, inspected[-1].encode()
+
+    monkeypatch.setattr(checker, "_docker", inspect)
+    with pytest.raises(checks.CheckError):
+        await checker.prepare()
+    assert checker.image is None
+    await asyncio.gather(checker.prepare(), checker.prepare())
+    assert checker.image == "sha256:" + "a" * 64
+    assert len(inspected) == 2  # one failed inspection, one successful pin
+
+
 async def test_live_calls_and_acceptance_split_storage_by_one_rule(monkeypatch, tmp_path):
     """A live call of a plugin's tool stores by the same rule acceptance uses (runner.storage_partition): a group or
     a friend's DM its own blob, the owner's DM the plugin's one."""
@@ -507,23 +527,14 @@ async def test_live_calls_and_acceptance_split_storage_by_one_rule(monkeypatch, 
     async def approved_folder(plugin):
         return tmp_path
 
-    async def options(*args, **kwargs):
-        return {}
-
-    async def not_held(*args):
-        return None
-
     def run(folder, tool, args, manifest, *, approved_hash, chat, **options):
         chats.append(chat)
         return "ok"
 
     monkeypatch.setattr(live, "check_local_private_text", lambda *args: None)
-    monkeypatch.setattr(live, "_held_by_leak_check", not_held)
-    monkeypatch.setattr(live.plugin_secrets, "refusal", lambda *args, **kwargs: None)
-    monkeypatch.setattr(live.plugin_secrets, "options", options)
     app = SimpleNamespace(config=None, home=None, plugins=SimpleNamespace(approved_folder=approved_folder),
                           plugin_runner=SimpleNamespace(active=lambda name: nullcontext(), run=run))
-    plugin = SimpleNamespace(manifest=SimpleNamespace(name="tally"), hash="h")
+    plugin = SimpleNamespace(manifest=SimpleNamespace(name="tally", network=False, secrets=()), hash="h")
     tool = SimpleNamespace(name="tally", scopes={"group", "friend_dm", "owner_dm"})
     for scope, chat in (("group", -101), ("friend_dm", 201), ("owner_dm", 301)):
         ctx = SimpleNamespace(scope=scope, chat_id=chat, tainted=False, is_owner_dm=lambda scope=scope: scope == "owner_dm")

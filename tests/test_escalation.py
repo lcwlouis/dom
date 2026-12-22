@@ -269,7 +269,7 @@ async def test_non_owner_chats_never_offer_escalation(make_app, chat_id):
     assert rounds == 3 and app.bot.of("send", OWNER) == []
 
 
-@pytest.mark.parametrize("failure", ["bad_json", "bad_request", "read_timeout"])
+@pytest.mark.parametrize("failure", ["bad_json", "bad_request", "read_timeout", "first_byte", "between_chunks", "overall"])
 async def test_recovery_stops_on_permanent_errors_and_shortens_the_second_timeout(make_app, failure):
     app = make_app()
     timeouts = []
@@ -282,6 +282,8 @@ async def test_recovery_stops_on_permanent_errors_and_shortens_the_second_timeou
             return httpx.Response(200, text="invalid")
         if failure == "bad_request":
             return httpx.Response(400)
+        if failure != "read_timeout":
+            request.extensions["dom_stream_deadline"] = failure
         raise httpx.ReadTimeout("timed out", request=request)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
@@ -290,6 +292,31 @@ async def test_recovery_stops_on_permanent_errors_and_shortens_the_second_timeou
         await drain_dispatch(app.dispatch)
 
     assert timeouts == ([90, escalation.RECOVERY_TIMEOUT] if failure == "read_timeout" else [90])
+
+
+async def test_failed_backup_does_not_restart_an_exhausted_stream(make_app):
+    app = make_app()
+    attempts = []
+
+    async def respond(request):
+        if request.method == "GET":
+            return price_list(request)
+        model = json.loads(request.content)["model"]
+        attempts.append(model)
+        if model == "local":
+            request.extensions["dom_stream_deadline"] = "first_byte"
+            raise httpx.ReadTimeout("no token", request=request)
+        raise httpx.ConnectError("backup unavailable", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        wire(app, http)
+        endpoint = ModelEndpoint(base_url="https://fallback.example.test/v1", model="backup")
+        app.client = FallbackClient(app.client, ChatClient(endpoint, None, http, sleep=no_sleep, usage=app.dispatch.usage))
+        await start(app)
+        await drain_dispatch(app.dispatch)
+
+    assert attempts == ["local", "backup"]
+    assert len(app.dispatch.escalation.pending) == 1
 
 
 async def test_failed_price_refresh_keeps_last_price(make_app):

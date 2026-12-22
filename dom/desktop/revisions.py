@@ -15,6 +15,7 @@ from dom.store.store import TURN_EFFECT
 from dom.usage import ModelCallSkipped
 
 CLARIFY = "Which running task and what exact change do you mean? I haven't changed anything."
+NO_EDIT = "I haven't queued a change. Can you send the task ID and exact edit in a separate message?"
 NEED_TASK_ID = (
     "Several tasks are active. Which one should I revise? "
     "Send the public task ID and the full change as 'For #<id>, <change>'. Nothing has changed."
@@ -37,7 +38,7 @@ MIXED_EDIT = re.compile(
     rf"\A{_MIXED_LEAD}(?:is|are|how(?:['’]?s| is)|have you|did you)\b[^?\n]{{0,140}}\b"
     rf"(?:done|ready|finish(?:ed)?|going|progressing|build|task|draft|page)\b[^?\n]{{0,35}}\?\s*"
     rf"{_MIXED_FOLLOW}"
-    r"(?:make|change|revise|replace|update|add|remove)\s+(?:the|its|that|this)\s+", re.I,
+    r"(?P<edit>make|change|revise|replace|update|add|remove)\s+(?:the|its|that|this)\s+", re.I,
 )
 QUESTION = {
     "type": "choice",

@@ -57,9 +57,9 @@ _METADATA = """
 _JOIN = " FROM artifacts a JOIN artifact_versions v USING (owner_id, id) WHERE a.owner_id=?"
 
 
-def _load(conn: sqlite3.Connection, owner: int, key: str, version: int | None) -> dict:
+def _load(conn: sqlite3.Connection, owner: int, key: str, version: int | None, *, metadata: bool = False) -> dict:
     row = conn.execute(
-        _METADATA + ", v.body" + _JOIN + " AND a.id=? AND v.version=COALESCE(?, a.current_version)",
+        _METADATA + ("" if metadata else ", v.body") + _JOIN + " AND a.id=? AND v.version=COALESCE(?, a.current_version)",
         (owner, key, version),
     ).fetchone()
     if not row:
@@ -75,10 +75,11 @@ def _load(conn: sqlite3.Connection, owner: int, key: str, version: int | None) -
     return dict(row, history=history)
 
 
-async def get(store: Store, owner_id: int, artifact_id: str, version: int | None = None) -> dict:
+async def get(store: Store, owner_id: int, artifact_id: str, version: int | None = None, *, metadata: bool = False) -> dict:
+    """A pinned version's body is immutable. Its reader can recheck access and history without retrieving it again."""
     def read(conn):
         _check(store, owner_id, artifact_id, 1 if version is None else version)
-        return _load(conn, owner_id, artifact_id, version)
+        return _load(conn, owner_id, artifact_id, version, metadata=metadata)
 
     return await store.pac_read(read)
 

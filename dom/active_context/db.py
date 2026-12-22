@@ -23,9 +23,6 @@ from dom.active_context.seeds import (
 POSITIONS = ("activity", "availability")
 TOMBSTONE_MINUTES = 10
 EVENT_DAYS = 30
-WITHDRAW_HOWS = ("undo", "too_much", "less", "wrong", "clear", "pause", "chat_off", "withdraw")
-WITHDRAW_VIAS = ("note", "words", "dashboard", "asked")
-ENDINGS = ("expired", "replaced", "done", "stopped", "withdrawn")
 
 
 class Refused(Exception):

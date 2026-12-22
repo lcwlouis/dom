@@ -1,7 +1,8 @@
-# Dom's new dashboard (Quiet Orbit)
+# Dom's dashboard
 
 A Svelte 5 app with [shadcn-svelte](https://shadcn-svelte.com) components (on Bits UI) and Tailwind 4. Dom serves it
-at `/app`, next to the server-rendered dashboard at `/`, which keeps working until each page is ported.
+at `/app`. The root address `/` and the old dashboard URLs redirect to the corresponding app pages.
+Both looks require JavaScript.
 
 The build goes to `dom/web/static/app/`, which `main` ignores. Release tags carry it: `scripts/release_bundle.py` adds
 it as one commit on top of the release commit and tags that, so `/update` and the Raspberry Pi never run Node. CI

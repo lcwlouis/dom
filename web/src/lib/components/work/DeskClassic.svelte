@@ -40,6 +40,7 @@
     type InspectTarget,
     type InspectorTabId,
   } from "$lib/components/work/build-inspector";
+  import ComputerStartup from "$lib/components/work/ComputerStartup.svelte";
   import Confirm from "$lib/components/work/Confirm.svelte";
   import { linkedId } from "$lib/deep-link";
   import { look } from "$lib/look.svelte";
@@ -51,8 +52,8 @@
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   const REFRESH_MS = 4000;
-  const desk = new WorkPage<DeskData>("/api/work/desk");
-  const own = new WorkPage<OwnData>("/api/work/own");
+  const desk = new WorkPage<DeskData>("/api/work/desk", 20_000);
+  const own = new WorkPage<OwnData>("/api/work/own", 20_000);
   const params = new URLSearchParams(location.search);
   // The container being looked at; "" is the default one. It rides along on every read and write. A handoff link names it.
   let container = $state(params.get("container") ?? "");
@@ -87,12 +88,12 @@
     const text = out.toString();
     return text ? `?${text}` : "";
   }
-  const ownQuery = () => (linked?.startsWith("own-") ? `?own=${linked.slice(4)}` : "");
+  const ownQuery = () => (linked?.startsWith("own-") ? `?own=${linked.slice(4)}&skills=false` : "?skills=false");
   // Both lists refresh: an Own work task starts, finishes or appears while the page is open, too.
   const refresh = () => {
     if (shell.expired) return;
-    if (!desk.busy) desk.load(query());
-    if (!own.busy) own.load(ownQuery());
+    if (!desk.busy || starting) desk.poll(query());
+    if (!own.busy) own.poll(ownQuery());
   };
 
   function openInspect(id: string, attempt: number, initialTab: InspectorTabId = "activity") {
@@ -212,7 +213,17 @@
     desk.load(query());
   }
 
-  const computer = (action: "start" | "stop") => desk.write("/api/work/desk/computer", { action, container: activeDesk?.container ?? "" });
+  // A start answers only once the computer is ready, a minute or more later. The page keeps reading meanwhile, so it
+  // shows the start's stages.
+  let starting = $state(false);
+  async function computer(action: "start" | "stop") {
+    if (desk.busy) return;
+    starting = action === "start";
+    const soon = starting ? setTimeout(refresh, 700) : undefined;
+    await desk.write("/api/work/desk/computer", { action, container: activeDesk?.container ?? "" });
+    clearTimeout(soon);
+    starting = false;
+  }
   // "12 of 50 steps", and who added steps: the task itself (its first extension) or the owner with Keep going. Tasks
   // from before v0.8.3 show only the count.
   const stepsLabel = (task: StepBudget & { steps: number }) => {
@@ -307,6 +318,9 @@
             {/if}
           </div>
         </div>
+        {#if data.status === "starting" && data.startup}
+          <ComputerStartup startup={data.startup} stale={!!desk.failed} />
+        {/if}
         {#if data.error}
           <p role="alert" class="rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm break-words text-coral">{data.error}</p>
         {/if}

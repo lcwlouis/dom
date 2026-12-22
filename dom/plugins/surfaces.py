@@ -109,7 +109,7 @@ async def handle_command(
     if on_accept is not None:
         await on_accept()
     plugin, declared = entry
-    habits = read_habits(app.home)
+    habits = await asyncio.to_thread(read_habits, app.home)
     # peek, not state: this runs outside the chat lock, so it must not write the presence row
     asleep = app.dispatch.presence.peek(await app.store.get_presence(msg.chat_id), habits)[0] == "asleep"
     if asleep and scope != "owner_dm":
@@ -125,6 +125,8 @@ async def handle_command(
     owner = scope == "owner_dm" and app.owner_id is not None and msg.chat_id == msg.sender_id == app.owner_id
     text = await _run_command(app, plugin, declared.name, args, scope, msg.chat_id, owner=owner,
                               outside=msg.forwarded)
+    if await gate.decide(app.store, msg, app.owner_id) != "process":
+        return True  # the chat could be blocked while the sandbox is answering
     if text:
         try:
             await _reply(app, msg.chat_id, text)
@@ -143,26 +145,34 @@ async def _run_command(app: App, plugin: Plugin, name: str, text: str, scope: st
     """`owner`: the owner typed it in his own DM. `outside`: forwarded, quoted or from an inline bot."""
     if len(text) > MAX_COMMAND_ARGS:
         return f"That's too long for /{name}: at most {MAX_COMMAND_ARGS} characters."
-    try:
-        check_local_private_text(app.config, app.home, [text])
-    except ValueError as error:
-        return f"Not sent to /{name}: {error}" if owner else f"Not sent to /{name}."
     request = {"command": name, "args": text, "scope": scope}
-    try:
-        secrets = await plugin_secrets.options(app, plugin, owner=owner, outside=outside)
-    except plugin_secrets.Refused as refused:
-        if refused.outside:
-            return (f"Type /{name} yourself: a plugin that uses a saved secret never runs on forwarded, quoted or "
-                    "inline-bot text.")
-        return f"/{name} runs only in the owner's own DM."
     try:
         with app.plugin_runner.active(plugin.manifest.name):
             folder = await app.plugins.approved_folder(plugin)
             if folder is None:
                 return f"/{name} is no longer approved."
+            # Resolve the folder before taking the private snapshot. Don't pass
+            # any text to the sandbox if the chat lost access during either read.
+            config, home = app.config, app.home
+            try:
+                await asyncio.to_thread(check_local_private_text, config, home, [text])
+            except (OSError, UnicodeError):
+                return f"Not sent to /{name}. The privacy check is unavailable."
+            except ValueError as error:
+                return f"Not sent to /{name}: {error}" if owner else f"Not sent to /{name}."
+            if await gate.decide_chat(app.store, chat_id, app.owner_id) != "process":
+                return ""
+            secrets = await plugin_secrets.options(app, plugin, owner=owner, outside=outside)
+            if config is not app.config or home is not app.home or (owner and app.owner_id != chat_id):
+                return f"Not sent to /{name}. Settings changed. Try again."
             result = await asyncio.to_thread(
                 app.plugin_runner.run_request, folder, request, plugin.manifest, approved_hash=plugin.hash, **secrets,
             )
+    except plugin_secrets.Refused as refused:
+        if refused.outside:
+            return (f"Type /{name} yourself: a plugin that uses a saved secret never runs on forwarded, quoted or "
+                    "inline-bot text.")
+        return f"/{name} runs only in the owner's own DM."
     except PluginBusy:
         return "Plugins are busy. Try again in a moment."
     except PluginsUnavailable as error:

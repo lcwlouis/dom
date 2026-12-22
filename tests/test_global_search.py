@@ -1,5 +1,5 @@
 """Memory export and the global search: the zip's contents, the search over every kind of item, the owner-DM tool and
-its limits elsewhere, the dashboard routes and the /export command."""
+its limits elsewhere, the dashboard routes (private drafts by title included) and the /export command."""
 
 import io
 import json
@@ -9,9 +9,10 @@ import zipfile
 
 import pytest
 
-from dom import global_search, memory_export
+from dom import artifacts, global_search, memory_export
 from dom.models import StoredMessage
 from dom.tools import SEARCH_TOOL, TurnCtx, enabled_tools
+from test_tracer import JSON, SAME_SITE
 from tghelpers import FRIEND, GROUP, OWNER, tg
 
 WORD = "zephyrword"
@@ -276,6 +277,129 @@ async def test_search_gives_the_owner_dm_text_whole(make_app, browser):
         data = (await client.get("/api/search", params={"q": WORD})).json()
     hit = next(g for g in data["groups"] if g["kind"] == "chat")["hits"][0]
     assert hit["full"] and hit["text"] == long_text
+
+
+# ---- the owner's private drafts (artifacts) by title: the dashboard only ------------------------
+
+async def draft(app, title, body="plain body", *, thread=None, kind="markdown", language=None):
+    owner = app.store.owner_id
+    return await artifacts.create(app.store, owner, thread, 1, title, kind, language, body, f"create-{owner}-{title}")
+
+
+async def drafts_found(client, query, **params):
+    response = await client.get("/api/search", params={"q": query, **params}, headers=SAME_SITE)
+    assert response.status_code == 200, response.text
+    return next((group["hits"] for group in response.json()["groups"] if group["kind"] == "artifact"), [])
+
+
+async def test_the_dashboard_finds_a_private_draft_by_title_and_links_to_its_current_version(make_app, browser):
+    app = make_app()
+    made = await draft(app, "Weekend Itinerary", "firstbodyword")
+    await artifacts.revise(app.store, OWNER, made["id"], 1, "secondbodyword", "revise-1", "owner")
+    script = await draft(app, "Itinerary script", "print()", thread=75, kind="code", language="python")
+    async with browser(app) as client:
+        [hit] = await drafts_found(client, "itinerary WEEKEND")
+        # No version in the link: it opens whichever version is current when the owner follows it.
+        assert hit["href"] == f"/app/work/artifacts?id={made['id']}"
+        assert hit["title"] == "Weekend Itinerary" and hit["text"] == "Markdown document" and hit["full"]
+        assert hit["score"] is None and hit["match"] == ""
+        assert (await client.get(f"/api/artifacts/{made['id']}", headers=SAME_SITE)).json()["version"] == 2
+        both = await drafts_found(client, "itinerary")  # every thread's drafts, as in the Library, last saved first
+        assert [(h["title"], h["text"]) for h in both] == [
+            ("Itinerary script", "Code draft · python"), ("Weekend Itinerary", "Markdown document")]
+        assert script["id"] in both[0]["href"]
+        # Every word has to be in the title. Bodies, old or current, the kind and the language are not searched.
+        for query in ("itinerary beach", "firstbodyword", "secondbodyword", "python", "markdown", made["id"], "  "):
+            assert await drafts_found(client, query) == [], query
+
+
+@pytest.mark.parametrize("mode", ["keyword", "meaning", "entity"])
+async def test_drafts_match_by_words_in_every_mode_and_stay_out_of_the_index(make_app, browser, mode):
+    app = make_app()
+    await draft(app, f"Plan {WORD}")
+    await app.knowledge.refresh()
+    assert await app.knowledge.search(WORD, requester_chat_id=OWNER, owner=True, mode="keyword", limit=8) == []
+    async with browser(app) as client:
+        [hit] = await drafts_found(client, WORD, mode=mode)
+    assert hit["title"] == f"Plan {WORD}" and hit["score"] is None
+
+
+async def test_draft_search_follows_a_changed_title_and_forgets_a_deleted_draft(make_app, browser):
+    app = make_app()
+    made = await draft(app, "Harbour walk")
+    async with browser(app) as client:
+        [hit] = await drafts_found(client, "harbour")
+        # No screen or tool renames a draft yet. The search reads the title as stored, so a rename needs nothing more.
+        await app.store.pac_tx(
+            lambda conn: conn.execute("UPDATE artifacts SET title = 'Garden walk' WHERE id = ?", (made["id"],)))
+        assert await drafts_found(client, "harbour") == []
+        assert [h["href"] for h in await drafts_found(client, "garden")] == [hit["href"]]
+        gone = await client.post(f"/api/artifacts/{made['id']}/delete", json={"base_version": 1}, headers=JSON)
+        assert gone.status_code == 200, gone.text
+        assert await drafts_found(client, "garden") == []
+        assert (await client.get(f"/api/artifacts/{made['id']}", headers=SAME_SITE)).status_code == 404  # the old link
+
+
+async def test_draft_search_shows_only_the_current_owners_drafts(make_app, browser):
+    app = make_app()
+    await draft(app, "Shared word mine")
+    app.store.owner_id = FRIEND  # Dom changed hands: the drafts of whoever owned him before stay in the database
+    try:
+        await draft(app, "Shared word theirs")
+        async with browser(app) as client:
+            assert [hit["title"] for hit in await drafts_found(client, "shared word")] == ["Shared word theirs"]
+            assert await drafts_found(client, "mine") == []
+        assert await global_search.search_artifacts(app.store, OWNER, "shared word") == []  # a stale owner id
+    finally:
+        app.store.owner_id = OWNER
+    async with browser(app) as client:
+        assert [hit["title"] for hit in await drafts_found(client, "shared word")] == ["Shared word mine"]
+        assert await drafts_found(client, "theirs") == []
+    for other in (FRIEND, GROUP, 0, None):
+        assert await global_search.search_artifacts(app.store, other, "shared word") == []
+
+
+async def test_a_refused_search_never_reads_the_drafts(make_app, browser, monkeypatch):
+    app = make_app()
+    await draft(app, "Quiet plan")
+    reads = []
+    listing = artifacts.listing
+
+    async def spy(store, owner_id):
+        reads.append(owner_id)
+        return await listing(store, owner_id)
+
+    monkeypatch.setattr(artifacts, "listing", spy)
+    async with browser(app) as client:
+        url = "/api/search?q=quiet"
+        for headers in ({"Authorization": ""}, {"Authorization": "wrong"},
+                        *({"Sec-Fetch-Site": site} for site in ("cross-site", "same-site", "none"))):
+            refused = await client.get(url, headers=headers)
+            assert refused.status_code == 403 and "Quiet plan" not in refused.text, headers
+        assert (await client.post(url, json={}, headers=JSON)).status_code == 403
+        assert (await client.get("/api/search", params={"q": "quiet " * 40}, headers=SAME_SITE)).status_code == 422
+        assert await drafts_found(client, "   ") == [] and reads == []  # a blank search reads nothing either
+        assert len(await drafts_found(client, "quiet")) == 1 and reads == [OWNER]
+
+
+async def test_draft_search_is_bounded_and_newest_first(make_app, browser):
+    app = make_app()
+    for number in range(global_search.PER_KIND + 3):
+        await draft(app, f"Report {number}")
+    async with browser(app) as client:
+        found = [hit["title"] for hit in await drafts_found(client, "report")]
+    assert found == [f"Report {number}" for number in range(global_search.PER_KIND + 2, 2, -1)]
+
+
+@pytest.mark.parametrize(("scope", "chat_id", "sender"), [
+    ("owner_dm", OWNER, OWNER), ("friend_dm", FRIEND, FRIEND), ("group", GROUP, FRIEND), ("group", GROUP, OWNER)])
+async def test_doms_own_search_never_finds_a_draft(make_app, scope, chat_id, sender):
+    """His `artifact` tool reaches a draft only from its own chat or thread, on a fresh request from the owner. His
+    search has neither limit, so drafts stay out of it, in the owner's DM too."""
+    app = make_app()
+    await draft(app, f"Side {WORD}", thread=75)
+    await draft(app, f"Main {WORD}")
+    assert await SEARCH_TOOL.handler({"query": WORD}, owner_ctx(app, scope, chat_id, sender)) == "[]"
 
 
 async def test_export_route_is_owner_only_logs_an_event_and_returns_the_zip(make_app, browser):

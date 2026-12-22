@@ -28,6 +28,7 @@
   let doc = $state<Document | null>(null);
   let unavailable = $state(false);
   const refreshError = "Couldn’t check this version. Try again.";
+  let refreshFailed = $state(false);
   let failure = $state("");
   let mode = $state<"preview" | "source" | "edit" | "history" | "compare" | "restore" | "delete">("preview");
   let draft = $state("");
@@ -45,6 +46,7 @@
   let operation: { input: string; id: string } | undefined;
 
   function lostAccess() {
+    stopCheck();
     controller.abort();
     doc = conflict = compared = null;
     draft = failure = "";
@@ -58,21 +60,37 @@
     return result;
   }
 
-  let request = 0;
+  async function checkVersion(pinned: Document, signal = controller.signal) {
+    const update = await getJSON<Omit<Document, "body">>(path(id) + "?version=" + pinned.version + "&metadata=true", signal);
+    if (update.id !== pinned.id || update.version !== pinned.version) throw new Error("Version mismatch");
+    return { ...update, body: pinned.body };
+  }
+
+  let flight: AbortController | null = null;
+  function stopCheck() {
+    flight?.abort();
+    flight = null;
+  }
+
   async function load() {
-    if (busy || controller.signal.aborted || document.hidden) return;
+    if (document.hidden) return stopCheck();
+    if (busy || flight || controller.signal.aborted) return;
     if (!validId(id) || (version !== null && !validVersion(version))) return lostAccess();
-    const run = ++request;
+    const checking = flight = new AbortController();
+    const timer = setTimeout(() => checking.abort(), 45_000);
     try {
-      const result = await read(doc?.version ?? version);
-      if (run !== request || controller.signal.aborted) return;
-      if (!doc || failure === refreshError) failure = "";
+      const result = doc ? await checkVersion(doc, checking.signal) : await read(version, checking.signal);
+      if (flight !== checking) return;
+      refreshFailed = false;
       // Keep a pending edit or confirmation bound to its original base.
       if (!["edit", "restore", "delete"].includes(mode)) doc = result;
     } catch (error) {
-      if (run !== request || controller.signal.aborted) return;
+      if (flight !== checking) return;
       if (error instanceof Error && /^(401|403|404)\b/.test(error.message)) return lostAccess();
-      failure = refreshError;
+      refreshFailed = true;
+    } finally {
+      clearTimeout(timer);
+      if (flight === checking) flight = null;
     }
   }
 
@@ -82,6 +100,7 @@
     const refresh = setInterval(load, 30_000);
     document.addEventListener("visibilitychange", load);
     return () => {
+      stopCheck();
       controller.abort();
       clearInterval(refresh);
       document.removeEventListener("visibilitychange", load);
@@ -133,7 +152,7 @@
 
   async function write(action: "edit" | "restore" | "delete") {
     if (!doc || busy) return;
-    ++request;
+    stopCheck();
     busy = true;
     failure = "";
     const base_version = conflict?.version ?? doc.current_version;
@@ -162,7 +181,7 @@
       if (error instanceof ApiError && error.status === 403) {
         // Refusing this write need not revoke read access. Session expiry is handled by the API client.
         try {
-          await read(doc.version);
+          await checkVersion(doc);
         } catch (check) {
           if (check instanceof Error && /^(401|403|404)\b/.test(check.message)) return lostAccess();
         }
@@ -209,8 +228,8 @@
   {#if unavailable}
     <StatusNote class="m-4" title="Artifact unavailable" detail="This version was deleted or you don’t have access." />
   {:else if !doc}
-    {#if failure}
-      <StatusNote class="m-4" title={failure} tone="error"><Button onclick={load}>Try again</Button></StatusNote>
+    {#if refreshFailed}
+      <StatusNote class="m-4" title={refreshError} tone="error"><Button onclick={load}>Try again</Button></StatusNote>
     {:else}
       <Skeleton shape="lines" class="p-5" label="Opening artifact…" />
     {/if}
@@ -274,6 +293,7 @@
         </div>
       {/if}
       {#if failure}<p role="alert" class="text-meta text-coral">{failure}</p>{/if}
+      {#if refreshFailed}<p role="alert" class="text-meta text-coral">{refreshError}</p>{/if}
     </header>
     {#if mode !== "edit"}
       <div class="min-w-0 border-t p-4 sm:p-5">

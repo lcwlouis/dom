@@ -24,11 +24,12 @@ from dom import turn_log
 from dom.actions import NOTHING_LEFT, Actions, Bubble
 from dom.agent import HISTORY_EMPTY, HISTORY_UNVERIFIED, NO_STICKER, QUEUED_BUILD, _actions, _objects, parse_actions, unfence
 from dom.bench.transport import OVER_BUDGET
+from dom.desktop.revisions import NO_EDIT
 from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
 from dom.salvage import lookup_reply
 from dom.turn_ledger import (
-    FOLLOW_UP_OPEN, GOAL_UNCHANGED, NO_TIMINGS, NOT_DONE, NOTHING_TO_BACK, PENDING_REPORT, QUEUE_REPORT,
-    TIMING_LIMIT, UNSET_REMINDER,
+    FOLLOW_UP_OPEN, GOAL_UNCHANGED, NO_ACTIVE_DESKTOP, NO_TIMINGS, NOT_DONE, NOTHING_TO_BACK, PENDING_REPORT, QUEUE_REPORT,
+    TIMING_LIMIT, UNMOVED_REMINDER, UNSET_REMINDER,
     WAITING_LINE, WAITING_TASK_LINE,
 )
 
@@ -51,13 +52,16 @@ DROPS = {
 EMPTY_REPAIR_KEEPS = (STYLE_PUT_BACK, MEDIA_PROMISE)
 # Steps after which Dom delivers the candidate with some of its words cut, or replaced by a fixed line.
 CUTS = ("media promise cut", "Unsupported action claim blocked", "sticker labels taken out")
+# Dom answered a status question with an edit in it himself: the true status words of the draft, if any, then NO_EDIT.
+EDIT_NOT_QUEUED = "Unrecorded revision promise blocked"
+EDIT_REACTION_CUT = "Reaction to an unrecorded revision cut"  # a thumbs-up on that question would have said yes
 STAND_INS = (NO_ANSWER_NOTICE, FRIEND_NO_ANSWER_LINE)
 # dom/dispatch.py's step when no call gave a usable answer (NoFinalAnswer); with no one waiting on a reply (an opener, a
 # scheduled message) its stand-in is silence, so nothing delivered after it is Dom's, not a chosen silence.
 NO_ANSWER = "no answer"
 FIXED_LINES = (
-    NOTHING_LEFT, NO_STICKER, NOT_DONE, UNSET_REMINDER, GOAL_UNCHANGED, FOLLOW_UP_OPEN, NOTHING_TO_BACK, WAITING_LINE,
-    WAITING_TASK_LINE,
+    NOTHING_LEFT, NO_STICKER, NOT_DONE, UNSET_REMINDER, UNMOVED_REMINDER, GOAL_UNCHANGED, FOLLOW_UP_OPEN, NOTHING_TO_BACK,
+    WAITING_LINE, WAITING_TASK_LINE,
 )
 # Steps where Dom replaces the whole Actions object with one fixed history-search reply (agent.py:567-572).
 # Kept separate from CUTS/FIXED_LINES so attribution requires BOTH the matching marker AND exact text/default fields.
@@ -120,9 +124,15 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
     text = _text(sent)
     # Dom replaced the entire reply after a stale call. Never credit the model
     # for this receipt, even if it happened to propose the same words.
+    if EDIT_NOT_QUEUED in steps and sent == Actions(bubbles=[Bubble(text=NO_EDIT)]):
+        return result("stand-in", "revision clarification")
+    if "Unsupported action claim blocked" in steps and sent == Actions(bubbles=[Bubble(text=NO_ACTIVE_DESKTOP)]):
+        return result("stand-in", "desktop status receipt")
     if "Queued build receipt" in steps and sent == Actions(bubbles=[Bubble(text=QUEUED_BUILD)]):
         return result("stand-in", "queued build receipt")
-    if "Queue receipt" in steps and text in (QUEUE_REPORT, PENDING_REPORT) and sent == Actions(bubbles=[Bubble(text=text)]):
+    receipt = text.removesuffix(NO_EDIT).strip() if EDIT_NOT_QUEUED in steps else text
+    if ("Queue receipt" in steps and receipt in (QUEUE_REPORT, PENDING_REPORT)
+            and sent == Actions(bubbles=[Bubble(text=sent.bubbles[0].text)])):
         return result("stand-in", "queue receipt")
     if ("Timing receipt" in steps and len(sent.bubbles) == 1 and sent == Actions(bubbles=[Bubble(text=text)])
             and (text.endswith(TIMING_LIMIT) or text == NO_TIMINGS)):
@@ -138,9 +148,18 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
             return result("unattributed", "fields match no named call")
         return result("edited", named.replaced_by, bubbles=named.bubbles_from, fields=named.fields_from)
     bubbles, fields = named.parsed[named.bubbles_from], named.parsed[named.fields_from]
+    if EDIT_NOT_QUEUED in steps and text.endswith(NO_EDIT):
+        kept = Actions(bubbles=[Bubble(text=text.removesuffix(NO_EDIT))])
+        if _fields(sent) != _fields(Actions()) or not _cut_from(kept, bubbles, clauses=True):
+            return result("unattributed", "text matches no named call")
+        return result("edited", "revision clarification", bubbles=named.bubbles_from, fields=named.fields_from)
+    if EDIT_REACTION_CUT in steps:
+        fields = fields.model_copy(update=dict.fromkeys(("react", "sticker", "gif")))
     if _fields(sent) != _fields(fields):
         return result("unattributed", "fields match no named call")
     if text == _text(bubbles):
+        if EDIT_REACTION_CUT in steps:
+            return result("edited", "revision clarification", bubbles=named.bubbles_from, fields=named.fields_from)
         label: Label = "first" if named.bubbles_from == named.first and named.fields_from == named.first else "repair"
         return result(label, bubbles=named.bubbles_from, fields=named.fields_from)
     if named.cut and _cut_from(sent, bubbles):
@@ -292,10 +311,14 @@ def _text(actions: Actions) -> str:
     return " ".join(" ".join(bubble.text for bubble in actions.bubbles).split())
 
 
-def _cut_from(sent: Actions, candidate: Actions) -> bool:
-    """Whether the delivered words are the candidate's in order with some taken out, besides Dom's fixed lines."""
+def _cut_from(sent: Actions, candidate: Actions, *, clauses: bool = False) -> bool:
+    """Whether the delivered words are the candidate's in order with some taken out, besides Dom's fixed lines. A cut
+    within a sentence (`clauses`) may leave a word with other punctuation after it."""
     text = _text(sent)
     for line in FIXED_LINES:
         text = text.replace(line, " ")
-    words, source = text.split(), iter(_text(candidate).split())
-    return all(word in source for word in words)
+    words, source = text.split(), _text(candidate).split()
+    if clauses:
+        words, source = ([word.strip(".,;:!") for word in side] for side in (words, source))
+    left = iter(source)
+    return all(word in left for word in words)

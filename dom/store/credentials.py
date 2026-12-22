@@ -62,15 +62,6 @@ class CredentialsMixin:
 
         return await self._run(delete)
 
-    async def list_encrypted_secrets(self, namespace: str) -> list[dict[str, Any]]:
-        return await self._run(lambda: [
-            dict(row) for row in self._conn.execute(
-                "SELECT namespace, key, key_id, created_at, updated_at "
-                "FROM encrypted_secrets WHERE namespace = ? ORDER BY key",
-                (namespace,),
-            )
-        ])
-
     async def all_encrypted_secrets(self) -> list[dict[str, Any]]:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(
@@ -723,18 +714,20 @@ class CredentialsMixin:
 
     async def expire_secret_requests(self, now: str) -> list[dict[str, Any]]:
         def update() -> list[dict[str, Any]]:
+            # This is checked on every dashboard poll. Only reserve the SQLite
+            # writer when there's something to expire, then re-read under it.
+            due = "status IN ('pending', 'submitting') AND expires_at <= ?"
+            if not self._conn.execute(f"SELECT 1 FROM secret_requests WHERE {due} LIMIT 1", (now,)).fetchone():
+                return []
             with self._tx() as conn:
                 rows = [
                     dict(row) for row in conn.execute(
-                        "SELECT id, card_message_id FROM secret_requests "
-                        "WHERE status IN ('pending', 'submitting') AND expires_at <= ?",
-                        (now,),
+                        f"SELECT id, card_message_id FROM secret_requests WHERE {due}", (now,),
                     ).fetchall()
                 ]
                 if rows:
                     conn.execute(
-                        "UPDATE secret_requests SET status = 'expired', resolved_at = ? "
-                        "WHERE status IN ('pending', 'submitting') AND expires_at <= ?",
+                        f"UPDATE secret_requests SET status = 'expired', resolved_at = ? WHERE {due}",
                         (now, now),
                     )
                 return rows

@@ -694,18 +694,6 @@ class Actions(BaseModel):
                 return bubble.text[span[0]:span[1]].strip()[:ACTION_QUOTE_MAX]
         return None
 
-    def without_completion_claims(self, unbacked: tuple[RequestedAction, ...]) -> Actions | None:
-        """These actions with only the sentences claiming one of `unbacked` done cut out, and a bubble left empty
-        dropped; None when that would leave no bubble at all."""
-        bubbles = []
-        for bubble in self.bubbles:
-            text = bubble.text
-            for start, end in reversed(list(completion_sentences(text, unbacked))):
-                text = text[:start] + text[end:]
-            if text.strip():
-                bubbles.append(bubble.model_copy(update={"text": text.strip()}))
-        return self.model_copy(update={"bubbles": bubbles}) if bubbles else None
-
     def without_unkept_media_promises(self, asked: frozenset[str] = frozenset()) -> Actions:
         """These actions with every sentence that promises media nothing carries cut out of the bubbles, and a bubble
         with nothing left dropped. If that leaves the reply with nothing at all, a short honest line stands in."""

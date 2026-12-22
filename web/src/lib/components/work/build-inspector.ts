@@ -12,8 +12,9 @@ export type InspectTarget = { taskId: string; attempt: number };
 export type InspectorTabId = "activity" | "screen" | "changes" | "receipt";
 export type InspectorTabDef = { id: InspectorTabId; label: string };
 
-export type InspectScreen = InspectTarget & { host: string; at: string; png: string };
-export type InspectDesk = DeskData & { screen?: InspectScreen };
+type Capture = InspectTarget & { host: string; at: string };
+export type InspectScreen = Capture & { key?: string; png: string };
+export type InspectDesk = DeskData & { screen?: InspectScreen | (Capture & { key: string; unchanged: true }) };
 type Evidence = TaskInspect & {
   changes?: { name: string; state: string }[];
   prior_failures?: InspectObservation[];
@@ -309,11 +310,15 @@ export function inspectorTabs(snapshot: InspectSnapshot): InspectorTabDef[] {
 }
 
 /** Pixels are transient. Never inherit them from a retained or reconciled snapshot. */
-export function currentScreen(desk: InspectDesk, snapshot: InspectSnapshot, now = Date.now()): InspectScreen | undefined {
+export function currentScreen(desk: InspectDesk, snapshot: InspectSnapshot, now = Date.now(), previous?: InspectScreen): InspectScreen | undefined {
   const shot = desk.screen;
   if (!shot || snapshot.disconnected || snapshot.headless || snapshot.status !== "running" ||
       shot.taskId !== snapshot.taskId || shot.attempt !== snapshot.attempt || shot.attempt !== snapshot.activeAttempt ||
       desk.task?.id !== shot.taskId || desk.task.attempt !== shot.attempt || desk.task.status !== "running") return;
   const age = now - Date.parse(shot.at);
-  if (age >= 0 && age < 60_000) return shot;
+  if (!(age >= 0 && age < 60_000)) return;
+  if ("png" in shot) return shot;
+  if (shot.unchanged && shot.key && previous?.key === shot.key &&
+      previous.taskId === shot.taskId && previous.attempt === shot.attempt &&
+      previous.host === shot.host && previous.at === shot.at) return previous;
 }

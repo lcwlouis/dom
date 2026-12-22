@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timezone
 from types import EllipsisType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from dom.deletion import stamp_matches
 from dom.review import noticing_revision, require
@@ -18,6 +18,9 @@ from dom.store.store import (
 from dom.store.store import (
     _now_here as _now,
 )
+
+if TYPE_CHECKING:
+    from dom.contextual import Change
 
 
 class GoalsMixin:
@@ -129,15 +132,18 @@ class GoalsMixin:
         at: str,
         source: str = "owner",
         retime: Callable[[str | None, dict[str, Any]], tuple[str | None, str]] | None = None,
+        change: Change | None = None,
     ) -> dict[str, Any] | None:
         """Update a goal. A field left out (None, or ... for `target_date`, where None clears it) keeps the value this
         transaction reads, so an edit never writes back a value another one changed meanwhile. With `retime`, its
         linked active one-off reminders move in the same transaction: for each, `retime(the goal's target date as read
         here, the reminder row)` gives the new due_at, or None and why it stays (an empty reason: it has nothing to
         move for). The goal comes back with `reminder_moves`, one {id, public_id, text, moved, reason} per reminder
-        that moved or could not."""
+        that moved or could not. `change` (dom.contextual) checks its target and records itself in this transaction."""
         def update() -> dict[str, Any] | None:
             with self._tx() as conn:
+                if change is not None:
+                    change.check(conn)
                 old = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
                 if old is None:
                     return None
@@ -164,7 +170,10 @@ class GoalsMixin:
                 ) if retime else []
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
                 self._bind_goal(conn, row)
-                return {**self._hydrate_goal(conn, row), "reminder_moves": moves}
+                goal = {**self._hydrate_goal(conn, row), "reminder_moves": moves}
+                if change is not None:
+                    change.done(conn, goal)
+                return goal
 
         return await self._run(update)
 

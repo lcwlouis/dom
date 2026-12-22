@@ -53,6 +53,54 @@ def names(schemas):
     return [schema["function"]["name"] for schema in schemas]
 
 
+async def test_unchanged_scan_is_read_only_but_an_obsolete_card_still_expires(tmp_path):
+    store = Store(tmp_path, owner_id=111)
+    try:
+        registry, _, row = await approved_registry(tmp_path, store)
+        writes = []
+        store._conn.set_trace_callback(writes.append)
+        assert [p.hash for p in await registry.approved()] == [row["hash"]]
+        store._conn.set_trace_callback(None)
+        assert not [sql for sql in writes if sql.lstrip().upper().startswith(("BEGIN IMMEDIATE", "INSERT", "UPDATE"))]
+        for digest in ("older", row["hash"]):
+            store._conn.execute(
+                "INSERT INTO proposals(kind,title,body_json,created_at,source) "
+                "VALUES('plugin','Review',json_object('name','convert','hash',?),'2026-01-01','test')", (digest,),
+            )
+        assert [p.hash for p in await registry.approved()] == [row["hash"]]
+        assert [r[0] for r in store._conn.execute("SELECT status FROM proposals ORDER BY id")] == ["expired", "pending"]
+    finally:
+        store.close()
+
+
+async def test_build_status_and_tools_share_one_scan_only_until_model_request(make_app, monkeypatch):
+    from datetime import timedelta
+
+    from dom.presence import read_habits
+    from test_artifact_journey import request_turn
+    from test_build_fixtures import run_fixture
+    from tghelpers import OWNER
+
+    _, receipt, _, app = await run_fixture(make_app, "plugin-dice-passes")
+    digest = receipt["plugin"]["hash"]
+    newest = (await request_turn(app, 151, text="How did the build go?")).artifact_request
+    calls = counting(app.plugins)
+    seen = []
+
+    async def complete(messages, schemas):
+        seen.append(len(calls))
+        assert (await app.plugins.build_versions())[1] == {("dice_passes", digest)}
+        assert len(calls) == seen[-1] + 1
+        return {"role": "assistant", "content": '{"no_response": true}'}
+
+    monkeypatch.setattr(app.client, "complete", complete)
+    await app.dispatch._compose_turn(
+        OWNER, "owner_dm", newest, None, [newest], app.dispatch.now() + timedelta(minutes=5), 0, False,
+        read_habits(app.home),
+    )
+    assert seen[0] == 1
+
+
 async def test_one_scan_serves_every_scope_with_its_own_eligibility(tmp_path):
     store = Store(tmp_path, owner_id=111)
     try:

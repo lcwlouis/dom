@@ -7,7 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import EllipsisType
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from dom.deletion import stamp_matches
 from dom.review import Revision, check_proposal, proposal_revision
@@ -27,11 +27,23 @@ from dom.store.store import (
     _now_here as _now,
 )
 
+if TYPE_CHECKING:
+    from dom.contextual import Change
 
 # An opener Dom asks the owner about (K2): its proposal's body has an `opener` object. No column tells it apart.
 OPENER_BODY = "(CASE WHEN json_valid(body_json) THEN json_extract(body_json, '$.opener') IS NOT NULL ELSE 0 END)"
 REMINDER_KEY_PREFIX = "reminder_create:"  # + a client's key: the kv row that makes a repeated creation return the first
 REMINDER_KEY_LIFE = timedelta(days=7)
+
+
+def correction_card(conn: sqlite3.Connection, message: int, key: str) -> tuple[int, str] | None:
+    """The one card for this version of a message, including one already decided."""
+    row = conn.execute(
+        "SELECT id, status FROM proposals WHERE kind = 'memory_edit' AND json_valid(body_json) "
+        "AND json_extract(body_json, '$.request.message') = ? AND json_extract(body_json, '$.request.key') = ? "
+        "ORDER BY id LIMIT 1", (message, key),
+    ).fetchone()
+    return (int(row[0]), str(row[1])) if row else None
 
 
 def _approved_cross_chat_payload(row: sqlite3.Row, text: str | None) -> bool:
@@ -181,16 +193,25 @@ class ProposalsMixin:
     async def person_labels(self, user_id: int, *, preferred: bool = True) -> list[str]:
         """What one person goes by now: the name they go by, their display name and their handle (with the @), those they
         have. `preferred=False` leaves out the name the owner set for them, which only his DM knows them by."""
-        def select() -> list[str]:
-            row = self._conn.execute(
-                "SELECT preferred_name, display_name, current_handle FROM people_identities WHERE telegram_user_id = ?",
-                (user_id,),
-            ).fetchone()
-            if row is None:
-                return []
-            name_set, display, handle = row
-            return [name for name in (name_set if preferred else "", display, f"@{handle.lstrip('@')}" if handle else "")
-                    if name]
+        return (await self.person_labels_many([user_id], preferred=preferred)).get(user_id, [])
+
+    async def person_labels_many(self, user_ids: Iterable[int], *, preferred: bool = True) -> dict[int, list[str]]:
+        """The same labels, in the same order, for a page of people. Missing identities have no entry."""
+        ids = tuple(dict.fromkeys(user_ids))
+        if not ids:
+            return {}
+
+        def select() -> dict[int, list[str]]:
+            found = {}
+            for start in range(0, len(ids), 500):
+                batch = ids[start:start + 500]
+                for user_id, name_set, display, handle in self._conn.execute(
+                    "SELECT telegram_user_id, preferred_name, display_name, current_handle FROM people_identities "
+                    f"WHERE telegram_user_id IN ({','.join('?' for _ in batch)})", batch,
+                ):
+                    names = (name_set if preferred else "", display, f"@{handle.lstrip('@')}" if handle else "")
+                    found[user_id] = [name for name in names if name]
+            return found
 
         return await self._run(select)
 
@@ -837,9 +858,16 @@ class ProposalsMixin:
 
     async def create_proposal(
         self, kind: str, title: str, body: dict, source: str, at: str, *, since: str | None = None,
+        before_insert: Callable[[sqlite3.Connection], None] | None = None,
     ) -> int | None:
+        """Save a proposal. Serialize request checks and insertion with other writers, including after a restart."""
         def insert() -> int | None:
             with self._tx() as conn:
+                if kind == "memory_edit" and (request := body.get("request")) is not None:
+                    if correction_card(conn, request["message"], request["key"]) is not None:
+                        return None
+                if before_insert is not None:
+                    before_insert(conn)
                 revision = kind == "desktop_task" and "revision" in body
                 if revision:
                     self._revise_desktop(conn, body, reserve=True)
@@ -988,12 +1016,12 @@ class ProposalsMixin:
 
         return await self._run(decide)
 
-    async def expire_proposals(self, before: str, at: str) -> list[dict[str, Any]]:
-        """Expire every pending proposal made before `before` (a message for another chat has its own, shorter clock);
-        the `kind` and `body_json` of each one expired."""
+    async def expire_proposals(self, before: str, at: str, *, desktop_before: str) -> list[dict[str, Any]]:
+        """Expire waiting proposals. Desktop approvals have a shorter lifetime and cross-chat handles its own."""
         return await self._run(lambda: [dict(row) for row in self._conn.execute(
-            "UPDATE proposals SET status = 'expired', decided_at = ? WHERE status = 'pending' AND created_at < ? "
-            "AND kind != 'cross_chat' RETURNING kind, body_json", (at, before),
+            "UPDATE proposals SET status = 'expired', decided_at = ? WHERE status = 'pending' AND kind != 'cross_chat' "
+            "AND (created_at < ? OR (kind = 'desktop_task' AND created_at <= ?)) "
+            "RETURNING id, kind, body_json", (at, before, desktop_before),
         )])
 
     async def get_proposal(self, proposal_id: int) -> dict[str, Any] | None:
@@ -1327,14 +1355,17 @@ class ProposalsMixin:
 
     async def update_reminder(
         self, chat_id: int, reminder_id: int, previous: dict[str, Any], *,
-        text: str, due_at: str, importance: str, repeat: str,
+        text: str, due_at: str, importance: str, repeat: str, change: Change | None = None,
     ) -> dict[str, Any] | None:
-        """Update the same active occurrence, preserving its id, links and delivery history."""
+        """Update the same active occurrence, preserving its id, links and delivery history. `change` (dom.contextual)
+        checks its target and records itself in this transaction."""
         def update() -> dict[str, Any] | None:
             with self._tx() as conn:
                 return changed(conn)
 
         def changed(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            if change is not None:
+                change.check(conn)
             row = conn.execute(
                 "UPDATE reminders SET text = ?, due_at = ?, importance = ?, repeat = ?, undeliverable = 0, "
                 "wall_time = CASE WHEN due_at = ? THEN wall_time END "  # a new time is the owner's own wall time
@@ -1348,6 +1379,8 @@ class ProposalsMixin:
             ).fetchone()
             if row is not None:
                 self._bind_reminder(conn, row["id"])
+                if change is not None:
+                    change.done(conn, dict(row))
             return dict(row) if row else None
 
         return await self._run(update)

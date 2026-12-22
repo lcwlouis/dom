@@ -43,6 +43,8 @@ async def studio_server():
         assert request.headers.get("Authorization") == f"Bearer {TOKEN}"
         seen.append((request.path, await request.json() if request.method == "POST" else None))
         if request.path in failures:
+            if isinstance(failures[request.path], dict):
+                return web.json_response(failures[request.path], status=503)
             return web.Response(status=failures[request.path])
         if request.path == "/v1/health":
             return web.json_response({"workers_loaded": ["voice"], "available_bytes": 24 * 1024**3})
@@ -113,6 +115,57 @@ async def test_owner_turn_sends_after_bubbles_and_records_media(make_app, studio
     content = payload.get("text") or payload["scene"]
     assert content in latest.text
     assert json.loads(latest.media_json)["kind"] == kind
+
+
+@pytest.mark.parametrize("reason", ["busy", "unexpected", None, [], "x" * 2048])
+async def test_ambiguous_refusal_still_pauses_all_media(studio_server, reason):
+    config, http, seen, failures = studio_server
+    clock = [100.0]
+    client = StudioClient(config, TOKEN, http, lambda: clock[0])
+    await client.refresh()
+    failures["/v1/video_note"] = {"error": reason}
+    assert await client.video("hello", False, None) is None
+    assert not client.ready
+    assert not client.can("voice") and not client.can("photo")
+    if reason == "busy":
+        assert await client.voice("hello") is None
+    assert [path for path, _ in seen] == ["/v1/health", "/v1/video_note"]
+    clock[0] += 15
+    assert await client.voice("hello") == b"fake media"
+
+
+async def test_worker_refusal_blocks_just_that_kind_and_its_offer(make_app, studio_server):
+    from tghelpers import turn_requests
+
+    app = make_app(contents=('{"bubbles":["hey"]}',))
+    await connect(app, studio_server)
+    clock = [1.0]
+    app.studio._clock = lambda: clock[0]
+    studio_server[3]["/v1/image"] = {"error": "worker-failed"}
+    assert await app.studio.image("garden", None) is None
+    assert await app.studio.image("garden", None) is None
+    assert [path for path, _ in studio_server[2]].count("/v1/image") == 1
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    note = turn_requests(app)[0]["messages"][1]["content"].split("can send:")[1].splitlines()[0]
+    assert "photos" not in note and "voice notes" in note
+    clock[0] += 15
+    studio_server[3].clear()
+    assert await app.studio.image("garden", None) == b"fake media"
+
+
+async def test_failed_health_probe_uses_probe_backoff_not_a_renderer_pause(studio_server):
+    config, http, _, failures = studio_server
+    clock = [100.0]
+    client = StudioClient(config, TOKEN, http, lambda: clock[0])
+    await client.refresh()
+    failures["/v1/health"] = 503
+    clock[0] += 61
+    await client.refresh()
+    assert client.ready
+    clock[0] += 61
+    await client.refresh()
+    assert not client.ready and client.away_since is not None
 
 
 async def test_away_studio_does_not_advertise_media(make_app, studio_server):

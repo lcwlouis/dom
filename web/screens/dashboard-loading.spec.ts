@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { ModelSettings, ProviderSetup } from "../src/lib/api";
 
 function reads(page: Page) {
   const paths: string[] = [];
@@ -99,16 +100,28 @@ test("a successful shell response opens Memory even with the next poll in flight
 for (const action of ["Edit", "Remove"]) {
   test(`a delayed settings refresh invalidates an open provider ${action} on revision change`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 950 });
+    // The provider lifecycle test removes Spare box on the shared preview server. Give this page its own
+    // unused provider on both reads so only the revision changes, regardless of test order or sharding.
+    const provider: ProviderSetup = {
+      name: "Revision fixture", kind: "openai", type: "chat", base_url: "http://revision.fixture:8000/v1",
+      api_key_env: null, key_set: false, is_local: true, saved: true, listable: true, uses: [],
+      capabilities: { effort: "per_model", efforts: [], default_effort: null, listing: true },
+    };
+    let hold = false;
+    const pending: Array<() => Promise<void>> = [];
+    await page.route("**/api/models", async route => {
+      const response = await route.fetch();
+      const data: ModelSettings = await response.json();
+      data.providers.push(provider);
+      if (hold) pending.push(() => route.fulfill({ response, json: { ...data, revision: "changed" } }));
+      else await route.fulfill({ response, json: data });
+    });
     await page.goto("/app/system?section=providers");
-    const button = page.getByRole("button", { name: action + " Spare box" });
+    const button = page.getByRole("button", { name: action + " " + provider.name, exact: true });
     await expect(button).toBeVisible();
     await page.getByRole("link", { name: "Services", exact: true }).click();
     await expect(page.locator("#google-title")).toBeVisible();
-    const pending: Array<() => Promise<void>> = [];
-    await page.route("**/api/models", async route => {
-      const data = await (await route.fetch()).json();
-      pending.push(() => route.fulfill({ json: { ...data, revision: "changed" } }));
-    });
+    hold = true;
     await page.getByRole("link", { name: "Providers", exact: true }).click();
     await expect.poll(() => pending.length).toBe(1);
     await button.click();
@@ -119,3 +132,75 @@ for (const action of ["Edit", "Remove"]) {
     await expect(button).toBeEnabled();
   });
 }
+
+test("a running meaning index polls only progress and refreshes its estimate on completion", async ({ page }) => {
+  await page.clock.install();
+  let estimates = 0;
+  const requests = reads(page);
+  let done = 16;
+  await page.route("**/api/memory/index/estimate", route => {
+    estimates++;
+    return route.fulfill({ json: {
+      items: 48, rough_seconds: 26, model: "fixture-model", staged: done < 48, rebuild: false, revision: "index-test",
+    } });
+  });
+  await page.route("**/api/memory/index/progress", route => route.fulfill({ json: {
+    done, left: 48 - done, model: "fixture-model", state: done === 48 ? "idle" : "running", last_error: "", stale: false,
+  } }));
+  await page.goto("/app/system");
+  await page.locator("summary").filter({ hasText: "Meaning index" }).click();
+  const index = page.getByRole("region", { name: "Meaning index" });
+  await expect(index.getByText("Running", { exact: true })).toBeVisible();
+  const initial = estimates;
+  expect(initial).toBeGreaterThan(0);
+  done = 32;
+  await page.clock.fastForward(3100);
+  await expect(index.getByText("32", { exact: true })).toBeVisible();
+  expect(estimates).toBe(initial);
+  const polls = () => requests.filter(path => path === "/api/memory/index/progress").length;
+  const prior = polls();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  done = 48;
+  await page.clock.fastForward(30_000);
+  expect(polls()).toBe(prior);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(index.getByText("Idle", { exact: true })).toBeVisible();
+  await expect(index.getByRole("button", { name: "Confirm reindex" })).toHaveCount(0);
+  expect(estimates).toBe(initial + 1);
+});
+
+test("Today starts calendar and goals when the shell confirms an owner, even on a slow first load", async ({ page }) => {
+  const paths = reads(page);
+  let release!: () => void;
+  const held = new Promise<void>(done => { release = done; });
+  await page.route("**/api/home", async route => {
+    await held;
+    await route.continue();
+  });
+  try {
+    await page.goto("/app/today");
+    await expect.poll(() => paths.includes("/api/shell") && paths.includes("/api/home")).toBe(true);
+    await expect.poll(() => paths.includes("/api/home/calendar") && paths.includes("/api/goals")).toBe(true);
+    await expect(page.getByRole("heading", { name: "Today", level: 1 })).toBeVisible();
+    await expect(page.getByText("Coming up", { exact: true })).not.toBeVisible();
+  } finally { release(); }
+  await expect(page.getByText("Coming up", { exact: true })).toBeVisible();
+  await expect(page.locator("#goals-title")).toBeVisible();
+  for (const path of ["/api/home/calendar", "/api/goals"]) expect(paths.filter(p => p === path)).toHaveLength(1);
+});
+
+test("Today doesn't contact the owner services when the bot hasn't been claimed", async ({ page }) => {
+  const paths = reads(page);
+  await page.route("**/api/shell", route => route.fulfill({ json: { status: null, waiting: 0, version: "test" } }));
+  await page.route("**/api/home", route => route.fulfill({ json: { setup: true } }));
+  await page.goto("/app/today");
+  await expect(page.getByRole("heading", { name: "Claim Dom in Telegram" })).toBeVisible();
+  expect(paths).not.toContain("/api/home/calendar");
+  expect(paths).not.toContain("/api/goals");
+});

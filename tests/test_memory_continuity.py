@@ -502,6 +502,28 @@ def test_dispute_does_not_override_a_new_owner_correction(store):
     assert "Ferry Loft" in db.fact_row(store._conn, club)["text"]
 
 
+def test_many_open_disputes_use_one_version_lookup_and_preserve_order(store):
+    ids = [add(store, "topic", f"Club {i} meets in the park") for i in range(12)]
+    with store._tx() as conn:
+        unit = engine.open_unit(conn, "memory_pass", "Venues")
+        for fact in ids:
+            unit.inbox_create("disputed", f"Venue {fact}", "Check venue", target_fact_id=fact)
+        conn.execute("UPDATE memory_inbox SET payload_json = '{}' WHERE target_fact_id = ?", (ids[0],))
+        conn.execute("UPDATE memory_inbox SET payload_json = '{\"op\":\"outdated\"}' WHERE target_fact_id = ?", (ids[1],))
+        conn.execute("UPDATE memory_inbox SET payload_json = '{\"version\":null}' WHERE target_fact_id = ?", (ids[2],))
+        conn.execute("UPDATE memory_inbox SET state='waiting' WHERE target_fact_id = ?", (ids[3],))
+    trace = []
+    store._conn.set_trace_callback(trace.append)
+    try:
+        pending = db.waiting_changes(store._conn)
+    finally:
+        store._conn.set_trace_callback(None)
+    assert pending == {fact: "" if fact == ids[1] else f"Venue {fact}" for fact in ids if fact != ids[2]}
+    assert list(pending) == [fact for fact in ids if fact != ids[2]]
+    assert all(db.disputed(store._conn, fact) == (fact in pending) for fact in ids)
+    assert len([sql for sql in trace if sql.lstrip().upper().startswith("SELECT")]) == 2
+
+
 @pytest.mark.parametrize("first,existing", [("locked", "auto"), ("auto", "locked"), ("ask", "auto")])
 def test_disputed_duplicate_keeps_the_stricter_policy(store, first, existing):
     with store._tx() as conn:

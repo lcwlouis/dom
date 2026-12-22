@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import re
 import shutil
 import subprocess
 import tomllib
@@ -153,7 +154,7 @@ async def test_a_reply_turn_carries_the_levels_wording(make_app):
     await online(app, OWNER)
     app.config = app.config.model_copy(update={"studio": StudioConfig(
         enabled=True, base_url="https://studio.example.org", voice=True, spontaneity="often")})
-    app.studio = SimpleNamespace(ready=True)  # the local studio is set up: voice is on offer
+    app.studio = SimpleNamespace(ready=True, can=lambda kind: True)
     await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="hey"))
     await drain_dispatch(app.dispatch)
     [request] = turn_requests(app)
@@ -371,10 +372,13 @@ async def test_strips_are_saved_beside_the_media_counted_and_evicted_with_it(mak
     files = MediaFiles(tmp_path, app.store, lambda: 3 * len(STRIP))
     await app.store.record_new_message(StoredMessage_(7, {"kind": "video", "file_id": "v"}))
     kept = await files.keep_strips(GROUP, 7, [STRIP, STRIP], NOW)
-    assert kept == {
-        "strips": [f"media/{GROUP}/2026-01/7-strip1.jpg", f"media/{GROUP}/2026-01/7-strip2.jpg"],
-        "bytes": 2 * len(STRIP),
-    }
+    stem = kept["strips"][0].removesuffix("-strip1.jpg")
+    assert re.fullmatch(rf"media/{GROUP}/2026-01/7-[a-f0-9]{{16}}", stem)
+    assert kept == {"strips": [f"{stem}-strip1.jpg", f"{stem}-strip2.jpg"], "bytes": 2 * len(STRIP)}
+    legacy = f"media/{GROUP}/2026-01/6-strip1.jpg"
+    files.save(legacy, STRIP)
+    assert await files.read(GROUP, legacy) == STRIP
+    assert await files.read(OWNER, legacy) is None
     await app.store.update_media(GROUP, 7, kept)
     assert files_of(kept) == kept["strips"]
     assert await files.read(GROUP, kept["strips"][0]) == STRIP
@@ -398,16 +402,38 @@ async def test_strips_that_cannot_fit_are_not_kept_and_a_zero_cap_keeps_nothing(
     assert not list(tmp_path.glob("media/**/*.jpg"))
 
 
+async def test_evicting_an_old_clip_does_not_remove_a_replacements_paths(make_app, tmp_path, monkeypatch):
+    app = make_app()
+    files = MediaFiles(tmp_path, app.store, lambda: 10_000)
+    await app.store.record_new_message(StoredMessage_(7, {"kind": "video", "file_id": "original"}))
+    previous = await files.keep_strips(GROUP, 7, [b"original"], NOW)
+    replacement = await files.keep_strips(GROUP, 7, [b"new"], NOW)
+    await app.store.update_media(GROUP, 7, previous)
+    discard = files.discard
+
+    async def during_removal(chat_id, media):
+        await app.store.record_message_edit(GROUP, 7, "", media={"kind": "video", "file_id": "new", **replacement})
+        await discard(chat_id, media)
+
+    monkeypatch.setattr(files, "discard", during_removal)
+    monkeypatch.setattr(files, "_cap", lambda: 4)
+    await files.evict()
+    stored = json.loads((await app.store.get_message(GROUP, 7)).media_json)
+    assert stored.get("strips") == replacement["strips"] and "removed" not in stored
+    assert await files.read(GROUP, stored["strips"][0]) == b"new"
+    assert await files.read(GROUP, previous["strips"][0]) is None
+
+
 async def test_reconcile_removes_strips_no_message_records(make_app, tmp_path):
     app = make_app()
     files = MediaFiles(tmp_path, app.store, lambda: 10_000)
     await app.store.record_new_message(StoredMessage_(9, {"kind": "video", "file_id": "v"}))
     kept = await files.keep_strips(GROUP, 9, [STRIP], NOW)
-    await files.keep_strips(GROUP, 10, [STRIP], NOW)  # saved, but the process died before it was recorded
+    unused = await files.keep_strips(GROUP, 10, [STRIP], NOW)  # saved, but the process died before it was recorded
     await app.store.update_media(GROUP, 9, kept)
     assert await files.reconcile() == 1
     assert await files.read(GROUP, kept["strips"][0]) == STRIP
-    assert await files.read(GROUP, f"media/{GROUP}/2026-01/10-strip1.jpg") is None
+    assert await files.read(GROUP, unused["strips"][0]) is None
 
 
 def StoredMessage_(msg_id, media):
@@ -682,15 +708,15 @@ async def test_a_clip_with_no_slot_keeps_its_note_when_the_description_is_late_a
     hold = asyncio.Event()
     scribe = Scribe("hi", strip_reply="A man waves.", hold=hold)
     callers = []
-    from dom.native_media import NativeMedia
+    from dom.dispatch import Dispatcher
 
-    real_summarise = NativeMedia.summarise
+    real_describe = Dispatcher._describe
 
     async def counting(self, *args, **kwargs):
-        callers.append(1)  # joins the running summary (or starts it) before the first await, so this counts askers
-        return await real_summarise(self, *args, **kwargs)
+        callers.append(1)  # it joins the running description, or starts it: this counts askers
+        return await real_describe(self, *args, **kwargs)
 
-    monkeypatch.setattr(NativeMedia, "summarise", counting)
+    monkeypatch.setattr(Dispatcher, "_describe", counting)
 
     async def answer_once_the_aged_media_pass_has_asked_too():
         # Two askers want this clip: the one at arrival, and the pass that describes media after Dom has answered. The

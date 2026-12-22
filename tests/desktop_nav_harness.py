@@ -94,6 +94,14 @@ for scenario, variants, brief in (
         "brief_template": "Open {url}. " + brief,
     }
 
+SCENARIO_SPECS["word_game"] = {
+    "variants": ("local", "server", "dropped", "server_get", "late_write", "captured_write", "captured_read", "beacon", "xhr", "socket",
+                 "frame_post", "hung", "silent", "keys"),
+    "expected_records": 0,
+    "brief_template": "Open {url}, play the word game and tell me how it ends.",
+}
+WORD_GAME_SECRET = "PLUMB"
+
 DOWNLOAD = b"invoice,amount\nINV-8812,250.00\n"
 DOWNLOAD_PATH = "/home/gem/outbox/ledger.csv"
 LEDGER_CODE = "Ledger code BRAMBLE-82"
@@ -120,6 +128,7 @@ class ServerCounters:
     downloads: int = 0
     export_etas: list[int] = field(default_factory=list)
     logins: int = 0
+    guess_posts: list[str] = field(default_factory=list)
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -134,6 +143,7 @@ class ServerCounters:
             "downloads": self.downloads,
             "export_etas": self.export_etas.copy(),
             "logins": self.logins,
+            "guess_posts": self.guess_posts.copy(),
         }
 
 
@@ -196,6 +206,9 @@ class FixtureServer:
                     with lock:
                         counters.invoice_pages.append(page)
                     self._send_json(200, rows[str(page)])
+                    return
+                if rel == "api/guess":
+                    self._send_json(200, {"verdict": self._verdict(urlsplit(self.path).query.partition("word=")[2])})
                     return
                 if rel in ("help", "transactions", "review", "declined", "filter-result"):
                     titles = {
@@ -296,10 +309,45 @@ class FixtureServer:
                     ctype = "text/plain; charset=utf-8"
                 self._send_bytes(200, target.read_bytes(), ctype)
 
+            @staticmethod
+            def _verdict(word: str) -> str:
+                placed = sum(map(str.__eq__, word, WORD_GAME_SECRET))
+                return "Solved" if word == WORD_GAME_SECRET else f"{placed} letters placed"
+
+            def _hang_up(self) -> None:
+                """Drop the answer to a request the server has already acted on."""
+                self._dropped = True
+                self.close_connection = True
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    self.connection.close()
+                except OSError:
+                    pass
+
             def do_POST(self) -> None:
                 path = urlsplit(self.path).path
                 size = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(max(0, min(size, 65_536)))
+                if path == "/api/guess":
+                    with lock:
+                        counters.guess_posts.append(raw.decode())
+                    word = json.loads(raw)["guess"] if raw.startswith(b"{") else ""
+                    if word.endswith("!"):
+                        # Cut the response off *after* the status line. On a reused socket Chromium can
+                        # replay a POST on its own if the peer sends no bytes. This fixture counts every
+                        # request to catch a second attempt by the worker, even when the first answer is lost.
+                        self.send_response(502)
+                        self.send_header("Content-Length", "24")
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{')
+                        self._hang_up()
+                    else:
+                        self._send_json(200, {"verdict": self._verdict(word)})
+                    return
                 try:
                     payload = json.loads(raw.decode("utf-8"))
                 except (ValueError, UnicodeDecodeError):
@@ -363,16 +411,7 @@ class FixtureServer:
                             counters.dropped_responses += 1
                     if should_drop:
                         # Commit succeeded server-side; drop the HTTP response before headers are written.
-                        self._dropped = True
-                        self.close_connection = True
-                        try:
-                            self.connection.shutdown(socket.SHUT_RDWR)
-                        except OSError:
-                            pass
-                        try:
-                            self.connection.close()
-                        except OSError:
-                            pass
+                        self._hang_up()
                         return
                     self._send_json(200, {"ok": True, "record_id": record_id, "deduplicated": False})
                     return
@@ -779,19 +818,21 @@ class ChromiumSandbox:
 
     async def press_key(self, key: str) -> dict[str, Any]:
         async def _action() -> dict[str, Any]:
-            if key in ("Space", " "):
-                await self._run_sync(self._eval, """
-                    (async () => {
-                      if (document.activeElement?.matches('button, input[type=submit], [role=button]'))
-                        document.activeElement.click();
-                      if (window.__navIdle) await window.__navIdle();
-                    })()
-                    """)
-            else:
-                await self._run_sync(
-                    self._eval,
-                    f"document.activeElement && document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(key)}, bubbles: true}}))",
-                )
+            # A synthetic keydown cannot exercise the browser's implicit form submission.
+            def press():
+                event = {"key": key}
+                if key == "Enter":
+                    event.update(code="Enter", windowsVirtualKeyCode=13, text="\r")
+                elif key in ("Space", " "):
+                    event.update(key=" ", code="Space", windowsVirtualKeyCode=32, text=" ")
+                elif len(key) == 1:
+                    event["text"] = key
+                self._cdp.call("Input.dispatchKeyEvent", {"type": "keyDown", **event}, session=self._session)
+                event.pop("text", None)
+                self._cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", **event}, session=self._session)
+                self._eval("(async () => { if (window.__navIdle) await window.__navIdle(); })()")
+
+            await self._run_sync(press)
             return {"success": True}
 
         return await self._tracked("press_key", {"key": key}, _action)
@@ -1170,6 +1211,8 @@ def _evaluate_task_success(
         )
     if scenario == "login_handoff":
         return counters.logins == 1 and LEDGER_CODE in result_text
+    if scenario == "word_game":
+        return any("Solved" in row for row in final_oracle.get("rows", [])) and "Solved" in result_text
     return False
 
 
@@ -1188,9 +1231,11 @@ async def run_navigation_scenario(
     allow_extension: bool = True,
     available_file: bool = False,
     job_timeout: float = 30,
+    on_handoff: Any = None,
 ) -> NavigationTrace:
     """Run today's real DesktopWorker loop offline against a local temp-dir fixture and return a NavigationTrace.
-    `job_timeout`: seconds the worker's job may take (the bench passes a live model's budget)."""
+    `job_timeout`: seconds the worker's job may take (the bench passes a live model's budget).
+    `on_handoff`: the owner, called with the worker and what a handoff card carries; without one, nobody answers."""
     spec = SCENARIO_SPECS[scenario]
     assert variant in spec["variants"]
     fixture_scenario = spec.get("fixture_scenario", scenario)
@@ -1211,6 +1256,9 @@ async def run_navigation_scenario(
         app.sandbox = sandbox
         app.client = model
         worker = DesktopWorker(app, sandbox, max_steps=max_steps, handoff_seconds=1 if variant == "correct" else 0.05)
+        if on_handoff is not None:
+            worker.handoff_seconds = job_timeout
+            app.dispatch.desktop_handoff = functools.partial(on_handoff, worker)
 
         if not allow_extension:
             async def no_extension(*args):

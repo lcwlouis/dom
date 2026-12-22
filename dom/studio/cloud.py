@@ -15,6 +15,7 @@ import tempfile
 import wave
 from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 from time import monotonic
 
@@ -28,6 +29,19 @@ from dom.studio.policy import Kind, backups as providers
 from dom.usage import ModelCallSkipped, UsageRecorder, check_model_allowed, model_request, response_usage, token_counts
 
 log = logging.getLogger(__name__)
+
+
+def keyed_kinds(config: Config, kinds: Collection[Kind], running_chat_keys: Collection[str]) -> set[Kind]:
+    """Snapshot which backups have usable credentials. Run off the event loop and recheck before each request."""
+    @cache
+    def has_key(name: str) -> bool:
+        try:
+            return bool(config.media_secret(name, extra_chat_values=running_chat_keys))
+        except (OSError, ValueError):
+            log.warning("could not read media key %s; not offering that backup", name)
+            return False
+
+    return {kind for kind in kinds if any(has_key(b.api_key_env) for b in providers(config.studio, kind))}
 
 
 def _backup_key(

@@ -1252,6 +1252,9 @@ async def test_a_voice_answer_is_checked_again_right_before_it_is_sent(make_app)
     class FakeStudio:
         ready = True
 
+        def can(self, kind):
+            return kind == "voice"
+
         async def probe_early(self):
             pass
 
@@ -1701,3 +1704,41 @@ def test_an_answer_counts_from_the_shared_cut_off():
 
     assert _chosen({"type": "choice", "choice": "7", "confidence": 0.7}, {"7"}) == 7
     assert _chosen({"type": "choice", "choice": "7", "confidence": 0.6}, {"7"}) is None
+
+
+async def test_log_uses_bounded_reads_and_never_registers_a_missing_chat(make_app):
+    app = make_app()
+    await setup(app)
+    store, now = app.store, app.dispatch.now()
+    await store.resolve_person(FRIEND, "alex", "Alex")
+    unknown = FRIEND + 50001
+    await store.resolve_person(unknown, "lee", "Lee")
+    for n in range(24):
+        item_id = await store.add_follow_up(GROUP, now, {
+            "source_msg_id": n + 1, "source_scope": "group", "source_title": "The Group",
+            "gist": f"News {n}", "said_by": FRIEND, "care": "plain", "why": "why",
+            "target_chat_id": unknown, "shadow": False, "due_at": now, "expires_at": now + timedelta(hours=3),
+        }, kind="news")
+        for status in ("dropped", "sent"):
+            store._conn.execute(
+                "INSERT INTO cross_chat(kind, source_chat_id, target_chat_id, text, status, mind_id, created_at, updated_at) "
+                "VALUES ('message', ?, ?, ?, ?, ?, ?, ?)",
+                (GROUP, unknown, f"Private {n}", status, item_id, now.isoformat(), now.isoformat()),
+            )
+
+    statements = []
+    store._conn.set_trace_callback(statements.append)
+    try:
+        rows = (await api_between._rows(app, None))["items"]
+    finally:
+        store._conn.set_trace_callback(None)
+
+    assert len(rows) == 24 and rows[0]["what"] == "News 23"
+    for row in rows:
+        assert row["who"] == "Alex" and row["target"] == "Lee's DM"
+        assert [d["status"] for d in row["deliveries"]] == ["dropped", "sent"]
+        assert all("text" not in d for d in row["deliveries"])
+    reads = sum(s.lstrip().upper().startswith("SELECT") for s in statements)
+    assert reads <= 3, f"read {len(rows)} items with {reads} selects"
+    assert store._conn.execute("SELECT 1 FROM chats WHERE chat_id = ?", (str(unknown),)).fetchone() is None
+    assert not any(s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for s in statements)

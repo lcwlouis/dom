@@ -23,38 +23,62 @@
   let failed = $state("");
   let busy = $state<"" | "confirm" | "cancel">("");
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let request = 0;
+  let disposed = false;
+  let controller: AbortController | undefined;
+  const estimateURL = "/api/memory/index/estimate";
 
-  async function load() {
+  function stopReads() {
+    ++request;
     clearTimeout(timer);
+    controller?.abort();
+  }
+
+  async function load(poll = false) {
+    stopReads();
+    if (disposed || document.visibilityState === "hidden") return;
+    const current = request;
+    controller = new AbortController();
+    const { signal } = controller;
     try {
-      [estimate, progress] = await Promise.all([
-        getJSON<IndexEstimate>("/api/memory/index/estimate"),
-        getJSON<IndexProgress>("/api/memory/index/progress"),
+      const [selection, next] = await Promise.all([
+        poll ? null : getJSON<IndexEstimate>(estimateURL, signal),
+        getJSON<IndexProgress>("/api/memory/index/progress", signal),
       ]);
+      if (current !== request) return;
+      // Estimating a rebuild counts all distinct texts. Follow only progress until the run ends.
+      const updated = selection ?? (next.state === "running" && next.model === progress?.model
+        ? estimate : await getJSON<IndexEstimate>(estimateURL, signal));
+      if (current !== request) return;
+      estimate = updated;
+      progress = next;
       failed = "";
     } catch (error) {
+      if (current !== request) return;
       failed = error instanceof Error ? error.message : "Unknown error";
     }
     // Follow a running build closely; otherwise look again only when the role changes.
-    if (progress?.state === "running") timer = setTimeout(load, POLL_MS);
+    if (progress?.state === "running") timer = setTimeout(() => load(true), failed ? POLL_MS * 4 : POLL_MS);
   }
 
-  onDestroy(() => clearTimeout(timer));
+  onDestroy(() => { disposed = true; stopReads(); });
   $effect(() => {
     void version;
     load();
   });
 
   async function act(action: "confirm" | "cancel") {
+    if (!estimate || busy) return;
+    stopReads();
     busy = action;
     try {
-      await send(`/api/memory/index/${action}`, {});
+      await send(`/api/memory/index/${action}`, { revision: estimate.revision });
       toast.show("ok", action === "confirm" ? "Reindex started." : "Reindex cancelled.");
     } catch {
       // the toast says why
     } finally {
-      busy = "";
       await load();
+      busy = "";
     }
   }
 
@@ -62,11 +86,14 @@
   const STATE: Record<string, string> = { running: "Running", paused: "Paused", idle: "Idle" };
   $effect(() => {
     attention = Boolean(failed || progress?.last_error || progress?.stale || estimate?.staged);
-    summary = failed ? "Couldn’t load index" : estimate?.staged ? "Awaiting confirmation"
+    summary = failed ? "Couldn’t load index" : progress?.state === "running" ? `Running · ${progress.done} indexed`
+      : estimate?.staged ? "Awaiting confirmation"
       : progress?.stale ? "Rebuild needed" : progress?.last_error ? "Last run failed"
       : progress ? (progress.model ? (STATE[progress.state] ?? progress.state) + " · " + progress.done + " indexed" : "No model set") : "Checking…";
   });
 </script>
+
+<svelte:document onvisibilitychange={() => { if (!busy) void load(); }} />
 
 <Card.Root role="region" aria-labelledby="meaning-index-title">
   <Card.Header>
@@ -81,7 +108,7 @@
   <Card.Content class="flex flex-col gap-4">
     {#if failed && !progress}
       <StatusNote tone="error" title="Couldn't load the index" detail={`Dom's dashboard answered: ${failed}.`}>
-        <Button variant="secondary" onclick={load}>Retry</Button>
+        <Button variant="secondary" onclick={() => load()}>Retry</Button>
       </StatusNote>
     {:else if !progress || !estimate}
       <Skeleton shape="lines" />

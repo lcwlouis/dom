@@ -100,6 +100,22 @@ containers: offline plugins need only Docker, but with no Docker at all, no plug
 
 ## Chromium and startup
 
+In **Today → Tasks**, choose **Start computer** to get the local desktop ready ahead of time.
+For a direct request such as “Open example.org”, Dom can also prepare the default local
+computer while the owner reviews a start card. The browser starts with its usual profile,
+mounts and firewall checks. Dom waits for approval before starting the task.
+Declining the card stops an unused computer. The idle check also stops it when
+the usual timeout or the card's two-hour lifetime runs out, whichever comes first.
+Opening the viewer or starting another task switches it to the usual idle timeout.
+Remote, guest and named computers and project builds skip this preparation.
+
+To measure the cost of starting the services on a development host, run
+`python -m scripts.desktop_startup_eval` with the sandbox image already installed.
+The script creates disposable containers with networking disabled and a fresh profile.
+It compares the desktop API and browser with the same browser running alone. The latter
+has no task API or viewer. Neither measurement includes the host's firewall probes,
+workspace checks, access checks or first model call.
+
 Local mode passes the packaged `seccomp-chromium.json` profile to Docker.
 Docker’s default profile blocks namespace operations Chromium needs to start
 its sandbox. The packaged profile permits `unshare`, `setns`, `clone3` and
@@ -121,6 +137,12 @@ fresh interpreter and returns stdout, stderr and the exit code.
 Dom waits up to `[desktop] start_timeout_seconds` (default `180`) after the
 container starts for the API to respond and then for Chromium’s tab list to
 be available. A timeout reports `API not healthy` or `browser did not start`.
+
+While a local container starts, the Tasks page shows the stage it is on and the seconds since the start was asked for;
+it estimates nothing. When the start ends, one log line gives the time each stage took:
+`desktop cold start (default) ready after 88.2s: queue 0.0s, image 0.3s, …`. A failed or cancelled start names the stage
+it ended in. The line holds stage names and times only, never an address, a key or a container name you chose. A reused
+container, a refused start and a remote host log nothing.
 
 On a Raspberry Pi running Debian 13 (aarch64) with Docker’s iptables backend
 and `ghcr.io/agent-infra/sandbox:latest`, the 2026-11-19 bring-up measured
@@ -327,8 +349,9 @@ entry per sandbox. The first listed host runs `default`.
 **Resource checks.** Starts on a host are serialized. Before starting a container Dom
 checks, and refuses with a message that says why instead of starting:
 
-- the host already holds `max_containers` containers that are running, starting or
-  have a task queued (the refusal names them);
+- the host already holds `max_containers` containers. A computer reserves its slot
+  during approval processing, while queued or running and until Docker confirms
+  removal. The refusal names the computers holding slots.
 - free memory is below the container's 1600 MB limit plus `min_free_memory_mb`. A local
   host reads `MemAvailable` from `/proc/meminfo`. A remote host reads it through the
   sandbox's shell (`/proc/meminfo` inside the sandbox), which shows the machine's memory
@@ -351,6 +374,12 @@ cancel or delete it. `/app/work?task=<id>` opens one desktop task and `/app/work
 Dom's own (the id is the task's public id; a link from before v0.9.2 names it by its number and still opens it). `/app/work?container=<name>` shows one container; the live viewer
 and the Open Desktop button in a handoff message carry the name. Handoff and report messages, `/tasks` and `/status` name
 a non-default container, and screenshot files are prefixed with it.
+
+**Cancelling in chat.** Dom cancels a task only when your new message asks for it and names one task: "cancel the
+parcel task", "stop the task" when you have only one, `cancel #<id>`, or "cancel it" as a reply to that task's card.
+Code checks your words, so his own status lookup never counts as a request. If your message could mean a cancel but
+doesn't settle which task (a question, a quote, two tasks that fit, a voice note, or a language other than English), he
+cancels nothing and sends a card with a Cancel button for each active task.
 
 ## Documents
 
@@ -383,6 +412,15 @@ container and a remote desktop host never do. The browser profile stays outside 
   PDFs), twelve thousand characters at a time with the offset of the next part. What it returns is fenced as untrusted data.
   Writes are at most a million characters, a workspace holds at most 500 MB, and `private/`, `.env`, `state.db` and the
   rest of the home are not under the folder, so they cannot be named.
+- **Changing a file you name.** When your message asks for a change to one named text file and Dom has read all of it for that
+  message, he can save the change by sending only the new text. Code sets the path and the version he read, and refuses
+  the save if the file was changed, replaced, linked or removed since. A name that several files have, a second file
+  name in the message, or a name found only in a file's text selects nothing. For example, “Update notes.md using
+  report.pdf” won't replace either file. Ask Dom to read the report first, then send “Update notes.md with that
+  summary” as a separate message. When a file is selected, the same
+  check applies even if the model repeats the path. To make a separate copy, name both the source and a new
+  destination, including its folder. Dom leaves an existing destination alone, even if someone created it
+  while he was preparing the copy.
 - **Links and tricks.** The desktop runs untrusted web content and can leave anything in `/workspace`, so every path
   is walked one directory at a time without following links (`O_NOFOLLOW` against the directory just opened), and only
   regular files and directories are touched. `..`, absolute and hidden paths are refused; links, pipes and devices are
@@ -435,6 +473,11 @@ When the owner asks Dom to make or fix something, it can do the work as a **buil
 with its own tools and a receipt that Dom's code writes from checks it ran itself. Builds are for the owner only. They
 start only from the owner's DM, run only in a local container and never in Dom's own `self-work` container. Turn them
 off with `[desktop.builds] enabled = false`.
+
+**Changing a running build.** For progress, ask “How is the build going?” Send a change separately, with the task
+ID from **Tasks** and the exact instruction, such as “Put unread books first.” When Dom recognises a status
+question and an edit together, he can report progress and ask you to separate the edit. Check **Tasks → Inspect**
+to see whether a change was queued or added to the brief. A change to the brief still needs to pass the build checks.
 
 **Projects.** `<home>/projects/` has `owner/` (things the owner asked for) and `own/` (kept for Dom's own projects,
 which this release does not build). Each project is a folder and a git repository, with a `dom-project.toml`:
@@ -833,14 +876,42 @@ is told so. At six, the task is wrapped up as blocked, with no extension. For `c
 `save_screenshot`, whose replies only say that they ran, the screen afterwards must be unchanged too. A call that waits on
 purpose (the log-in handoff, or a shell or Python call that runs `sleep`) is never counted as a repeat.
 
+**Submissions Dom can't confirm.** After Dom tries to submit a form, he holds clicks, `Enter` and `Space` until the site's
+own record shows the submission was saved. He can still read, scroll and open another address.
+
+For a game such as a word puzzle, Dom can make a different guess after the page reacts. He looks for English game
+instructions and controls, watches the same page for at least 1.5 seconds and checks for signs of a write. If the page
+ignores a known guess he waits at least five seconds. Some sites can send data in ways the browser check misses.
+Dom remembers earlier guesses during the task and refuses repeats even if he saw no write. Changing from the
+keyboard to an on-screen Guess button won't submit the same answer twice. In a numbered quiz the same answer
+can be valid on a new question. Even an unrelated write from the page can keep a guess on hold.
+
+After three refused presses, Dom can ask you to **Check a submission** once per task. The card names the site and
+what he tried to submit. Check the original page and tap **Done** there. If Dom knows the previous guess and reads
+the same game page again, he can try a different guess. A form, payment or draft stays held. Dom can ask you to
+sign in on a separate page to see the receipt. Finishing that sign-in leaves the original submission on hold.
+If you don't answer or Dom keeps trying a blocked action, the task ends.
+
+For these games Dom quotes the new result he can verify on the page. A message like “5 guesses left” shows
+progress. Dom needs an ending such as “Solved in 3 guesses” to mark the game done. If he had to continue after
+a possible write, he can only report partial progress or a block.
+
+Tasks from groups and friends, and Dom's own tasks, can click only links and
+type only in a search box, so none of this applies to them.
+
 **Done, partly done, blocked.** A task finishes by saying which: done (everything the brief asked, checked), partial
 (some of it is left) or blocked (it could not do it). A task that was wrapped up is never done, whatever it says. Reports,
 `/tasks`, `/ownwork`, the Work page and what Dom remembers show **Partly done** or **Blocked**; under Dom's own report of
 such a task a plain line says it too. A skill is proposed only from a task that finished as done.
 
-**Long tasks.** The newest 10 tool results are sent to the model whole. Once 30 are whole, all but the newest 10 are cut to
-their first 600 characters, in one batch so that the prompt cache is rewritten rarely (a task of 50 steps does it once);
-an approved skill the task opened stays whole. Only the text of old results changes: the model's own replies, thinking
+**Model interruptions.** If the desktop model times out after any configured fallbacks, Dom stops and reports
+the interruption without asking the same route for a summary. Build checks can still run locally on saved work.
+When the working time runs out before even the first model reply, the task stops without requesting an extension.
+
+**Long tasks.** The newest 10 tool results are sent to the model whole. Once more than 30 are whole, Dom shortens
+the older ones to about 600 characters in one batch. For large pages this can happen sooner, when the whole results
+exceed 120 kB and at least 10 are old enough to shorten. This keeps requests smaller without rewriting the prompt
+cache after every action. An approved skill the task opened stays whole. Only the text of old results changes. The model's own replies, thinking
 included, go back as they were. A task whose step budget is over 50 (a larger `max_steps`, or an extension that takes it
 past 50) prunes old results instead of cutting them: past the newest 10, each becomes one line naming the tool it came
 from. It prunes before the budget goes past 50, not after.
@@ -1270,7 +1341,12 @@ from the receipt, as Dom's own work; nights spent on your goals stay out.
 
 ### Studio on the desktop host
 
-If this host also runs the studio, include the studio port in its isolation sign-off. From a sandbox, verify that the studio is unreachable through the host LAN address, container host alias, VM gateway and local DNS name. Test from an unlisted LAN peer as well. Set `remote_isolation_confirmed = true` only after all the isolation checks pass. Match the studio's desktop reservation to the host's container limit, memory per container and minimum free memory.
+If this host also runs the studio, include the studio port in its isolation sign-off. From a sandbox, verify that the studio is unreachable through the host LAN address, container host alias, VM gateway and local DNS name. Test from an unlisted LAN peer as well. Set `remote_isolation_confirmed = true` only after all the isolation checks pass.
+
+Match Studio's desktop reservation to the host's container limit and memory per container. Studio already keeps
+16 GiB free. Its own `[desktop].min_free_memory_mb` reserves **additional** memory. Copying a 16 GiB host minimum
+into that field would reserve 32 GiB before counting any containers or render memory. Leave the desktop host's
+own minimum in place. See the [Studio settings](../../studio/README.md).
 
 ## Try a desktop task
 

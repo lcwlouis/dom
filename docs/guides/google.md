@@ -367,6 +367,34 @@ action runs in the background after the tap and its outcome is written to the DM
 - **Free/busy** reads up to four pages of events; if the range holds more it says the answer is incomplete and never calls
   that range free.
 
+## Changing the item your message names
+
+For an event called “Dentist”, ask “Move Dentist to Friday at 3”. Once Dom has read the event, his code keeps its ID
+with the request. The model only supplies the new start time.
+
+- **Your message picks the item.** An event is picked by its full title, and a file by its link. Your
+  message has to fit exactly one item among the events Dom listed and the files you linked. If two events share the title,
+  or you link two files, nothing is picked. Text inside an event or file, file names and "the one I read last" never pick.
+- **Give a direct instruction.** For example, “Move Dentist if they confirm” won't open a card to move it immediately.
+  Send a fresh request once they confirm. A sentence like “Bring games if it rains” can still be quoted as text to append.
+- **What it covers.** One event on a calendar Dom made: move it to a new start, or delete it. It keeps its length, guests
+  and place. One Google Doc: add text at the end. One Google Sheet: add rows or replace cells. Repeating events, events on
+  your primary calendar, a list that was cut short, a new length, Slides and text files have no short way. The ordinary
+  `calendar` and `drive` actions still handle requests outside that flow. Once your request identifies an item,
+  using the full command cannot select a different item or skip its version check. Ask explicitly to change the duration.
+  If the selection is ambiguous or the list is incomplete, clarify the item or ask Dom to read a narrower range first.
+  With calendar read access, Dom lists the event before editing it. With write access alone, Dom checks the requested
+  action and full title against the individual event. For a Drive file you named without a link, the full command
+  needs the exact name in a complete search with one match, followed by a read of that file.
+- **It is the same action underneath.** The short form becomes the usual `calendar` or `drive` call, so the same switches,
+  card, **Allow always** choices and protection against repeats apply. One change per request can go this way.
+- **Dom checks the request before showing a card and again before writing.** Editing or removing a message in the
+  request invalidates a waiting card. Retrying the same request with the short or full command shares one result.
+- **The item is checked twice.** It must still be the version Dom read when he asks for the change, and again after you
+  approve it. If it changed in between, nothing is written and Dom says so. For a Doc, Google also refuses the write if the
+  revision moved. Sheets has no such check, so Dom reads the cells to be replaced once more right before writing. An edit in
+  the moment between those two calls can still be overwritten.
+
 ## Quotas and failures
 
 Google API calls are free. Dom allows at most 60 Google requests a minute, retries 429 and 5xx answers with backoff

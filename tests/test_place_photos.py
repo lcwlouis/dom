@@ -210,7 +210,10 @@ async def test_a_scene_that_only_mentions_a_place_sends_no_reference(make_app, c
     assert len(payload["input_references"]) == 1  # the portrait alone
 
 
-async def test_a_real_turn_offers_only_the_places_its_chat_may_show(make_app, cloud_server):
+async def test_a_real_turn_offers_only_the_places_its_chat_may_show(make_app, cloud_server, monkeypatch):
+    import threading
+
+    from dom import dispatch
     from test_usage import deliver, online
     from tghelpers import GROUP, tg, turn_requests
 
@@ -221,9 +224,26 @@ async def test_a_real_turn_offers_only_the_places_its_chat_may_show(make_app, cl
     put(app.home, "memory/places/the-gym.md", "- Open until ten {any}\n")
     put(app.home, "memory/places/the-cafe.md", "- Coffee {chat -1001}\n")
     await online(app)
+    loop = threading.current_thread()
+    reads = []
+
+    def track(target, name):
+        original = getattr(target, name)
+
+        def record(*args, **kwargs):
+            reads.append((name, threading.current_thread()))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(target, name, record)
+
+    for target, name in ((app.world, "block"), (app.place_photos, "offer"), (dispatch, "mood"),
+                         (dispatch, "build_messages"), (dispatch, "persona_card")):
+        track(target, name)
     await deliver(app, tg(GROUP, FRIEND, "hello", 1))
     text = json.dumps(turn_requests(app)[0]["messages"])
     assert "the-gym" in text and "the-cafe" not in text
+    assert {"block", "offer", "mood", "build_messages"} <= {name for name, _ in reads}
+    assert not [name for name, thread in reads if thread is loop]
 
 
 async def test_a_place_known_only_through_the_owners_untagged_lines_is_not_shown_elsewhere(make_app):

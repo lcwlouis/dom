@@ -353,7 +353,7 @@ def test_old_results_are_pruned_once_a_budget_is_past_fifty_steps():
     results = _Results()
     messages = [{"role": "tool", "content": f"result {n} " + "x" * 2000} for n in range(KEEP_RESULTS + TRIM_BATCH + 1)]
     for index, message in enumerate(messages):
-        results.add(index, message["content"], "read_page")
+        results.add(index, message["content"], "read_page", message["content"])
     results.trim(messages, prune=True)
     assert all(m["content"].startswith("(an older read_page result, pruned") for m in messages[:-KEEP_RESULTS])
     assert all("x" * 2000 in m["content"] for m in messages[-KEEP_RESULTS:])

@@ -206,6 +206,7 @@ Edits are handled, including edits made while Dom was offline.
 | `find_devices` | owner DM, read-only: LAN devices; a moved configured host becomes a `lan_address` proposal |
 | `task_mode` | owner DM: `start` or `end` assistant mode for planning, research or admin |
 | `propose_memory_edit` | owner DM, only when `memory_self_edit` is on (§4) |
+| `correct_memory` | owner DM, in place of `propose_memory_edit` in a turn whose message picks one fact or note line (`dom/memory_correction.py`) |
 | `memory_checkup` | owner DM, only when `memory_self_edit` is on, read-only: the memory doctor's look at one chat's notes and recent messages when the owner says Dom seems off |
 | `start_desktop_task` | owner DM, only when a desktop host is usable (§9) |
 | `coding_overview` / `coding_thread` / `coding_search` / `coding_send` | owner DM, only when the T3 bridge is available; `coding_send` asks the owner to confirm the exact text |

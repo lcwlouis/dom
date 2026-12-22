@@ -134,7 +134,7 @@ export const waiting = { label: "Waiting for you", href: "/app/waiting", blurb: 
 export const secretEntry = { label: "Enter secret", href: "/app/secret", blurb: "Enter a secret Dom requested securely." };
 
 // The search box's results, reached from the top row and the phone menu: not a destination.
-export const search = { label: "Search", href: "/app/search", blurb: "One search over chats, memory, briefs, reminders, tasks, skills and plugins." };
+export const search = { label: "Search", href: "/app/search", blurb: "One search over chats, memory, briefs, artifacts, reminders, tasks, skills and plugins." };
 
 /** The search page's address for a query, with `mode=meaning` when the owner asks for meaning instead of keywords. */
 export function searchHref(text: string, meaning: boolean): string {

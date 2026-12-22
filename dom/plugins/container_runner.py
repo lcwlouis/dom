@@ -582,6 +582,7 @@ class ContainerRunner(PluginRunner):
             self._sweep()  # the caller holds _PROCESS
             errors = bytearray()
             process = reader = None
+            auto_removed = False
             try:
                 process = subprocess.Popen(
                     self.argv(name, folder, lib, profile, snapshot.manifest, network), stdin=subprocess.PIPE,
@@ -589,10 +590,14 @@ class ContainerRunner(PluginRunner):
                 )
                 reader = threading.Thread(target=_drain, args=(process.stderr, errors), daemon=True)
                 reader.start()
-                return exchange(
+                result = exchange(
                     process, request, snapshot.manifest.timeout_seconds + START_SECONDS, structured=structured,
                     save_storage=save_storage,
                 )
+                # exchange waits for the CLI and validates the complete result.
+                # A successful docker run --rm needs no second CLI invocation.
+                auto_removed = process.returncode == 0
+                return result
             except PluginError as error:
                 if reader is not None:
                     reader.join(1)
@@ -602,7 +607,8 @@ class ContainerRunner(PluginRunner):
                 self._image_lost()
                 raise
             finally:
-                self.remove(name)
+                if not auto_removed:
+                    self.remove(name)
                 if reader is not None:
                     reader.join(1)
                 if process is not None and process.stderr is not None:

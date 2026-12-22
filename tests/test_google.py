@@ -170,11 +170,20 @@ class FakeGoogle:
             return httpx.Response(200, json={
                 "id": file_id, "name": f["name"], "mimeType": f["mimeType"], "size": str(f.get("size", len(f["text"]))),
                 "capabilities": {"canEdit": f.get("can_edit", True)}, "webViewLink": f"https://docs.google.com/document/d/{file_id}/edit",
+                "version": str(f.get("version", 1)),
             })
+        if path.startswith("/v1/documents/") and method == "GET":
+            file_id = path.split("/")[3]
+            if file_id not in self.visible:
+                return httpx.Response(404, json={"error": {"message": "nope"}})
+            return httpx.Response(200, json={"revisionId": f"rev{self.files[file_id].get('version', 1)}"})
         if path.startswith("/v1/documents/") and path.endswith(":batchUpdate"):
             file_id = path.split("/")[3].split(":")[0]
             if file_id not in self.visible:
                 return httpx.Response(404, json={"error": {"message": "nope"}})
+            required = json.loads(body).get("writeControl", {}).get("requiredRevisionId")
+            if required is not None and required != f"rev{self.files[file_id].get('version', 1)}":
+                return httpx.Response(400, json={"error": {"message": "stale revision"}})
             self.writes.append(("doc", file_id, json.loads(body)))
             self.files[file_id]["text"] += json.loads(body)["requests"][0]["insertText"]["text"]
             return httpx.Response(200, json={})

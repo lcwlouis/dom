@@ -53,3 +53,66 @@ def test_only_the_newest_snapshots_are_kept_and_never_the_one_just_taken(tmp_pat
     assert all(path.exists() for path in keep)
     with closing(sqlite3.connect(tmp_path / "state.db.v70.bak")) as snapshot:
         assert snapshot.execute("PRAGMA user_version").fetchone()[0] == 70
+
+
+def test_correction_index_includes_decided_cards_and_tolerates_legacy_rows(tmp_path):
+    from dom.store.proposals import correction_card
+
+    db = tmp_path / "state.db"
+    at_version(db, 85)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO proposals(kind,title,body_json,status,created_at,source) "
+            "VALUES ('memory_edit','edit',?,'rejected','2026-01-01','chat')",
+            [("unreadable",), ("{}",), ('{"request":{"message":47,"key":"47:old"}}',)],
+        )
+    assert migrate_database(db) == TARGET_VERSION
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        rows = conn.execute(
+            "SELECT id FROM proposals INDEXED BY idx_proposals_memory_request "
+            "WHERE kind = 'memory_edit' AND json_valid(body_json) AND json_extract(body_json, '$.request.message') IS NOT NULL"
+        ).fetchall()
+        assert rows == [(3,)]
+        assert correction_card(conn, 47, "47:old") == (3, "rejected")
+        assert correction_card(conn, 47, "47:new") is None
+        assert correction_card(conn, 23, "47:old") is None
+
+
+def test_active_lookups_upgrade_keeps_main_messages_and_pre_upgrade_snapshot(tmp_path):
+    db = tmp_path / "state.db"
+    at_version(db, 85)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO proposals(kind,title,body_json,status,created_at,source) "
+            "VALUES ('plugin',?,'{}',?,'2026-01-01','test')",
+            [("old", "expired"), ("new", "pending")],
+        )
+        conn.executemany(
+            "INSERT INTO messages (chat_id,role,visibility_scope,text,created_at,thread_id) "
+            "VALUES ('1','user','chat:1',?,'2026-12-01T00:00:00+00:00',?)",
+            [("main", None), ("thread", -1), ("topic", 5)],
+        )
+    assert migrate_database(db) == migrate_database(db) == TARGET_VERSION
+    for path, upgraded in [(db, True), (tmp_path / "state.db.v85.bak", False)]:
+        with closing(sqlite3.connect(path)) as conn:
+            assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == (TARGET_VERSION if upgraded else 85)
+            assert conn.execute("SELECT text FROM messages ORDER BY id").fetchall() == [("main",), ("thread",), ("topic",)]
+            assert ("idx_messages_thread" in [r[1] for r in conn.execute("PRAGMA index_list(messages)")]) == upgraded
+            indexes = {r[1] for r in conn.execute("PRAGMA index_list(proposals)")}
+            assert ("idx_proposals_pending_kind" in indexes) == upgraded
+            assert ("idx_proposals_memory_request" in indexes) == upgraded
+            for table, name in [("reminders", "idx_reminders_active_due"), ("desktop_tasks", "idx_desktop_active_chat")]:
+                partial = {r[1] for r in conn.execute(f"PRAGMA index_list({table})") if r[4]}
+                assert (name in partial) == upgraded
+            assert conn.execute("SELECT title FROM proposals ORDER BY id").fetchall() == [("old",), ("new",)]
+            if upgraded:
+                assert conn.execute(
+                    "SELECT title FROM proposals INDEXED BY idx_proposals_pending_kind "
+                    "WHERE kind = 'plugin' AND status = 'pending'"
+                ).fetchall() == [("new",)]
+                assert conn.execute(
+                    "SELECT text FROM messages INDEXED BY idx_messages_thread WHERE thread_id IS NOT NULL ORDER BY id",
+                ).fetchall() == [("thread",), ("topic",)]

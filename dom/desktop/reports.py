@@ -16,7 +16,7 @@ from dom import notice, projects, salvage
 from dom.actions import MAX_BUBBLES, Actions, Bubble, SendFile
 from dom.agent import malformed_shape, parse_actions
 from dom.desktop import inspect_events, navigation, revisions
-from dom.desktop.receipts import SHORT_OF_DONE, STATUS_LABELS, extension_note, record_task_receipt, shown_status
+from dom.desktop.receipts import MODEL_STOPS, SHORT_OF_DONE, STATUS_LABELS, extension_note, record_task_receipt, shown_status
 from dom.desktop.sandbox import DEFAULT
 from dom.desktop.tools import untrusted
 from dom.notice import dashboard_url, first_sentence, shorten
@@ -62,8 +62,9 @@ class DesktopReports:
 
     async def desktop_handoff(
         self, task_id: int, steps: int, chat_id: int, reason: str, host: str | None = None,
-        observed: datetime | None = None, container: str = DEFAULT,
+        observed: datetime | None = None, container: str = DEFAULT, checking: bool = False,
     ) -> None:
+        """`checking`: nobody has to log in. A submission could not be confirmed, and `reason` says so in Dom's words."""
         app = self.app
         if chat_id != app.owner_id:
             return
@@ -76,10 +77,11 @@ class DesktopReports:
         ref = await app.store.public_id("d", task_id)
         buttons.append(InlineKeyboardButton(text="Done", callback_data=f"desktop:done:{ref}:{steps}"))
         sent = await notice.send_notice(
-            app, chat_id, f"Log-in needed{'' if container == DEFAULT else f' on the {container} desktop'}",
+            app, chat_id, ("Check a submission" if checking else "Log-in needed")
+            + ("" if container == DEFAULT else f" on the {container} desktop"),
             [reason, f"Browser was on {host or 'an unknown site'} at {observed:%H:%M}."] if link else
             [reason, f"Browser was on {host or 'an unknown site'} at {observed:%H:%M}. Open Desktop in the dashboard."],
-            buttons=buttons,
+            buttons=buttons, **({"line_limit": REASON_LIMIT} if checking else {}),
         )
         if isinstance(message_id := getattr(sent, "message_id", None), int):
             await app.store.kv_set(f"{HANDOFF_CARD}{task_id}", str(message_id))
@@ -181,7 +183,8 @@ class DesktopReports:
                             "plugin check's reason included), that no card was made, and offer to try again: he can "
                             f"tap {TRY_AGAIN} on the card below or just reply. ")
         async with self.dispatch._dispatch_slot(chat_id, wait_media=False):
-            if self._verification_details(row) or (revisions.history(row) and row["status"] != "done"):
+            if (row["error"] in MODEL_STOPS.values() or self._verification_details(row)
+                    or (revisions.history(row) and row["status"] != "done")):
                 await self._plain_desktop_report(row, result, safe_error)
                 return
             note = (
@@ -306,7 +309,12 @@ class DesktopReports:
             details = [first_sentence(result)]
         else:  # the reason first, then whatever the task had found
             details = [first_sentence(safe_error)]
-            details += [first_sentence(redact_secrets(row["result"], app.config))] if row["result"] else []
+            if row["result"]:
+                note = first_sentence(redact_secrets(row["result"], app.config))
+                if safe_error in MODEL_STOPS.values() and note.endswith(safe_error):
+                    details = [note]
+                else:
+                    details.append(note)
         if items := revisions.history(row):
             item = items[-1]
             details.append(f"Revision {item['number']} (attempt {item['attempt']}) was {revisions.state(row, item)}.")

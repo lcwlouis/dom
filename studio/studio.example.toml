@@ -7,6 +7,7 @@ ffmpeg = "/path/to/bin/ffmpeg"
 default_outfit = "default"
 
 [desktop]
+# These reservations are in addition to Studio's fixed 16 GiB. Enter only the extra floor in MiB.
 max_containers = 0
 container_memory_mb = 0
 min_free_memory_mb = 0

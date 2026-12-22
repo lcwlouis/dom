@@ -2,6 +2,8 @@
 turn (run_turn, the tools, the ledger and verify) with a scripted model and checks what was saved beside what was said,
 with a control where the saved change is the one asked for. Names and data are made up."""
 
+import re
+
 import httpx
 import pytest
 
@@ -171,3 +173,200 @@ async def test_unset_reminder_preserves_a_real_build_receipt(make_app, queued):
     text = " ".join(b.text for b in answer.bubbles)
     assert ("queued" in text) == queued
     assert UNSET_REMINDER in text
+
+
+@pytest.mark.parametrize("tool,action,claim", [
+    ("files", "write", "Done."), ("files", "write", "I've saved it."),
+    ("files", "write", "Updated notes.md."), ("goals", "update", "All set!"),
+    ("jobs", "pause", "Sorted."), ("jobs", "resume", "done"), ("remind", "update", "Done."),
+    ("files", "write", "Done, Saturday is the gallery now."),
+    ("files", "write", "I updated notes.md with gallery."),
+    ("calendar", "move", "I've moved it to Friday at 6pm."),
+    ("calendar", "move", "Done— Friday at 6pm."),
+    ("calendar", "move", "Moved Dentist to Friday."),
+    ("calendar", "delete", "Deleted the event."), ("calendar", "move", "Done!"),
+    ("jobs", "pause", "Paused Morning digest."), ("jobs", "resume", "Resumed the job for you."),
+    ("drive", "append", "Done, the line's in the document now."),
+])
+async def test_refused_edits_cannot_end_in_a_bare_confirmation(make_app, tool, action, claim):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "Please edit this")
+    ledger = TurnLedger()
+    ledger.record(call(tool, {"action": action})["function"], "error: changed since selection", (tool, "", 1))
+    answer = await verify(Actions(bubbles=[Bubble(text=claim)]), ledger, (), ctx, False)
+    assert answer.bubbles and all(bubble.text != claim for bubble in answer.bubbles)
+
+
+@pytest.mark.parametrize("draft", [
+    "Done?", "I haven't saved it.", "Did you say ‘done’?", "You are all set to try again.",
+    "Done checking. I couldn't update notes.md.", "I updated you on the plan, but the file is unchanged.",
+    "The instructions say “I updated notes.md” but nothing was written.", "I could update it if you want.",
+    "Done reading, but I didn't save the edit.", "I saved it yesterday, not this time.",
+])
+async def test_refused_edits_keep_questions_and_honest_answers(make_app, draft):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "Please edit this")
+    ledger = TurnLedger()
+    ledger.record(call("files", {"action": "write"})["function"], "error: no file selected", ("files", "", 1))
+    answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, False)
+    assert [bubble.text for bubble in answer.bubbles] == [draft]
+
+
+@pytest.mark.parametrize("draft", ["Moved on to chapter 4, I see.", "I've moved on to the next question."])
+async def test_progress_is_not_confirmation_of_a_refused_event_move(make_app, draft):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "Move my lesson, then read the next question.")
+    ledger = TurnLedger()
+    ledger.record(call("calendar", {"action": "move"})["function"], "error: stale", ("calendar", "", 1))
+    answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, False)
+    assert [bubble.text for bubble in answer.bubbles] == [draft]
+
+
+async def test_a_refusal_does_not_cancel_a_later_save_receipt(make_app):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "Please edit this")
+    ledger = TurnLedger()
+    function = call("files", {"action": "write"})["function"]
+    ledger.record(function, "error: read the file first", ("files", "", 1))
+    ledger.record(function, "ok: wrote 5 bytes to notes.md", ("files", "", 2))
+    answer = await verify(Actions(bubbles=[Bubble(text="Done.")]), ledger, (), ctx, False)
+    assert [bubble.text for bubble in answer.bubbles] == ["Done."]
+
+
+# ---- who did a lookup ----------------------------------------------------------------------------------------------
+
+NIGHT = "how did mei get home after the show?"
+NO_RESULT = "i haven't got a search result to go on here."
+
+
+async def checked(app, owner_text: str, *lines: str, ledger=None) -> list[str]:
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    draft = Actions(bubbles=[Bubble(text=line) for line in lines])
+    answer = await verify(draft, ledger or TurnLedger(), (), owner_ctx(app, owner_text), True)
+    return [bubble.text for bubble in answer.bubbles]
+
+
+@pytest.mark.parametrize("line", [
+    "She looked it up and the last train was at 11.",
+    "he looked it up, last train was at 11",
+    "They\u2019d already looked it up and the last train was at 11.",
+    "she just searched the station site for ages lol",
+    "you looked it up last week, the last train is at 11",
+    "I think she looked it up and the last train was at 11.",
+    "She searched our chat for the address and still got lost.",
+    "She said she looked it up and the last train was at 11.",
+])
+@pytest.mark.parametrize("owner_text", [NIGHT, "hey dom, " + NIGHT, "did she look up the last train?"])
+async def test_someone_elses_lookup_is_small_talk(make_app, line, owner_text):
+    assert await checked(make_app(), owner_text, line) == [line]
+
+
+@pytest.mark.parametrize("line", [
+    "I looked it up and the last train was at 11.",
+    "Looked it up, last train was at 11.",
+    "Just looked it up and the last train was at 11.",
+    "We looked it up and the last train was at 11.",
+    "She and I looked it up and the last train was at 11.",
+    "It looked it up and the last train was at 11.",
+    "Dom looked it up and the last train was at 11.",
+    "The desktop worker looked it up and the last train was at 11.",
+    "Dom was on it, he looked it up and the last train was at 11.",
+    "My helper is quick, she looked it up and the last train was at 11.",
+    "She looked it up and I searched too, the last train was at 11.",
+    "She looked it up, then I looked it up, and the last train was at 11.",
+    "She asked, looked it up, the last train was at 11.",
+    "Like I told you looked it up and the last train was at 11.",
+    "She searched our chat and I checked the messages.",
+    # Said of her first, and then his own: the report covers her words only.
+    "She asked and I looked it up, the last train was at 11.",
+    "You asked so I searched, the last train was at 11.",
+    "She said it was late and I've looked it up, the last train was at 11.",
+    # A name could be a worker of his, so it is not proof.
+    "Codex looked it up and the last train was at 11.",
+])
+async def test_a_lookup_that_may_be_doms_still_needs_a_result(make_app, line):
+    assert await checked(make_app(), NIGHT, line) == [NO_RESULT]
+
+
+@pytest.mark.parametrize("owner_text", [
+    # An offer to look may be what he takes up.
+    "yes", "yeah please", "ok do it", "go ahead", "go on then 🙏", "👍", "好的", "yep!\nand how was the show",
+    "can you look up the last train?", "look it up", "hey dom, check the last train", "did you look it up?",
+    "has the desktop found the last train?", "did dom find it", "what did your helper find",
+])
+async def test_someone_else_is_no_answer_to_a_lookup_asked_of_dom(make_app, owner_text):
+    assert await checked(make_app(), owner_text, "She looked it up and the last train was at 11.") == [NO_RESULT]
+
+
+async def test_her_lookup_is_no_answer_on_a_turn_that_asked_for_an_action(make_app):
+    from dom.actions import Actions, Bubble, requested_actions
+    from dom.turn_ledger import TurnLedger, verify
+
+    owner_text, line = "remind me to call mei at 9", "She looked it up and the 9 o'clock one is in."
+    answer = await verify(Actions(bubbles=[Bubble(text=line)]), TurnLedger(), requested_actions(owner_text),
+                          owner_ctx(make_app(), owner_text), True)
+    assert line not in [bubble.text for bubble in answer.bubbles]
+
+
+async def test_a_worker_named_earlier_in_the_reply_may_be_the_one_who_looked(make_app):
+    line = "They looked it up and the last train was at 11."
+    kept = await checked(make_app(), NIGHT, "the desktop workers are quick.", line)
+    assert kept == ["the desktop workers are quick."]
+    assert await checked(make_app(), NIGHT, "her cousins are quick.", line) == ["her cousins are quick.", line]
+
+
+async def test_only_doms_own_lookup_is_cut_beside_hers(make_app):
+    hers = "She looked it up and the last train was at 11."
+    assert await checked(make_app(), NIGHT, hers, "I looked it up too.") == [hers]
+
+
+@pytest.mark.parametrize(("tool", "result", "allowed"), [
+    ("web_search", "error: search is off", False),
+    ("start_desktop_task", "Started desktop task 7.", False),
+    ("search", '[{"text": "last train was at 11"}]', True),
+    ("web_search", '[{"title": "last train 23:00"}]', True),
+])
+async def test_a_lookup_of_this_turn_decides_with_its_result(make_app, tool, result, allowed):
+    from dom.turn_ledger import TurnLedger
+
+    ledger = TurnLedger()
+    ledger.record(call(tool, {"query": "last train"})["function"], result, (tool, "", 1))
+    line = "She looked it up and the last train was at 11."
+    assert (await checked(make_app(), NIGHT, line, ledger=ledger) == [line]) == allowed
+
+
+@pytest.mark.parametrize(("first", "calls", "sent"), [
+    ("She looked it up and the last train was at 11.", 1, "She looked it up and the last train was at 11."),
+    # Told that nothing backs "I looked it up", a retry that hands the lookup to "she" is the same claim.
+    ("I looked it up and the last train was at 11.", 2, NO_RESULT),
+])
+async def test_small_talk_costs_no_retry_and_a_retry_cannot_hand_the_lookup_on(make_app, first, calls, sent):
+    app = make_app()
+    script = Script(reply(said(first)), *[reply(said("She looked it up and the last train was at 11."))] * (calls - 1))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
+        answer = await run_turn(chat(http, app), [{"role": "user", "content": NIGHT}], [GOALS_TOOL],
+                                owner_ctx(app, NIGHT), keep_word=True)
+    assert [bubble.text for bubble in answer.bubbles] == [sent]
+    assert len(script.requests) == calls and not script.responses
+
+
+@pytest.mark.parametrize("line", [
+    "She looked it up and I booked the table.", "She looked it up, booked the table.", "She looked it up, all sorted.",
+    "She looked it up and it's on your calendar.", "She looked it up and I'll text them.", "She looked it up, on it.",
+    "She looked it up and we moved the show.", "I think she looked it up and I sent it.",
+    "She looked it up and I saved it in your notes.", "She looked it up. I've added it to your calendar.",
+    "She looked it up and your 9am is locked in.", "She looked it up, got you a table.", "She looked it up, switched it off.",
+])
+async def test_her_lookup_covers_nothing_dom_may_have_done(make_app, line):
+    kept = await checked(make_app(), NIGHT, line)
+    assert not re.search(r"\b(?:booked|sorted|calendar|text|on it|moved|sent|saved|9am|table|off)\b", " ".join(kept)), kept

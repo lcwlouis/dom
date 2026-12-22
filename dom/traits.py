@@ -145,15 +145,15 @@ class Vibe:
 
 
 async def for_chat(home: Home, store: Store, chat_id: int, now: datetime | None = None) -> tuple[dict[str, float], Preset | None]:
-    meta, _ = home.scoped(allow_private=False).soul()
+    meta, _ = await asyncio.to_thread(home.scoped(allow_private=False).soul)
     sliders = normalise(meta.get("traits", {}))
     drift = decode(await store.kv_get("traits:drift"))
     sliders = normalise({name: value + (numeric(drift.get(name)) or 0) for name, value in sliders.items()})
     name, overrides = await store.get_chat_personality(chat_id)
     shared = (await vibe(home, store, now)).preset
-    own = load_preset(home, name) if name else None
+    own = await asyncio.to_thread(load_preset, home, name) if name else None
     if not name and await task_mode(store, chat_id, now) is not None:  # a pinned preset always wins
-        shared = load_preset(home, ASSISTANT) or shared
+        shared = await asyncio.to_thread(load_preset, home, ASSISTANT) or shared
     for layer in (shared, own):
         if layer is not None:
             sliders.update(layer.traits)

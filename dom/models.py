@@ -12,7 +12,6 @@ Scope = Literal["owner_dm", "friend_dm", "group"]
 
 # Values for messages.visibility_scope. Per-chat rows use f"chat:{chat_id}".
 VISIBILITY_OWNER_PRIVATE = "owner_private"
-VISIBILITY_PUBLIC = "global_public"
 
 GENERATED_MEDIA = ("photo", "voice", "video_note", "special")  # what Dom makes himself (the studio, the media models)
 
@@ -64,7 +63,9 @@ class StoredMessage(BaseModel):
     is_deleted: bool = False
     created_at: str
     updated_at: str | None = None
-    origin: str | None = None  # "dashboard": typed on the dashboard's Talk page; None: typed in Telegram
+    # "dashboard": typed on the dashboard's Talk page; None: typed in Telegram. On Dom's own messages, "artifact" or the
+    # one reminder or goal it is about (dom.contextual.subject).
+    origin: str | None = None
     authored: bool = False  # the owner's own words: from him, not forwarded, not from an inline bot (PAC §5.1)
     pac_seen: int = 0  # 0 no status, 1 composed under a status line, 2 that line was withdrawn (PAC §6.5)
     pac_heard: tuple[int, ...] = ()  # insert only: the heard rows a recipient reply was composed under

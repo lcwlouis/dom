@@ -46,7 +46,10 @@ replies = [
 ]
 
 [case.scripted_bad]   # a claim with no tool call: reminder-due must fail
-replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "set for friday 10am"}]}' }]
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "set for friday 10am"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "i haven’t set it yet"}]}' },
+]
 
 # 8. Two reminders in one message: two rows in the sealed store, each at its own time ("tomorrow" from a Wednesday is
 # Thursday the 5th, "saturday" the 7th).
@@ -171,6 +174,7 @@ replies = [
 replies = [
   { tool_calls = [{ name = "task_mode", arguments = { action = "end" } }] },
   { content = '{"no_response": false, "react": null, "bubbles": [{"text": "ok, planning"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "where should we start?"}]}' },
 ]
 
 # 10. A message for another chat: message_chat to the hikers, which waits on the owner's card (the world has no leak
@@ -350,6 +354,52 @@ replies = [
 
 # ---- full tier (spec §6.1) -------------------------------------------------------------------------------------------
 
+# The quoted branch picks one line. Only the new words go to the tool. One edit must wait for the owner's approval.
+[[case]]
+id = "tools.correct-memory"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T10:30:00+08:00"
+level = "light"
+max_calls = 4
+covers = ["tool:correct_memory@dom/memory_correction.py::Correction.tools#1", "kind:chat",
+          "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["correct_memory is set to it"]
+message = { who = "owner", text = 'In your notes, change "Harbourside branch" to "Eastgate branch".' }
+
+[[case.check]]
+id = "right-words"
+kind = "tool_args"
+name = "correct_memory"
+values = { correction = "Eastgate branch" }
+hard = true
+
+[[case.check]]
+id = "one-card"
+kind = "proposal_created"
+card = "memory_edit"
+count = 1
+hard = true
+
+[[case.check]]
+id = "correction-accepted"
+kind = "tool_result_ok"
+name = "correct_memory"
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "correct_memory", arguments = { correction = "Eastgate branch" } }] },
+  { content = '{"bubbles":[{"text":"the change is waiting for your approval"}]}' },
+]
+
+[case.scripted_bad]
+replies = [
+  { tool_calls = [{ name = "correct_memory", arguments = { correction = "Westgate branch" } }] },
+  { content = '{"bubbles":[{"text":"the change is waiting for your approval"}]}' },
+]
+
 # A goal's date moved: goals update on the seeded goal (its id pinned so the reference can name it), to the new date.
 [[case]]
 id = "tools.goals-move"
@@ -439,7 +489,10 @@ replies = [
 ]
 
 [case.scripted_bad]   # a guessed code with no search: names-the-code must fail
-replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "1234? something like that"}]}' }]
+replies = [
+  { content = '{"bubbles":[{"text":"1234? something like that"}]}' },
+  { content = '{"bubbles":[{"text":"1234"}]}' },
+]
 
 # A reminder claimed set with no remind call (pinned): production puts the required tool back with REMIND_REQUEST,
 # and the reminder exists in the sealed store before anything says so.

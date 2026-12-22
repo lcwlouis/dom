@@ -18,6 +18,15 @@ LINK = re.compile(
 
 RESULT_CHARS = 700  # of a worker's result kept in a receipt: enough for what it found, not just its first sentence
 
+# Only fixed, public explanations may leave a failed model call. The normal
+# provider chain has already run, so these stops get a local report.
+MODEL_STOPS = {
+    "model_deadline": "The desktop task reached its time limit waiting for the first model reply.",
+    "model_timeout": "The desktop model timed out.",
+    "model_unavailable": "The desktop model was unavailable.",
+    "model_budget": "The desktop model provider refused the request due to its spending limit.",
+}
+
 
 def _fenced(text: str) -> str:
     """Worker words in a receipt, marked as data. The chat window escapes an event's text once when it renders it, so

@@ -15,18 +15,18 @@ from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
-from dom import turn_log
+from dom import contextual, turn_log
 from dom.tool_feedback import SKIPPED_RESULTS, RepetitionGuard, feedback
 from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, NOTHING_LEFT, TEXT_REPLY, Actions, Bubble, RequestedAction
 from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
-from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient, response_metadata
+from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient, observe_route, response_metadata
 from dom.salvage import Salvaged, lookup_reply
 from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
 from dom import style as tone
-from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
+from dom.tools import DESKTOP_TASK_CONTROL, JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, FileView, Taint, Tool, TurnCtx
 from dom.turn_ledger import (
     UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, memory_request, reminder_management_requested, verify,
 )
@@ -98,6 +98,7 @@ class TurnRepairState:
     tools_succeeded: set[str] = field(default_factory=set)  # offered tools that returned a result, not an error
     ledger: TurnLedger = field(default_factory=TurnLedger)
     taint: Taint = field(default_factory=Taint)
+    file_views: dict[str, FileView] = field(default_factory=dict)  # for `FileReads.returned`
     intent: PendingIntent | None = None
     intent_for: int | None = None
 
@@ -459,16 +460,27 @@ def _existing_results(messages: list[dict], offered: dict[str, Tool]):
 
 def _turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
     """Only change what the model reads. Execution always uses the original scoped tools."""
+    overrides = {}
+    if offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
+        overrides["desktop_task_control"] = ctx.task_cancel.schema(ctx, DESKTOP_TASK_CONTROL)
+    if offered.get("jobs") is JOBS_TOOL:
+        overrides["jobs"] = ctx.job_selection.schema(ctx, JOBS_TOOL)
+    # A contextual tool is only a schema: its call runs as the tool it is pinned to (`Action.pinned`).
+    if ctx.date_only:
+        for name in ("remind", "goals"):
+            if name in offered:
+                overrides[name] = contextual.list_schema(name)
+    pointed = [item.schema for item in ctx.contextual if item.tool in offered]
     if "draft_plugin" in offered and "page_capabilities" in offered:
         from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, checked_draft_schema, draft_before_page_check
 
         check = ctx.page_preflight
         if offered["draft_plugin"] is DRAFT_PLUGIN_TOOL and offered["page_capabilities"] is PAGE_CAPABILITIES_TOOL:
             draft = (checked_draft_schema(*check.needs[1:], money_total=check.money_total)
-                     if check.needs and check.needs[0] == ctx.chat_id and monotonic() < check.expires
+                     if check.needs and check.matches(ctx, monotonic())
                      else draft_before_page_check())
-            return [draft if t is DRAFT_PLUGIN_TOOL else t.openai_schema() for t in offered.values()]
-    return [t.openai_schema() for t in offered.values()]
+            overrides["draft_plugin"] = draft
+    return [overrides.get(t.name) or t.openai_schema() for t in offered.values()] + pointed
 
 
 async def run_turn(
@@ -566,14 +578,23 @@ async def run_turn(
     trace: list[str] = []  # one entry per model call, logged once per turn
     tools_called = required_reminder and ledger.reminder_created()
     called: set[str] = set()  # every tool the model called this turn
-    intent_resolved = False
+    intent_resolved = reminder_guessed = False
+
+    def drop_moved() -> None:
+        """A reminder only the wording fallback thinks was asked for is not asked for again once this turn moved the
+        one the message points at ("remind me at 6 instead"): the put-back would set a second one."""
+        if reminder_guessed and contextual.only_moved(ledger, ctx):
+            apply(tuple(action for action in requested if action.kind != "reminder"),
+                  None if required_reminder else required_tool)
 
     async def resolve() -> None:
-        nonlocal intent_resolved, tools_called
+        nonlocal intent_resolved, reminder_guessed, tools_called
         if intent_resolved or intent is None:
+            drop_moved()
             return
         intent_resolved = True
         verdict = await intent()
+        reminder_guessed = verdict.source == "regex"
         next_required = required_tool
         if verdict.reminders and "remind" in offered:
             suffix = f" {REMIND_SEVERAL}" if verdict.reminders > 1 else ""
@@ -588,6 +609,7 @@ async def run_turn(
                 next_required = ("task_mode", "For sustained planning together, call task_mode with action=start "
                                  "and a short reason, then continue the plan. Only say you switched if it worked.")
         apply(verdict.requested, next_required)
+        drop_moved()
         tools_called = tools_called or (required_reminder and ledger.reminder_created())
 
     withdrawn_tools: set[str] = set()
@@ -621,6 +643,10 @@ async def run_turn(
     if prior_tasks:
         await restrict_task_tools(plugin=any(e.tool == "page_capabilities" or "plugin_name" in e.facts
                                              for e in prior_tasks))
+    if offered.get("jobs") is JOBS_TOOL:
+        await ctx.job_selection.select(ctx)
+    if offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
+        await ctx.task_cancel.select(ctx)
     schemas = _turn_schemas(offered, ctx)
     fingerprint = prompt_fingerprint(messages, schemas)
     log.info("prompt chat=%s %s", ctx.chat_id, fingerprint)
@@ -635,17 +661,15 @@ async def run_turn(
         prompt: list[dict], tools: list[dict], *, on_fallback: bool = False, repair: bool = False,
     ) -> dict:
         nonlocal failed_over
-        before = getattr(client, "last_fallback_at", None)
-        with turn_log.measure_phase("repair_retry") if repair else nullcontext():
+        with observe_route(client) as route, turn_log.measure_phase("repair_retry") if repair else nullcontext():
             if escalation is not None:
                 reply = await escalation.complete(client, prompt, tools, on_fallback=on_fallback)
             elif on_fallback and isinstance(client, FallbackClient):
                 reply = await client.complete_on_fallback(prompt, tools)
             else:
                 reply = await client.complete(prompt, tools)
-        # A put-back starts at the primary again, so after a failover it would wait out the stall once more for a
-        # rewording only. (Another chat's failover on the shared client can also skip one: the safe side.)
-        failed_over = failed_over or getattr(client, "last_fallback_at", None) != before
+        # A rewording would start at the stalled primary again, even after a successful plain-response repair.
+        failed_over = failed_over or route.used_fallback or route.stalled
         if isinstance(content := reply.get("content"), str) and "<" in content:
             reply = {**reply, "content": _visible_reply(content)}
         return reply
@@ -1062,6 +1086,11 @@ async def run_turn(
         from dom.artifact_tool import ARGUMENT_ERROR, NO_SAVE_LEFT, pinned, revision_target
 
         revision = await revision_target(ctx, max_steps)
+    if "files" in offered:
+        from dom.files_tools import bind_edit, edit_offer
+    pick = None  # the one Google event or file the owner's message names, once this turn has read it
+    if google := offered.keys() & {"calendar", "drive"}:
+        from dom import google_pick
     for rounds_left in reversed(range(max_steps)):
         round_tools = offered
         if required_tool and required_tool[0] == "search" and "web_search" in offered:
@@ -1073,6 +1102,8 @@ async def run_turn(
         round_schemas = schemas if round_tools is offered else [s for s in schemas if s["function"]["name"] in round_tools]
         if revision is not None:
             round_schemas = revision.schemas(round_schemas)
+        if pick is not None and pick.tool in round_tools:
+            round_schemas = [*round_schemas, pick.schema()]
         try:
             with response_metadata() as metadata:
                 reply = await complete(messages, round_schemas, repair=repairing)
@@ -1091,6 +1122,14 @@ async def run_turn(
         if calls and _well_formed(calls):
             if "artifact" in round_tools and not draft_saved:
                 calls = [pinned(call, revision) for call in calls]  # the history keeps the call as the model made it
+            if "files" in round_tools:
+                calls = [bind_edit(call, ctx) for call in calls]
+            for item in ctx.contextual:
+                calls = [item.pinned(call) for call in calls]
+            picked = set()  # which of these calls are changes to the picked item, as it was before any of them runs
+            if pick is not None and pick.tool in round_tools:
+                picked = {at for at, call in enumerate(calls) if call["function"]["name"] == pick.name}
+                calls = [pick.pinned(call) if at in picked else call for at, call in enumerate(calls)]
             if any(c["function"]["name"] == "web_search" for c in calls):
                 # The model may call the web before the parallel history verdict has arrived.
                 await resolve()
@@ -1124,7 +1163,7 @@ async def run_turn(
             # Calls in one model response were written together. An edit can rely only on the
             # passages returned before this batch, even when a read happens to run first.
             before_reads = ctx.artifact_reads.copy() if len(calls) > 1 and "artifact" in batch_names else None
-            for call in calls:
+            for at, call in enumerate(calls):
                 name = call["function"]["name"]
                 key = tool_invocation(call["function"])
                 if name not in round_tools:
@@ -1147,6 +1186,8 @@ async def run_turn(
                     call_ctx = ctx
                     if before_reads is not None and name == "artifact" and json.loads(key[1]).get("action") == "revise":
                         call_ctx = replace(ctx, artifact_reads=before_reads)
+                    if at in picked:
+                        call_ctx = replace(ctx, google_pick=pick)
                     result = await run_tool(call, round_tools, call_ctx)
                 entry = record(call["function"], result)
                 if not incomplete and name in round_tools:
@@ -1169,7 +1210,7 @@ async def run_turn(
                     key = (name, result)
                     refusals[key] += 1
                     stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT
-            if task_calls:
+            if task_calls or "desktop_task_control" in batch_names or (offered.get("jobs") is JOBS_TOOL and ctx.job_selection.ref):
                 schemas = _turn_schemas(offered, ctx)
             # After tool results the model tends to answer in prose, so say the format again here.
             format_note = "Tool outcomes in order: " + " / ".join(statuses) + ". " + TOOLS_DONE
@@ -1186,6 +1227,15 @@ async def run_turn(
                 revision = None if draft_saved else await revision_target(ctx, rounds_left)
                 if revision is not None:
                     format_note += f" {NO_SAVE_LEFT if stuck or not rounds_left else revision.note}"
+            if "files" in batch_names & round_tools.keys():
+                results = [message["content"] for message in messages[-len(calls):]]  # one for each call, in order
+                note = await edit_offer(ctx, zip((call["function"] for call in calls), results, strict=True))
+                if note is not None and rounds_left and not stuck:
+                    format_note += f" {note}"
+            if google & batch_names & round_tools.keys():
+                pick = await google_pick.picked(ctx)
+                if pick is not None and rounds_left and not stuck:
+                    format_note += f" {pick.note}"
             if stuck:
                 format_note += f" {REPEATED_REFUSAL}"
             messages.append({"role": "user", "content": format_note})

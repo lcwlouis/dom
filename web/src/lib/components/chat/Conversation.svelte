@@ -7,7 +7,7 @@
   import { onMount, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { getJSON, type SideThread, type TalkData, type TalkMessage, type TraceSummary } from "$lib/api";
-  import { route } from "$lib/router.svelte";
+  import { route, visit } from "$lib/router.svelte";
   import { download, openArtifact, validId, validVersion, type Card } from "$lib/components/artifacts/artifacts";
   import FileText from "@lucide/svelte/icons/file-text";
   import MessageBubble from "$lib/components/MessageBubble.svelte";
@@ -128,17 +128,28 @@
   let scroller = $state<HTMLElement | null>(null);
   const lastId = () => (messages.length ? messages[messages.length - 1].id : 0);
   // Traces have their own cursor: a long turn, or a slow writer, finishes after the messages it answered.
-  const lastTrace = () => Math.max(0, ...turns.keys());
-  // The ids of every stored part of one turn (the turn, then its after parts as they arrive).
-  const partsOf = (turnId: number) =>
-    [...turns.values()].filter((part) => part.turn_id === turnId).map((part) => part.id).sort((a, b) => a - b).join(",");
+  const traceIndex = $derived.by(() => {
+    let last = 0;
+    const parts = new Map<number, number[]>();
+    for (const part of turns.values()) {
+      last = Math.max(last, part.id);
+      if (part.turn_id === null) continue;
+      const ids = parts.get(part.turn_id);
+      if (ids) ids.push(part.id);
+      else parts.set(part.turn_id, [part.id]);
+    }
+    for (const ids of parts.values()) ids.sort((a, b) => a - b);
+    return { last, parts };
+  });
   // Every request stops when the conversation goes away, so no poll outlives it.
   const abort = new AbortController();
   let disposed = false;
 
   function merge(rows: TalkMessage[], older = false) {
+    if (!rows.length) return 0;
     const known = new Set(messages.map((row) => row.id));
     const fresh = rows.filter((row) => !known.has(row.id));
+    if (!fresh.length) return 0;
     messages = older ? [...fresh, ...messages] : [...messages, ...fresh];
     return fresh.length;
   }
@@ -189,10 +200,34 @@
   }
 
   let traced = true;
-  async function load(): Promise<void> {
+  let page = 0;
+  let jumping = $state(false);
+  let jumpFailed = $state(false);
+  const load = () => loadPage(false);
+
+  async function loadPage(latest: boolean): Promise<void> {
+    if (disposed) return;
+    // Pages, polls and older reads all belong to the same cursor generation.
+    // An old poll completing after a jump cannot fill a gap out of order.
+    const current = ++page;
+    jumping = latest;
+    jumpFailed = loadingOlder = false;
+    olderFailed = "";
     try {
-      const data = await getJSON<TalkData>(`/api/talk?${query}${source ? "message=" + source + "&" : ""}${traceOn ? "trace=1" : ""}`, abort.signal);
-      if (disposed) return; // this chat is gone from the screen: its late answer is not shown, nor reported
+      const anchor = !latest && source ? "message=" + source + "&" : "";
+      const signal = latest ? AbortSignal.any([abort.signal, AbortSignal.timeout(15000)]) : abort.signal;
+      const data = await getJSON<TalkData>(`/api/talk?${query}${anchor}${traceOn ? "trace=1" : ""}`, signal);
+      if (disposed || current !== page) return;
+      if (latest) {
+        const url = new URL(location.href);
+        if (Number(url.searchParams.get("message")) === source) {
+          url.searchParams.delete("message");
+          visit(url.href, { replace: true, state: history.state });
+        }
+        source = null;
+        openTurn = null;
+      }
+      const wasTyping = typing;
       full = data.full;
       messages = [];
       merge(data.messages);
@@ -204,9 +239,10 @@
       failed = "";
       loaded = true;
       report(traced);
+      if (latest && wasTyping && !typing) onsettled?.();
       settleUntil = Date.now() + 5000;
       // Coming back to a view the owner had scrolled up in (the new look) opens where they were.
-      const mark = place !== null ? scrolls.get(place) : undefined;
+      const mark = !latest && place !== null ? scrolls.get(place) : undefined;
       if (source !== null) {
         settleUntil = 0;
         await tick();
@@ -216,19 +252,26 @@
         await tick();
         if (scroller) scroller.scrollTop = mark.top;
       } else await toBottom(true);
-      if (disposed) return;
+      if (disposed || current !== page) return;
       if (openTurn !== null) document.getElementById(`turn-${openTurn}`)?.scrollIntoView({ block: "start" });
       // A wide screen opens on the conversation: the header scrolled just out of view, the card filling the screen
       // with its composer in reach. Scrolling up brings the header back (PinnedWorkspace).
       if (opening && wide.current && openTurn === null && !fresh) window.scrollTo({ top: document.documentElement.scrollHeight });
     } catch (error) {
-      if (disposed) return;
+      if (disposed || current !== page) return;
+      if (latest) {
+        checkAccess(error);
+        jumpFailed = loaded;
+        return;
+      }
       if (source !== null && error instanceof Error && /^404\b/.test(error.message)) {
         source = null;
         return load();
       }
       failed = error instanceof Error ? error.message : "Unknown error";
       report(traced);
+    } finally {
+      if (current === page) jumping = false;
     }
   }
 
@@ -256,23 +299,32 @@
   }
 
   async function poll() {
-    if (disposed || !loaded || document.visibilityState !== "visible") return;
+    if (disposed || !loaded || jumping || document.visibilityState !== "visible") return;
+    const current = page;
     try {
       const stick = nearBottom();
-      const data = await getJSON<TalkData>(`/api/talk?${query}after=${lastId()}${traceOn ? `&trace=1&trace_after=${lastTrace()}` : ""}`, abort.signal);
-      if (disposed || !loaded) return;
+      const data = await getJSON<TalkData>(`/api/talk?${query}after=${lastId()}${traceOn ? `&trace=1&trace_after=${traceIndex.last}` : ""}`, abort.signal);
+      if (disposed || !loaded || current !== page) return;
       const wasTyping = typing;
       const added = merge(data.messages);
       mergeTurns(data.turns);
-      if (data.side_threads) sideThreads = data.side_threads;
+      if (data.side_threads && !sameThreads(sideThreads, data.side_threads)) sideThreads = data.side_threads;
       if (data.thread) threadInfo = data.thread;
       typing = data.typing;
       if (wasTyping !== typing) report(traced);
       if (wasTyping && !typing) onsettled?.();
       if ((added || data.turns?.length) && stick) await toBottom(true);
     } catch (error) {
-      checkAccess(error); // Transient failures leave the next poll enabled.
+      if (current === page) checkAccess(error); // Transient failures leave the next poll enabled.
     }
+  }
+
+  function sameThreads(a: SideThread[], b: SideThread[]) {
+    return a.length === b.length && a.every((t, i) => {
+      const next = b[i];
+      return t.id === next.id && t.kind === next.kind && t.title === next.title && t.summary === next.summary
+        && t.messages === next.messages && t.last_at === next.last_at && t.anchor_msg_id === next.anchor_msg_id;
+    });
   }
 
   let loadingOlder = $state(false);
@@ -280,24 +332,25 @@
 
   async function older() {
     const oldest = messages[0]?.id;
-    if (!oldest || loadingOlder) return;
+    if (!oldest || loadingOlder || jumping) return;
+    const current = page;
     loadingOlder = true;
     olderFailed = "";
     try {
       const height = scroller?.scrollHeight ?? 0;
       const data = await getJSON<TalkData>(`/api/talk?${query}before=${oldest}${traceOn ? "&trace=1" : ""}`, abort.signal);
-      if (disposed) return;
+      if (disposed || !loaded || current !== page) return;
       merge(data.messages, true);
       mergeTurns(data.turns);
       hasMore = data.has_more;
       await tick();
       if (scroller) scroller.scrollTop += scroller.scrollHeight - height;
     } catch (error) {
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted || current !== page) return;
       checkAccess(error);
       olderFailed = error instanceof Error ? error.message : "Unknown error";
     } finally {
-      loadingOlder = false;
+      if (current === page) loadingOlder = false;
     }
   }
 
@@ -323,8 +376,10 @@
   /** After the composer sent: Dom is on it (the DM) or the note is in (another chat). */
   async function sent(command = false) {
     if (full) typing = true;
+    if (source !== null || jumping) return loadPage(true);
     await poll();
-    if (command && !typing) onsettled?.();
+    // A DM (including commands) reports completion on the typing-to-idle transition.
+    if (command && !full && !typing) onsettled?.();
     await toBottom(true);
   }
 
@@ -342,7 +397,7 @@
         list.push({ kind: "turn", at: part.at, key: `t${part.id}`, turn: part });
       }
     }
-    return list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.kind === "message" ? -1 : 1));
+    return list.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : a.kind === b.kind ? 0 : a.kind === "message" ? -1 : 1);
   });
 
   // Phone: the shell is the visible screen (App.svelte), kept here on the visual viewport, which shrinks while the
@@ -413,9 +468,15 @@
     };
   });
 
-  const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
-  const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  const newDay = (index: number) => index === 0 || day(items[index].at) !== day(items[index - 1].at);
+  const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
+  const timeLabel = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+  function formatted(label: Intl.DateTimeFormat, iso: string) {
+    const value = Date.parse(iso);
+    return Number.isFinite(value) ? label.format(value) : "";
+  }
+  const day = (iso: string) => formatted(dateLabel, iso);
+  const time = (iso: string) => formatted(timeLabel, iso);
+  const newDay = (index: number) => index === 0 || new Date(items[index].at).toDateString() !== new Date(items[index - 1].at).toDateString();
   const short = (text: string) => (text.length > 40 ? `${text.slice(0, 39).trimEnd()}…` : text);
   const count = (side: SideThread) => `${side.messages} ${side.messages === 1 ? "message" : "messages"}`;
 
@@ -613,7 +674,7 @@
                 <div class="border-t px-3 py-3">
                   {#if part.kind === "turn" && part.turn_id !== null}
                     <!-- Keyed on the turn's parts, so work after the turn that arrives later loads in. -->
-                    {#key partsOf(part.turn_id)}<TraceLoader turnId={part.turn_id} />{/key}
+                    {#key traceIndex.parts.get(part.turn_id)?.join(",")}<TraceLoader turnId={part.turn_id} />{/key}
                   {:else}
                     <TraceLoader partId={part.id} />
                   {/if}
@@ -633,6 +694,12 @@
     {/if}
   </div>
 
+  {#if loaded && source !== null && (source !== lastId() || jumpFailed)}
+    <div class="flex shrink-0 flex-wrap items-center justify-center gap-1 px-2 py-1">
+      {#if jumpFailed}<span class="text-caption text-coral" role="alert">Couldn’t load the latest messages.</span>{/if}
+      <Button size="sm" variant="secondary" onclick={() => loadPage(true)} disabled={jumping}><ChevronDown />Jump to latest</Button>
+    </div>
+  {/if}
   {#if !sided || full}
     <Composer
       {full}

@@ -802,11 +802,15 @@ export type DeskHistory = {
   created_at: string;
   finished_at: string | null;
 } & StepBudget & GuestOrigin;
+/** A computer's cold start under way: the stage it is on and the whole seconds since the start was asked for. */
+export type DeskStartup = { stage: string; label: string; elapsed_seconds: number };
 export type DeskData = {
   linked?: string | null;
   focused_inspect?: TaskInspect | null;
   enabled: boolean;
   status: string;
+  /** Null unless `status` is "starting" and Dom starts the computer himself (never for a remote one). */
+  startup?: DeskStartup | null;
   container: string | null;
   on_this_machine: boolean;
   error: string | null;
@@ -1443,12 +1447,25 @@ export type ServiceField = {
   min: number | null;
   max: number | null;
 };
+/** Why the studio last refused a request, in allowlisted words only (dom/studio/client.py). */
+export type StudioRefusal = {
+  reason: "low_memory" | "worker_failed" | "busy" | "unavailable" | "timeout" | "token" | "not_allowed" | "invalid_request" | "other";
+  request: "health" | "portrait" | "voice" | "photo" | "video_note" | "special";
+  at: string;
+};
+export type StudioDiagnostics = {
+  version: string | null;
+  version_state: "reported" | "unreported" | "waiting" | "away" | "not_running";
+  last_refusal: StudioRefusal | null;
+};
 export type Service = {
   configured: boolean | null;
   connected: boolean | null;
   permitted: boolean | null;
   working: boolean | null;
   pending_restart: boolean | null;
+  /** The local studio's only, once it is switched on and set up. */
+  diagnostics: StudioDiagnostics | null;
   id: string;
   label: string;
   state: ServiceState;
@@ -1462,7 +1479,7 @@ export type Service = {
   restart_required: boolean;
 };
 export type ServicesView = { revision: string; services: Service[]; notices: { id: string; glyph: "info"; text: string }[] };
-export type ServiceTestResult = { ok: boolean; detail: string; latency_ms: number };
+export type ServiceTestResult = { ok: boolean; detail: string; latency_ms: number; version: string | null };
 
 /** GET /api/integrations/google and its writes (dom/web/api_google.py). The client id and secret are only ever set or
  * not set; the tokens never leave Dom. */
@@ -1594,7 +1611,7 @@ export type SttView = {
 };
 
 /** GET /api/memory/index/estimate and /progress, POST …/confirm and …/cancel (dom/web/api_memory.py). */
-export type IndexEstimate = { items: number; rough_seconds: number; model: string; staged: boolean; rebuild: boolean };
+export type IndexEstimate = { items: number; rough_seconds: number; model: string; staged: boolean; rebuild: boolean; revision: string };
 export type IndexProgress = { done: number; left: number; model: string; state: string; last_error: string; stale: boolean };
 
 /** GET /api/world and the writes under /api/world (dom/web/api_world.py). The sheet itself saves through /api/memory/save. */

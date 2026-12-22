@@ -466,3 +466,75 @@ test("a completed build opens its checks and revision before unrelated own work 
     release();
   }
 });
+
+test("an unchanged screen reuses only the visible frame until it is revoked", async ({ page }) => {
+  await lookOn(page);
+  await page.clock.install({ time: PREVIEW_NOW });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const reads: (string | null)[] = [];
+  const key = "b".repeat(32);
+  const id = "d000000000000042";
+  let revoked = false;
+  await page.route("**/api/work/desk*", route => {
+    const query = new URL(route.request().url()).searchParams;
+    const data = buildDeskFixture();
+    data.task!.headless = false;
+    if (query.get("screen") === "true") {
+      const seen = query.get("screen_key");
+      reads.push(seen);
+      if (!revoked) Object.assign(data, { screen: {
+        taskId: id, attempt: 1, at: PREVIEW_NOW.toISOString(), host: "example.org", key,
+        ...(seen === key ? { unchanged: true } : {
+          png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        }),
+      } });
+    }
+    return route.fulfill({ json: data });
+  });
+  await page.goto("/app/work?task=" + id + "&attempt=1");
+  const panel = page.getByRole("complementary", { name: /Build inspector/ });
+  const screen = panel.getByRole("tab", { name: "Screen" });
+  const picture = panel.getByRole("img");
+  await screen.click();
+  await expect(picture).toBeVisible();
+  await page.clock.runFor(4100);
+  await expect.poll(() => reads.length).toBeGreaterThan(1);
+  expect(reads.slice(0, 2)).toEqual([null, key]);
+  await expect(picture).toBeVisible();
+  revoked = true;
+  await page.clock.runFor(4100);
+  await expect(picture).toHaveCount(0);
+  revoked = false;
+  await page.clock.runFor(4100);
+  await expect(picture).toBeVisible();
+  expect(reads.at(-1)).toBeNull();
+  await panel.getByRole("tab", { name: "Activity" }).click();
+  await screen.click();
+  await expect(picture).toBeVisible();
+  expect(reads.at(-1)).toBeNull();
+});
+
+for (const look of ["classic", "new"]) {
+  test("slow Task reads stay single and skip skill scans in " + look, async ({ page }) => {
+    await page.addInitScript(value => localStorage.setItem("dom-look", value), look);
+    await page.clock.install({ time: PREVIEW_NOW });
+    const paths: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(done => { release = done; });
+    await page.route(/\/api\/work\/(own|desk)(\?|$)/, async route => {
+      const url = new URL(route.request().url());
+      paths.push(url.pathname + url.search);
+      await gate;
+      return route.continue();
+    });
+    try {
+      await page.goto("/app/work");
+      await expect.poll(() => paths.length).toBeGreaterThanOrEqual(2);
+      await page.clock.runFor(8500);
+      expect(paths.sort()).toEqual(["/api/work/desk", "/api/work/own?skills=false"]);
+    } finally { release(); }
+    await expect(page.locator("#work-tasks")).toBeVisible();
+    await page.clock.runFor(4200);
+    await expect.poll(() => paths.length).toBeGreaterThan(2);
+  });
+}

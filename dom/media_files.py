@@ -3,7 +3,7 @@ the home.
 
 Each file is `media/<chat id>/<YYYY-MM>/<msg id>.<ext>`; the message's media_json records its path, size, the scene or
 speech text, kind, time and Telegram's `file_id`. A clip someone sent keeps only its frame strips, as
-`<msg id>-strip<N>.jpg` (`strips` in media_json, `bytes` their total), so a later description can look at them again;
+`<msg id>-<batch>-strip<N>.jpg` (`strips` in media_json, `bytes` their total), so a later description can look at them again;
 they count toward the same cap and go the same way. The folder is private (0700) and a chat's files are read only
 through that chat's own id, so they never reach another chat's prompt. Files are written to a temporary name and moved
 into place, so a cancelled or crashed save leaves nothing half-written. Total size is capped: past
@@ -17,6 +17,7 @@ import asyncio
 import logging
 import os
 import re
+import secrets
 import tempfile
 from collections.abc import Callable
 from datetime import datetime
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("dom.media_files")
 MEDIA_DIR = "media"
-_PATH = re.compile(r"media/(-?\d+)/(\d{4}-\d{2})/(-?\d+)(?:-still|-strip\d+)?\.(?:png|jpg|webp|ogg|mp4|mp3)")
+_PATH = re.compile(r"media/(-?\d+)/(\d{4}-\d{2})/(-?\d+)(?:-still|(?:-[a-f0-9]{16})?-strip\d+)?\.(?:png|jpg|webp|ogg|mp4|mp3)")
 MIME = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "ogg": "audio/ogg", "mp4": "video/mp4", "mp3": "audio/mpeg"}
 
 
@@ -121,11 +122,20 @@ class MediaFiles:
         total = sum(len(image) for image in images)
         if cap <= 0 or not images or total > cap:
             return {}
-        stem = f"{MEDIA_DIR}/{chat_id}/{at:%Y-%m}/{msg_id}"
+        # A late save from before an edit must never overwrite the replacement's frames.
+        # The old paths without a batch id remain readable.
+        stem = f"{MEDIA_DIR}/{chat_id}/{at:%Y-%m}/{msg_id}-{secrets.token_hex(8)}"
         paths = [f"{stem}-strip{number}.jpg" for number in range(1, len(images) + 1)]
         for rel, image in zip(paths, images):
             await asyncio.to_thread(self.save, rel, image)
         return {"strips": paths, "bytes": total}
+
+    async def discard(self, chat_id: int | str, media: dict) -> None:
+        """Discard exactly the files of a superseded save or an evicted attachment."""
+        for rel in files_of(media):
+            path = self._absolute(rel, chat_id)
+            if path is not None:
+                await asyncio.to_thread(path.unlink, True)
 
     async def read(self, chat_id: int | str, rel: str) -> bytes | None:
         """A kept file's bytes, only through its own chat's id."""
@@ -179,12 +189,11 @@ class MediaFiles:
                 if total <= cap:
                     break
                 media = row["media"]
-                for rel in files_of(media):
-                    path = self._absolute(rel)
-                    if path is not None:
-                        await asyncio.to_thread(path.unlink, True)
+                await self.discard(row["chat_id"], media)
+                paths = ("file", "still_file", "strips")
                 await self.store.update_media(
-                    row["chat_id"], row["msg_id"], {"removed": True}, remove=("file", "bytes", "still_file", "strips"),
+                    row["chat_id"], row["msg_id"], {"removed": True}, remove=(*paths, "bytes"),
+                    expected={key: media.get(key) for key in paths},
                 )
                 total -= int(media.get("bytes") or 0)
                 removed += 1

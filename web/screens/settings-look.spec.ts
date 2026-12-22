@@ -177,6 +177,40 @@ test("Permissions can jump straight to actions without changing a policy", async
   await expect(jump).toHaveValue("");
 });
 
+for (const move of [false, true]) {
+  test("a permissions jump with a late Media panel " + (move ? "respects manual scrolling" : "keeps its heading in view"), async ({ page, isMobile }) => {
+    let release!: () => void;
+    const delay = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/studio/limits", async route => {
+      await delay;
+      await route.continue();
+    });
+    const heading = page.locator("#actions-google");
+    try {
+      await page.goto(system + "?section=permissions");
+      await expect(page.getByRole("form", { name: "Check a new model" })).toBeAttached();
+      await page.evaluate(() => document.fonts.ready);
+      await page.getByLabel("Jump to permission section").selectOption("actions-google");
+      await expect(heading).toBeInViewport();
+      if (move) {
+        // Mobile WebKit has no wheel. Touch the page, then scroll back to the section picker.
+        if (isMobile) {
+          await heading.tap();
+          await page.getByLabel("Jump to permission section").evaluate(el => el.scrollIntoView({ block: "start" }));
+        } else {
+          await page.mouse.wheel(0, -1200);
+        }
+        await expect(heading).not.toBeInViewport();
+      }
+    } finally {
+      release();
+    }
+    await expect(page.locator("[data-spontaneity]")).toBeAttached();
+    if (move) await expect(heading).not.toBeInViewport();
+    else await expect(heading).toBeInViewport();
+  });
+}
+
 test("a permissions jump survives late web fonts", async ({ page }) => {
   let release!: () => void;
   const delay = new Promise<void>(resolve => { release = resolve; });

@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -77,6 +78,7 @@ async def test_draft_details_require_a_current_check_in_this_chat(env):
     tools = [PAGE_CAPABILITIES_TOOL, DRAFT_PLUGIN_TOOL]
     ctx = ctx_for(env, "owner_dm", OWNER, OWNER)
     ctx.page_preflight.needs = (OWNER, "group", "records", "none")
+    ctx.page_preflight.request = ctx.request_key()
     ctx.page_preflight.expires = 0
     script = Script(*(reply(json.dumps(FINAL)) for _ in range(4)))
     client = make_client(script)
@@ -1579,23 +1581,51 @@ async def test_a_style_put_back_rewords_only_the_bubbles(env):
         assert (actions.private, actions.react, actions.sticker) == (True, "👍", "wave")
 
 
-async def test_no_style_put_back_after_a_failover(env):
+async def test_no_style_put_back_after_a_failover(env, monkeypatch):
     """Gate (Fable): a put-back starts at the primary again, so after the primary stalled and a fallback answered it
     would wait out the stall once more for a rewording only."""
 
-    class FailedOver:
-        def __init__(self, inner):
-            self.inner, self.last_fallback_at = inner, None
+    from datetime import datetime, timezone
+    from dom import llm
 
-        async def complete(self, prompt, tools):
-            self.last_fallback_at = object()  # the fallback answered this call
-            return await self.inner.complete(prompt, tools)
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(llm, "datetime", type("Fixed", (), {"now": staticmethod(lambda zone: now)}))
+    primary_calls = []
+
+    def stalled(request):
+        primary_calls.append(request)
+        raise httpx.ReadTimeout("stall", request=request)
 
     script = Script(reply(LONG), reply(json.dumps({"bubbles": [{"text": "short"}]})))
+    client = FallbackClient(make_client(stalled), make_client(script))
+    client.last_fallback_at = now  # two fallback answers can share the same clock reading
     actions = await run_turn(
-        FailedOver(make_client(script)), [{"role": "user", "content": "hi"}], [], ctx_for(env), style=turn_style(),
+        client, [{"role": "user", "content": "hi"}], [], ctx_for(env), style=turn_style(),
     )
-    assert len(script.requests) == 1 and actions.bubbles[0].text != "short"
+    assert len(primary_calls) == len(script.requests) == 1 and actions.bubbles[0].text != "short"
+
+
+async def test_unrelated_failover_does_not_suppress_style_rewording(env):
+    entered, release = asyncio.Event(), asyncio.Event()
+    primary = Script(reply(LONG), reply(json.dumps({"bubbles": [{"text": "short"}]})))
+
+    async def respond(request):
+        entered.set()
+        await release.wait()
+        return primary(request)
+
+    client = FallbackClient(make_client(respond), make_client(Script(reply("other chat"))))
+    task = asyncio.create_task(run_turn(
+        client, [{"role": "user", "content": "hi"}], [], ctx_for(env), style=turn_style(),
+    ))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        await client.complete_on_fallback([], [])
+    finally:
+        release.set()
+    actions = await task
+    assert client.last_fallback_at is not None
+    assert len(primary.requests) == 2 and actions.bubbles[0].text == "short"
 
 
 async def test_a_style_rewording_that_promises_an_action_is_dropped_for_the_first_answer(env):

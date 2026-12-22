@@ -46,6 +46,24 @@ def change_config(home, old, new):
     config.write_text(config.read_text().replace(old, new))
 
 
+def test_headlines_need_a_result_list_even_when_ordinary_search_is_ready(home):
+    def warnings():
+        return [c for c in doctor.collect(home, modules={"search"}) if c.id == "search.news"]
+
+    assert not warnings()  # no location
+    config = home / "config.toml"
+    config.write_text(config.read_text() + '\n[world]\ncountry = "SG"\nnews = true\n')
+    [check] = warnings()
+    assert check.status == "warn" and "headlines" in check.detail and "OpenRouter" in check.detail
+    assert "SG" not in check.detail and MODEL_KEY not in check.detail
+    assert not any(c.id == check.id for c in doctor.collect(home, modules={"jobs"}))
+    change_config(home, "news = true", "news = false")
+    assert not warnings()
+    change_config(home, "news = false", "news = true")
+    change_config(home, "[models.search]", '[models.search]\nfallbacks = [{provider="searxng", base_url="http://127.0.0.1:8080"}]')
+    assert not warnings()
+
+
 def test_offline_healthy_and_never_requests_http(home, monkeypatch, capsys):
     def no_http(*args, **kwargs):
         pytest.fail("offline doctor must not create an HTTP client")

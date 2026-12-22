@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import re
 from dataclasses import dataclass, replace
@@ -46,6 +47,7 @@ class ProviderInfo:
     default_api_key_env: str
     needs_model: bool
     needs_key: bool
+    returns_list: bool  # titled results with links; False for an answer written in prose
     data_retention: str
     policy_url: str | None = None
     policy_label: str | None = None
@@ -59,6 +61,7 @@ PROVIDER_INFO: dict[SearchProvider, ProviderInfo] = {
         default_api_key_env="",
         needs_model=False,
         needs_key=False,
+        returns_list=True,
         data_retention="Self-hosted on your own network; queries only leave your host to the upstream engines you enable in SearXNG.",
     ),
     "openrouter": ProviderInfo(
@@ -68,6 +71,7 @@ PROVIDER_INFO: dict[SearchProvider, ProviderInfo] = {
         default_api_key_env="OPENROUTER_API_KEY",
         needs_model=True,
         needs_key=True,
+        returns_list=False,
         data_retention="Zero data retention enforced via provider.zdr under your OpenRouter key.",
     ),
     "deepseek": ProviderInfo(
@@ -77,6 +81,7 @@ PROVIDER_INFO: dict[SearchProvider, ProviderInfo] = {
         default_api_key_env="DEEPSEEK_API_KEY",
         needs_model=False,
         needs_key=True,
+        returns_list=True,
         data_retention="Cloud search API with no ZDR header; check DeepSeek's Open Platform Terms before enabling.",
         policy_url="https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html",
         policy_label="DeepSeek Open Platform Terms",
@@ -88,6 +93,7 @@ PROVIDER_INFO: dict[SearchProvider, ProviderInfo] = {
         default_api_key_env="TAVILY_API_KEY",
         needs_model=False,
         needs_key=True,
+        returns_list=True,
         data_retention="Cloud search API publishing zero-data-retention terms; review Tavily's data policy before enabling.",
         policy_url="https://www.tavily.com/privacy",
         policy_label="Tavily data policy",
@@ -99,6 +105,7 @@ PROVIDER_INFO: dict[SearchProvider, ProviderInfo] = {
         default_api_key_env="FIRECRAWL_API_KEY",
         needs_model=False,
         needs_key=True,
+        returns_list=True,
         data_retention="Cloud web search and scraping API; review Firecrawl's privacy policy before enabling.",
         policy_url="https://www.firecrawl.dev/privacy-policy",
         policy_label="Firecrawl privacy policy",
@@ -243,6 +250,10 @@ class SearchClient:
     @property
     def available(self) -> bool:
         return search_provider_available(self.endpoint, self.api_key)
+
+    @property
+    def returns_list(self) -> bool:
+        return PROVIDER_INFO[self.provider].returns_list
 
     @property
     def usage_model(self) -> str:
@@ -501,6 +512,7 @@ class SearchRouter:
     def __init__(self, primary: SearchClient, *fallbacks: SearchClient):
         self.primary = primary
         self.providers = (primary, *fallbacks)
+        self._tried = tuple(range(len(self.providers)))  # the places in `providers` a search goes through
         self._failures: dict[int, int] = {}
         self._cool_until: dict[int, float] = {}
 
@@ -510,7 +522,17 @@ class SearchRouter:
 
     @property
     def available(self) -> bool:
-        return any(provider.available for provider in self.providers)
+        return any(self.providers[index].available for index in self._tried)
+
+    def lists_only(self) -> SearchRouter | None:
+        """This route without the providers that answer in prose, or None when it has no other. The rest keep their order
+        and their place (so a fallback is still recorded as one), and the SearXNG cool-off is shared with this route."""
+        tried = tuple(index for index in self._tried if self.providers[index].returns_list)
+        if not tried:
+            return None
+        route = copy.copy(self)  # shallow: the same clients and the same failure counts
+        route._tried = tried
+        return route
 
     async def search(self, query: str, *, timeout: float | None = None) -> str:
         return (await self.search_with_meta(query, timeout=timeout)).text
@@ -521,10 +543,12 @@ class SearchRouter:
         deadline = now + (CHAIN_DEADLINE_SECONDS if timeout is None else timeout)
         skipped_searxng: list[tuple[int, SearchClient]] = []
         last_exc: Exception | None = None
-        for index, provider in enumerate(self.providers):
+        last = self._tried[-1]
+        for index in self._tried:
+            provider = self.providers[index]
             if (
                 provider.provider == "searxng"
-                and index + 1 < len(self.providers)
+                and index != last
                 and self._cool_until.get(index, 0.0) > now
             ):
                 skipped_searxng.append((index, provider))
@@ -542,7 +566,7 @@ class SearchRouter:
                     self._failures[index] = count
                     if count >= SEARXNG_BREAKER_FAILURES:
                         self._cool_until[index] = loop.time() + SEARXNG_BREAKER_SECONDS
-                if index + 1 == len(self.providers) and not skipped_searxng:
+                if index == last and not skipped_searxng:
                     raise
                 detail = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
                 if type(exc) in (ValueError, NoResults):  # our own reasons, such as "upstream engines unresponsive"; never a body excerpt
@@ -572,6 +596,14 @@ class SearchRouter:
         if last_exc is not None:
             raise last_exc
         raise RuntimeError("no search providers configured")
+
+
+def list_route(client: SearchClient | SearchRouter | None) -> SearchClient | SearchRouter | None:
+    """The part of a search route that returns result lists, or None: for a caller that can't use a prose answer, and so
+    must not pay for one."""
+    if isinstance(client, SearchRouter):
+        return client.lists_only()
+    return client if getattr(client, "returns_list", True) else None
 
 
 def routed_search_client(

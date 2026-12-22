@@ -663,6 +663,29 @@ def test_probe_script_passes_only_a_timeout_and_requires_the_control(tmp_path):
     assert codes == {name: expected for name, (_, _, expected) in cases.items()}
 
 
+def test_every_isolation_worker_must_report_a_timeout(tmp_path):
+    """A worker that exits before returning its result must never count as a successful block."""
+    import os
+    import subprocess
+
+    cases = """
+    case $1 in
+        control) return 0 ;;
+        blocked) return 1 ;;
+        missing) exit 9 ;;
+        early) exit 0 ;;
+        *) return 2 ;;
+    esac
+    """
+    # No network calls. Keep the real parallel launch and result collection around synthetic workers.
+    script = PROBE.replace('try() {', 'try() {' + cases)
+    assert script != PROBE
+    for targets in (["blocked", "missing"], ["missing", "blocked"], ["blocked", "early"], []):
+        result = subprocess.run(["sh", "-c", script, "probe", "3", "control", *targets],
+                                env={**os.environ, "TMPDIR": str(tmp_path)}, capture_output=True)
+        assert result.returncode == 9
+
+
 async def test_cancel_during_docker_run_waits_for_the_cli_before_cleanup(tmp_path):
     docker = FakeDocker()
     docker.run_gate = asyncio.Event()
@@ -735,7 +758,7 @@ async def test_cancel_releases_the_worker_lock_while_it_waits_for_the_sandbox(ma
     from test_desktop_worker import Model, Sandbox, adopt, task_row, wait_task
 
     app = make_app()
-    entered, release = asyncio.Event(), asyncio.Event()
+    asking, entered, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     class Slow(Sandbox):
         stops = 0
@@ -746,6 +769,7 @@ async def test_cancel_releases_the_worker_lock_while_it_waits_for_the_sandbox(ma
             Slow.stops += 1
 
     async def blocked():
+        asking.set()
         await asyncio.Future()
 
     sandbox = app.sandbox = Slow()
@@ -753,13 +777,17 @@ async def test_cancel_releases_the_worker_lock_while_it_waits_for_the_sandbox(ma
     worker = adopt(app, DesktopWorker(app, sandbox))
     app.config = app.config.model_copy(update={"desktop_mode": "local"})
     task_id = await worker.enqueue(OWNER, "Example")
-    await asyncio.sleep(0.01)
+    # A cold SQLite write can take longer than a timer. Cancel the blocked model call,
+    # so the next task cannot accidentally inherit that call and block forever.
+    await asyncio.wait_for(asking.wait(), 10)
     cancelling = asyncio.create_task(worker.cancel(OWNER, task_id))
-    await asyncio.wait_for(entered.wait(), 2)
-    assert not worker.control.locked()  # the lock is not held while the sandbox lock is awaited
-    with pytest.raises(ValueError, match="shutting down"):  # but the stop is reserved: no new task can claim the container
-        await worker.enqueue(OWNER, "Another")
-    release.set()
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert not worker.control.locked()  # the lock is not held while the sandbox lock is awaited
+        with pytest.raises(ValueError, match="shutting down"):  # the stop is reserved
+            await worker.enqueue(OWNER, "Another")
+    finally:
+        release.set()
     assert await cancelling
     assert Slow.stops == 1
     await worker.enqueue(OWNER, "Another")  # reservation released

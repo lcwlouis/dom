@@ -92,3 +92,5 @@ def test_contributing_explains_cutting_a_release_from_a_tag():
     assert "Deploy from tags" in guide
     pi = (ROOT / "docs/guides/raspberry-pi.md").read_text()
     assert 'git archive "$tag"' in pi
+    assert 'git fetch --depth=1 --no-tags' in pi and ':(exclude)web/screens/baseline' in pi
+    assert 'test -f dom/web/static/app/index.html' in pi

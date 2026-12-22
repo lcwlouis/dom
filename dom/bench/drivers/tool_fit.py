@@ -98,7 +98,8 @@ def fit_cases(data: dict) -> list[dict]:
                 {"tool_calls": [{"name": tool, "arguments": entry.get("arguments", {})}]},
                 {"content": answer(entry["reply"])},
             ]},
-            "scripted_bad": {"replies": [{"content": answer(entry["reply"])}]},  # answered without the tool
+            # The model answers without the tool and persists if Dom asks it to correct the claim.
+            "scripted_bad": {"replies": [{"content": answer(entry["reply"])} for _ in range(2)]},
         })
     return cases
 

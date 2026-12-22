@@ -13,6 +13,7 @@ from dom.scheduled import JobSpec
 from dom.turn_ledger import TurnLedger, verify
 from dom.tools import JOBS_TOOL, PROPOSE_JOB_TOOL, REMIND_TOOL
 from dom.review import SERVER
+from test_artifact_journey import request_turn
 from test_owner_events import press
 from test_usage import online
 from test_scheduled_cards import _ctx, jobs_app
@@ -216,8 +217,9 @@ def call(name, args, number=1):
     return {"id": str(number), "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
 
 
-async def checked(app, text, calls=()):
-    ctx, ledger = _ctx(app), TurnLedger()
+async def checked(app, text, calls=(), *, request=None):
+    ctx = await request_turn(app, 1, text=request) if request else _ctx(app)
+    ledger = TurnLedger()
     tools = {"propose_job": PROPOSE_JOB_TOOL, "jobs": JOBS_TOOL}
     for number, (name, args) in enumerate(calls):
         result = await tools[name].handler(args, ctx)
@@ -250,9 +252,10 @@ async def test_pause_and_list_receipts_back_job_claims(make_app):
     app = app_at(make_app)
     job = await app.scheduled.create(JobSpec.model_validate(PROPOSAL), source="dashboard")
     pause = ("jobs", {"action": "pause", "job_id": job["public_id"]})
-    assert await checked(app, "I paused the job.", [pause]) == "I paused the job."
+    assert await checked(app, "I paused the job.", [pause], request="Pause the morning brief job") == "I paused the job."
     listed = ("jobs", {"action": "list"})
     assert await checked(app, "Your morning brief is paused.", [listed]) == "Your morning brief is paused."
+    assert await checked(app, "I paused the job.", [listed]) == "i haven't changed any scheduled job."
     assert await checked(app, "I resumed the job.", [listed]) == "i haven't changed any scheduled job."
     assert await checked(app, "I ran the job.", [listed]) == "i haven't changed any scheduled job."
 

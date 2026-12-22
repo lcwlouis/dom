@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import secrets
 import weakref
 from contextlib import contextmanager
 from contextvars import Context, ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import wraps
 from typing import TYPE_CHECKING
@@ -46,8 +47,9 @@ class Task:
                     self.store, chat_id=self.chat_id, task_id=self.task_id, attempt=self.attempt,
                     kind=kind, phase=phase, outcome=outcome, artifact_kind=artifact_kind, reason=reason,
                 )
-        except Exception:
-            log.warning("Could not record desktop inspection observation")
+        except Exception as exc:
+            # Never log the arguments or the exception text. Either might contain page data.
+            log.warning("Could not record desktop inspection observation (%s)", type(exc).__name__)
 
     async def recover_queued(self) -> None:
         if self.attempt is None:
@@ -94,6 +96,9 @@ class Screen:
     site: str
     at: datetime
     png: bytes
+    # This identifies one observation, not its contents. Equal images or timestamps
+    # in a later worker must still invalidate the viewer's copy.
+    key: str = field(default_factory=lambda: secrets.token_hex(16))
 
 
 # One transient slot per live worker context. No event, file or durable cache.
@@ -133,20 +138,43 @@ def permitted_screen(run, client, url: str, data: bytes, redact) -> None:
         log.warning("Could not prepare inspector screen")
 
 
-async def read_screen(app, task_id: int, attempt: int) -> dict | None:
+def _encode_png(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+async def read_screen(app, task_id: int, attempt: int, *, public_id: str, seen: str | None = None) -> dict | None:
+    """Return a fresh permitted observation or revalidate the viewer's existing one."""
     key = (id(app.store), app.owner_id, task_id)
     current = _live.get(key)
     if not current or current.attempt != attempt or current.screen is None:
         return None
-    captured = weakref.ref(current.screen)
-    denied = await app.desktop_permissions.resolve("visit_site", current.screen.site) == "never"
-    shot = captured()
-    if shot is None or _live.get(key) is not current or current.screen is not shot or current.attempt != attempt:
+    shot = current.screen
+
+    def valid(denied: bool) -> bool:
+        if _live.get(key) is not current or current.screen is not shot or current.attempt != attempt:
+            return False
+        if denied or not 0 <= (datetime.now(timezone.utc) - shot.at).total_seconds() < SCREEN_TTL:
+            current.screen = None
+            return False
+        return True
+
+    result = {"host": shot.host, "at": shot.at.isoformat(), "key": shot.key}
+    if seen == shot.key:
+        result["unchanged"] = True
+    else:
+        if not valid(await app.desktop_permissions.resolve("visit_site", shot.site) == "never"):
+            return None
+        result["png"] = await asyncio.to_thread(_encode_png, shot.png)
+
+    # A task can stop, change attempt or lose permission during encoding. A matching
+    # key is only a bandwidth hint and never bypasses any of these checks.
+    row = await app.store.get_desktop_task(app.owner_id, task_id)
+    if (not row or row["public_id"] != public_id or row["status"] != "running"
+            or row["attempt"] != attempt or row.get("guest_chat_id") is not None):
         return None
-    if denied or (datetime.now(timezone.utc) - shot.at).total_seconds() >= SCREEN_TTL:
-        current.screen = None
+    if not valid(await app.desktop_permissions.resolve("visit_site", shot.site) == "never"):
         return None
-    return {"host": shot.host, "at": shot.at.isoformat(), "png": base64.b64encode(shot.png).decode("ascii")}
+    return result
 
 
 _current: ContextVar[Task | None] = ContextVar("desktop_inspection", default=None)

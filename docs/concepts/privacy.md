@@ -179,7 +179,9 @@ are combined into fewer images, their times intact; a clip with no slot left is
 described by the media model instead (the turn waits for that description no longer than the catch-up wait, else it
 gets the transcript and a note that the frames did not fit, and the job goes on for later turns), and the Turn log says so. A kept strip is a
 JPEG in the same private `media/` folder as the photos Dom sends (`<message
-id>-strip<N>.jpg`), counted in `studio.keep_cap_mb` and removed with the oldest
+id>-<batch>-strip<N>.jpg`). A new batch keeps an edit's frames separate from the
+previous clip. Older names without a batch still work. These files count toward
+`studio.keep_cap_mb` and are removed with the oldest
 files; once Dom has answered, the media model describes the strips from those
 files (one call per strip, each told what came before, joined with the
 transcript) so a later turn remembers the clip. If the strips are gone by then,
@@ -254,11 +256,17 @@ The dashboard's search box covers chats (FTS5), memory files, briefs, reminders,
 owner-only. Messages from the owner DM show in full; a message from any other chat comes back as a one-line preview, and
 the API sends no more than that.
 
-Dom's `search` tool follows the scope. In the owner DM it covers the same items as the dashboard. In a friend's DM or a
-group it searches that chat's own history and the note lines of the knowledge index that chat may see: `MEMORY.md`
-lines, that chat's own note (whatever its lines are tagged), the notes of people present, and place, project and goal
-lines tagged for that chat or `{any}` (an untagged line in those notes is for the owner DM only). `private/` and other
-chats' lines cannot surface, whatever the model asks for. The code checks the scope on every call.
+The dashboard's search also finds the owner's private artifacts by title. It returns the title and whether it is a
+document or code, never any of the text, and it leaves out older versions and deleted artifacts. Titles are matched by
+words only and stay out of the meaning index. The card Dom sent for an artifact is a message in the owner DM, so its line
+(the title and version) still shows under Chats, after a deletion too.
+
+Dom's `search` tool follows the scope. In the owner DM it covers the same items as the dashboard except artifacts, which
+he opens only through his `artifact` tool, in the chat or thread they came from. In a friend's DM or a group it searches
+that chat's own history and the note lines of the knowledge index that chat may see: `MEMORY.md` lines, that chat's own
+note (whatever its lines are tagged), the notes of people present, and place, project and goal lines tagged for that chat
+or `{any}` (an untagged line in those notes is for the owner DM only). `private/` and other chats' lines cannot surface,
+whatever the model asks for. The code checks the scope on every call.
 
 The memory export is a zip of `SOUL.md`, `memory/`, `private/`, skills and presets, built off the event loop with a size
 cap. It never holds `.env`, `state.db`, transcripts or backups; use `dom backup` for a full copy. Only the owner can get it,
@@ -356,9 +364,11 @@ Cloudflare. Keep local bearer-token testing on loopback.
 - **Nager.Date** (only when `[world] country` is set) receives the configured country code and the year, in a plain
   HTTPS request about once a day, to answer with the public holidays for Dom's turn note. No key, place, chat or
   personal text is sent.
-- **The web search provider and the chat model** (only when `[world]` has a place or country and a search route is set,
-  unless `[world] news` is off) receive that place or country name in a few searches each evening, and the model gets
-  the numbered result titles and snippets to pick from. No chat text or private note is part of either request. Only
+- **The web search provider and the chat model** (only when `[world]` has a place or country and a search provider that
+  returns result lists is set, unless `[world] news` is off) receive that place or country name in a few searches each
+  evening, and the model gets the numbered result titles and snippets to pick from. The searches follow your provider
+  order but pass over OpenRouter web, whose prose answers have no titles to keep, so with OpenRouter first they go to
+  your next provider under its own data policy. No chat text or private note is part of either request. Only
   a result's own title and domain are kept, filtered for anything that reads as an instruction, and they may reach
   every chat as headlines marked as untrusted web text. The triage model also reads the night's few kept headlines, as
   public web text, in one call that screens them.

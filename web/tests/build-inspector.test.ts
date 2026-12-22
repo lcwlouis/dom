@@ -487,4 +487,13 @@ it("only displays fresh, connected evidence for this running task and attempt", 
     assert.equal(currentScreen(desk, { ...snapshot, ...changed }, now), undefined);
   }
   assert.equal(currentScreen(makeDesk({ task }), snapshot, now), undefined);
+  const previous = { ...screen, key: "a".repeat(32) };
+  const { png, ...capture } = previous;
+  const rechecked = { ...desk, screen: { ...capture, unchanged: true as const } };
+  assert.equal(currentScreen(rechecked, snapshot, now, previous), previous);
+  assert.equal(currentScreen(rechecked, snapshot, now), undefined);
+  assert.equal(currentScreen(rechecked, snapshot, now + 60_000, previous), undefined);
+  for (const changed of [{ key: "b".repeat(32) }, { at: "later" }, { taskId: "other" }, { attempt: 2 }, { host: "old" }]) {
+    assert.equal(currentScreen(rechecked, snapshot, now, { ...previous, ...changed }), undefined);
+  }
 });

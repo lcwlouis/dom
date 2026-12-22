@@ -1,15 +1,103 @@
 """Work before first text, and the evidence left for the turn report."""
 
+import asyncio
 import json
-from datetime import timezone
+import threading
+from datetime import timedelta, timezone
 
 import pytest
 
 from dom import notes
 from dom.home import Home
+from dom.presence import parse_habits
 from dom.prompt import PromptCache
 from test_turn_report import call, turn_report
-from tghelpers import FRIEND, GROUP, OWNER
+from tghelpers import FINAL, FRIEND, GROUP, OWNER
+
+
+@pytest.mark.parametrize("source", ["chat", "reminder"])
+async def test_legacy_memory_reads_stay_off_the_event_loop(make_app, monkeypatch, source):
+    app = make_app(contents=(FINAL,))
+    event_thread = threading.get_ident()
+    threads = []
+    original = Home.read
+
+    def read(home, rel):
+        if rel in ("memory/MEMORY.md", "private/NOTES.md", "private/USER.md"):
+            threads.append(threading.get_ident())
+        return original(home, rel)
+
+    monkeypatch.setattr(Home, "read", read)
+    now = app.dispatch.now()
+    if source == "chat":
+        await app.dispatch._compose_turn(
+            OWNER, "owner_dm", None, None, [], now + timedelta(minutes=5), 0, False, parse_habits(""),
+        )
+    else:
+        await app.dispatch.reminders._in_character(OWNER, "Open the window", now.isoformat())
+    assert threads and event_thread not in threads
+
+
+async def test_an_earlier_slow_read_cannot_restore_memory_removed_by_another_turn(make_app, monkeypatch):
+    app, cache = make_app(), PromptCache()
+    path = app.home.root / "memory/MEMORY.md"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("- no longer visible")
+    now = app.dispatch.now()
+    started, release = asyncio.Event(), threading.Event()
+    loop, original = asyncio.get_running_loop(), Home.read
+
+    def delayed(home, rel):
+        body = original(home, rel)
+        if rel == "memory/MEMORY.md" and "no longer visible" in body:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+        return body
+
+    monkeypatch.setattr(Home, "read", delayed)
+    slow = asyncio.create_task(cache.for_turn(app.home, "group", GROUP, [], now))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        path.write_text("- current")
+        fresh = await cache.for_turn(app.home, "owner_dm", OWNER, [], now)
+    finally:
+        release.set()
+    assert (await slow).memory_text == fresh.memory_text == "- current"
+    assert cache.loaded(GROUP, "group")[0] == "- current"
+
+
+async def test_a_reminder_never_repeats_a_deleted_line_from_a_warm_prefix(make_app):
+    app, cache = make_app(), PromptCache()
+    path = app.home.root / "memory/MEMORY.md"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("- old line")
+    now = app.dispatch.now()
+    assert (await cache.for_turn(app.home, "group", GROUP, [], now)).memory_text == "- old line"
+    path.write_text("- current")
+    assert await cache.memory_text(app.home, now) == "- current"
+    assert cache.loaded(GROUP, "group")[0] == "- current"
+
+
+async def test_a_cache_clear_during_a_first_read_does_not_repopulate_the_chat(make_app, monkeypatch):
+    app, cache = make_app(), PromptCache()
+    loop, original = asyncio.get_running_loop(), Home.read
+    started, release = asyncio.Event(), threading.Event()
+
+    def delayed(home, rel):
+        if rel == "memory/MEMORY.md":
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+        return original(home, rel)
+
+    monkeypatch.setattr(Home, "read", delayed)
+    slow = asyncio.create_task(cache.for_turn(app.home, "group", GROUP, [], app.dispatch.now()))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        cache.clear_chat(GROUP)
+    finally:
+        release.set()
+    await slow
+    assert cache.loaded(GROUP, "group") == (None, {}, None)
 
 
 @pytest.mark.parametrize("scope, chat", [("owner_dm", OWNER), ("group", GROUP), ("friend_dm", FRIEND)])

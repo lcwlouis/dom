@@ -97,6 +97,36 @@ async def test_preset_buttons_work_only_in_owner_dm(make_app):
     assert (await app.store.list_chats("approved"))[0]["preset"] == ""
 
 
+async def test_for_chat_reads_soul_and_presets_away_from_incoming_messages(make_app, monkeypatch):
+    import threading
+
+    from dom import traits
+
+    app = make_app()
+    await approve(app, GROUP)
+    put(app.home, "presets/calm.md", "Calm overlay.")
+    await app.store.set_chat_preset(GROUP, "calm")
+    loop = threading.current_thread()
+    reads = []
+    home_type = type(app.home)
+    original, preset = home_type.read, home_type.preset
+
+    def read(self, rel, *args, **kwargs):
+        reads.append((rel, threading.current_thread()))
+        return original(self, rel, *args, **kwargs)
+
+    def get_preset(self, name):
+        reads.append((name, threading.current_thread()))
+        return preset(self, name)
+
+    monkeypatch.setattr(home_type, "read", read)
+    monkeypatch.setattr(home_type, "preset", get_preset)
+    _, chosen = await traits.for_chat(app.home, app.store, GROUP)
+    assert chosen and chosen.name == "calm"
+    assert {"SOUL.md", "calm"} <= {rel for rel, _ in reads}
+    assert not [rel for rel, thread in reads if thread is loop]
+
+
 async def test_global_preset_layers_under_the_chat_preset_and_overrides(make_app):
     from dom.traits import for_chat
 

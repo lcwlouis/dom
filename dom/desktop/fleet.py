@@ -7,12 +7,15 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
+from contextvars import Context
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING
 
 from dom import projects, workspace
 from dom.config import HOST_NAME
+from dom.cross_chat import CARD_LIFETIME
 from dom.desktop.client import SandboxError
 from dom.desktop.files import drop_stale
 from dom.desktop.sandbox import DEFAULT, GUEST, SELF_WORK, Host, LocalSandbox, RemoteSandbox, read_free_memory_mb
@@ -42,8 +45,13 @@ class Lane:
             return "stopping"
         return self.sandbox.status()
 
+    def reserved(self) -> bool:
+        # An approval can yield before the task row exists. Keep its lane until it launches or is refused.
+        return self.worker.control.locked() or self.worker.busy()
+
     def idle(self) -> bool:
-        return not self.worker.busy() and self.status() in ("stopped", "error")
+        return (not self.reserved() and self.status() in ("stopped", "error")
+                and not getattr(self.sandbox, "removal_failed", False))
 
 
 GUEST_ONLY = "that desktop is kept for tasks that groups and friends ask for"
@@ -66,6 +74,8 @@ class DesktopFleet:
         self._factory = sandbox_factory or self._build
         self._options = worker_options
         self.lanes: dict[str, Lane] = {}
+        self._warming: asyncio.Task | None = None
+        self._warming_for: int | None = None
         non_guest = [h.config for h in self.hosts if not h.config.guest]
         first = non_guest[0] if non_guest else (self.hosts[0].config if self.hosts else None)
         self.default = first.name if first is not None and first.mode == "remote" else DEFAULT
@@ -108,6 +118,8 @@ class DesktopFleet:
             sandbox = self._factory(host, name)
             worker = DesktopWorker(self.app, sandbox, container=name, **self._options)
             self.lanes[name] = lane = Lane(name, host, sandbox, worker)
+            if isinstance(sandbox, LocalSandbox):
+                sandbox.reserved = lane.reserved
             if self.for_guests(lane):
                 worker.guest_admit = partial(self._guest_refusal, lane)
         return self.lanes[name]
@@ -141,7 +153,15 @@ class DesktopFleet:
 
     async def drop_idle(self) -> None:
         for name, lane in list(self.lanes.items()):
-            if name not in self.permanent and lane.idle():
+            if name in self.permanent or self.lanes.get(name) is not lane or not lane.idle():
+                continue
+            if isinstance(lane.sandbox, LocalSandbox) and lane.status() == "error":
+                # Do not unregister a container before Docker confirms it is gone.
+                try:
+                    await lane.sandbox.stop()
+                except SandboxError:
+                    continue
+            if self.lanes.get(name) is lane and lane.idle():
                 del self.lanes[name]
                 lane.host.sandboxes.pop(name, None)
                 if (close := getattr(lane.sandbox, "close", None)) is not None:
@@ -165,7 +185,7 @@ class DesktopFleet:
         )
         if others:
             return lane, f"another desktop container is running ({', '.join(others)})"
-        busy = [other.name for other in self.lanes.values() if other.host is lane.host and other is not lane and other.worker.busy()]
+        busy = [other.name for other in self.lanes.values() if other.host is lane.host and other is not lane and other.reserved()]
         return lane, await lane.host.refusal(lane.sandbox, busy=busy)
 
     def available(self) -> bool:
@@ -203,21 +223,87 @@ class DesktopFleet:
             return None
         freed = False
         for other in list(self.lanes.values()):
-            idle = other.status() == "ready" and not other.worker.busy()
+            idle = other.status() == "ready" and not other.reserved()
             if other is not lane and other.host is lane.host and idle and (stop := getattr(other.sandbox, "stop", None)) is not None:
                 try:
-                    await stop()
+                    if isinstance(other.sandbox, LocalSandbox):
+                        # The owner can claim the computer while we wait for its lock.
+                        if not await other.sandbox.stop_if_idle(reclaim=True):
+                            continue
+                    else:
+                        await stop()
                     freed = True
                 except SandboxError as exc:
                     log.warning("could not stop an idle desktop container to make room for a guest task (%s)", exc)
         return await self._refusal(lane) if freed else reason
 
+    def prepare_owner_computer(self, proposal_id: int) -> None:
+        """Overlap a local cold start with the wait for a card. No brief or task is passed here."""
+        lane = self.lanes.get(self.default)
+        if (lane is None or lane.host.config.mode != "local" or self.for_guests(lane)
+                or lane.status() != "stopped" or self.app.stopping
+                or self._warming is not None and not self._warming.done()):
+            return
+        self._warming_for = proposal_id
+        self._warming = asyncio.create_task(self._prepare(lane, proposal_id), context=Context())
+
+    async def release_preparation(self, proposal_id: int) -> None:
+        """The owner declined this card or it expired. Leave a computer in actual use alone."""
+        if self._warming_for != proposal_id or self._warming is None:
+            return
+        lane = self.lanes.get(self.default)
+        if lane is None:
+            return
+        async with lane.worker.control:
+            if self._warming_for != proposal_id or lane.worker.busy() or lane.worker._held():
+                return
+            self._warming_for = None
+            if not self._warming.done():
+                self._warming.cancel()
+                return
+        if isinstance(lane.sandbox, LocalSandbox):
+            try:
+                await lane.sandbox.stop_preparation(proposal_id)
+            except SandboxError:
+                log.warning("Could not stop the unused prepared desktop")
+
+    async def _prepare(self, lane: Lane, proposal_id: int) -> None:
+        try:
+            row = await self.app.store.get_proposal(proposal_id)
+            if (not row or row["status"] != "pending" or row["kind"] != "desktop_task"
+                    or lane.worker.busy() or lane.worker.control.locked() or lane.worker._held()):
+                return
+            if await self._refusal(lane):
+                return
+            row = await self.app.store.get_proposal(proposal_id)
+            if not row or row["status"] != "pending" or row["kind"] != "desktop_task":
+                return
+            if (self.app.stopping or lane.status() != "stopped" or lane.worker.busy()
+                    or lane.worker.control.locked() or lane.worker._held()):
+                return
+            remaining = datetime.fromisoformat(row["created_at"]) + CARD_LIFETIME - self.app.dispatch.now()
+            if remaining.total_seconds() <= 0:
+                return
+            # LocalSandbox serializes concurrent starts, checks admission under the host lock and
+            # starts its normal idle timer. Never hold worker.control during a slow startup.
+            if isinstance(lane.sandbox, LocalSandbox):
+                await lane.sandbox.ensure_running(preparation=proposal_id, card_seconds=remaining.total_seconds())
+            else:
+                await lane.sandbox.ensure_running()
+        except Exception as exc:
+            # The card still decides the task. Never turn a failed optimization into a retry of it.
+            log.warning("Desktop preparation skipped (%s)", type(exc).__name__)
+
     async def _refusal(self, lane: Lane) -> str | None:
         if lane.host.config.mode == "local" and lane.name != GUEST and await workspace.check_cap(self.app, fresh=True):
             return workspace.FULL_MESSAGE  # the mounted folder is over its cap: no new desktop work until it is cleared
-        if lane.status() == "ready":
+        warming = self._warming if lane.name == self.default else None
+        if lane.status() == "stopping" or (warming and not warming.done() and warming.cancelling()):
+            return "the desktop is still stopping; try again in a moment"
+        if lane.status() == "ready" or (lane.status() == "starting" and warming and not warming.done()
+                                        and self._warming_for is not None and getattr(lane.sandbox, "start_admitted", False)):
             return None  # it already holds its slot
-        busy = [other.name for other in self.lanes.values() if other.host is lane.host and other is not lane and other.worker.busy()]
+        busy = [other.name for other in self.lanes.values() if other.host is lane.host and other is not lane and other.reserved()]
         return await lane.host.refusal(lane.sandbox, busy=busy, memory=lane.host.config.mode == "local")
 
     async def enqueue_guest(self, brief: str, chat_id: int, title: str, asker: str) -> int:
@@ -372,6 +458,10 @@ class DesktopFleet:
             log.warning("could not report desktop task %s (%s)", row["id"], type(exc).__name__)
 
     async def close(self) -> None:
+        if self._warming is not None and not self._warming.done():
+            if not self._warming.cancelling():
+                self._warming.cancel()
+            await asyncio.gather(self._warming, return_exceptions=True)
         await stop_sweep(self.app)
         lanes = list(self.lanes.values())
         for lane in lanes:

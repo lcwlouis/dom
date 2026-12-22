@@ -183,10 +183,11 @@ async def test_reply_recheck_uses_one_fresh_plugin_snapshot_and_no_reminder_scan
 
         monkeypatch.setattr(obj, name, counted)
 
+    count_read(app.store, "stage_plugins")  # returns the inventory while holding the store lock
     count_read(app.store, "list_plugins")
     count_read(app.dispatch.reminders, "active")
     for _ in range(2):
         reads.clear()
         _, (build,) = await app.dispatch._work_now(OWNER)
         assert build["review"] and not build["live"]
-        assert reads == ["list_plugins"]
+        assert reads == ["stage_plugins"]

@@ -557,3 +557,50 @@ async def test_checking_whether_dom_is_asleep_never_writes_presence(make_app, br
     monkeypatch.setattr(app.store, "set_presence", record)
     await command(app, "/weather", msg_id=74)
     assert written == []  # command handling holds no chat lock, so it must not write the presence row
+
+
+@pytest.mark.parametrize("change", ["blocked", "new note"])
+async def test_command_still_permitted_at_handoff(make_app, browser, monkeypatch, change):
+    app = make_app()
+    manifest = SURFACES.replace('description = "Weather right now"', 'description = "W"\nscopes = ["group"]')
+    await approve(app, browser, manifest=manifest, monkeypatch=monkeypatch)
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Club")
+    calls = fake_runner(app, monkeypatch)
+    resolve = app.plugins.approved_folder
+
+    async def while_resolving(plugin):
+        folder = await resolve(plugin)
+        if change == "blocked":
+            await app.store.set_chat_auth_status(GROUP, "blocked")
+        else:
+            app.home.scoped(allow_private=True)._write_regular("private/USER.md", "our quiet retreat in Verona\n")
+        return folder
+
+    monkeypatch.setattr(app.plugins, "approved_folder", while_resolving)
+    await command(app, "/weather our quiet retreat in Verona", chat=GROUP, sender=FRIEND)
+    assert calls == []
+    if change == "blocked":
+        assert app.bot.of("send", GROUP) == []
+
+
+async def test_command_private_reference_read_off_loop_or_refused(make_app, browser, monkeypatch):
+    import threading
+
+    app = make_app()
+    await approve(app, browser, monkeypatch=monkeypatch)
+    calls = fake_runner(app, monkeypatch)
+    loop = threading.current_thread()
+    threads = []
+
+    class Facts:
+        def private(self, *args):
+            threads.append(threading.current_thread())
+            if len(threads) > 1:
+                raise OSError("private source details")
+            return []
+
+    monkeypatch.setattr(app.home.layered, "facts", Facts())
+    await command(app, "/weather Paris")
+    assert threads and loop not in threads and len(calls) == 1
+    await command(app, "/weather Verona", msg_id=41)
+    assert len(calls) == 1 and "private source details" not in str(app.bot.of("send", OWNER))

@@ -14,7 +14,10 @@ async function fixture(page: Page) {
   const problems: string[] = [];
   page.on("request", req => {
     const url = new URL(req.url());
-    if (url.host !== "127.0.0.1:" + PREVIEW_PORT || url.pathname === "/never-load") problems.push(url.href);
+    // WebKit reports chat's local image blobs here too. Still reject foreign origins and the trap image.
+    const localImage = url.protocol === "blob:" && req.resourceType() === "image";
+    if (url.origin !== "http://127.0.0.1:" + PREVIEW_PORT || (url.protocol !== "http:" && !localImage)
+        || url.pathname === "/never-load") problems.push(url.href);
   });
   page.on("pageerror", error => problems.push(error.message));
   page.on("console", message => { if (/content security policy/i.test(message.text())) problems.push(message.text()); });
@@ -33,8 +36,10 @@ async function fixture(page: Page) {
     if (key === other) return route.fulfill({ json: { ...code, history: history().slice(0, 1), body: "<script>alert(1)</script><img src='/never-load'>" } });
     const version = Number(url.searchParams.get("version") ?? bodies.length);
     if (key !== id || deleted || !bodies[version - 1]) return route.fulfill({ status: 404, json: {} });
-    if (!action) return route.fulfill({ json: read(version) });
-    if (action === "download") return route.fulfill({ body: bodies[version - 1], headers: { "Content-Disposition": "attachment; filename=weekend.md" } });
+    if (!action) {
+      const doc = read(version);
+      return route.fulfill({ json: url.searchParams.get("metadata") === "true" ? { ...doc, body: undefined } : doc });
+    }
     const data = request.postDataJSON();
     writes.push({ action, ...data });
     if (data.base_version !== bodies.length) return route.fulfill({ status: 409, json: {} });
@@ -48,16 +53,28 @@ async function fixture(page: Page) {
   return { bodies, problems, writes };
 }
 
-test("a pinned version previews safely, downloads, compares, restores and deletes", async ({ page }) => {
+test("a download serves the exact version open in the reader", async ({ page }) => {
+  // An intercepted route doesn't produce a WebKit download. Exercise the attachment headers and bytes from Dom.
+  const list = await page.request.get("/api/artifacts/list");
+  expect(list.ok()).toBeTruthy();
+  const doc = (await list.json()).items.find((item: { title: string }) => item.title === "Station picnic");
+  expect(doc.current_version).toBe(2);
+  for (const [version, body] of [[1, "Café at noon."], [2, "Museum at two."]] as const) {
+    await page.goto(index + "?id=" + doc.id + "&version=" + version);
+    const download = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Download v" + version }).click();
+    expect(await readFile(await (await download).path(), "utf8")).toBe("# Picnic\n\n" + body + "\n");
+  }
+});
+
+test("a pinned version previews safely, compares, restores and deletes", async ({ page }) => {
   const { bodies, problems, writes } = await fixture(page);
   await page.setViewportSize({ width: 375, height: 700 });
   await page.goto(link + "&download=1");
   await expect(page.getByRole("heading", { name: "Weekend", exact: true })).toBeVisible();
   await expect(page.locator("[data-artifact-reader] img")).toHaveCount(0);
   await expect(page.locator("[data-artifact-reader] .markdown a")).toHaveCount(0);
-  const download = page.waitForEvent("download");
-  await page.getByRole("link", { name: "Download v1" }).click();
-  expect(await readFile(await (await download).path(), "utf8")).toBe(original);
+  await expect(page.getByRole("link", { name: "Download v1" })).toHaveAttribute("href", "/api/artifacts/" + id + "/download?version=1");
   await page.getByRole("button", { name: "Source", exact: true }).click();
   await expect(page.locator("[data-artifact-reader] pre")).toContainText("# Weekend");
   await page.getByRole("button", { name: "Latest v2" }).click();
@@ -180,6 +197,10 @@ test("a source jump selects an exact version in its own side thread", async ({ p
       id: 42, msg_id: 42, mine: false, who: "Dom", text: "Done.", at: "2026-11-23T00:00:00Z",
       origin: "artifact", edited: false, media: null, artifact: { id: other, version: 1, title: "Weekend itinerary" },
     });
+    if (sent.length) data.messages.push({
+      id: 43, msg_id: 43, mine: true, who: "You", text: "Use headings", at: "2026-11-23T00:01:00Z",
+      origin: "web", edited: false, media: null,
+    });
     await route.fulfill({ json: data });
   });
   await page.route("**/api/talk/send", route => {
@@ -197,6 +218,7 @@ test("a source jump selects an exact version in its own side thread", async ({ p
   await page.locator("#side-draft").press("Enter");
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]).toEqual({ text: "Use headings", artifact_id: other, artifact_version: 1, thread: -1 });
+  await expect(page.getByRole("log", { name: /^Side thread/ }).locator('[data-message="43"]')).toBeInViewport();
   await expect(page.getByText("Revising Weekend itinerary · v1")).toHaveCount(0);
   expect(problems).toEqual([]);
 });
@@ -255,4 +277,102 @@ test("long drafts bring confirmations into view and return focus on cancel", asy
     await expect(trigger).toBeInViewport();
   }
   expect(writes).toEqual([]);
+});
+
+test("a pinned artifact refreshes just its version history and still notices deletion", async ({ page }) => {
+  const { bodies } = await fixture(page);
+  const reads: URL[] = [];
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith("/artifacts/" + id)) reads.push(url);
+  });
+  await page.goto(link);
+  await expect(page.getByRole("button", { name: "Latest v2" })).toBeVisible();
+  bodies.push("A new revision");
+  const refresh = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await refresh();
+  await expect(page.getByRole("button", { name: "Latest v3" })).toBeVisible();
+  expect(reads.map(u => u.searchParams.get("metadata"))).toEqual([null, "true"]);
+  expect(reads.map(u => u.searchParams.get("version"))).toEqual(["1", "1"]);
+  await expect(page.getByText("Sunday · beach", { exact: false })).toBeVisible();
+  await page.route("**/api/artifacts/**", route => route.fulfill({ status: 404, json: {} }));
+  await refresh();
+  await expect(page.getByText("Artifact unavailable")).toBeVisible();
+  await expect(page.locator("[data-artifact-reader]")).not.toContainText("Weekend");
+});
+
+test("an unsuccessful background check never erases an actionable save error", async ({page}) => {
+  await fixture(page);
+  await page.route("**/api/artifacts/*/edit", route => route.fulfill({status: 403, json: {}}));
+  await page.goto(index + "?id=" + id);
+  await page.getByRole("button", {name: "Edit", exact: true}).click();
+  const editor = page.getByRole("textbox", {name: "Artifact source"});
+  await editor.fill("Keep this draft");
+  await page.getByRole("button", {name: "Save version"}).click();
+  await expect(page.getByText(/Save was refused/)).toBeVisible();
+  await page.route("**/api/artifacts/**", route => route.fulfill({status: 503, json: {}}));
+  const response = page.waitForResponse(r => r.status() === 503 && r.url().includes("/artifacts/"));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await (await response).finished();
+  await expect(page.getByText(/Couldn’t check this version/)).toBeVisible();
+  await expect(page.getByText(/Save was refused/)).toBeVisible();
+  await expect(editor).toHaveValue("Keep this draft");
+});
+
+test("All artifacts returns to the existing list entry, even after changing versions", async ({ page }) => {
+  await fixture(page);
+  await page.goto(index);
+  await expect(page.locator(`a[href*="id=${id}"]`)).toBeVisible();
+  const position = await page.evaluate(() => history.state.routeIndex);
+  await page.locator(`a[href*="id=${id}"]`).click();
+  await page.getByRole("button", { name: "History" }).click();
+  await page.getByRole("button", { name: /^v1 / }).click();
+  await page.getByRole("button", { name: "All artifacts" }).click();
+  await expect(page.locator(`a[href*="id=${id}"]`)).toBeVisible();
+  expect(await page.evaluate(() => history.state.routeIndex)).toBe(position);
+  await page.goForward();
+  await expect(page.getByRole("button", { name: "Latest v2" })).toBeVisible();
+});
+
+test("a hidden reader drops a slow check, then rechecks the pinned permission once on return", async ({page}) => {
+  await fixture(page);
+  await page.goto(link);
+  await expect(page.getByRole("button", { name: "Latest v2" })).toBeVisible();
+  let checks = 0;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/artifacts/**", async route => {
+    checks++;
+    if (checks === 1) {
+      await held;
+      return route.fallback();
+    }
+    return route.fulfill({status: 404, json: {}});
+  });
+  const visible = (show: boolean) => page.evaluate(show => {
+    Object.defineProperty(document, "hidden", { value: !show, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, show);
+  try {
+    await visible(true);
+    await expect.poll(() => checks).toBe(1);
+    await visible(true);
+    await visible(false);
+    expect(checks).toBe(1);
+    await visible(true);
+    await expect(page.getByText("Artifact unavailable")).toBeVisible({ timeout: 2000 });
+    expect(checks).toBe(2);
+  } finally {
+    release();
+  }
+});
+
+test("a direct draft link replaces only itself on All artifacts", async ({page}) => {
+  await fixture(page);
+  await page.goto("/app/today");
+  await page.goto(link);
+  await page.getByRole("button", { name: "All artifacts" }).click();
+  await expect(page).toHaveURL(new RegExp(index + "$"));
+  await page.goBack();
+  await expect(page).toHaveURL(/\/app\/today$/);
 });

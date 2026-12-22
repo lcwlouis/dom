@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from xml.sax.saxutils import escape
 
-from dom import notes, secret_guard, turn_log, word_diff
+from dom import memory_correction, notes, secret_guard, turn_log, word_diff
 from dom.agent import malformed_shape, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.interests import NOT_A_SEED
@@ -821,9 +821,16 @@ class MemoryPass:
             removed = [part for op in ops if isinstance(op, dict) and op.get("op") == "remove"
                        and isinstance(op.get("old"), str) for part in op["old"].split("\n") if part.strip()]
             check = _RemovalCheck(messages, chat_id, lines, removed, self._today())
+        asked = await self.app.store.pac_read(memory_correction.asked, [m.id for m in messages]) if scope == "owner_dm" else ()
         queue = deque((op, False) for op in ops)
         while queue:
             op, again = queue.popleft()
+            if asked and isinstance(op, dict):
+                rel = memory_target(op["file"], scope, chat_id)[0] if isinstance(op.get("file"), str) else None
+                if held_back := next((item for item in asked if item.holds_line(rel, op.get("old"), op.get("text"))), None):
+                    turn_log.event("memory_op", op=None, result=held_back.WHY)
+                    whole = False
+                    continue
             if isinstance(op, dict) and op.get("op") == "question":
                 if held and not consolidation:  # a tidy-up may yet be dropped: only the first reply asks
                     await self._question(home, chat_id, offered, op, messages)

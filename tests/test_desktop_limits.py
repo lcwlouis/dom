@@ -75,6 +75,7 @@ async def test_when_time_runs_out_the_task_wraps_up_and_reports_how_far_it_got(m
     assert "the working time ran out while this was running" in first
     assert second == NOT_RUN  # every call of the reply is still answered
     wrap_up = app.client.requests[2]
+    assert wrap_up[2] is True
     assert [schema["function"]["name"] for schema in wrap_up[1]] == ["finish"]
     assert "working time of this task is about to run out" in wrap_up[0][-1]["content"]
     [card] = [c for c in app.bot.of("send", OWNER) if "Keep going" in str(c[3].get("reply_markup"))]

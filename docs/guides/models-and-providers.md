@@ -31,6 +31,10 @@ credentials. To disable web search, remove `[models.search]`. See the
 [configuration reference](../reference/configuration.md) for per-role fallback chains
 (`[[models.<role>.fallbacks]]`, triage included) and all defaults.
 
+While answering a chat, Dom can reuse a working local fallback for the next tool round if each earlier local
+server just spent at least a second trying to connect and failed. He checks the configured order again after
+ten seconds or on the next answer. A hosted fallback always waits for its turn in the order you chose.
+
 ## Change providers in the dashboard
 
 The dashboard's Settings page edits the chat, triage, media, drafting, search

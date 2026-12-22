@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 JOURNALED: dict[str, frozenset[str]] = {
     "remind": frozenset({"create", "update", "cancel"}),
     "between_chats": frozenset({"add", "remove", "drop"}),
+    "jobs": frozenset({"pause", "resume"}),
     "goals": frozenset({"create", "update", "set_status", "note", "link_reminder", "unlink_reminder"}),
     "files": frozenset({"write", "move", "delete"}),
     "calendar": frozenset({"create_calendar", "add", "move", "delete"}),
@@ -99,7 +100,7 @@ async def before(app, tool: str, action: str, args: dict) -> dict[str, Any]:
 
 
 def journal_arguments(tool: str, action: str, arguments: str) -> str:
-    if tool in {"files", "calendar", "message_chat"}:
+    if tool in {"files", "calendar", "message_chat", "jobs"}:
         return json.dumps({"action": action})
     return arguments
 
@@ -122,6 +123,17 @@ async def outcome(app, effect: dict) -> Outcome:
     if effect["tool"] == "remind":
         return await _reminder(app, effect)
     tool, action = effect["tool"], effect["action"]
+    if tool == "jobs":
+        made = receipt_for(app, effect)
+        if made is None:
+            return Outcome("not_done", "didn't get to change that scheduled job.")
+        line = _receipt_line(made)
+        current = await app.store.get_job(effect["object_id"])
+        if current is None or current["public_id"] != made.facts["id"]:
+            line += " it's been deleted since."
+        elif current["status"] != made.facts["status"]:
+            line += f" it's {current['status']} now."
+        return Outcome("done", line)
     if tool == "desktop_revision":
         from dom.desktop.revisions import history, state
         bound = effect["object"]
@@ -194,6 +206,8 @@ def receipt_for(app, effect: dict) -> Receipt | None:
             "text": then["text"], "when": _local(app, then["due_at"]), "repeat": then["repeat"],
             "already_set": then.get("already_set", False),
         }, True)
+    if tool == "jobs":
+        return Receipt(tool, action, "done", {"id": then["public_id"], "status": then["status"]}, True)
     if tool == "goals":
         facts = {"id": then["public_id"], "text": then["text"], "status": then["status"]}
         if action == "update" and "target_date" in json.loads(effect["arguments"]):

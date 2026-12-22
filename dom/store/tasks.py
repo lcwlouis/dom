@@ -432,8 +432,10 @@ class TasksMixin:
         ))
 
     async def self_tasks(self, status: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        condition = "WHERE status = ?" if status is not None else ""
+        params = (status, limit) if status is not None else (limit,)
         return await self._run(lambda: [dict(row) for row in self._conn.execute(
-            "SELECT * FROM self_tasks WHERE (? IS NULL OR status = ?) ORDER BY id DESC LIMIT ?", (status, status, limit),
+            f"SELECT * FROM self_tasks {condition} ORDER BY id DESC LIMIT ?", params,
         )])
 
     async def update_self_task(
@@ -510,8 +512,25 @@ class TasksMixin:
 
     # ---- plugins ---------------------------------------------------------
 
-    async def stage_plugins(self, manifests: list[tuple[str, str, str]]) -> None:
-        def stage() -> None:
+    def _plugin_rows(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._conn.execute("SELECT * FROM plugins ORDER BY name")]
+
+    async def stage_plugins(self, manifests: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
+        """Return the staged inventory under the same store lock. A fresh scan usually sees no changes."""
+        def stage() -> list[dict[str, Any]]:
+            if not manifests:
+                return self._plugin_rows()
+            rows = self._plugin_rows()
+            known = {row["name"]: (row["hash"], row["manifest_json"]) for row in rows}
+            if all(known.get(name) == (digest, manifest) for name, digest, manifest in manifests):
+                # A proposal could have arrived since the last scan, even at unchanged hashes.
+                hashes = {name: digest for name, digest, _ in manifests}
+                cards = self._conn.execute(
+                    "SELECT json_extract(body_json, '$.name'), json_extract(body_json, '$.hash') "
+                    "FROM proposals WHERE kind = 'plugin' AND status = 'pending'"
+                ).fetchall()
+                if not any(name in hashes and digest is not None and hashes[name] != digest for name, digest in cards):
+                    return rows
             with self._tx() as conn:
                 # Older versions ignored the storage manifest key. Require a new review if those
                 # exact bytes previously received approval without this capability.
@@ -538,11 +557,12 @@ class TasksMixin:
                     "AND json_extract(body_json, '$.hash') != ?",
                     [(_now(), name, digest) for name, digest, _ in manifests],
                 )
+                return self._plugin_rows()
 
-        await self._run(stage)
+        return await self._run(stage)
 
     async def list_plugins(self) -> list[dict[str, Any]]:
-        return await self._run(lambda: [dict(row) for row in self._conn.execute("SELECT * FROM plugins ORDER BY name")])
+        return await self._run(self._plugin_rows)
 
     async def set_plugin_test_run(self, name: str, digest: str, result: dict) -> None:
         await self._run(lambda: self._conn.execute(

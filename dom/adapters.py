@@ -216,6 +216,10 @@ class Adapter:
         chunk a server may send long before it has read the prompt."""
         raise NotImplementedError(self.name)
 
+    def finishes_reply(self, event: Any) -> bool:
+        """True once a server has explicitly closed the reply, before a possible usage trailer."""
+        return False
+
     # --- model list ---------------------------------------------------------------------------------------------
     list_path = "/models"
 
@@ -277,10 +281,18 @@ class Generic(Adapter):
 
     def carries_tokens(self, event: Any) -> bool:
         for choice in event.get("choices") or () if isinstance(event, dict) else ():
-            delta = choice.get("delta") if isinstance(choice, dict) else None
+            delta = choice.get("delta") if isinstance(choice, dict) and choice.get("index", 0) == 0 else None
             if isinstance(delta, dict) and (delta.get("content") or _reasoning_text(delta) or delta.get("tool_calls")):
                 return True
         return False
+
+    def finishes_reply(self, event: Any) -> bool:
+        choices = event.get("choices") if isinstance(event, dict) else None
+        return isinstance(choices, list) and any(
+            isinstance(choice, dict) and choice.get("index", 0) == 0
+            and isinstance(choice.get("finish_reason"), str) and choice["finish_reason"]
+            for choice in choices
+        )
 
     def assemble(self, events: list[dict[str, Any]]) -> dict[str, Any]:
         """Chat completion chunks to one completion: content and reasoning joined in order, tool-call deltas joined by

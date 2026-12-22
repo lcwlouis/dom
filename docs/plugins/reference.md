@@ -426,7 +426,7 @@ the retry after a lost write response.
 
 ```sh
 DOM_REQUIRE_BROWSER=1 .venv/bin/python -m pytest -n 0 -q -s tests/test_plugin_acceptance.py \
-  -k 'reference_tally or editable_records_from_confirmed_fields or (expense_list_accepts_decimal_input and False) or late_reply'
+  -k 'reference_tally or editable_records_from_confirmed_fields or expense_list_accepts_decimal_input or late_reply or template_click'
 ```
 
 The timing report gives seconds for the first sample and the median of later
@@ -436,13 +436,17 @@ still starts its own subprocess. The measurements exclude the rest of the build.
 - `open`, `press` and `confirm` include the time for the page to settle. Only a
   Save that opens the confirmation sheet adds a separate `confirm` step. The
   custom records example has 18 waits, with no confirmation sheet. The expenses
-  template has 21 waits, including six confirmations.
+  template has 21 settling steps, including six confirmations.
 - `storage_reply` measures a browser call through the plugin and back to the
   helper, including the storage exchange. It excludes direct backend probes.
   `confirm_reply` measures the separate approval token exchange.
 - `quiet` measures the final uninterrupted idle period inside each `settle`.
-  A late reply restarts the wait. These durations overlap the actions above,
-  so use `total` for elapsed time.
+  A late reply restarts the wait. In Dom's built-in form, Edit fills in fields
+  and Save opens a confirmation sheet. These clicks finish synchronously. The
+  helper drains browser events and records zero quiet time unless a call
+  overlaps the click. Confirmation, other controls and custom pages still get
+  the full wait. These durations overlap the actions above, so use `total` for
+  elapsed time.
 - `teardown` covers the browser and local server. `runner_stop` measures the
   subsequent helper cleanup.
 

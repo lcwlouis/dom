@@ -124,24 +124,45 @@ def _git(*args: str, timeout: float = GIT_TIMEOUT) -> str:
     ).stdout
 
 
-def fetch(layout: Layout, repo_url: str) -> dict[str, str]:
-    """Fetch the repository's release tags into the cache: {tag: commit}. Other refs are never fetched."""
+def _advertised(repo_url: str) -> dict[str, str]:
+    """Only advertised release refs count. Even a cached tag can have moved or disappeared."""
+    listing = _git("ls-remote", "--tags", "--refs", "--", repo_url, "refs/tags/v*")
+    tags = {}
+    for line in listing.splitlines():
+        oid, _, ref = line.partition("\t")
+        name = ref.removeprefix("refs/tags/")
+        if TAG.fullmatch(name):
+            tags[name] = oid  # annotated tag object, or the commit for a lightweight tag
+    return tags
+
+
+def _cached(cache: str, ref: str) -> tuple[str, str | None]:
+    """Exact ref object and its commit. Reject tags pointing at blobs, trees or other tags."""
+    listing = _git(
+        "-C", cache, "for-each-ref",
+        "--format=%(refname)%09%(objectname)%09%(objecttype)%09%(*objecttype)%09%(*objectname)", ref,
+    )
+    for line in listing.splitlines():
+        name, oid, kind, peeled_kind, peeled = line.split("\t")
+        if name == ref:
+            return oid, oid if kind == "commit" else peeled if peeled_kind == "commit" else None
+    return "", None
+
+
+def _fetch(layout: Layout, repo_url: str, tag: str, advertised: str) -> str | None:
+    """Under deploy_lock, fetch just the selected tag and its tree. Older full caches remain usable."""
     cache = str(layout.cache)
     if not (layout.cache / "HEAD").is_file():
         layout.cache.mkdir(parents=True, exist_ok=True)
         _git("init", "--bare", "--quiet", cache)
-    _git("-C", cache, "fetch", "--quiet", "--no-tags", "--prune", "--", repo_url, "+refs/tags/v*:refs/tags/v*")
-    listing = _git(
-        "-C", cache, "for-each-ref",
-        "--format=%(refname:strip=2)%09%(objecttype)%09%(objectname)%09%(*objecttype)%09%(*objectname)", "refs/tags",
-    )
-    tags = {}
-    for line in listing.splitlines():
-        name, kind, target, peeled_kind, peeled = (line.split("\t") + [""] * 5)[:5]
-        commit = target if kind == "commit" else peeled if peeled_kind == "commit" else ""
-        if TAG.fullmatch(name) and commit:
-            tags[name] = commit
-    return tags
+    ref = f"refs/tags/{tag}"
+    oid, commit = _cached(cache, ref)
+    if oid != advertised:
+        _git("-C", cache, "fetch", "--quiet", "--no-tags", "--depth=1", "--", repo_url, f"+{ref}:{ref}")
+        oid, commit = _cached(cache, ref)
+        if oid != advertised:
+            raise DeployError(f"{tag} changed during the check. Run /update again.")
+    return commit
 
 
 def notes(layout: Layout, tag: str) -> str:
@@ -211,14 +232,18 @@ def installed_notes(tag: str, base: Path | None = None) -> str:
 
 def check(layout: Layout, repo_url: str, running: str) -> Release | None:
     """The newest release tag newer than the running version, or None. An unversioned build may update."""
-    tags = fetch(layout, repo_url)
+    tags = _advertised(repo_url)
     match = RUNNING.fullmatch(running)
     floor = tuple(map(int, match.groups())) if match else (-1, -1, -1)
     newer = [(release_tag(tag), tag) for tag in tags if release_tag(tag) > floor]
     if not newer:
         return None
-    _, tag = max(newer)
-    return Release(tag, tags[tag], notes(layout, tag))
+    # Keep a simultaneous /update from changing a tag another process is about to archive.
+    with deploy_lock(layout):
+        for _, tag in sorted(newer, reverse=True):
+            if commit := _fetch(layout, repo_url, tag, tags[tag]):
+                return Release(tag, commit, notes(layout, tag))
+    return None
 
 
 # ---- state shared with the bot -----------------------------------------------------
@@ -347,7 +372,8 @@ def _stage(layout: Layout, tag: str, sync: Callable[[Path], None]) -> Path:
         with archive.open("wb") as out:
             # git archive fills dom/_version.py (export-subst), so the release reports its tag.
             subprocess.run(
-                ["git", "-C", str(layout.cache), "archive", "--format=tar", f"refs/tags/{tag}"],
+                ["git", "-C", str(layout.cache), "archive", "--format=tar", f"refs/tags/{tag}",
+                 "--", ".", ":(exclude)web/screens/baseline"],
                 stdout=out, stderr=subprocess.PIPE, check=True, timeout=GIT_TIMEOUT,
             )
         with tarfile.open(archive) as tar:
@@ -477,7 +503,10 @@ def _deploy(layout, home, repo_url, tag, expect, sync, backup, systemctl, health
     current = layout.current()
     candidate = layout.releases / tag
     try:
-        commit = fetch(layout, repo_url).get(tag)
+        advertised = _advertised(repo_url).get(tag)
+        commit = _fetch(layout, repo_url, tag, advertised) if advertised else None
+    except DeployError as exc:
+        return Result(False, str(exc))
     except (OSError, subprocess.SubprocessError):
         return Result(False, f"Could not fetch release tags from {repo_url}.")
     if commit is None:

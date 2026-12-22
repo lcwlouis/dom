@@ -22,7 +22,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
-from dom.bench import portability, speed
+from dom.bench import conversation, portability, speed
 from dom.bench.cases import Case
 from dom.bench.checks.compat import hard_failures as probe_failures
 from dom.bench.checks.core import ATTRIBUTED, CaseResult, Sample, collapse_repeats, collapse_samples, score_sample
@@ -38,7 +38,6 @@ MIN_TURN_SAMPLES = 6  # on each side, for the speed rule
 VOICE_MIN_PAIRS = 20
 VOICE_MIN_RATE = 0.40
 WILSON_Z = 1.6449  # a 90% interval
-COMPONENTS = ("judge", "nav", "sim")  # mandatory for a full GO
 CALL_CHECK_IDS = frozenset(check.id for check in CALL_CHECKS)  # kept on an unattributed sample: they need no answer
 
 
@@ -60,7 +59,11 @@ def score_run(found: dict, cases: list[Case]) -> dict:
             calls, outcome = found["calls"].get(case.id, {}).get(name, []), Captured.from_json(outcomes[name])
             if case.driver in ATTRIBUTED:  # a function of the captured files: today's attribution, as the checks are
                 outcome.provenance = attribute(calls, outcome.steps, outcome).to_json()
-            by_repeat[_sample_order(name)[0]].append(score_sample(Sample(case, name, calls, outcome)))
+            sample = Sample(case, name, calls, outcome)
+            row = score_sample(sample)
+            if case.driver in ATTRIBUTED:
+                row["conversation"] = conversation.observe(sample, row["checks"])
+            by_repeat[_sample_order(name)[0]].append(row)
         repeats = [{"result": collapse_samples(rows), "samples": rows} for _, rows in sorted(by_repeat.items())]
         scored[case.id] = {"section": case.section, "driver": case.driver, "repeats": repeats,
                            "result": collapse_repeats([each["result"] for each in repeats]) if repeats else "ERROR"}
@@ -186,6 +189,7 @@ class Verdict:
     speed: dict = field(default_factory=dict)
     full: dict = field(default_factory=dict)
     flags: list[str] = field(default_factory=list)  # thinking above twice the baseline's (information)
+    conversation: dict = field(default_factory=dict)
     portability: dict = field(default_factory=dict)  # draft_plugin wire format and serving/reasoning/sampling diffs
 
     @property
@@ -214,6 +218,7 @@ def compare(base: dict, cand: dict, *, judge: dict | None = None, decode_floor: 
                           for gate in flaky]
     result.by_owner = by_owner(cand)
     result.flags = speed.thinking_flags(base.get("speed", {}), cand.get("speed", {}))
+    result.conversation = conversation.paired(base, cand)
     result.portability = portability.compare_portability(base.get("portability"), cand.get("portability"))
 
     diagnostic = _diagnostic(base, cand)

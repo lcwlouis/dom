@@ -36,7 +36,7 @@ from dom.adapters import adapter_for
 from dom.llm import MissingProviderKey
 from dom.plugins.container_runner import ContainerRunner, choose as choose_runner
 from dom.plugins.runner import NO_PLUGIN_NETWORK, PluginRunner
-from dom.search import SearchClient, search_provider_available, search_provider_kind
+from dom.search import PROVIDER_INFO, SearchClient, search_provider_available, search_provider_kind
 from dom.selfwork import GUARD_KEY
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
 from dom.store.store import ERA_SUSPECT, TARGET_VERSION
@@ -191,12 +191,13 @@ def _scheduled_jobs(config: Config, home: Path) -> list[Check]:
     return findings
 
 
-def search_ready(config: Config) -> bool:
-    """A search route that can return result lists exists."""
+def search_ready(config: Config, *, lists_only: bool = False) -> bool:
+    """A configured provider has its key, and can return titled results when they are required."""
     try:
         return any(
             search_provider_available(endpoint, config.secret(endpoint.api_key_env) if endpoint.api_key_env else None)
             for endpoint in config.providers("search")
+            if not lists_only or PROVIDER_INFO[search_provider_kind(endpoint)].returns_list
         )
     except (OSError, ValueError):
         return False
@@ -790,6 +791,15 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
         checks.append(found)
     if wanted("jobs") and config is not None and not misplaced_key:
         checks.extend((*_jobs_setup(config), *_scheduled_jobs(config, home)))
+    if wanted("search") and config is not None and not misplaced_key:
+        world = config.world
+        if (world.news and (world.place.strip() or world.country)
+                and search_ready(config) and not search_ready(config, lists_only=True)):
+            checks.append(Check(
+                "warn", "evening news", "search.news", "search",
+                "OpenRouter web can answer searches, but evening news needs a list of headlines. "
+                "Set up a search provider that returns lists or turn off news in [world].",
+            ))
     if wanted("plugins"):
         checks.extend(_plugin_runner(choose_runner(
             home, None, config.desktop if config is not None else DesktopConfig(),
@@ -810,7 +820,7 @@ DOCUMENTED_IDS = frozenset({
     "backups", "bwrap", "config", "config.unknown", "dashboard", "database", "desktop", "disk", "gifs", "google.client",
     "google.connected", "home", "jobs.budget", "jobs.paused", "jobs.prereq", "jobs.runs", "jobs.search", "memory", "models",
     "models.chat", "models.search", "models.triage", "online", "openrouter.spend", "owner", "plugin.sandbox",
-    "secrets", "selftest", "self-work", "service.oom-policy", "soul", "studio", "stt", "t3", "telegram.bot-change",
+    "search.news", "secrets", "selftest", "self-work", "service.oom-policy", "soul", "studio", "stt", "t3", "telegram.bot-change",
     "telegram.menu", "telegram.privacy", "telegram.token", "timezone", "video-links", "web", "workspace",
 })
 

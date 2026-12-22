@@ -555,11 +555,21 @@ async def test_chain_stops_at_its_overall_deadline(monkeypatch):
     monkeypatch.setattr(search, "CHAIN_DEADLINE_SECONDS", 0.3)
     monkeypatch.setattr(search, "SEARCH_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(search, "MIN_ATTEMPT_SECONDS", 0.05)
-    seen = []
+    loop = asyncio.get_running_loop()
+    start = now = loop.time()
+    seen, budgets = [], []
 
     async def hang(request):
+        nonlocal now
         seen.append(request.url.host)
-        await asyncio.sleep(5)
+        budgets.append(request.extensions["timeout"]["read"])
+        # Advance to the actual request deadline. The loop should cancel the
+        # suspended transport before the next turn, independent of host load.
+        now += budgets[-1]
+        wake = asyncio.Event()
+        loop.call_soon(wake.set)
+        await wake.wait()
+        pytest.fail("the request was still active past its deadline")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(hang)) as http:
         router = SearchRouter(
@@ -567,11 +577,11 @@ async def test_chain_stops_at_its_overall_deadline(monkeypatch):
             SearchClient(DEEPSEEK_ENDPOINT, "ds-key", http),
             SearchClient(TAVILY_ENDPOINT, "tv-key", http),
         )
-        loop = asyncio.get_running_loop()
-        start = loop.time()
-        with pytest.raises(TimeoutError):
+        with monkeypatch.context() as clock, pytest.raises(TimeoutError):
+            clock.setattr(loop, "time", lambda: now)
             await router.search("python")
-        assert loop.time() - start < 0.6
+        assert now - start == pytest.approx(0.3)
+        assert budgets == pytest.approx([0.2, 0.1])
     assert seen == ["192.0.2.10", "api.deepseek.com"]
 
 
@@ -610,3 +620,38 @@ async def test_firecrawl_search_and_searxng_circuit_breaker():
         assert out4.provider == "firecrawl"
         assert calls.count("192.0.2.10") == 3
         assert calls.count("api.firecrawl.dev") == 4
+
+
+async def test_a_list_only_route_never_asks_a_prose_provider_and_leaves_the_whole_route_as_it_was():
+    from dom.search import SEARXNG_BREAKER_FAILURES, SearchClient, SearchRouter, list_route
+
+    calls, down = [], {"192.0.2.10"}
+
+    def handler(request):
+        calls.append(request.url.host)
+        if request.url.host in down:
+            return httpx.Response(503)
+        return httpx.Response(200, json=SEARXNG_REPLY if request.url.host == "192.0.2.10" else REPLY)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        searxng, prose = SearchClient(SEARXNG_ENDPOINT, None, http), SearchClient(OPENROUTER_ENDPOINT, "or-key", http)
+        assert list_route(None) is None and list_route(prose) is None and list_route(searxng) is searxng
+        assert list_route(SearchRouter(prose)) is None
+        router = SearchRouter(searxng, prose)
+        lists = list_route(router)
+        assert lists.available and router.providers == (searxng, prose)
+        for _ in range(SEARXNG_BREAKER_FAILURES):
+            with pytest.raises(httpx.HTTPStatusError):  # its last provider's own error, as in any chain
+                await lists.search_with_meta("python")
+        assert calls == ["192.0.2.10"] * SEARXNG_BREAKER_FAILURES
+        calls.clear()
+        assert (await router.search_with_meta("python")).provider == "openrouter"
+        assert calls == ["openrouter.ai"]  # the failures count for the whole route too: SearXNG is cooling off
+        down.clear()
+        calls.clear()
+        with turn_log.track(trace := turn_log.TurnTrace()):
+            outcome = await lists.search_with_meta("python")  # its only list provider is asked even so, as a chain of one is
+        assert outcome.provider == "searxng" and outcome.index == 0 and outcome.items
+        assert [call.fallback for call in trace.model_calls] == [False]
+        assert (await router.search_with_meta("python")).provider == "searxng"  # and its answer ends the cool-off
+    assert calls == ["192.0.2.10", "192.0.2.10"]

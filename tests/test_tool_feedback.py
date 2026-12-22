@@ -69,11 +69,12 @@ async def test_search_empty_is_a_result_and_repeated_read_does_not_add_evidence(
 async def test_only_the_requested_page_fields_are_loaded(env, state):
     ctx = ctx_for(env, "owner_dm", OWNER, OWNER)
     ctx.page_preflight.needs = (OWNER, "group", state, "none")
+    ctx.page_preflight.request = ctx.request_key()
     ctx.page_preflight.expires = float("inf")
     script = Script(reply(content=json.dumps(FINAL)))
     await run_turn(make_client(script), [], [PAGE_CAPABILITIES_TOOL, DRAFT_PLUGIN_TOOL], ctx)
     schema = script.requests[0]["tools"][1]["function"]["parameters"]["properties"]["page"]
-    assert set(schema["properties"]) == {"scope","shared_state"} | {
+    assert set(schema["properties"]) == {
         "counter": {"value_label","start","buttons"}, "none": set(), "records": {"records"}}[state]
     assert "none" in DRAFT_PLUGIN_TOOL.schema["properties"]["page"]["properties"]
 

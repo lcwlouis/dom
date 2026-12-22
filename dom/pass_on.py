@@ -18,6 +18,7 @@ without a card, is not built: every flow `news_flow` calls free still waits for 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -400,8 +401,8 @@ class PassOn:
         if _LINK.search(gist) or guard._CONTACT.search(gist):
             return "a link, handle or contact detail"
         try:
-            guard.check_local_private_text(self.app.config, self.app.home, [gist])
-        except ValueError:
+            await asyncio.to_thread(guard.check_local_private_text, self.app.config, self.app.home, [gist])
+        except (OSError, ValueError):
             return "private text"
         if message.reply_to_msg_id is not None and await self.store.delivered_here(chat_id, message.reply_to_msg_id):
             return "a reply to something Dom carried here from another chat: it may only go to the owner"

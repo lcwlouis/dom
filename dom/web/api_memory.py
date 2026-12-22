@@ -116,7 +116,7 @@ class ProposalDecision(Strict):
 
 
 class IndexAction(Strict):
-    pass
+    revision: str = Field(min_length=1, max_length=64)
 
 
 class OrganizeRetry(Strict):
@@ -252,18 +252,22 @@ async def index_progress(request: Request) -> dict:
 @router.post(PREFIX + "/index/confirm")
 async def index_confirm(request: Request) -> dict:
     app = owner_app(request)
-    await _input(request, IndexAction, 1024)
+    action = await _input(request, IndexAction, 1024)
     estimate = await app.knowledge.estimate()
+    if action.revision != app.knowledge.index_revision or action.revision != estimate["revision"]:
+        raise HTTPException(409, "The embedding selection changed. Check the new estimate first.")
     if not estimate["staged"]:
         raise HTTPException(409, "No embedding model change is staged.")
-    app.dispatch._spawn(app.knowledge.reindex())
+    app.dispatch._spawn(app.knowledge.reindex(revision=action.revision))
     return {"started": True, **estimate}
 
 
 @router.post(PREFIX + "/index/cancel")
 async def index_cancel(request: Request) -> dict:
     app = owner_app(request)
-    await _input(request, IndexAction, 1024)
+    action = await _input(request, IndexAction, 1024)
+    if action.revision != app.knowledge.index_revision:
+        raise HTTPException(409, "The embedding selection changed. Check the new estimate first.")
     await app.knowledge.cancel()
     return {"cancelled": True, **await app.knowledge.progress()}
 

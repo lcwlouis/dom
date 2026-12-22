@@ -20,8 +20,10 @@ import base64
 import json
 import logging
 from collections import OrderedDict
+from collections.abc import Coroutine
+from enum import Enum, auto
 from functools import partial
-from typing import TYPE_CHECKING, AsyncContextManager
+from typing import TYPE_CHECKING, Any, AsyncContextManager
 
 from dom import media as media_mod
 from dom import model_lists, secret_guard, turn_log, video
@@ -65,6 +67,15 @@ def _media(row: StoredMessage) -> dict:
     return media if isinstance(media, dict) else {}
 
 
+def _same_attachment(row: StoredMessage | None, expected: dict) -> dict:
+    """A lookup after an await can find a replacement at the original message id."""
+    current = _media(row) if row is not None and not row.is_deleted else {}
+    return current if current.get("file_id") == expected.get("file_id") else {}
+
+
+MediaKey = tuple[int, int | None, str | None]
+
+
 def _providers(client: object) -> list[ChatClient]:
     providers = getattr(client, "providers", None)
     if providers is None:
@@ -95,20 +106,27 @@ def cut_line(watched: dict) -> str:
     )
 
 
+class DescriptionResult(Enum):
+    FINISHED = auto()  # including a failed provider call, which the waiting turn must not repeat
+    CHAT_LIMIT = auto()
+    BACKGROUND_REFUSED = auto()
+
+
 class NativeMedia:
     def __init__(self, dispatcher: Dispatcher):
         self.d = dispatcher
         self.modalities = Modalities(dispatcher.app.store)
-        self._bytes: OrderedDict[tuple[int, int], tuple[str, bytes]] = OrderedDict()
+        self._bytes: OrderedDict[MediaKey, tuple[str, bytes]] = OrderedDict()
         self._learning: dict[tuple, float] = {}
         self.last: frozenset[str] = frozenset()  # what the chat route took the last time it was asked
         self._unknown: list[ChatClient] = []  # providers whose input types nothing has told yet
-        self._aged: OrderedDict[tuple[int, int], None] = OrderedDict()
-        self._strips: OrderedDict[tuple[int, int], list[bytes]] = OrderedDict()
+        self._aged: OrderedDict[MediaKey, None] = OrderedDict()
+        self._strips: OrderedDict[MediaKey, list[bytes]] = OrderedDict()
         self._watching = asyncio.Semaphore(1)  # one clip downloaded and in ffmpeg at a time: the Pi has 4 GB
-        self._watches: dict[tuple[int, int], asyncio.Task] = {}  # clips being watched now, shared by whoever needs them
-        self._summaries: dict[tuple[int, int], asyncio.Task] = {}  # clips being described from their strips now
-        self._descriptions: dict[tuple[int, int], asyncio.Task] = {}  # clips being described in the background now
+        # Jobs running now, by the file they are for (`_key`), each shared by whoever needs it.
+        self._watches: dict[MediaKey, asyncio.Task] = {}  # clips being watched
+        self._summaries: dict[MediaKey, asyncio.Task] = {}  # clips being described from their strips
+        self._descriptions: dict[MediaKey, asyncio.Task[DescriptionResult]] = {}
 
     # --- what the chat route takes ---
 
@@ -260,7 +278,12 @@ class NativeMedia:
 
     # --- bytes in hand before the turn ---
 
-    def _remember(self, key: tuple[int, int], mime: str, data: bytes) -> None:
+    @staticmethod
+    def _key(chat_id: int, msg_id: int | None, media: dict) -> MediaKey:
+        """An edit can put another file in the same message. Jobs and caches follow the file."""
+        return chat_id, msg_id, media.get("file_id")
+
+    def _remember(self, key: MediaKey, mime: str, data: bytes) -> None:
         self._bytes[key] = (mime, data)
         self._bytes.move_to_end(key)
         while len(self._bytes) > KEPT_BYTES:
@@ -275,17 +298,26 @@ class NativeMedia:
         except Exception as exc:
             log.warning("could not fetch an attachment in chat %s (%s)", chat_id, type(exc).__name__)
             return
-        self._remember((chat_id, msg_id), mime, data)
+        self._remember(self._key(chat_id, msg_id, media), mime, data)
 
     def forget(self, chat_id: int, msg_id: int) -> None:
-        self._bytes.pop((chat_id, msg_id), None)
+        for cache in (self._bytes, self._strips):
+            for key in [key for key in cache if key[:2] == (chat_id, msg_id)]:
+                del cache[key]
 
     def forget_chat(self, chat_id: int) -> None:
-        for key in [key for key in self._bytes if key[0] == chat_id]:
-            del self._bytes[key]
+        """A group became a supergroup: its messages stay behind as they are, so nothing more is made for them."""
+        for cache in (self._bytes, self._strips, self._aged):
+            for key in [key for key in cache if key[0] == chat_id]:
+                del cache[key]
+        jobs = [*self._watches.items(), *self._summaries.items(), *self._descriptions.items()]
+        for key, job in jobs:
+            if key[0] == chat_id:
+                job.cancel()
 
     async def _incoming_bytes(self, chat_id: int, msg_id: int, media: dict) -> tuple[str, bytes] | None:
-        if (found := self._bytes.get((chat_id, msg_id))) is not None:
+        key = self._key(chat_id, msg_id, media)
+        if (found := self._bytes.get(key)) is not None:
             return found
         try:
             async with asyncio.timeout(LOAD_SECONDS):
@@ -295,17 +327,19 @@ class NativeMedia:
         except Exception as exc:
             log.warning("could not fetch an attachment in chat %s (%s)", chat_id, type(exc).__name__)
             return None
-        self._remember((chat_id, msg_id), mime, data)
+        self._remember(key, mime, data)
         return mime, data
 
     async def _describe_now(self, chat_id: int, msg_id: int, media: dict) -> str | None:
         store = self.d.app.store
         row = await store.get_message(chat_id, msg_id)
-        if row is not None and (text := _media(row).get("description")):
+        if not (current := _same_attachment(row, media)):
+            return None
+        if text := current.get("description"):
             return text
-        await self.d._describe(chat_id, msg_id, media, self.d._media_request(chat_id))
+        await self.d._describe(chat_id, msg_id, media)
         row = await store.get_message(chat_id, msg_id)
-        return _media(row).get("description") if row is not None else None
+        return _same_attachment(row, media).get("description")
 
     # --- picking the media for one prompt ---
 
@@ -424,7 +458,7 @@ class NativeMedia:
                 "turn's images)", sound_line(watched), cut_line(watched),
             )))
             if media.get("description") is None:
-                pending.append((row, self._description_task(chat_id, row.msg_id, media)))
+                pending.append((row, self.d._spawn(self._describe_one(chat_id, row.msg_id, media))))
         if pending:  # the picture, as text, if it comes within the catch-up wait; else the note stands and the job goes on
             from dom.dispatch import MEDIA_WAIT_SECONDS
 
@@ -460,13 +494,13 @@ class NativeMedia:
         if seen is None:
             return False
         if route == "described":
-            await self.d._describe(chat_id, msg_id, seen, self.d._media_request(chat_id))
+            await self.d._describe(chat_id, msg_id, seen)
         return True
 
     def _watch_task(self, chat_id: int, msg_id: int, media: dict, background: bool) -> asyncio.Task:
         """The one job watching this clip: whoever needs it while it runs (arrival, triage, a catch-up) shares its
         result instead of downloading the clip and starting ffmpeg again."""
-        key = (chat_id, msg_id)
+        key = self._key(chat_id, msg_id, media)
         task = self._watches.get(key)
         if task is None:
             task = self._watches[key] = self.d._spawn(self.watch(chat_id, msg_id, media, background=background))
@@ -480,7 +514,8 @@ class NativeMedia:
         describer = self.d.app.media_describer
         if media.get("kind") in VIDEO_KINDS:
             row = await self.d.app.store.get_message(chat_id, msg_id)
-            current = _media(row) if row is not None and _media(row) else media
+            if not (current := _same_attachment(row, media)):
+                return None  # an edit replaced the clip: the new one has a job of its own
             if not current.get("watched") and await self.route(current) in ("strips", "described"):
                 from dom.dispatch import MEDIA_WAIT_SECONDS  # the reply path never waits longer than catch-up does
 
@@ -495,20 +530,27 @@ class NativeMedia:
                 return await self.summarise(chat_id, msg_id, current, request)
         return await describer.describe(media, request=request)
 
-    def _description_task(self, chat_id: int, msg_id: int, media: dict) -> asyncio.Task:
-        """The one job describing this clip in the background (under the media budget and spend cap); a turn that
-        wants the picture and an aged-media pass share it. Its result is the stored description."""
-        key = (chat_id, msg_id)
-        task = self._descriptions.get(key)
-        if task is None:
-            task = self._descriptions[key] = self.d._spawn(self._describe_one(chat_id, msg_id, media))
-            task.add_done_callback(lambda _: self._descriptions.pop(key, None))
+    def describing(self, chat_id: int, msg_id: int, media: dict) -> asyncio.Task[DescriptionResult] | None:
+        """The job describing this file now, if one is."""
+        return self._descriptions.get(self._key(chat_id, msg_id, media))
+
+    def start_describing(
+        self, chat_id: int, msg_id: int, media: dict, work: Coroutine[Any, Any, DescriptionResult],
+    ) -> asyncio.Task[DescriptionResult]:
+        """Run `work` as the one job describing this file. It belongs to no caller, so one that stops waiting (the
+        catch-up wait is over, a newer message restarted the turn) leaves it to store what is already being paid for;
+        it ends early only with Dom, or with its chat (`forget_chat`)."""
+        key = self._key(chat_id, msg_id, media)
+        task = self.d._spawn(work)
+        self._descriptions[key] = task
+        task.add_done_callback(lambda _: self._descriptions.pop(key, None))
         return task
 
     async def _describe_one(self, chat_id: int, msg_id: int, media: dict) -> str | None:
-        await self.d._describe(chat_id, msg_id, media, self.d._media_request(chat_id, background=True))
+        """The clip's stored description, made in the background (under the media budget and spend cap) if need be."""
+        await self.d._describe(chat_id, msg_id, media, background=True)
         row = await self.d.app.store.get_message(chat_id, msg_id)
-        return _media(row).get("description") if row is not None else None
+        return _same_attachment(row, media).get("description")
 
     async def watch(self, chat_id: int, msg_id: int, media: dict, *, background: bool = False) -> dict | None:
         """Cut a clip into strips, transcribe its sound, keep the strips beside the media files and record what was
@@ -534,9 +576,11 @@ class NativeMedia:
         except video.Unwatchable as exc:
             log.info("could not watch a clip in chat %s (%s)", chat_id, exc)
             return None
-        sound, transcript = await self.hear(chat_id, seen.audio, background)
+        sound, transcript = await self.hear(chat_id, seen.audio, background, source=(msg_id, media))
         if transcript:  # a key read out in the clip is masked before it is kept or shown to a model
             transcript, _ = await secret_guard.masked(self.d.app, transcript)
+        if not await store.holds_media(chat_id, msg_id, media):  # replaced or gone meanwhile: its strips would be in the way
+            return None
         files = self.d.app.media_files
         kept = await files.keep_strips(chat_id, msg_id, [strip.image for strip in seen.strips], self.d.now())
         watched = {
@@ -545,16 +589,18 @@ class NativeMedia:
             "missing": [[round(a, 1), round(b, 1)] for a, b in seen.missing],
             "sound": sound, "transcript": transcript,
         }
-        if not await store.update_media(chat_id, msg_id, {**kept, "watched": watched}):
+        if not await store.update_media(chat_id, msg_id, {**kept, "watched": watched}, media=media):
+            await files.discard(chat_id, kept)
             return None
         if kept:
             await files.evict()
-        self._strips[(chat_id, msg_id)] = [strip.image for strip in seen.strips]
-        self._strips.move_to_end((chat_id, msg_id))
+        key = self._key(chat_id, msg_id, media)
+        self._strips[key] = [strip.image for strip in seen.strips]
+        self._strips.move_to_end(key)
         while len(self._strips) > KEPT_STRIPS:
             self._strips.popitem(last=False)
         row = await store.get_message(chat_id, msg_id)
-        return _media(row) if row is not None else None
+        return _same_attachment(row, media) or None
 
     async def _hears(self, client: object) -> bool:
         """Whether the first usable model of a route takes audio."""
@@ -563,7 +609,9 @@ class NativeMedia:
                 return "audio" in await self.modalities.accepts(provider.endpoint)
         return False
 
-    async def hear(self, chat_id: int, audio: bytes | None, background: bool) -> tuple[str, str | None]:
+    async def hear(
+        self, chat_id: int, audio: bytes | None, background: bool, *, source: tuple[int, dict] | None = None,
+    ) -> tuple[str, str | None]:
         """A clip's sound as (what happened, the transcript): if the chat model takes audio natively, use it; else try
         local STT when configured; else fall back to `[models.media]` if it takes audio. With none, the clip's sound
         goes unheard and its note says so."""
@@ -575,7 +623,7 @@ class NativeMedia:
         stt = getattr(self.d.app, "stt", None)
         if not chat_hears and stt is not None:
             try:
-                async with self.d._media_request(chat_id, background=background):
+                async with self.d._media_request(chat_id, background=background, source=source):
                     text = await stt.transcribe(audio, mime="audio/mp4", filename="clip.m4a")
                 text = text.strip()
                 if not text or text.lower().startswith("(no speech"):
@@ -598,7 +646,7 @@ class NativeMedia:
             {"type": "input_audio", "input_audio": {"data": base64.b64encode(audio).decode("ascii"), "format": "m4a"}},
         ]}]
         try:
-            async with self.d._media_request(chat_id, background=background):
+            async with self.d._media_request(chat_id, background=background, source=source):
                 reply = await client.complete(messages, [])
         except ModelCallSkipped:
             return "not transcribed", None
@@ -614,7 +662,7 @@ class NativeMedia:
     async def _strip_images(self, chat_id: int, msg_id: int, media: dict) -> list[bytes]:
         """A watched clip's strips, from memory or the media folder (only through this chat's own id). Empty when they
         are gone: the media cap removed them, or the cap is zero and the process restarted."""
-        if (held := self._strips.get((chat_id, msg_id))) is not None:
+        if (held := self._strips.get(self._key(chat_id, msg_id, media))) is not None:
             return held
         images = []
         for rel in media.get("strips") or ():
@@ -629,7 +677,7 @@ class NativeMedia:
         came before) joined with what was heard in it. None when the strips exist but none could be described.
         Callers that come while it is running (arrival, triage, a catch-up) share its one result, so the media model
         is asked, and paid, once; `request` is the first caller's."""
-        key = (chat_id, msg_id)
+        key = self._key(chat_id, msg_id, media)
         task = self._summaries.get(key)
         if task is None:
             task = self._summaries[key] = self.d._spawn(self._summarise(chat_id, msg_id, media, request))
@@ -716,7 +764,7 @@ class NativeMedia:
         allow_bot = self.d.app.config.dispatch.bot_media
         for row in window:
             media = _media(row)
-            key = (chat_id, row.msg_id)
+            key = self._key(chat_id, row.msg_id, media)
             if (row.role != "user" or (row.is_bot and not allow_bot) or row.msg_id is None or row.is_deleted or key in self._aged
                     or media.get("kind") not in MODALITY_OF or media.get("kind") == "sticker"
                     or media.get("description") is not None):
@@ -732,11 +780,9 @@ class NativeMedia:
         for index, (msg_id, media) in enumerate(todo):
             try:
                 # what the model can't take was described on arrival, or tried then
-                if await self.takes(media) and not await self.d._describe(
-                    chat_id, msg_id, media, self.d._media_request(chat_id, background=True),
-                ):
-                    for left_over, _ in todo[index:]:  # the budget is used up: offer these again on a later turn
-                        self._aged.pop((chat_id, left_over), None)
+                if await self.takes(media) and not await self.d._describe(chat_id, msg_id, media, background=True):
+                    for left_over, item in todo[index:]:  # the budget is used up: offer these again on a later turn
+                        self._aged.pop(self._key(chat_id, left_over, item), None)
                     return
             except Exception:
                 log.warning("could not describe aged media in chat %s", chat_id, exc_info=True)

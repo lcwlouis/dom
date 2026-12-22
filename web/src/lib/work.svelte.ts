@@ -17,19 +17,27 @@ export class WorkPage<T extends object> {
   busy = $state(false); // one write at a time: each answer replaces the data
   lastError = $state<{ message: string; lost: boolean } | null>(null);
 
-  constructor(readonly path: string) {
+  constructor(readonly path: string, readonly readTimeoutMs?: number) {
     this.data = remembered<T>(path);
   }
 
   #loads = 0;
   #query = "";
+  #reading = false;
+
+  /** Timers can skip a read in progress. New filters and explicit refreshes still take precedence. */
+  poll(query = "") {
+    if (!this.#reading || query !== this.#query) void this.load(query);
+  }
 
   /** Read the page (with `query`, its filter). False when the read failed. */
   async load(query = ""): Promise<boolean> {
     const mine = ++this.#loads;
     this.#query = query;
+    this.#reading = true;
     try {
-      const data = await getJSON<T>(this.path + query, undefined, { keep: !query });
+      const signal = this.readTimeoutMs ? AbortSignal.timeout(this.readTimeoutMs) : undefined;
+      const data = await getJSON<T>(this.path + query, signal, { keep: !query });
       if (mine !== this.#loads) return true; // a later load has the say
       this.data = data;
       this.failed = "";
@@ -37,6 +45,8 @@ export class WorkPage<T extends object> {
     } catch (error) {
       if (mine === this.#loads) this.failed = error instanceof Error ? error.message : "Unknown error";
       return false;
+    } finally {
+      if (mine === this.#loads) this.#reading = false;
     }
   }
 

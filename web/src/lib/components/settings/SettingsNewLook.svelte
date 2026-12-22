@@ -23,7 +23,7 @@
   import SearchIcon from "@lucide/svelte/icons/search";
   import Server from "@lucide/svelte/icons/server";
   import Trash from "@lucide/svelte/icons/trash";
-  import { untrack, type Component } from "svelte";
+  import { onDestroy, untrack, type Component } from "svelte";
   import {
     getJSON, remembered,
     send,
@@ -500,6 +500,41 @@
   ];
   let permissionQuery = $state("");
   let jumpTarget = $state("");
+  let stopJump: (() => void) | undefined;
+  onDestroy(() => stopJump?.());
+
+  function jumpToPermission(id: string) {
+    stopJump?.();
+    queueMicrotask(() => { jumpTarget = ""; });
+    const target = document.getElementById(id)?.closest("section");
+    if (!target?.parentElement) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "start" });
+
+    // The separate panels above the destination can expand even after the fonts settle.
+    // Follow that layout only until the owner moves on.
+    const events = new AbortController();
+    const observer = new ResizeObserver(() => {
+      if (document.activeElement !== target) return stop();
+      if (Math.abs(target.getBoundingClientRect().top - top) > 1) {
+        target.scrollIntoView({ block: "start" });
+        top = target.getBoundingClientRect().top;
+      }
+    });
+    function stop() {
+      observer.disconnect();
+      events.abort();
+      stopJump = undefined;
+    }
+    let top = target.getBoundingClientRect().top;
+    stopJump = stop;
+    observer.observe(target.parentElement);
+    target.addEventListener("blur", stop, { signal: events.signal });
+    for (const event of ["wheel", "pointerdown", "touchstart", "keydown"]) {
+      window.addEventListener(event, stop, { signal: events.signal, capture: true, passive: true });
+    }
+  }
+
   const matches = (text: string, query: string) => query.split(/\s+/).every((word) => text.toLowerCase().includes(word));
   // The subscription agents' switches (the pilot) sit on the Models tab with the jobs they serve, not in this list.
   const acpItems = $derived(permissions.filter((item) => item.id.startsWith("acp_")));
@@ -1228,21 +1263,8 @@
           <Input id="permission-search" type="search" bind:value={permissionQuery} placeholder="Find a setting" class="pl-9" />
         </div>
         {#if visibleSections.length + actionGroups.length > 1}
-          <NativeSelect aria-label="Jump to permission section" class="max-w-full" bind:value={jumpTarget} onchange={(event) => {
-            const target = document.getElementById(event.currentTarget.value)?.closest("section");
-            queueMicrotask(() => { jumpTarget = ""; });
-            target?.focus({preventScroll: true});
-            target?.scrollIntoView({block: "start"});
-            // Web fonts can reflow all the rows above a deep jump.
-            if (target && document.fonts.status === "loading") {
-              const y = window.scrollY;
-              void document.fonts.ready.then(() => {
-                if (document.activeElement === target && window.scrollY === y) {
-                  target.scrollIntoView({block: "start"});
-                }
-              });
-            }
-          }}>
+          <NativeSelect aria-label="Jump to permission section" class="max-w-full" bind:value={jumpTarget}
+            onchange={(event) => jumpToPermission(event.currentTarget.value)}>
             <option value="">Jump to section…</option>
             {#each visibleSections as group (group.id)}
               <option value={"perm-section-" + group.id}>{group.label}</option>

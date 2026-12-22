@@ -83,7 +83,9 @@ async def check_case(case_id: str, workdir: Path, template: Path | None = None) 
     unseen = unobserved(case, calls, returns, built)
     assert not unseen, f"{case_id} covers ids its scripted run never observed: {sorted(unseen)}"
     if case.scripted_bad is not None:
-        bad = await scored(case, scripted_settings(workdir / "scripted_bad", template, script="scripted_bad"))
+        calls, outcome = await run_case(case, 0, scripted_settings(workdir / "scripted_bad", template, script="scripted_bad"))
+        assert not any(call["error"] for call in calls), f"{case_id}: bad control failed in transport"
+        bad = score_sample(Sample(case, "0-0", calls, outcome))
         assert failures(bad), f"{case_id}: its scripted_bad replies pass every check"
     if case.driver in PROSE_DRIVERS:
         prose = [Reply(content=PROSE)] * (case.max_calls or 2)

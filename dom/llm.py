@@ -10,7 +10,7 @@ import re
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from time import monotonic
 from typing import TYPE_CHECKING, Awaitable, Callable
@@ -20,7 +20,7 @@ import httpx
 from dom import modalities, turn_log
 from dom.acp import AcpError, acp_clients
 from dom.adapters import ListedModel, WireRequest, adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
-from dom.config import ACP_ROLES, AUTO_EFFORT, Config, ModelRole, ProviderEndpoint
+from dom.config import ACP_ROLES, AUTO_EFFORT, Config, ModelRole, ProviderEndpoint, TruncatedToolCallsError
 from dom.plugins import draft_stream
 from dom.usage import (
     Kind, UsageRecorder, check_model_allowed, count_attempt, is_local_url, provider_address, request_kind,
@@ -31,6 +31,10 @@ if TYPE_CHECKING:
 
 TIMEOUT_SECONDS = 90
 CONNECT_TIMEOUT_SECONDS = 5  # an unreachable home lab should fail over fast
+# Within one chat answer, a local server that kept a call waiting this long for a connection is not asked again for the
+# recheck window. A refusal that comes back at once costs nothing, so that server is still asked on every call.
+SLOW_CONNECT_SECONDS = 1
+CONNECT_RECHECK_SECONDS = 10
 # A streamed call (the home lab only) has three deadlines. The first token takes as long as the server needs to read
 # the prompt: about 1.5 ms per uncached token measured on the home lab, so a fully cold 30k-token prompt needs about
 # 60 s. Once tokens flow, a gap this long is a stall. The overall limit is the call's `timeout`.
@@ -38,6 +42,7 @@ FIRST_BYTE_BASE_SECONDS = 15
 FIRST_BYTE_SECONDS_PER_TOKEN = 0.0015
 FIRST_BYTE_RANGE = (20, 60)
 CHUNK_GAP_SECONDS = 20
+STREAM_TRAILER_SECONDS = 1  # after an explicit finish and usage, wait briefly for [DONE] or an error
 BYTES_PER_TOKEN = 4  # a rough estimate of the prompt size from the request body
 
 log = logging.getLogger("dom.llm")
@@ -47,6 +52,86 @@ MEDIA_REFUSALS = (400, 413, 415, 422)  # a server turning down the request itsel
 
 _turn_effort: ContextVar[TurnEffort | None] = ContextVar("turn_effort", default=None)
 _response_metadata: ContextVar[dict | None] = ContextVar("response_metadata", default=None)
+
+
+@dataclass
+class _CompletionRoute:
+    client: ChatClient | FallbackClient
+    used_fallback: bool = False
+    stalled: bool = False
+
+
+_route: ContextVar[_CompletionRoute | None] = ContextVar("completion_route", default=None)
+
+
+@contextmanager
+def observe_route(client: ChatClient | FallbackClient):
+    """Keep retry decisions local to this completion. The shared client's timestamps are for status only."""
+    route = _CompletionRoute(client)
+    token = _route.set(route)
+    try:
+        yield route
+    finally:
+        _route.reset(token)
+
+
+@dataclass
+class _AnswerRoute:
+    """What one chat answer's own calls learned about its route. Only the task running the answer may use it: a tool or
+    background task started inside copies the context, and must find out for itself."""
+    task: asyncio.Task | None
+    client: FallbackClient | None = None
+    served: int | None = None  # the provider that gave the answer's latest reply, None after a failed call
+    blocked_at: dict[int, float] = field(default_factory=dict)  # local servers that kept it waiting for a connection
+
+    def failed(self, index: int, provider: ChatClient, exc: Exception) -> None:
+        if is_local_url(provider.endpoint.base_url) and getattr(exc, "dom_connect_seconds", 0) >= SLOW_CONNECT_SECONDS:
+            self.blocked_at[index] = monotonic()
+        else:
+            self.blocked_at.pop(index, None)
+
+    def next_up(self, start: int) -> int | None:
+        """Reuse a local reply route only if every preceding server blocked recently.
+        Always try a recovered local server before sending any more context to a hosted provider."""
+        if self.served is None or self.served <= start or self.client is None:
+            return None
+        provider = self.client.providers[self.served]
+        if not isinstance(provider, ChatClient) or not is_local_url(provider.endpoint.base_url):
+            return None
+        now = monotonic()
+        blocked = all(now - self.blocked_at.get(index, -math.inf) < CONNECT_RECHECK_SECONDS
+                      for index in range(start, self.served))
+        return self.served if blocked else None
+
+
+_answer: ContextVar[_AnswerRoute | None] = ContextVar("answer_route", default=None)
+
+
+def _answer_route(client: FallbackClient) -> _AnswerRoute | None:
+    """The running answer's route, for its own observed chat calls (`observe_route` inside `turn_effort`) only."""
+    route, answer = _route.get(), _answer.get()
+    if (route is None or route.client is not client or answer is None or answer.task is not asyncio.current_task()
+            or request_kind(client.primary.kind) != "chat"):
+        return None
+    if answer.client is not client:  # nothing learned on one route applies to another
+        answer.client, answer.served = client, None
+        answer.blocked_at.clear()
+    return answer
+
+
+def _stream_deadline(exc: Exception) -> str | None:
+    if isinstance(exc, httpx.ReadTimeout):
+        try:
+            return exc.request.extensions.get("dom_stream_deadline")
+        except RuntimeError:  # transport exception without a request
+            pass
+    return None
+
+
+def stream_exhausted(client: ChatClient | FallbackClient, exc: Exception) -> bool:
+    """A configured fallback or the bounded plain-response repair may have failed differently."""
+    route = _route.get()
+    return _stream_deadline(exc) is not None or (route is not None and route.client is client and route.stalled)
 
 
 @contextmanager
@@ -103,11 +188,20 @@ def capture_message_lengths(message: dict) -> None:
 def turn_effort(effort: TurnEffort):
     """Hold a turn's level (dom.effort) for every chat call inside: tool rounds, put-backs, the repair round and
     fallbacks. A route set to auto outside one (background work, a probe) sends no effort, so the server keeps its own
-    default, as before auto; so does a turn whose models are unknown (source `unknown_model`)."""
+    default, as before auto; so does a turn whose models are unknown (source `unknown_model`). The same span is one
+    answer, so what its calls learn about the route (`_AnswerRoute`) starts and ends here too."""
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:  # synchronous effort selection outside the event loop
+        task = None
     token = _turn_effort.set(effort)
+    route = _AnswerRoute(task)
+    answer = _answer.set(route)
     try:
         yield effort
     finally:
+        route.task = route.client = None  # a tool can keep its copy of the context after the turn
+        _answer.reset(answer)
         _turn_effort.reset(token)
 
 
@@ -299,13 +393,17 @@ class ChatClient:
         if not modalities.has_attachments(messages):
             return await self._post(messages, messages, tools, fallback, once, max_tokens, timeout)
         wire, native = await modalities.prepare(messages, self.inputs)
+        deadline = monotonic() + timeout
         try:
             return await self._post(messages, wire, tools, fallback, once, max_tokens, timeout)
         except httpx.HTTPStatusError as exc:
             if not native or exc.response.status_code not in MEDIA_REFUSALS or isinstance(exc, ProviderBudgetError):
                 raise
+            wire, _ = await modalities.prepare(messages, frozenset())
+            timeout = deadline - monotonic()
+            if timeout <= 0:
+                raise
         log.warning("model %s refused attached media; describing it instead", self.endpoint.model)
-        wire, _ = await modalities.prepare(messages, frozenset())
         turn_log.step("media refused")
         with turn_log.measure_phase("repair_retry"):
             return await self._post(messages, wire, tools, fallback, once, max_tokens, timeout)
@@ -324,10 +422,14 @@ class ChatClient:
         refusal = (self.address, self.endpoint.model, effort)
         if level is not None and effort is not None and refusal in REFUSED_EFFORTS:
             effort = None  # refused before: send without it rather than be refused and retried on every call
+        deadline = monotonic() + timeout
         try:
             return await self._send(messages, wire, tools, fallback, once, max_tokens, timeout, level, effort)
         except httpx.HTTPStatusError as exc:
             if level is None or effort is None or isinstance(exc, ProviderBudgetError) or not _effort_refused(exc.response):
+                raise
+            timeout = deadline - monotonic()
+            if timeout <= 0:
                 raise
         # A mapped level the provider refused (adaptive effort §5): the same model once more without the field, before
         # any fallback. Remembered for the life of the process, so later calls skip the refused value without a retry.
@@ -353,12 +455,20 @@ class ChatClient:
         anthropic = self.adapter.name == "anthropic"
         kind = request_kind(self.kind)
 
+        # One window per provider, including backoff. Preserve the last HTTP
+        # refusal when a retry no longer fits. Fallback providers start fresh.
+        deadline = monotonic() + timeout
         for attempt, delay in enumerate((None,) if once else (*RETRY_BACKOFF, None)):
             streamed_usage: dict = {}
             await check_model_allowed()
+            if attempt:
+                timeout = deadline - monotonic()
+                if timeout <= 0:
+                    break
             if not self.available:
                 raise MissingProviderKey("Set the provider's API key in .env.")
             count_attempt()
+            asked_at = monotonic()
             try:
                 with (
                     turn_log.measure_phase("repair_retry") if attempt else nullcontext(),
@@ -371,13 +481,26 @@ class ChatClient:
                     if self.streams:
                         response = await self._stream(wire_request, timeout, call, streamed_usage)
                     else:
-                        response = await self.http.post(
-                            url, json=body, headers=headers, follow_redirects=False,
-                            timeout=httpx.Timeout(timeout, connect=min(timeout, CONNECT_TIMEOUT_SECONDS)),
-                        )
+                        # HTTPX limits each individual read. A slow trickle can
+                        # otherwise hold a non-streaming request open forever.
+                        try:
+                            async with asyncio.timeout(timeout) as limit:
+                                response = await self.http.post(
+                                    url, json=body, headers=headers, follow_redirects=False,
+                                    timeout=httpx.Timeout(timeout, connect=min(timeout, CONNECT_TIMEOUT_SECONDS)),
+                                )
+                        except TimeoutError:
+                            if not limit.expired():
+                                raise
+                            if call is not None:
+                                call.deadline = "overall"
+                            request = httpx.Request("POST", url, extensions={"dom_stream_deadline": "overall"})
+                            raise httpx.ReadTimeout("model response exceeded the overall deadline", request=request) from None
                     if call is not None:
                         call.received(response)
-            except (httpx.TransportError, asyncio.CancelledError):
+            except (httpx.TransportError, asyncio.CancelledError) as exc:
+                if isinstance(exc, (httpx.ConnectTimeout, httpx.ConnectError)):
+                    exc.dom_connect_seconds = monotonic() - asked_at  # this attempt only, without earlier retries
                 if self.usage is not None and (kind == "escalation" or streamed_usage):
                     # a stream that failed after its usage chunk was still billed; an escalation is counted as a call
                     lost = httpx.Response(200, json={"usage": streamed_usage}) if streamed_usage else None
@@ -390,7 +513,7 @@ class ChatClient:
                 )
                 if call is not None and cost is not None:
                     call.cost_usd = cost
-            if delay is None or not _retryable(response.status_code):
+            if delay is None or not _retryable(response.status_code) or monotonic() + delay >= deadline:
                 break
             with (
                 turn_log.measure_phase("repair_retry"),
@@ -427,7 +550,25 @@ class ChatClient:
         first_byte = min(first_byte_deadline(len(request.content) // BYTES_PER_TOKEN), timeout)
         started = monotonic()
         first_token_at: float | None = None
-        last_event_at = started  # the gap clock runs from the last event, so comments and blank lines don't renew it
+        last_event_at = started  # only reply progress renews the gap, including the first finish marker
+        finished = False
+        trailer_at: float | None = None
+        events: list[dict] = []
+        phase = "headers"
+
+        def record_stall(deadline: str, seconds: float) -> None:
+            # Workers usually have no chat turn trace. Never log prompts, partial output, identifiers or endpoints.
+            if request_kind(self.kind) != "desktop":
+                return
+            now = monotonic()
+            log.warning(
+                "desktop stream timeout (%s, phase=%s, elapsed_ms=%d, first_token_ms=%s, "
+                "events=%d, last_event_gap_ms=%s, request_bytes=%d, limit_ms=%d)",
+                deadline, phase, round((now - started) * 1000),
+                round((first_token_at - started) * 1000) if first_token_at is not None else "none",
+                len(events), round((now - last_event_at) * 1000) if events else "none",
+                len(request.content), round(seconds * 1000),
+            )
 
         async def within(awaitable, *, whole: bool = False):
             """Await one step of the stream under whichever deadline applies to it now: the first token's, the gap's
@@ -442,25 +583,36 @@ class ChatClient:
                     limit, deadline = CHUNK_GAP_SECONDS - (monotonic() - last_event_at), "between_chunks"
                 if timeout - elapsed <= limit:
                     limit, deadline = timeout - elapsed, "overall"
+                if trailer_at is not None:
+                    limit = min(limit, STREAM_TRAILER_SECONDS - (monotonic() - trailer_at))
             try:
                 if limit <= 0:
                     getattr(awaitable, "close", lambda: None)()  # never awaited
                     raise TimeoutError
                 return await asyncio.wait_for(awaitable, limit)
+            except httpx.ReadTimeout:
+                if trailer_at is not None:
+                    return None  # same as EOF, including all the adapter's validation and truncation checks
+                record_stall("transport", timeout)
+                raise
             except TimeoutError:
+                if trailer_at is not None:
+                    return None
                 if call is not None:
                     call.deadline = deadline
+                record_stall(deadline, {"overall": timeout, "first_byte": first_byte, "between_chunks": CHUNK_GAP_SECONDS}[deadline])
                 request.extensions["dom_stream_deadline"] = deadline
                 raise httpx.ReadTimeout(f"no stream data within the {deadline.replace('_', ' ')} deadline", request=request) from None
 
         response = await within(self.http.send(request, stream=True, follow_redirects=False))
         try:
             if response.status_code != 200 or "text/event-stream" not in response.headers.get("content-type", ""):
+                phase = "plain"
                 await within(response.aread(), whole=True)
                 if call is not None and response.status_code == 200:
                     call.first_byte_ms = round((monotonic() - started) * 1000)
                 return response
-            events: list[dict] = []
+            phase = "events"
             lines = response.aiter_lines()
             while (line := await within(anext(lines, None))) is not None:
                 if not line.startswith("data:"):
@@ -472,19 +624,28 @@ class ChatClient:
                     events.append(event := json.loads(data))
                 except ValueError:
                     raise httpx.RemoteProtocolError("malformed stream event", request=request) from None
-                last_event_at = monotonic()
                 if isinstance(event, dict) and isinstance(event.get("usage"), dict):
                     usage.update(event["usage"])
                 try:
-                    carries_tokens = first_token_at is None and self.adapter.carries_tokens(event)
+                    carries_tokens = self.adapter.carries_tokens(event)
+                    ending = not finished and self.adapter.finishes_reply(event)
                 except (ValueError, KeyError, TypeError, AttributeError) as exc:
                     raise httpx.RemoteProtocolError(f"malformed stream event: {exc}", request=request) from None
-                if carries_tokens:
+                if carries_tokens or ending:
+                    last_event_at = monotonic()
+                if carries_tokens and first_token_at is None:
                     first_token_at = last_event_at
                     if call is not None:
                         call.first_byte_ms = round((first_token_at - started) * 1000)
+                finished = finished or ending
+                # A usage-only chunk cannot finish a reply. Some servers include partial usage on earlier deltas.
+                if (finished and trailer_at is None and isinstance(event, dict)
+                        and isinstance(event.get("usage"), dict) and event["usage"]):
+                    trailer_at = monotonic()
             try:
                 payload = self.adapter.assemble(events)
+            except TruncatedToolCallsError as exc:
+                raise TruncatedToolCallsError(str(exc), request=request) from None
             except (ValueError, KeyError, TypeError) as exc:
                 raise httpx.RemoteProtocolError(f"incomplete stream: {exc}", request=request) from None
             return httpx.Response(200, json=payload, request=request)
@@ -521,12 +682,8 @@ class FallbackClient:
                     or any(m.get("role") == "tool" or m.get("tool_calls") for m in messages)
                     or modalities.has_attachments(messages)):
                 raise
-            try:
-                deadline = exc.request.extensions.get("dom_stream_deadline")
-            except RuntimeError:  # transport exception without a request
-                deadline = None
             remaining = timeout - (monotonic() - started)
-            if deadline != "between_chunks" or remaining <= 0:
+            if _stream_deadline(exc) != "between_chunks" or remaining <= 0:
                 raise
             plain = copy(self.primary)  # the shared client continues streaming other turns
             plain.streams = False
@@ -550,12 +707,35 @@ class FallbackClient:
         self, messages: list[dict], tools: list[dict], *, start: int, once: bool, timeout: float,
     ) -> dict:
         refusals = []
-        for index in range(start, len(self.providers)):
+        route = _route.get()
+        order = [*range(start, len(self.providers))]
+        # A local server that just kept this answer waiting for a connection would do so again on every tool round. Ask
+        # the provider that gave the last reply first. If it fails, the configured order runs in full, with that failure
+        # counted at its own place, so a provider is asked at most once and only a success changes the result.
+        answer = _answer_route(self)
+        first = answer.next_up(start) if answer is not None else None
+        early: Exception | None = None
+        if first is not None:
+            order.insert(0, first)
+            log.info("model %s on %s answers first: the route before it just timed out connecting",
+                     self.providers[first].endpoint.model, self.providers[first].address)
+        if answer is not None:
+            answer.served = None
+        for index in order:
             provider = self.providers[index]
             fallback = index > 0
             try:
+                if index == first and early is not None:
+                    raise early
                 reply = await provider.complete(messages, tools, fallback=fallback, once=once, timeout=timeout)
             except (httpx.TransportError, httpx.HTTPStatusError, MissingProviderKey, AcpError) as exc:
+                if answer is not None and exc is not early:
+                    answer.failed(index, provider, exc)
+                if index == first and early is None:
+                    early = exc
+                    continue
+                if route is not None and route.client is self and _stream_deadline(exc) is not None:
+                    route.stalled = True
                 status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
                 if isinstance(exc, ProviderBudgetError):
                     refusals.append(exc.refusal)
@@ -568,9 +748,14 @@ class FallbackClient:
                 log.warning("model %s on %s failed (%s); trying the next provider",
                             provider.endpoint.model, provider.address, status or type(exc).__name__)
                 continue
+            if answer is not None:
+                answer.served = index
+                answer.blocked_at.pop(index, None)
             if request_kind(provider.kind) == "chat":
                 self.last_model = provider.endpoint.model
                 if fallback:
+                    if route is not None and route.client is self:
+                        route.used_fallback = True
                     self.last_fallback_at = provider.usage.now() if provider.usage else datetime.now(timezone.utc)
             return reply
 

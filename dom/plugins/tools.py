@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from dom.desktop.revisions import effective_brief
@@ -54,16 +55,17 @@ def _record_error(reason: str, records: object) -> projects.ProjectError:
     return projects.ProjectError(reason)
 
 
-def _page_object(text: str) -> dict:
+def _page_object(text: str, *, checked: bool = False) -> dict:
     """Accept one double-encoded page from a tool call, never a saved contract or a no-page sentinel."""
     try:
-        return draft_stream.decode_page(text)
+        return draft_stream.decode_page(text, checked=checked)
     except draft_stream.TrailingRecordData as error:
         raise _record_error("page must contain one complete JSON object. Extra data follows the records page",
                             error.records) from None
     except (ValueError, RecursionError):
+        shape = "of checked details" if checked else "with scope and shared_state"
         raise projects.ProjectError(
-            "page must contain one complete JSON object with scope and shared_state. Check closing braces "
+            f"page must contain one complete JSON object {shape}. Check closing braces "
             "and duplicate keys. For records omit counter fields (value_label, start, buttons)") from None
 
 
@@ -181,6 +183,30 @@ def draft_page_spec(value: object, *, owner_text: str = "") -> dict | None:
     return projects.check_page_spec(spec)
 
 
+def _checked_page(details: dict, scope: str, state: str, image: str) -> dict:
+    """Bind previously checked fields. Older clients may still repeat them, but cannot override them."""
+    fixed = {"scope": scope, "shared_state": state != "none"}
+    if image != "none":
+        # In a legacy complete contract, omitting image_intake means no picker. Never silently add one.
+        if ("scope" in details or "shared_state" in details) and "image_intake" not in details:
+            raise ValueError("the full page does not include the checked image_intake")
+        fixed["image_intake"] = image
+    for key, value in fixed.items():
+        if key in details and (type(details[key]) is not type(value) or details[key] != value):
+            raise ValueError(f"{key} conflicts with the checked page")
+    if image == "none" and "image_intake" in details:
+        raise ValueError("image_intake conflicts with the checked page")
+    if state == "none" and set(details) - fixed.keys():
+        raise ValueError("Give an empty page object for the checked stateless page")
+    return {**fixed, **details}
+
+
+def _require_total(page: object) -> None:
+    records = page.get("records") if isinstance(page, dict) else None
+    if not isinstance(records, dict) or not records.get("list_total"):
+        raise ValueError("The checked money total is missing. Give the requested field as records.list_total")
+
+
 async def _draft(args: dict, ctx: TurnCtx) -> str:
     """Make a plugin the one way there is (plugins-as-builds spec §3, decision 1): a build in its plugin project, whose
     receipt, when done, files the card the owner reviews. Held on a start card after outside content, as any build."""
@@ -191,9 +217,13 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         return ("error: Not started: plugins are made by builds on the desktop, and builds are off here, so you can't "
                 "make one now. Tell the owner.")
     preflight, expires = ctx.page_preflight.needs, ctx.page_preflight.expires
+    checked = ctx.page_preflight.matches(ctx, time.monotonic())
     money_total = ctx.page_preflight.money_total
     ctx.page_preflight.needs = None
+    ctx.page_preflight.request = None
     ctx.page_preflight.money_total = False
+    if preflight and not checked:
+        return "error: Not started: page check expired or belongs to a different request. Call page_capabilities again."
     name, brief, why = args.get("name"), args.get("brief"), args.get("why")
     requested_page = args.get("page")
     try:
@@ -204,12 +234,17 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
             raise ValueError("why must be text")
         urls = projects.check_samples(args.get("sample_urls"))
         if isinstance(requested_page, str):
-            requested_page = _page_object(requested_page)
+            requested_page = _page_object(requested_page, checked=checked)
+        if money_total and preflight:
+            # A stateless replacement also conflicts with shared_state. Explain the missing owner requirement first.
+            _require_total(requested_page)
+        if preflight and isinstance(requested_page, dict) and "none" not in requested_page:
+            requested_page = _checked_page(requested_page, *preflight[1:])
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
         spec = draft_page_spec(requested_page, owner_text="\n".join(ctx.owner_texts or ()) if existing is None else "")
         page = spec or {}
-        if money_total and preflight and not page.get("records", {}).get("list_total"):
-            raise ValueError("The checked money total is missing. Give the requested field as records.list_total")
+        if money_total and preflight:
+            _require_total(page)
         labels = [str(page.get("value_label") or ""),
                   *(str(button.get("label") or "") for button in page.get("buttons") or [] if isinstance(button, dict))]
         if records := page.get("records"):
@@ -218,8 +253,11 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
                 labels.extend(choice["options"])
             for case in [records["create"], records["edit"], records["other"], *records["reject"]]:
                 labels.extend([*case["values"], *case.get("input", []), case.get("row") or case["message"]])
-        check_local_private_text(app.config, app.home, [name, brief, why or "", *labels])
-        check_url_private_text(app.config, app.home, urls)
+        await asyncio.to_thread(check_local_private_text, app.config, app.home, [name, brief, why or "", *labels])
+        if urls:
+            await asyncio.to_thread(check_url_private_text, app.config, app.home, urls)
+    except OSError:
+        return "error: Not started: the privacy check is unavailable. Try again later."
     except (ValueError, projects.ProjectError) as error:
         page_requested = args.get("page") not in (None, False, projects.NO_PAGE)
         retry = " Before retrying this page, call page_capabilities again." if page_requested else ""
@@ -253,6 +291,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
     if not spec.get("none"):
         state = "records" if spec.get("records") else "counter" if spec.get("shared_state") else "none"
         needs = (ctx.chat_id, spec.get("scope"), state, spec.get("image_intake", "none"))
+        if preflight and ctx.artifact_request is not None and not await ctx.owner_request_stands():
+            return "error: Not started: the request changed. Confirm what the owner wants and check the page again."
         if not preflight or preflight != needs or time.monotonic() >= expires:
             return ("error: Not started: call page_capabilities in this owner turn before drafting a page. "
                     "Use the requested scope, state and image intake unchanged. A check is valid for one draft "
@@ -334,6 +374,7 @@ async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
     if not ctx.is_owner_dm():
         return "error: only available in the owner's DM"
     ctx.page_preflight.needs = None
+    ctx.page_preflight.request = None
     ctx.page_preflight.money_total = False
     scope, state, image = (args.get(key) for key in ("scope", "state", "image_intake"))
     if scope not in projects.PAGE_SPEC_SCOPES or state not in STATE_TYPES or image not in IMAGE_TYPES:
@@ -343,16 +384,20 @@ async def _page_capabilities(args: dict, ctx: TurnCtx) -> str:
         return "error: money_total=true needs group scope, records and no image intake."
     ctx.page_preflight.money_total = money_total
     ctx.page_preflight.needs = (ctx.chat_id, scope, state, image)
+    ctx.page_preflight.request = ctx.request_key()
     ctx.page_preflight.expires = time.monotonic() + 300
-    lines = [f"Shared state: {'required' if state != 'none' else 'not requested'}."]
+    lines = [f"Shared state: {'required' if state != 'none' else 'not requested'}. "
+             "Dom supplies scope, shared state and image intake for the next draft. Give only the page details."]
+    if state == "none":
+        lines.append("Give page={} for this stateless page.")
     if state == "records":
         lines.append("Keep amount names neutral unless the owner names a currency. Dollars alone do not imply USD.")
     if money_total:
-        lines.append("Use group scope, shared_state=true and records with just fields (lowercase, in order) "
+        lines.append("Give page.records with just fields (lowercase, in order) "
                      "and list_total (the requested money field). Dom generates all examples.")
     elif state == "records":
         lines.append("Editable records require group scope." if scope != "group" else
-                     "Editable group records supported. Set shared_state=true and give page.records. "
+                     "Editable group records supported. Give page.records. "
                      "Omit value_label, start and buttons. For a requested money sum send only fields and list_total, e.g. "
                      '{"fields":["item","price"],"list_total":"price"}. Keep all requested fields in order, lowercase. '
                      "Dom generates the money examples. For other lists supply distinct synthetic create, edit and other "
@@ -495,28 +540,28 @@ def checked_draft_schema(scope: str, state: str, image: str, *, money_total: boo
     draft = DRAFT_PLUGIN_TOOL.openai_schema()
     props = DRAFT_PLUGIN_TOOL.schema["properties"]
     page = props["page"]
-    keys = {"scope", "shared_state"}
+    keys = set()
     if state == "records":
         keys.add("records")
     elif state == "counter":
         keys.update(("value_label", "start", "buttons"))
-    if image != "none":
-        keys.add("image_intake")
     fields = {k: v for k, v in page["properties"].items() if k in keys}
-    fields["scope"] = {"type": "string", "enum": [scope]}
     if money_total:
         required = ["fields", "list_total"]
         fields["records"] = {
             "type": "object", "required": required, "additionalProperties": False,
             "properties": {key: RECORD_SCHEMA["properties"][key] for key in required},
         }
-    description = draft_stream.OBJECT_GUIDANCE + f"Checked {scope} page. Set shared_state={str(state != 'none').lower()}."
+    description = draft_stream.OBJECT_GUIDANCE + f"Checked {scope} page ({state}, image intake {image})."
     if state == "counter":
         description += " Give value_label, start and buttons directly in page."
-    if image != "none":
-        fields["image_intake"] = {"type": "string", "enum": [image]}
-    shape = {**page, "description": description, "properties": fields}
-    draft["function"]["parameters"] = {**DRAFT_PLUGIN_TOOL.schema, "properties": {**props, "page": shape}}
+    elif state == "none":
+        description += " Give {} for the stateless page."
+    shape = {**page, "description": description, "properties": fields, "additionalProperties": False}
+    if fields:
+        shape["required"] = list(fields)
+    draft["function"]["parameters"] = {**DRAFT_PLUGIN_TOOL.schema, "properties": {**props, "page": shape},
+                                       "required": [*DRAFT_PLUGIN_TOOL.schema["required"], "page"]}
     return draft
 
 
@@ -628,7 +673,24 @@ HELD = "arguments held back because they looked like private information"
 CHECK_UNAVAILABLE = "the privacy check is unavailable right now, so the call was not made; try again later"
 
 
-async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict) -> str | None:
+@dataclass(repr=False)
+class _LeakReview:
+    """Local to one call. Never reuse the verdict if the notes change before dispatch."""
+
+    private: str | None = None
+    score: float | None = None
+
+    def current(self, config, home, texts: list[str], network: bool) -> bool:
+        check_local_private_text(config, home, texts)
+        cutoff = config.leak_cutoff if network else None
+        if cutoff is None:
+            return True
+        return self.score is not None and self.score < cutoff and self.private == guard.private_note_lines(home)
+
+
+async def _held_by_leak_check(
+    app: App, ctx: TurnCtx, plugin: Plugin, args: dict, *, review: _LeakReview | None = None,
+) -> str | None:
     """Arguments to an online plugin leave the machine, so they get the check outgoing messages get: why the call is
     held, or None when it may run. With no answer from Jev it is held too (owner decision, 11 Dec 2026), with an
     error saying to try again later; an install with no Jev endpoint is held the same way."""
@@ -643,10 +705,10 @@ async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict
         return ctx.model_allowed is None or await ctx.model_allowed()
 
     with model_request("guard", ctx.chat_id, allowed):
-        await check_model_allowed()
         # No chat hears these: nothing is public to an online service, so only the private notes go with them.
         try:
-            private = guard.private_note_lines(app.home)
+            private = await asyncio.to_thread(guard.private_note_lines, app.home)
+            await check_model_allowed()
             score = await guard.leak_score(app.jev, private, text, to_service=True)
         except guard.PrivateUnreadable:  # unreadable, or only partly checked (CheckIncomplete): never run on part
             log.warning("leak check unchecked for plugin %s: the private notes couldn't all be checked; held", plugin.manifest.name)
@@ -657,6 +719,8 @@ async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict
         return CHECK_UNAVAILABLE
     cutoff = app.config.leak_cutoff
     if cutoff is None or score < cutoff:
+        if review is not None:
+            review.private, review.score = private, score
         return None
     await guard.notify_held(
         app, f"Held back a call to plugin {plugin.manifest.name} that looked like it leaked private info\n\n{text}",
@@ -673,19 +737,25 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
     if not isinstance(args, dict):
         return "dom", "plugin arguments must be a JSON object"
     try:
-        encoded = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        encoded = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        if len(encoded) > MAX_ARGUMENT_BYTES:
+            return "dom", "plugin arguments are limited to 4 KB"
+        # Bind review and execution to the same bounded JSON, even if the caller
+        # changes a nested value while the privacy model is answering.
+        args = json.loads(encoded)
+        texts = _argument_texts(args)
     except (TypeError, ValueError, RecursionError):
         return "dom", "plugin arguments must be JSON"
-    if len(encoded.encode("utf-8")) > MAX_ARGUMENT_BYTES:
-        return "dom", "plugin arguments are limited to 4 KB"
     # Before the leak check's model call; plugin_secrets.options checks again at the hand-over. The manifest allows
     # owner_dm only, and an allowance is never used by a reply outside content may steer.
     if (refused := plugin_secrets.refusal(plugin, owner=ctx.is_owner_dm(), outside=ctx.tainted)) is not None:
         return "dom", str(refused)
     try:
-        check_local_private_text(app.config, app.home, _argument_texts(args))
+        review = _LeakReview()
+        if plugin.manifest.network or plugin.manifest.secrets:
+            await asyncio.to_thread(check_local_private_text, app.config, app.home, texts)
         try:
-            if why := await _held_by_leak_check(app, ctx, plugin, args):
+            if why := await _held_by_leak_check(app, ctx, plugin, args, review=review):
                 return "dom", why
         except ModelCallSkipped:  # the spend rules kept the check from Jev: held, as when Jev is down
             log.warning("leak check skipped by the spend rules for plugin %s; held, to try again later", plugin.manifest.name)
@@ -697,10 +767,15 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
             if folder is None:
                 return "dom", "plugin changed or is no longer approved"
             partition = storage_partition(ctx.scope, ctx.chat_id)
+            config, home = app.config, app.home
+            if not await asyncio.to_thread(review.current, config, home, texts, plugin.manifest.network):
+                return "dom", CHECK_UNAVAILABLE
+            options = await plugin_secrets.options(app, plugin, owner=ctx.is_owner_dm(), outside=ctx.tainted)
+            if config is not app.config or home is not app.home:
+                return "dom", CHECK_UNAVAILABLE
             result = await asyncio.to_thread(
                 app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
-                chat=partition,
-                **await plugin_secrets.options(app, plugin, owner=ctx.is_owner_dm(), outside=ctx.tainted),
+                chat=partition, **options,
             )
     except plugin_secrets.Refused as error:
         return "dom", str(error)

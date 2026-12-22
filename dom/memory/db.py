@@ -85,8 +85,25 @@ def inbox_row(conn: sqlite3.Connection, inbox_id: int) -> dict[str, Any] | None:
 
 def live_dispute(conn: sqlite3.Connection, fact_id: int, payload: dict[str, Any]) -> bool:
     fact = fact_row(conn, fact_id)
-    return bool(fact and fact["status"] in ("current", "disputed")
-                and payload.get("version", fact["content_hash"]) == fact["content_hash"])
+    return bool(fact and _dispute_matches(fact["status"], fact["content_hash"], payload))
+
+
+def _dispute_matches(status: str, digest: str, payload: dict[str, Any]) -> bool:
+    return status in ("current", "disputed") and payload.get("version", digest) == digest
+
+
+def _open_disputes(conn: sqlite3.Connection, target: int | None = None) -> Iterable[tuple[int, str]]:
+    """Check every card against the fact version read by the same query, oldest card first."""
+    where = " AND i.target_fact_id = ?" if target is not None else ""
+    for fact_id, text, payload, status, digest in conn.execute(
+        "SELECT i.target_fact_id, i.proposed_text, i.payload_json, f.status, f.content_hash "
+        "FROM memory_inbox i JOIN memory_facts f ON f.id = i.target_fact_id "
+        "WHERE i.kind = 'disputed' AND i.state IN ('needs_owner', 'waiting')"
+        + where + " ORDER BY i.id", (target,) if target is not None else (),
+    ):
+        request = loads(payload) or {}
+        if _dispute_matches(status, digest, request):
+            yield int(fact_id), "" if request.get("op") == "outdated" else str(text or "")
 
 
 def waiting_changes(conn: sqlite3.Connection) -> dict[int, str]:
@@ -102,24 +119,14 @@ def waiting_changes(conn: sqlite3.Connection) -> dict[int, str]:
         "WHERE id = json_extract(body_json, '$.fact'))) ORDER BY id",
     ):
         found[int(fact_id)] = str(text or "")
-    for fact_id, text, payload in conn.execute(
-        "SELECT target_fact_id, proposed_text, payload_json FROM memory_inbox WHERE kind = 'disputed' "
-        "AND state IN ('needs_owner', 'waiting') AND target_fact_id IS NOT NULL ORDER BY id",
-    ):
-        request = loads(payload) or {}
-        if not live_dispute(conn, fact_id, request):
-            continue
-        op = request.get("op")
-        found.setdefault(int(fact_id), "" if op == "outdated" else str(text or ""))
+    for fact_id, text in _open_disputes(conn):
+        found.setdefault(fact_id, text)
     return found
 
 
 def disputed(conn: sqlite3.Connection, fact_id: int) -> bool:
     """Whether an open Disputed card asks the owner about the fact (`waiting_changes`)."""
-    return any(live_dispute(conn, fact_id, loads(row[0]) or {}) for row in conn.execute(
-        "SELECT payload_json FROM memory_inbox WHERE kind = 'disputed' AND state IN ('needs_owner', 'waiting') "
-        "AND target_fact_id = ?", (fact_id,),
-    ))
+    return next(iter(_open_disputes(conn, fact_id)), None) is not None
 
 
 def sources(conn: sqlite3.Connection, fact_id: int) -> list[dict[str, Any]]:
@@ -299,9 +306,11 @@ def facts(
     layers: Iterable[str] = LAYERS,
     statuses: Iterable[str] = ("current",),
     ids: Iterable[int] | None = None,
+    include_heard_at: bool = True,
 ) -> list[dict[str, Any]]:
     """Facts with their page's kind and visibility fields joined in (`entity_kind`, `entity_default`,
-    `entity_chat`), and `heard_at` (`HEARD_AT`), ordered by id so rendering is deterministic."""
+    `entity_chat`), and optionally `heard_at` (`HEARD_AT`), ordered by id so rendering is deterministic.
+    The search mirror does not need either history lookup used to compute the hearing date."""
     where = [f"f.layer IN ({_marks(layers := tuple(layers))})", f"f.status IN ({_marks(statuses := tuple(statuses))})"]
     args: list[Any] = [*layers, *statuses]
     if entity_ids is not None:
@@ -317,18 +326,16 @@ def facts(
         where.append(f"f.id IN ({_marks(ids)})")
         args.extend(ids)
     cols = ", ".join(f"f.{c}" for c in FACT_COLUMNS)
+    heard = f", {HEARD_AT}" if include_heard_at else ""
     rows = conn.execute(
-        f"SELECT {cols}, e.kind, e.default_visibility, e.telegram_chat_id, e.label, {HEARD_AT} FROM memory_facts f "
+        f"SELECT {cols}, e.kind, e.default_visibility, e.telegram_chat_id, e.label{heard} FROM memory_facts f "
         f"JOIN memory_entities e ON e.id = f.about_entity_id WHERE {' AND '.join(where)} ORDER BY f.id",
         args,
-    ).fetchall()
-    out = []
-    for row in rows:
-        fact = dict(zip(FACT_COLUMNS, row))
-        (fact["entity_kind"], fact["entity_default"], fact["entity_chat"], fact["entity_label"],
-         fact["heard_at"]) = row[len(FACT_COLUMNS):]
-        out.append(fact)
-    return out
+    )
+    fields = (*FACT_COLUMNS, "entity_kind", "entity_default", "entity_chat", "entity_label")
+    if include_heard_at:
+        fields += ("heard_at",)
+    return [dict(zip(fields, row)) for row in rows]
 
 
 def fact_audiences(conn: sqlite3.Connection, ids: Sequence[int]) -> list[dict[str, Any]]:

@@ -769,6 +769,18 @@ async def test_a_task_at_its_cap_makes_no_further_paid_call_and_the_chat_hears_a
     assert texts == [guest_desktop.COULD_NOT]  # a fixed line, not the model's
 
 
+async def test_guest_report_does_not_send_when_blocked_during_writing(make_app):
+    async def revoke():
+        await app.store.set_chat_auth_status(GROUP, "blocked")
+        return SAY
+
+    app = guest_app(make_app, revoke)
+    await approve(app)
+    await app.guest_desktop.say(GROUP, guest_desktop.NOTE_NO, guest_desktop.NO, filtered=True)
+    assert (await app.store.get_chat_auth_status(GROUP))["authorization_status"] == "blocked"
+    assert app.bot.of("send", GROUP) == []
+
+
 async def test_a_chat_at_its_day_cap_gets_a_fixed_line_instead_of_a_written_answer(make_app):
     async def last_step():
         await app.store.record_usage(datetime.now(timezone.utc).isoformat(), "desktop", "m", "example.org", GROUP, 0, 0, 0.5, 0)

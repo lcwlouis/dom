@@ -292,6 +292,9 @@ async def test_the_running_studios_state_shows_in_the_view(dashboard):
     app, _, browser = dashboard
     async with browser() as client:
         await save(client, "studio", {"enabled": True, "base_url": "http://studio.example.test:8080", "token": STUDIO_TOKEN})
+        app.studio._busy_until = app.studio._clock() + 15
+        busy = find(await current(client), "studio")
+        assert busy["connected"] and "busy" in busy["detail"] and busy["working"] is None
         app.studio._away_since = __import__("datetime").datetime(2026, 1, 1, 9, 30, tzinfo=__import__("datetime").timezone.utc)
         studio = find(await current(client), "studio")
     assert studio["state"] == "error" and "away since 09:30 UTC" in studio["detail"]

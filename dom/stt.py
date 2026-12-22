@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from dom.llm import CONNECT_TIMEOUT_SECONDS
 from dom.usage import UsageRecorder, on_own_network
 
 if TYPE_CHECKING:
@@ -90,7 +91,8 @@ class SttClient:
             headers=headers,
             data=data,
             files={"file": (name, audio, clean_mime)},
-            timeout=self.timeout,
+            # A server that is off or asleep is given up on fast; one that answered keeps the time to transcribe.
+            timeout=httpx.Timeout(self.timeout, connect=min(self.timeout, CONNECT_TIMEOUT_SECONDS)),
         )
         response.raise_for_status()
         content_type = response.headers.get("content-type", "").lower()
