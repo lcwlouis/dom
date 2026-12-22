@@ -336,13 +336,17 @@ class ChatClient:
         if not modalities.has_attachments(messages):
             return await self._post(messages, messages, tools, fallback, once, max_tokens, timeout)
         wire, native = await modalities.prepare(messages, self.inputs)
+        deadline = monotonic() + timeout
         try:
             return await self._post(messages, wire, tools, fallback, once, max_tokens, timeout)
         except httpx.HTTPStatusError as exc:
             if not native or exc.response.status_code not in MEDIA_REFUSALS or isinstance(exc, ProviderBudgetError):
                 raise
+            wire, _ = await modalities.prepare(messages, frozenset())
+            timeout = deadline - monotonic()
+            if timeout <= 0:
+                raise
         log.warning("model %s refused attached media; describing it instead", self.endpoint.model)
-        wire, _ = await modalities.prepare(messages, frozenset())
         turn_log.step("media refused")
         with turn_log.measure_phase("repair_retry"):
             return await self._post(messages, wire, tools, fallback, once, max_tokens, timeout)
@@ -361,10 +365,14 @@ class ChatClient:
         refusal = (self.address, self.endpoint.model, effort)
         if level is not None and effort is not None and refusal in REFUSED_EFFORTS:
             effort = None  # refused before: send without it rather than be refused and retried on every call
+        deadline = monotonic() + timeout
         try:
             return await self._send(messages, wire, tools, fallback, once, max_tokens, timeout, level, effort)
         except httpx.HTTPStatusError as exc:
             if level is None or effort is None or isinstance(exc, ProviderBudgetError) or not _effort_refused(exc.response):
+                raise
+            timeout = deadline - monotonic()
+            if timeout <= 0:
                 raise
         # A mapped level the provider refused (adaptive effort §5): the same model once more without the field, before
         # any fallback. Remembered for the life of the process, so later calls skip the refused value without a retry.
@@ -390,9 +398,16 @@ class ChatClient:
         anthropic = self.adapter.name == "anthropic"
         kind = request_kind(self.kind)
 
+        # One window per provider, including backoff. Preserve the last HTTP
+        # refusal when a retry no longer fits. Fallback providers start fresh.
+        deadline = monotonic() + timeout
         for attempt, delay in enumerate((None,) if once else (*RETRY_BACKOFF, None)):
             streamed_usage: dict = {}
             await check_model_allowed()
+            if attempt:
+                timeout = deadline - monotonic()
+                if timeout <= 0:
+                    break
             if not self.available:
                 raise MissingProviderKey("Set the provider's API key in .env.")
             count_attempt()
@@ -408,10 +423,21 @@ class ChatClient:
                     if self.streams:
                         response = await self._stream(wire_request, timeout, call, streamed_usage)
                     else:
-                        response = await self.http.post(
-                            url, json=body, headers=headers, follow_redirects=False,
-                            timeout=httpx.Timeout(timeout, connect=min(timeout, CONNECT_TIMEOUT_SECONDS)),
-                        )
+                        # HTTPX limits each individual read. A slow trickle can
+                        # otherwise hold a non-streaming request open forever.
+                        try:
+                            async with asyncio.timeout(timeout) as limit:
+                                response = await self.http.post(
+                                    url, json=body, headers=headers, follow_redirects=False,
+                                    timeout=httpx.Timeout(timeout, connect=min(timeout, CONNECT_TIMEOUT_SECONDS)),
+                                )
+                        except TimeoutError:
+                            if not limit.expired():
+                                raise
+                            if call is not None:
+                                call.deadline = "overall"
+                            request = httpx.Request("POST", url, extensions={"dom_stream_deadline": "overall"})
+                            raise httpx.ReadTimeout("model response exceeded the overall deadline", request=request) from None
                     if call is not None:
                         call.received(response)
             except (httpx.TransportError, asyncio.CancelledError):
@@ -427,7 +453,7 @@ class ChatClient:
                 )
                 if call is not None and cost is not None:
                     call.cost_usd = cost
-            if delay is None or not _retryable(response.status_code):
+            if delay is None or not _retryable(response.status_code) or monotonic() + delay >= deadline:
                 break
             with (
                 turn_log.measure_phase("repair_retry"),
