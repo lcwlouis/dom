@@ -253,6 +253,41 @@ def run_with(state):
                sites={"example.org"})
 
 
+@pytest.mark.parametrize("landed", [None, URL + "login", URL + "?round=2", URL + "#new", URL])
+async def test_done_must_also_be_tapped_on_the_entry_page(make_app, landed):
+    worker = await worker_for(make_app())
+    state = Navigation()
+    state.begin_submit(URL, None, "#go", brief="Play the word game", snapshot={
+        "target": {"tag": "button", "text": "Submit guess", "hasForm": True, "method": ""},
+        "prefilled": ["crane"], "prefilled_complete": True,
+    })
+    assert state.turn_based and state.held
+
+    async def done(*args):
+        worker.sandbox.url = landed
+
+    worker._wait_for_owner = done
+    response = await worker._hand_over(run_with(state), worker.sandbox, 1, "Check", "example.org",
+                                       worker.app.dispatch.now(), True)
+    assert state.handoff_unread
+    state.page_read(URL)  # returning to it later doesn't mean the owner was on it
+    assert state.held is (landed != URL)
+    assert (navigation.LOOKED_ENTRY in response) is (landed == URL)
+
+
+async def test_a_repeat_after_a_receipt_says_why_the_press_was_held(make_app):
+    worker = await worker_for(make_app())
+    state = Navigation(completed=(navigation.page_key(URL)[:3], "#save", frozenset({"crane"})))
+
+    async def probe(*args, **kwargs):
+        return {"target": {"tag": "button", "text": "Save", "type": "submit", "hasForm": True}}
+
+    worker.sandbox.navigation_probe = worker._navigation_probe = probe
+    result = await worker._navigate_owner(run_with(state), worker.sandbox, "click", {"selector_or_index": "#save"}, state)
+    assert state.refusals == 1 and not state.held
+    assert "already verified" in result and "no proof" not in result
+
+
 @pytest.mark.parametrize(("reason", "page", "fields", "sent"), [
     ("Log in to keep playing.", "Log in to keep playing", (), True),
     ("Log in to keep playing.", "Inicia la sesión", ("text", "password"), True),  # a page in another language
@@ -437,6 +472,12 @@ async def test_a_page_the_browser_left_backs_nothing(make_app):
     ("solved", "Puzzle not solved yet", False),  # the line says what the quote leaves out
     ("solved", "Solved!\nPuzzles are solved when every tile is green", False),  # and everywhere the quote is
     ("Solved: 0", "Solved: 0", False),
+    ("Solved: 1 of 5", "Solved: 1 of 5\nNext puzzle", False),
+    ("Puzzles solved: 3", "Puzzles solved: 3\n2 rounds remaining", False),
+    ("No guesses used", "No guesses used", False),
+    ("2 guesses correct", "2 guesses correct", False),
+    ("0 guesses correct", "0 guesses correct", False),
+    ("0 guesses left", "0 guesses left", True),
     ("Solved?", "Solved?", False),
     ("2 of 4 groups solved", "2 of 4 groups solved", False),
     ("Yesterday's word was OTTER", "Yesterday's word was OTTER", False),

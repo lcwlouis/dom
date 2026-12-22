@@ -877,13 +877,20 @@ own record shows the submission was saved. He can still read, scroll and open an
 For a game such as a word puzzle, Dom can make a different guess after the page reacts. He looks for English game
 instructions and controls, watches the same page for at least 1.5 seconds and checks for signs of a write. If the page
 ignores a known guess he waits at least five seconds. Some sites can send data in ways the browser check misses.
-Dom remembers earlier guesses during the task and refuses repeats even if he saw no write.
+Dom remembers earlier guesses during the task and refuses repeats even if he saw no write. Changing from the
+keyboard to an on-screen Guess button won't submit the same answer twice. In a numbered quiz the same answer
+can be valid on a new question. Even an unrelated write from the page can keep a guess on hold.
 
 After three refused presses, Dom can ask you to **Check a submission** once per task. The card names the site and
-what he tried to submit. Tap **Done** once you have looked. If Dom knows the previous guess and reads the same game
-page again, he can try a different guess. A form, payment or draft stays held. If you don't answer or Dom keeps
-trying a blocked action, the task ends. For these games, Dom quotes the new result he can verify on the page.
-If he can't verify it or he had to continue after a possible write, he reports partial progress.
+what he tried to submit. Check the original page and tap **Done** there. If Dom knows the previous guess and reads
+the same game page again, he can try a different guess. A form, payment or draft stays held. Dom can ask you to
+sign in on a separate page to see the receipt. Finishing that sign-in leaves the original submission on hold.
+If you don't answer or Dom keeps trying a blocked action, the task ends.
+
+For these games Dom quotes the new result he can verify on the page. A message like “5 guesses left” shows
+progress. Dom needs an ending such as “Solved in 3 guesses” to mark the game done. If he had to continue after
+a possible write, he can only report partial progress or a block.
+
 Tasks from groups and friends, and Dom's own tasks, can click only links and
 type only in a search box, so none of this applies to them.
 

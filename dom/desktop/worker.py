@@ -266,10 +266,12 @@ _BROWSER_FAULT = re.compile(r"\b(?:browser|page|tab|screen|window|desktop|viewer
 # What a page says once a game is over. A count of guesses left, or of letters placed, says it is not. A win, a loss or a
 # right answer can also be one round of many, so it counts only while the page does not say that the game goes on.
 _OVER = re.compile(
-    r"\bsolved\b(?!\s*:?\s*0\b)|\bgame over\b|\bfinal score\b|"
+    r"\bsolved\b(?!\s*:?\s*\d+\b)|\bgame over\b|\bfinal score\b|"
     r"\b(?:game|puzzle|quiz|crossword) (?:(?:is|was) )?(?:completed?|finished|over|won|lost)\b|"
     r"\bfound the (?:\w+ )?(?:word|answer)\b|\bthe (?:(?:secret|hidden|correct|right) )?(?:word|answer|solution) was\b|"
-    r"\byou (?:scored|got) \d+ (?:out )?of \d+\b|\b(?:no (?:more )?|0 |out of )(?:guesses|tries|attempts|turns|lives)\b", re.I)
+    r"\byou (?:scored|got) \d+ (?:out )?of \d+\b|"
+    r"\b(?:no more|out of) (?:guesses|tries|attempts|turns|lives)\b|"
+    r"\b(?:no|0) (?:guesses|tries|attempts|turns|lives) (?:left|remaining)\b", re.I)
 _ROUND_OVER = re.compile(
     r"\byou(?:['’]ve| have)? (?:won|win|lost|lose)\b(?! (?:the |your )?(?:connection|session|signal))|\bcongratulations\b|"
     r"^\W*(?:that(?:['’]s| is) )?(?:the )?correct(?: answer)?\W*$", re.I)
@@ -2646,11 +2648,17 @@ class DesktopWorker:
         await inspection.record("resume", "handoff", "ok", "session")
         run.deadline += clock() - before
         # Only a successful handoff clears the site where the owner left the browser.
-        if landed := await self._browser_host(client):
-            run.sites.add(normalize_site(landed) or landed)
+        landed = await self._browser_url(client)
+        if site := url_host(landed):
+            run.sites.add(normalize_site(site) or site)
         if state is not None:
-            if held and not checking:  # they logged in somewhere else: that says nothing about the held submission
+            # A later read of the original URL cannot prove the owner saw the entry.
+            if held and (not checking or not landed or landed != state.submit_url):
                 state.handoff_unread = True
+                state.owner_checked = False
+                if checking:
+                    return ("I couldn't verify the owner was on the page of this submission when they tapped Done. "
+                            "Keep the submission on hold. Read the page and check for a receipt.")
             else:
                 state.owner_looked()
         if not checking or state is None:
@@ -3356,7 +3364,8 @@ class DesktopWorker:
             if submits:
                 if state.repeats_completed(url, target):
                     state.refusals += 1
-                    return navigation.message(navigation.Blocked.SUBMIT_UNVERIFIED)
+                    return ("Blocked: not pressed. I already verified this submission. "
+                            "Read its receipt and finish without submitting again.")
                 snapshot = await self._navigation_probe(client, probe_target, [], url, baseline=True)
                 if isinstance(target, int) and not navigation.same_listed_target(element, (snapshot or {}).get("target")):
                     snapshot = None
