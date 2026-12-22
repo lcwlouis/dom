@@ -794,6 +794,20 @@ class ReadingMixin:
         row = self._conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
         return row[0] if row is not None else None
 
+    async def kv_get_many(self, keys: Iterable[str]) -> dict[str, str]:
+        """The requested keys that still exist, in one visit to the store."""
+        wanted = tuple(dict.fromkeys(keys))
+
+        def select() -> dict[str, str]:
+            found = {}
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start:start + 500]
+                marks = ", ".join("?" for _ in chunk)
+                found.update(self._conn.execute(f"SELECT key, value FROM kv WHERE key IN ({marks})", chunk))
+            return found
+
+        return await self._run(select) if wanted else {}
+
     async def kv_set(self, key: str, value: str) -> None:
         await self.kv_set_many({key: value})
 

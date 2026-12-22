@@ -19,6 +19,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from typing import TYPE_CHECKING, Literal
 from xml.sax.saxutils import escape
 
@@ -259,12 +260,11 @@ def _look_for_names(text: str) -> bool:
     return bool(_RETIME.search(text) or (_READ_ONLY.search(text) and _SCHEDULE_QUESTION.search(text)))
 
 
-def _named(conn: sqlite3.Connection, owner: int, text: str) -> set[tuple[str, str]]:
-    """The live reminders and goals whose whole wording is in `text`. The longest go first and are taken out, so "call
-    mum back" is not also "call mum". Two with the same words are both found, which is one too many."""
-    if not _look_for_names(text):
-        return set()
-    worded: dict[str, set[tuple[str, str]]] = {}
+Names = dict[str, set[tuple[str, str]]]
+
+
+def _names(conn: sqlite3.Connection, owner: int) -> Names:
+    worded: Names = {}
     for kind, sql, args in (
         ("reminder", "SELECT public_id, text FROM reminders WHERE status = 'active' AND chat_id = ?", (str(owner),)),
         ("goal", "SELECT public_id, text FROM goals WHERE status IN ('active', 'paused')", ()),
@@ -272,8 +272,14 @@ def _named(conn: sqlite3.Connection, owner: int, text: str) -> set[tuple[str, st
         for row in conn.execute(sql, args):
             if len(words := _plain(row["text"]).strip(" .!?")) >= 3:
                 worded.setdefault(words, set()).add((kind, row["public_id"]))
+    return {words: worded[words] for words in sorted(worded, key=len, reverse=True)}
+
+
+def _named(worded: Names, text: str) -> set[tuple[str, str]]:
+    """The longest go first and are taken out, so "call mum back" is not also "call mum". Two with the same words
+    are both found, which is one too many."""
     found: set[tuple[str, str]] = set()
-    for words in sorted(worded, key=len, reverse=True):
+    for words in worded:
         if words not in text:
             continue
         text, hits = re.subn(rf"(?<!\w){re.escape(words)}(?!\w)", "\0", text)
@@ -282,7 +288,7 @@ def _named(conn: sqlite3.Connection, owner: int, text: str) -> set[tuple[str, st
     return found
 
 
-def _points_at(conn: sqlite3.Connection, owner: int, row: sqlite3.Row) -> set[tuple[str, str]]:
+def _points_at(conn: sqlite3.Connection, owner: int, row: sqlite3.Row, names: Callable[[], Names]) -> set[tuple[str, str]]:
     """Every reminder and goal this message points at, whether or not it still exists."""
     found: set[tuple[str, str]] = set()
     if row["reply_to_msg_id"]:
@@ -292,7 +298,9 @@ def _points_at(conn: sqlite3.Connection, owner: int, row: sqlite3.Row) -> set[tu
             found.add((about[1], about[2]))
     text = _plain(row["text"])
     found |= {(_KIND_OF[letter], letter + rest) for letter, rest in _ID.findall(text)}
-    return found | _named(conn, owner, text)
+    if _look_for_names(text):
+        found |= _named(names(), text)
+    return found
 
 
 def _row(conn: sqlite3.Connection, owner: int, kind: str, public_id: str) -> dict | None:
@@ -308,14 +316,20 @@ def _target(conn: sqlite3.Connection, owner: int, request: StoredMessage, beside
     row = current_request(conn, owner, request)
     if row is None:
         raise Refused(EDITED)
-    found = _points_at(conn, owner, row)
+
+    @cache
+    def names() -> Names:
+        # Share only within this selection. A later check in the write transaction reads fresh rows.
+        return _names(conn, owner)
+
+    found = _points_at(conn, owner, row, names)
     if found:  # the newest message must point at it itself; an earlier unread one may only agree
         for msg_id in beside:
             other = _message(conn, owner, msg_id)
             if other is not None and _own(other, owner):
                 if _REFUSAL.search(_plain(other["text"])):
                     raise Ambiguous(NOT_ONE)
-                found |= _points_at(conn, owner, other)
+                found |= _points_at(conn, owner, other, names)
     if len(found) > 1:
         raise Ambiguous(NOT_ONE)
     if not found:
@@ -444,6 +458,8 @@ async def offered(
         return Offer()
     beside = tuple(msg_id for msg_id in unread if msg_id is not None and msg_id != request.msg_id)
     wants_time, read_only, another = _time_request(text)
+    if not wants_time and not read_only:
+        return Offer()
     date_only = not another  # a greeting beside a reschedule does not grant an unrelated cancellation
 
     def read(conn: sqlite3.Connection) -> Action | Offer:

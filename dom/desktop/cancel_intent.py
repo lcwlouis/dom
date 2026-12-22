@@ -346,16 +346,22 @@ async def _current(ctx: TurnCtx) -> tuple[Intent, dict[str, dict]]:
     ]}
     theirs = {row["public_id"] for row in desktop
               if row["guest_chat_id"] is not None or row["container"] == projects.OWN_CONTAINER}
-    cards = {
-        int(raw): row["public_id"] for row in desktop for key in (HANDOFF_CARD, BUDGET_CARD)
-        if (raw := await store.kv_get(f"{key}{row['id']}")) and raw.isdigit()
-    }
     # The tasks as the turn began with them: one started since is not what he wrote about, and one that ended since may
     # be. A context made without a dispatcher has only the words it was given.
     began = [Task(task["id"], str(task.get("title") or ""), task["status"], task.get("project"),
                   ours=task["id"].startswith("d") and task["id"] not in theirs) for task in ctx.active_desktop_tasks]
     given = [UnreadText(text, True) for text in ctx.owner_texts or ()]
     words = given if ctx.owner_words_now is None else await ctx.owner_words_now()
+    cards: dict[int, str] = {}
+    if desktop and ctx.owner_words_now is not None and any(item.reply_to is not None for item in words):
+        keys = {f"{key}{row['id']}": row["public_id"] for row in desktop for key in (HANDOFF_CARD, BUDGET_CARD)}
+        for key, raw in (await store.kv_get_many(keys)).items():
+            if not isinstance(raw, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", raw):
+                continue
+            card, task_id = int(raw), keys[key]
+            if cards.setdefault(card, task_id) != task_id:
+                cards[card] = OTHER  # conflicting records cannot select a task
+        words = await ctx.owner_words_now()  # a correction during the read still counts
 
     def there(task: Task, item: UnreadText) -> bool:
         """Whether the task had started when he wrote. Each age is by its own clock: the store's, and the dispatcher's."""

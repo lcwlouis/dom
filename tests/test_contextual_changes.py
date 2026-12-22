@@ -67,6 +67,23 @@ async def ask(app, ctx, args: dict | str, name: str | None = None) -> str:
     return await tools[function["name"]].handler(json.loads(function["arguments"]), ctx)
 
 
+@pytest.mark.parametrize("text, scans", [("bring an umbrella", 0), ("move water the ferns to 6pm", 1)])
+async def test_schedule_names_are_read_at_most_once_per_selection(make_app, text, scans):
+    app = make_app()
+    await remind(app)
+    await request_turn(app, 1, text="Can you move water the ferns?")
+    ctx = await request_turn(app, 2, text=text)
+    sql = []
+    app.store._conn.set_trace_callback(sql.append)
+    try:
+        offer = await contextual.offered(app.store, OWNER, ctx.artifact_request, [1, 2], app.dispatch.reminders)
+    finally:
+        app.store._conn.set_trace_callback(None)
+    assert bool(offer.actions) == bool(scans)
+    for table in ("reminders", "goals"):
+        assert len([q for q in sql if f"SELECT public_id, text FROM {table}" in q]) == scans
+
+
 def snapshot(app) -> dict:
     return {table: [dict(row) for row in app.store._conn.execute(f"SELECT * FROM {table} ORDER BY 1, 2")]
             for table in ("reminders", "goals", "goal_reminders")}

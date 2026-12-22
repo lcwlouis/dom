@@ -8,7 +8,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from aiogram.types import CallbackQuery, User
 
-from dom.desktop.cancel_intent import OTHER, Said, Task, read
+from dom.desktop.cancel_intent import OTHER, Said, Task, _current, read
+from dom.desktop.reports import BUDGET_CARD, HANDOFF_CARD
+from dom.store.store import UnreadText
 from dom.telegram.handlers import handle_callback, handle_message
 from dom.tools import DESKTOP_TASK_CONTROL, TurnCtx
 from test_desktop_worker import call, task_row, wait_status, worker_for
@@ -309,6 +311,63 @@ async def test_among_several_tasks_only_the_named_one_goes(make_app, text, asked
                 "card:close"}
     finally:
         await worker.close()
+
+
+@pytest.mark.parametrize("reply_to, queries", [(None, 0), (888, 1)])
+async def test_only_replies_read_task_cards_and_read_them_together(make_app, reply_to, queries):
+    app = make_app()
+    keys = [await app.store.enqueue_desktop_task(OWNER, f"Compare parcel {i}", f"box{i}") for i in range(7)]
+    await app.store.kv_set(f"{HANDOFF_CARD}{keys[0]}", "888")
+    tasks = await app.dispatch._active_tasks(OWNER)
+    target = next(task["id"] for task in tasks if "parcel 0" in task["title"])
+
+    async def latest():
+        return [UnreadText("cancel it" if reply_to else "stop", True, reply_to=reply_to)]
+
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, home=app.home, store=app.store, owner_id=OWNER,
+                  active_desktop_tasks=tuple(tasks), owner_words_now=latest)
+    sql = []
+    app.store._conn.set_trace_callback(sql.append)
+    try:
+        intent, _ = await _current(ctx)
+    finally:
+        app.store._conn.set_trace_callback(None)
+    assert len([s for s in sql if HANDOFF_CARD in s or BUDGET_CARD in s]) == queries
+    if reply_to:
+        assert intent.kind == "asked" and intent.ref == target
+        # Stale or corrupt card values cannot silently select another task.
+        await app.store.kv_set(f"{BUDGET_CARD}{keys[1]}", "888")
+        assert (await _current(ctx))[0].kind == "unclear"
+        await app.store.kv_set(f"{BUDGET_CARD}{keys[1]}", "²")
+        assert (await _current(ctx))[0].ref == target
+
+
+async def test_card_batch_does_not_hide_a_change_of_mind(make_app, monkeypatch):
+    app = make_app()
+    key = await app.store.enqueue_desktop_task(OWNER, BRIEF)
+    await app.store.kv_set(f"{HANDOFF_CARD}{key}", "880")
+    words = [UnreadText("cancel it", True, reply_to=880)]
+    batch = app.store.kv_get_many
+
+    async def change_during_read(keys):
+        words.append(UnreadText("Actually don't cancel it", True))
+        return await batch(keys)
+
+    async def latest():
+        return words.copy()
+
+    monkeypatch.setattr(app.store, "kv_get_many", change_during_read)
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, home=app.home, store=app.store, owner_id=OWNER,
+                  active_desktop_tasks=tuple(await app.dispatch._active_tasks(OWNER)), owner_words_now=latest)
+    assert (await _current(ctx))[0].kind != "asked"
+
+
+async def test_get_many_is_exact_across_sqlite_batches(make_app):
+    store = make_app().store
+    pairs = {f"{BUDGET_CARD}{i}": str(i) for i in range(1002)}
+    await store.kv_set_many({**pairs, f"{BUDGET_CARD}other": "888"})
+    assert await store.kv_get_many(iter([*pairs, *pairs, "absent"])) == pairs
+    assert await store.kv_get_many([]) == {}
 
 
 async def test_no_other_chat_or_turn_kind_can_cancel(make_app):
