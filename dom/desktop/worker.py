@@ -1348,12 +1348,12 @@ class DesktopWorker:
         try:
             await self._run_task(task_id, chat_id)
         finally:
-            discard_bound(self.app.home.root, task_id)
             # Only if it ended while still waiting for the owner. A separate task: a cancel awaits this job under
             # `control`, and a slow Telegram edit must not hold that lock.
             chore = asyncio.create_task(self._settle_card(task_id, "Task ended"))
             self._chores.add(chore)
             chore.add_done_callback(self._chores.discard)
+            await asyncio.to_thread(discard_bound, self.app.home.root, task_id)
 
     async def _run_task(self, task_id: int, chat_id: int) -> None:
         store = self.app.store
@@ -1468,11 +1468,14 @@ class DesktopWorker:
                 # An earlier run typed a saved secret and never closed its page (Dom stopped, or the browser failed):
                 # nothing reads that page before it is closed. Other runs start on a reset container.
                 await self._close_secret_page(client)
-            if await self.app.desktop_permissions.resolve("upload") == "never":
-                discard_bound(self.app.home.root, task_id)
+            async def upload_allowed() -> bool:
+                return await self.app.desktop_permissions.resolve("upload") != "never"
+
+            if not await upload_allowed():
+                await asyncio.to_thread(discard_bound, self.app.home.root, task_id)
                 attached = []
             else:
-                attached = await upload_inbox(self.app.home.root, client, task_id, row["public_id"])
+                attached = await upload_inbox(self.app.home.root, client, task_id, row["public_id"], allowed=upload_allowed)
             build = await self._open_build(client, row)
         brief = row["brief"]
         if attached:

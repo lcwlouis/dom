@@ -1,10 +1,12 @@
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
 from aiogram.types import Document
 
 from dom.desktop.client import FileMissing, SandboxError
+from dom.desktop import files
 from dom.desktop.files import bind_inbox, download_results, safe_filename, stage_inbox, upload_inbox
 from dom.desktop.worker import DesktopWorker
 from dom.home import Home
@@ -105,6 +107,94 @@ async def test_stale_task_directories_are_dropped_on_recover(make_app):
     stage_inbox(app.home.root, "pending.txt", b"1")
     await worker.recover()
     assert [path.name for path in directory.iterdir()] == ["pending.txt"]
+
+
+async def test_bound_upload_file_work_is_off_loop_and_cleanup_survives_cancel(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    stage_inbox(home, "first.txt", b"owner")
+    bind_inbox(home, 7)
+    stage_inbox(home, "later.txt", b"next task")
+    loop_thread = threading.current_thread()
+    work = []
+
+    def track(obj, attr):
+        original = getattr(obj, attr)
+
+        def observed(*args, **kwargs):
+            work.append((attr, threading.current_thread()))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(obj, attr, observed)
+
+    track(files, "_inbox")
+    track(files.shutil, "rmtree")
+    started = asyncio.Event()
+
+    async def upload(path, data):
+        assert data == b"owner" and path.endswith("/first.txt")
+        started.set()
+        await asyncio.Future()
+
+    task = asyncio.create_task(upload_inbox(home, SimpleNamespace(upload_file=upload), 7, "d0123456789abcde"))
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert {name for name, _ in work} == {"_inbox", "rmtree"}
+    assert all(thread is not loop_thread for _, thread in work)
+    inbox = tmp_path / "desktop-inbox"
+    assert [p.name for p in inbox.iterdir()] == ["later.txt"]
+
+
+async def test_bound_upload_ignores_links_and_refuses_a_replaced_file(tmp_path):
+    home = tmp_path / "home"
+    for name in ("b.txt", "c.txt"):
+        stage_inbox(home, name, b"owner")
+    bind_inbox(home, 7)
+    directory = tmp_path / "desktop-inbox" / "task-7"
+    private = tmp_path / "other"
+    private.write_bytes(b"private")
+    (directory / "a.txt").hardlink_to(private)
+    (directory / "aa.txt").symlink_to(private)
+    seen = []
+
+    async def upload(path, data):
+        seen.append(data)
+        if path.endswith("/b.txt"):
+            (directory / "c.txt").rename(tmp_path / "original")
+            (directory / "c.txt").write_bytes(b"replacement")
+        return {"success": True}
+
+    with pytest.raises(SandboxError, match="dropped"):
+        await upload_inbox(home, SimpleNamespace(upload_file=upload), 7, "d0123456789abcde")
+    assert seen == [b"owner"]
+    assert private.read_bytes() == b"private" and not directory.exists()
+
+
+async def test_desktop_rechecks_permission_between_attachments(make_app, monkeypatch):
+    app = make_app()
+    app.home = Home(app.home.root / "home")
+    worker = await worker_for(app, call("finish", result="Done"), {"content": "invalid"})
+    seen = []
+    resolve = app.desktop_permissions.resolve
+
+    async def permission(action, *args, **kwargs):
+        if action == "upload" and seen:
+            return "never"
+        return await resolve(action, *args, **kwargs)
+
+    async def upload(path, data):
+        seen.append(data)
+        return {"success": True}
+
+    monkeypatch.setattr(app.desktop_permissions, "resolve", permission)
+    worker.sandbox.upload_file = upload
+    for name in ("a.txt", "b.txt"):
+        stage_inbox(app.home.root, name, name.encode())
+    await worker.enqueue(OWNER, "Read them")
+    await wait_task(worker)
+    assert seen == [b"a.txt"]
+    assert not list((app.home.root.parent / "desktop-inbox").iterdir())
 
 
 async def test_failed_upload_drops_the_files_and_the_report_says_so(make_app):

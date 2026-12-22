@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import csv
 import logging
+import os
 import re
 import shutil
-from collections.abc import Callable
+import stat
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from io import BytesIO, TextIOWrapper
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
@@ -107,31 +110,71 @@ def drop_stale(home: Path, keep: set[int]) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
-async def upload_inbox(home: Path, client: SandboxClient, task_id: int, task_ref: str) -> list[str]:
-    """Upload the task's bound documents into its own sandbox directory, then drop the local copies.
+@contextmanager
+def _task_folder(home: Path, task_id: int) -> Iterator[int]:
+    """Open both directories without following replacements. FDs stay in one worker."""
+    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+    inbox = os.open(_inbox(home), flags)
+    try:
+        folder = os.open(f"task-{task_id}", flags, dir_fd=inbox)
+        try:
+            yield folder
+        finally:
+            os.close(folder)
+    finally:
+        os.close(inbox)
 
-    A failed upload drops them too: the task fails and its report says so.
-    """
-    bound = _inbox(home) / f"task-{task_id}"
-    if bound.is_symlink() or not bound.is_dir():
+
+def _attachments(home: Path, task_id: int) -> list[tuple[str, os.stat_result]]:
+    entries = []
+    if not (_inbox(home) / f"task-{task_id}").is_dir():
         return []
+    with _task_folder(home, task_id) as folder:
+        for name in sorted(os.listdir(folder)):
+            if safe_filename(name) != name:
+                continue
+            info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                entries.append((name, info))
+    return entries
+
+
+def _read_attachment(home: Path, task_id: int, name: str, expected: os.stat_result) -> bytes:
+    def verify(info: os.stat_result) -> None:
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.path.samestat(info, expected)
+                or info.st_size != expected.st_size or info.st_mtime_ns != expected.st_mtime_ns):
+            raise ValueError("attachment changed")
+
+    with _task_folder(home, task_id) as folder:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        with os.fdopen(fd, "rb") as staged:
+            verify(os.fstat(fd))
+            data = staged.read(MAX_FILE_BYTES + 1)
+            verify(os.fstat(fd))
+    if len(data) > MAX_FILE_BYTES or len(data) != expected.st_size:
+        raise ValueError("invalid attachment size")
+    return data
+
+
+async def upload_inbox(
+    home: Path, client: SandboxClient, task_id: int, task_ref: str, *, allowed: Callable[[], Awaitable[bool]] | None = None,
+) -> list[str]:
+    """Upload one bound document at a time, dropping the local copies even on failure."""
     uploaded = []
     try:
-        for path in sorted(bound.iterdir()):
-            if safe_filename(path.name) != path.name or path.is_symlink() or not path.is_file():
-                continue
-            with path.open("rb") as staged:
-                data = staged.read(MAX_FILE_BYTES + 1)
-            if len(data) > MAX_FILE_BYTES:
-                raise SandboxError(f"{path.name} exceeds 20 MB")
-            result = await client.upload_file(f"{inbox_dir(task_ref)}/{path.name}", data)
+        for name, info in await asyncio.to_thread(_attachments, home, task_id):
+            data = await asyncio.to_thread(_read_attachment, home, task_id, name, info)
+            if allowed is not None and not await allowed():
+                raise SandboxError("upload permission changed")
+            result = await client.upload_file(f"{inbox_dir(task_ref)}/{name}", data)
+            del data  # never hold the preceding document while reading the next one
             if not isinstance(result, dict) or result.get("success") is not True:
                 raise SandboxError("sandbox did not confirm the file upload")
-            uploaded.append(path.name)
+            uploaded.append(name)
     except Exception:
         raise SandboxError("the attached documents could not be uploaded and were dropped") from None
     finally:
-        shutil.rmtree(bound, ignore_errors=True)
+        await asyncio.to_thread(discard_bound, home, task_id)
     return uploaded
 
 
