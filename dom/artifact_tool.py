@@ -170,14 +170,6 @@ async def _target(ctx: TurnCtx, args: dict) -> dict:
     return doc
 
 
-def _allowed(ctx: TurnCtx) -> bool:
-    message = ctx.artifact_request
-    return bool(ctx.is_owner_dm() and ctx.reply_turn and ctx.owner_texts_unread and not ctx.scheduled_job
-                and message and message.authored and message.id and message.msg_id and not message.is_deleted
-                and message.sender_user_id == ctx.owner_id and message.role == "user"
-                and message.chat_id == str(ctx.owner_id) and message.thread_id == ctx.thread_id)
-
-
 @dataclass(frozen=True)
 class Revision:
     """The one draft and version `revise_artifact` can replace in the next model call."""
@@ -249,7 +241,7 @@ async def revision_target(ctx: TurnCtx, rounds: int | None = None) -> Revision |
     """Only the current version of the draft this request means, once this turn has read all of it. A draft over
     REWRITE_LIMIT, or one with too much left to read in turn and still save within `rounds` (the tool rounds the turn
     has left), can have one exact passage changed as soon as a part has been read."""
-    if not ctx.artifact_reads or not _allowed(ctx):
+    if not ctx.artifact_reads or not ctx.answers_owner_request():
         return None
     try:
         doc = await _target(ctx, {})
@@ -275,7 +267,7 @@ async def revision_target(ctx: TurnCtx, rounds: int | None = None) -> Revision |
 
 async def _run(args: dict, ctx: TurnCtx) -> str:
     message = ctx.artifact_request
-    if not _allowed(ctx):
+    if not ctx.answers_owner_request():
         return "error: private drafts require a fresh request in the owner's DM."
     if _REFUSED in args:
         return next((text for reason, text in _REFUSALS.items() if reason == args[_REFUSED]), ARGUMENT_ERROR)

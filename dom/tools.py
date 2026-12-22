@@ -97,6 +97,29 @@ class ArtifactRead:
 
 
 @dataclass(frozen=True)
+class FileView:
+    """One part of a workspace text file that a `files` read returned, and exactly which file and version it was."""
+
+    where: tuple[int | None, int, int | None]  # the owner, chat and thread it was read for
+    path: str
+    version: str  # dom.workspace.Tree.observe_text
+    length: int  # of the whole text, in characters
+    start: int
+    end: int
+
+
+@dataclass
+class FileReads:
+    """What this composition was shown of workspace files, and the one file a content-only write may replace. Kept and
+    checked by dom.files_tools."""
+
+    # By call and result. Every composition of one turn shares it: a restarted one gets earlier results replayed.
+    returned: dict[str, FileView] = field(default_factory=dict)
+    shown: dict[str, tuple[FileView, ArtifactRead]] = field(default_factory=dict)  # by path, its latest version only
+    edit: FileView | None = None
+
+
+@dataclass(frozen=True)
 class TurnCtx:
     scope: Scope
     chat_id: int
@@ -136,6 +159,7 @@ class TurnCtx:
     thread_id: int | None = None
     artifact_request: StoredMessage | None = None
     artifact_reads: dict[tuple[str, int], ArtifactRead] = field(default_factory=dict)  # by draft ID and version, this turn
+    file_reads: FileReads = field(default_factory=FileReads)
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
     _request_token: object = field(default_factory=object, repr=False, compare=False)
 

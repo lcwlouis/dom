@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -51,6 +52,7 @@ MAX_WALK = 200_000  # files counted when measuring the workspace
 USAGE_TTL = 5.0  # seconds a measurement of the workspace is reused
 MAX_DEPTH = 8
 MAX_NAME = 120
+CHANGED = "That file changed or was replaced after it was read. Nothing was saved. Read it again first."
 MAX_PDF_BYTES = 10_000_000  # a PDF is not parsed at all above this
 PDF_SECONDS = 30  # wall-clock limit on reading one
 PDF_WORKER = Path(__file__).with_name("pdf_worker.py")
@@ -128,6 +130,12 @@ def is_staging(name: str) -> bool:
     return STAGING.fullmatch(name) is not None
 
 
+def _version(info: os.stat_result, data: bytes) -> str:
+    """This very file with these very bytes: a rewrite, a touch or another file under the same name is a new version."""
+    entry = f"{info.st_dev}:{info.st_ino}:{info.st_mode}:{info.st_mtime_ns}:".encode()
+    return hashlib.sha256(entry + data).hexdigest()
+
+
 def _mtime(info: os.stat_result) -> str:
     return datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(timespec="seconds")
 
@@ -202,10 +210,14 @@ class Tree:
 
     def _open_file(self, rel: str) -> tuple[int, os.stat_result]:
         with self._entry(rel) as (parent, name):
-            try:
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-            except OSError:
-                raise WorkspaceError("Not found, or not a regular file.") from None
+            return self._open_in(parent, name)
+
+    @staticmethod
+    def _open_in(parent: int, name: str) -> tuple[int, os.stat_result]:
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        except OSError:
+            raise WorkspaceError("Not found, or not a regular file.") from None
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             os.close(fd)
@@ -264,18 +276,66 @@ class Tree:
 
     def read_bytes(self, rel: str, *, limit: int = MAX_FILE_BYTES) -> tuple[str, bytes]:
         fd, info = self._open_file(rel)
+        return PurePosixPath(rel).name, self._read_open(fd, info, limit)
+
+    @staticmethod
+    def _read_open(fd: int, info: os.stat_result, limit: int) -> bytes:
         with os.fdopen(fd, "rb") as handle:
             if info.st_size > limit:
                 raise WorkspaceError(f"That file is larger than {limit // 1_000_000} MB.")
-            return PurePosixPath(rel).name, handle.read(limit + 1)[:limit]
+            return handle.read(limit + 1)[:limit]
 
     def read_text(self, rel: str, offset: int = 0) -> dict:
         """The text of a text, Markdown, CSV or JSON file, `READ_CHARS` at a time from `offset`. A PDF goes through
         `read_document`, which parses it in a process of its own."""
+        return self.observe_text(rel, offset)[0]
+
+    def observe_text(self, rel: str, offset: int = 0) -> tuple[dict, tuple[str, int] | None]:
+        """`read_text`, with the version of the bytes it came from and the whole text's length. None in their place when
+        the file is not UTF-8: its text can't be written back without loss."""
         if PurePosixPath(rel).suffix.lower() not in TEXT_SUFFIXES:
             raise WorkspaceError("I can read text, Markdown, CSV, JSON and PDF files; that type is not one of them.")
-        name, data = self.read_bytes(rel, limit=MAX_TEXT_BYTES)
-        return _part(name, data.decode("utf-8", errors="replace"), offset)
+        fd, info = self._open_file(rel)
+        data = self._read_open(fd, info, MAX_TEXT_BYTES)
+        text = data.decode("utf-8", errors="replace")
+        lossless = text.encode("utf-8") == data
+        return _part(PurePosixPath(rel).name, text, offset), (_version(info, data), len(text)) if lossless else None
+
+    def _require_version(self, parent: int, name: str, expected: str) -> None:
+        try:
+            fd, info = self._open_in(parent, name)
+            same = _version(info, self._read_open(fd, info, MAX_TEXT_BYTES)) == expected
+        except WorkspaceError:
+            same = False
+        if not same:
+            raise WorkspaceError(CHANGED)
+
+    def require_version(self, rel: str, expected: str) -> None:
+        """Refuse unless `rel` is still the regular file, with the same bytes, that `observe_text` gave this version."""
+        try:
+            with self._entry(rel) as (parent, name):
+                self._require_version(parent, name, expected)
+        except WorkspaceError:
+            raise WorkspaceError(CHANGED) from None
+
+    def text_paths(self) -> list[str]:
+        """Every path with a readable suffix below the root, links included, to tell whether a name means one file. A
+        tree too large or not fully readable is refused, since a second file of that name could be missed."""
+        def unreadable(_error: OSError) -> None:
+            raise WorkspaceError("The workspace could not be searched.")
+
+        found, seen = [], 0
+        for folder, folders, names in os.walk(self.root, onerror=unreadable, followlinks=False):
+            folders[:] = [name for name in folders if not name.startswith(".")]
+            seen += len(names) + len(folders)
+            if seen > MAX_WALK:
+                raise WorkspaceError("The workspace holds too many files to search.")
+            below = Path(folder).relative_to(self.root)
+            found.extend(
+                (below / name).as_posix() for name in names
+                if not name.startswith(".") and PurePosixPath(name).suffix.lower() in {*TEXT_SUFFIXES, PDF_SUFFIX}
+            )
+        return found
 
     # ---- changing -----------------------------------------------------------------------------
 
@@ -314,12 +374,13 @@ class Tree:
             raise
         return name
 
-    def write_text(self, rel: str, content: str) -> int:
-        """Create or replace a text file. The new content is staged and moved over, so a crash leaves the old file."""
+    def write_text(self, rel: str, content: str, expected: str | None = None) -> int:
+        """Create or replace a text file. The new content is staged and moved over, so a crash leaves the old file.
+        With `expected` (a version from `observe_text`) it only replaces that version, checked right before the move."""
         if not isinstance(content, str) or len(content) > MAX_WRITE_CHARS:
             raise WorkspaceError(f"Write at most {MAX_WRITE_CHARS // 1000} thousand characters at a time.")
         data = content.encode("utf-8")
-        with self._entry(rel, create_parents=True, write=True) as (parent, name):
+        with self._entry(rel, create_parents=expected is None, write=True) as (parent, name):
             if name.startswith(".") or len(name) > MAX_NAME:
                 raise WorkspaceError("Choose a plain file name.")
             try:
@@ -331,10 +392,14 @@ class Tree:
             self._room(len(data) - (existing.st_size if existing is not None else 0))
             temporary = self._stage(parent, data)
             try:
+                if expected is not None:
+                    self._require_version(parent, name, expected)
                 os.rename(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)  # atomic; it replaces a file
-            except OSError:
+            except (OSError, WorkspaceError) as error:
                 with contextlib.suppress(OSError):
                     os.unlink(temporary, dir_fd=parent)
+                if isinstance(error, WorkspaceError):
+                    raise
                 raise WorkspaceError("Could not save that file.") from None
         return len(data)
 

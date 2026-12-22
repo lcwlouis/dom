@@ -80,7 +80,7 @@ from dom.store.store import TURN_EFFECT
 from dom.skills import skill_view, skills_list
 from dom.social import conversation_cue, missing_owner_reply
 from dom.telegram import executor, gate
-from dom.tools import Taint, Tool, TurnCtx, enabled_tools
+from dom.tools import FileReads, Taint, Tool, TurnCtx, enabled_tools
 from dom.traits import ASSISTANT, for_chat, keep_task_mode, switch_blocker, task_mode
 from dom.pings import CONTEXT as ASK_CONTEXT
 from dom.triage import (
@@ -4297,6 +4297,7 @@ class Dispatcher:
             card_now=self._card_now if scope == "owner_dm" and chat_id == app.owner_id else None,
             scheduled_job=scheduled_job,
             taint=attempt.repair_state.taint if attempt is not None else Taint(),
+            file_reads=FileReads(attempt.repair_state.file_views) if attempt is not None else FileReads(),
             unwatched_videos=await app.video_links.unwatched(chat_id, [item.text for item in unread], window),
         )
         authored_from = await app.store.authored_from()

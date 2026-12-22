@@ -26,7 +26,7 @@ from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
 from dom import style as tone
-from dom.tools import JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
+from dom.tools import JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, FileView, Taint, Tool, TurnCtx
 from dom.turn_ledger import (
     UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, memory_request, reminder_management_requested, verify,
 )
@@ -98,6 +98,7 @@ class TurnRepairState:
     tools_succeeded: set[str] = field(default_factory=set)  # offered tools that returned a result, not an error
     ledger: TurnLedger = field(default_factory=TurnLedger)
     taint: Taint = field(default_factory=Taint)
+    file_views: dict[str, FileView] = field(default_factory=dict)  # for `FileReads.returned`
     intent: PendingIntent | None = None
     intent_for: int | None = None
 
@@ -1067,6 +1068,8 @@ async def run_turn(
         from dom.artifact_tool import ARGUMENT_ERROR, NO_SAVE_LEFT, pinned, revision_target
 
         revision = await revision_target(ctx, max_steps)
+    if "files" in offered:
+        from dom.files_tools import bind_edit, edit_offer
     for rounds_left in reversed(range(max_steps)):
         round_tools = offered
         if required_tool and required_tool[0] == "search" and "web_search" in offered:
@@ -1096,6 +1099,8 @@ async def run_turn(
         if calls and _well_formed(calls):
             if "artifact" in round_tools and not draft_saved:
                 calls = [pinned(call, revision) for call in calls]  # the history keeps the call as the model made it
+            if "files" in round_tools:
+                calls = [bind_edit(call, ctx) for call in calls]
             if any(c["function"]["name"] == "web_search" for c in calls):
                 # The model may call the web before the parallel history verdict has arrived.
                 await resolve()
@@ -1191,6 +1196,11 @@ async def run_turn(
                 revision = None if draft_saved else await revision_target(ctx, rounds_left)
                 if revision is not None:
                     format_note += f" {NO_SAVE_LEFT if stuck or not rounds_left else revision.note}"
+            if "files" in batch_names & round_tools.keys():
+                results = [message["content"] for message in messages[-len(calls):]]  # one for each call, in order
+                note = await edit_offer(ctx, zip((call["function"] for call in calls), results, strict=True))
+                if note is not None and rounds_left and not stuck:
+                    format_note += f" {note}"
             if stuck:
                 format_note += f" {REPEATED_REFUSAL}"
             messages.append({"role": "user", "content": format_note})
