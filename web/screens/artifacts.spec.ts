@@ -239,3 +239,20 @@ test("a recovered refresh clears the warning without reloading a pinned comparis
   await expect(page.getByText("Added: Sunday · museum")).toBeVisible();
   expect(older).toBe(1);
 });
+
+test("long drafts bring confirmations into view and return focus on cancel", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 700 });
+  const { bodies, writes } = await fixture(page);
+  bodies[0] = bodies[1] = itinerary.repeat(30);
+  for (const [version, action, confirm] of [[1, "Restore v1", "Create v3"], [2, "Delete artifact", "Delete all versions"]] as const) {
+    await page.goto(index + "?id=" + id + "&version=" + version);
+    const trigger = page.getByRole("button", { name: action });
+    await trigger.click();
+    await expect(page.getByRole("button", { name: confirm })).toBeInViewport({ ratio: 1 });
+    await expect(page.locator("[data-artifact-reader] header p:focus")).toBeVisible();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toBeInViewport();
+  }
+  expect(writes).toEqual([]);
+});

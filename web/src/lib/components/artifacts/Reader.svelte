@@ -5,7 +5,7 @@
   import History from "@lucide/svelte/icons/history";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Trash from "@lucide/svelte/icons/trash-2";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { ApiError, getJSON, send } from "$lib/api";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import Code from "$lib/components/code/Code.svelte";
@@ -36,6 +36,8 @@
   let other = $state<number>(0);
   let compared = $state<Document | null>(null);
   let closeButton = $state<HTMLElement | null>(null);
+  let footerAction = $state<HTMLElement | null>(null);
+  let question = $state<HTMLParagraphElement | null>(null);
   const history = $derived(doc ? [...doc.history].sort((a, b) => b.version - a.version) : []);
   const dirty = $derived(mode === "edit" && !!doc && draft !== doc.body);
   const tooLarge = $derived(new TextEncoder().encode(draft).length > 128 * 1024);
@@ -107,13 +109,26 @@
     if (!busy && (!dirty || window.confirm("Discard unsaved changes?"))) onclose();
   }
 
-  function cancel() {
+  async function confirmAction(action: "restore" | "delete") {
+    mode = action;
+    await tick();
+    // The footer can be many screens below the prompt. Focus the question, never the destructive action.
+    question?.focus({ preventScroll: true });
+    question?.scrollIntoView({ block: "center" });
+  }
+
+  async function cancel() {
     if (dirty && !window.confirm("Discard unsaved changes?")) return;
+    const returnToFooter = !conflict && (mode === "restore" || mode === "delete");
     if (conflict) onversion(conflict);
     mode = "preview";
     failure = draft = "";
     conflict = null;
     operation = undefined;
+    if (returnToFooter) {
+      await tick();
+      footerAction?.focus();
+    }
   }
 
   async function write(action: "edit" | "restore" | "delete") {
@@ -221,9 +236,9 @@
           <textarea aria-label="Artifact source" class="min-h-64 w-full rounded-xl border bg-raised p-3 font-mono text-body" bind:value={draft} disabled={busy} spellcheck="false"></textarea>
           {#if tooLarge}<p role="alert" class="text-meta text-coral">Source exceeds 128 KiB in UTF-8.</p>{/if}
         {:else if mode === "delete"}
-          <p>Delete this artifact and all its versions? This can’t be undone. Downloads and backup copies may remain.</p>
+          <p tabindex="-1" bind:this={question}>Delete this artifact and all its versions? This can’t be undone. Downloads and backup copies may remain.</p>
         {:else}
-          <p>Restore v{item.version} as a new version? Existing versions will remain in history.</p>
+          <p tabindex="-1" bind:this={question}>Restore v{item.version} as a new version? Existing versions will remain in history.</p>
         {/if}
         <div class="flex flex-wrap gap-2">
           {#if mode === "edit"}
@@ -308,9 +323,9 @@
           <Button size="sm" variant="ghost" onclick={() => onreply?.({ id, version: item.version, title: item.title })}>Ask Dom to revise</Button>
         {/if}
         {#if latest}
-          <IconButton label="Delete artifact" icon={Trash} class="ml-auto" onclick={() => mode = "delete"} />
+          <IconButton bind:ref={footerAction} label="Delete artifact" icon={Trash} class="ml-auto" onclick={() => confirmAction("delete")} />
         {:else}
-          <Button size="sm" variant="secondary" class="ml-auto" onclick={() => mode = "restore"}>Restore v{item.version}</Button>
+          <Button bind:ref={footerAction} size="sm" variant="secondary" class="ml-auto" onclick={() => confirmAction("restore")}>Restore v{item.version}</Button>
         {/if}
       </footer>
     {/if}
