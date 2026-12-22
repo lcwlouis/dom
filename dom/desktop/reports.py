@@ -16,7 +16,7 @@ from dom import notice, projects, salvage
 from dom.actions import MAX_BUBBLES, Actions, Bubble, SendFile
 from dom.agent import malformed_shape, parse_actions
 from dom.desktop import inspect_events, navigation, revisions
-from dom.desktop.receipts import SHORT_OF_DONE, STATUS_LABELS, extension_note, record_task_receipt, shown_status
+from dom.desktop.receipts import MODEL_STOPS, SHORT_OF_DONE, STATUS_LABELS, extension_note, record_task_receipt, shown_status
 from dom.desktop.sandbox import DEFAULT
 from dom.desktop.tools import untrusted
 from dom.notice import dashboard_url, first_sentence, shorten
@@ -181,7 +181,8 @@ class DesktopReports:
                             "plugin check's reason included), that no card was made, and offer to try again: he can "
                             f"tap {TRY_AGAIN} on the card below or just reply. ")
         async with self.dispatch._dispatch_slot(chat_id, wait_media=False):
-            if self._verification_details(row) or (revisions.history(row) and row["status"] != "done"):
+            if (row["error"] in MODEL_STOPS.values() or self._verification_details(row)
+                    or (revisions.history(row) and row["status"] != "done")):
                 await self._plain_desktop_report(row, result, safe_error)
                 return
             note = (
@@ -306,7 +307,12 @@ class DesktopReports:
             details = [first_sentence(result)]
         else:  # the reason first, then whatever the task had found
             details = [first_sentence(safe_error)]
-            details += [first_sentence(redact_secrets(row["result"], app.config))] if row["result"] else []
+            if row["result"]:
+                note = first_sentence(redact_secrets(row["result"], app.config))
+                if safe_error in MODEL_STOPS.values() and note.endswith(safe_error):
+                    details = [note]
+                else:
+                    details.append(note)
         if items := revisions.history(row):
             item = items[-1]
             details.append(f"Revision {item['number']} (attempt {item['attempt']}) was {revisions.state(row, item)}.")

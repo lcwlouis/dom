@@ -32,7 +32,7 @@ from dom.agent import _well_formed
 from dom.desktop import build as building, checks, guest_files, inspection, navigation, network, offline, samples, subscription, tools
 from dom.desktop.build_shadow import BuildShadow
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, ActionNotDispatched, FileMissing, NotRemoved, SandboxClient, SandboxError, url_host
-from dom.desktop.receipts import record_task_receipt
+from dom.desktop.receipts import MODEL_STOPS, record_task_receipt
 from dom.desktop.files import (
     OUTBOX_DIR, EmptyExport, InvalidExport, bind_inbox, discard_bound, download_results, drop_stale, inbox_dir, safe_filename, upload_inbox,
 )
@@ -42,7 +42,7 @@ from dom import allowances, guard, projects, workspace
 from dom.workspace import MOUNT as WORKSPACE_MOUNT
 from dom.desktop.vnc_type import vnc_type_text
 from dom.plugins import pages
-from dom.llm import ChatBudgetExhausted, MissingProviderKey
+from dom.llm import ChatBudgetExhausted, MissingProviderKey, ProviderBudgetError
 from dom.search import MAX_URL, SearchOutcome
 from dom.secrets import SecretStoreError, redact_secrets, register_redaction, secret_redaction_scope
 from dom.skills import Skill, skills_list, view_text
@@ -74,7 +74,11 @@ _INSPECT_TOOLS = {
     "type_secret": ("type_secret", "act", "form"),
     "fill_saved_login": ("type_secret", "act", "session"),
 }
-_INSPECT_STOPS = {"time": "timeout", "steps": "step_budget", "loop": "loop_detected", "cost": "quota_paused"}
+_INSPECT_STOPS = {
+    "time": "timeout", "steps": "step_budget", "loop": "loop_detected", "cost": "quota_paused",
+    "model_timeout": "timeout", "model_deadline": "timeout", "model_unavailable": "model_unavailable",
+    "model_budget": "quota_paused",
+}
 _INSPECT_NAV = {
     navigation.Blocked.PAGE_CYCLE: "loop_detected",
     navigation.Blocked.FIELD_NOT_RETAINED: "no_effect",
@@ -209,6 +213,7 @@ WRAP_UPS = {
     "cost": "This task has used the money it was given." + _WRAP_UP_ASK,
 }
 LIMIT_ERRORS = {
+    **MODEL_STOPS,
     "steps": "desktop task step limit reached",
     "time": "desktop task time limit reached",
     "loop": "desktop task stopped: it kept repeating the same step",
@@ -1388,7 +1393,8 @@ class DesktopWorker:
                 else:
                     row = await store.update_desktop_task(
                         task_id, chat_id, ("running", "waiting_owner"), "failed",
-                        result=note[:500], error=safe_error, outcome="blocked" if why == "loop" else None,
+                        result=note[:500], error=safe_error,
+                        outcome="blocked" if why == "loop" else "partial" if progress.outcome == "partial" else None,
                     )
             except Exception as exc:
                 log.warning("desktop task %s failed (%s)", task_id, type(exc).__name__)
@@ -1490,7 +1496,7 @@ class DesktopWorker:
         try:
             try:
                 outcome = await self._loop(client, run, progress)
-            except LimitReached:
+            except (LimitReached, ModelCallSkipped):
                 if build is not None:  # cut short: the receipt still says what Dom's code found
                     progress.files = (*progress.files, *await self._close_build(client, run, progress))
                 raise
@@ -2001,7 +2007,7 @@ class DesktopWorker:
                     run.tool = partial(self._own_build_tool, run)
                     try:
                         result, files, _ = await self._loop(client, run, progress)
-                    except LimitReached:  # cut short: the receipt still says what Dom's code found
+                    except (LimitReached, ModelCallSkipped):  # local checks don't require model spend
                         progress.files = (*progress.files, *await self._close_build(client, run, progress))
                         raise
                     files = (*files, *await self._close_build(client, run, progress))
@@ -2080,7 +2086,7 @@ class DesktopWorker:
         self, client: SandboxClient, run: Run, progress: Progress,
     ) -> tuple[str, tuple[SendFile, ...], Skill | None]:
         """The tool loop. It ends at `finish`. Out of steps or time (after any extension), repeating itself, or interrupted
-        (Interrupted), it makes one wrap-up call and raises LimitReached."""
+        (Interrupted), it makes one wrap-up call. An exhausted model route stops without another request."""
         clock = asyncio.get_running_loop().time
         messages = [
             {"role": "system", "content": (
@@ -2163,6 +2169,7 @@ class DesktopWorker:
                         break
                     await revised()
                     results.trim(messages, prune=run.max_steps > PRUNE_STEPS)
+                    awaiting_model = False
                     try:
                         async with asyncio.timeout_at(run.soft_deadline) as limit:
                             try:
@@ -2172,11 +2179,27 @@ class DesktopWorker:
                                     raise
                                 why = "cost"  # the money kept back for the wrap-up call is still there
                                 break
-                            reply = await self.app.client.complete(request(), schemas)
+                            awaiting_model = True
+                            try:
+                                reply = await self.app.client.complete(request(), schemas)
+                            except httpx.TimeoutException:
+                                why = "model_timeout"
+                                break
+                            except (ProviderBudgetError, ChatBudgetExhausted):
+                                why = "model_budget"
+                                break
+                            except (httpx.TransportError, httpx.HTTPStatusError, MissingProviderKey):
+                                why = "model_unavailable"
+                                break
                     except TimeoutError:
-                        if not limit.expired():
+                        if limit.expired():
+                            # The working budget can end during a healthy request.
+                            # Only offer more time when some work actually started.
+                            why = "model_deadline" if awaiting_model and not steps else "time"
+                        elif awaiting_model:
+                            why = "model_timeout"
+                        else:
                             raise
-                        why = "time"
                         break
                     if await revised():
                         continue  # discard the stale plan, including finish, before admitting any action
@@ -2402,7 +2425,7 @@ class DesktopWorker:
                     if pending and run.build is not None:
                         run.build.retire_progress()
                 # A guest task's time is the guest limit: running out of it wraps up, and no extension adds any.
-                if why in ("loop", "early", "cost") or run.ask_more is None or (run.guest and why == "time"):
+                if why not in ("steps", "time") or run.ask_more is None or (run.guest and why == "time"):
                     break
                 # A last call can exhaust the cap at exactly the step boundary.
                 # Do not solicit an extension the next call could not use.
@@ -2430,6 +2453,11 @@ class DesktopWorker:
                 raise SandboxError("Work stopped before the queued change could be applied.")
             if run.navigation is not None and (problem := run.navigation.pending_problem()):
                 return progress.unverified(problem, run.navigation.submit_site)
+            if why in MODEL_STOPS:
+                # Still close and verify a build. Never reissue a stalled request
+                # with a bigger time budget or ask it to report its own failure.
+                progress.note = ""  # earlier free text isn't evidence of a completed step
+                raise LimitReached(why)
             reason = progress.paused
             if steps or why != "early":  # stopped before its first step, there is nothing to report
                 await self._wrap_up(client, run, request(), progress, why)
@@ -2509,7 +2537,9 @@ class DesktopWorker:
         try:
             async with asyncio.timeout_at(run.deadline):
                 await check_model_allowed()
-                reply = await self.app.client.complete([*messages, {"role": "user", "content": WRAP_UPS[why]}], schemas)
+                reply = await self.app.client.complete(
+                    [*messages, {"role": "user", "content": WRAP_UPS[why]}], schemas, once=True,
+                )
             calls = reply.get("tool_calls")
             if calls and _well_formed(calls):
                 name, args = tools.arguments(calls[0]["function"])

@@ -67,7 +67,7 @@ class Engine(Model):
 
     async def complete(self, messages, tools, *, once=False):
         self.requests.append((list(messages), tools, once))
-        if once:
+        if once and not tools:  # the in-voice report. A final finish-only request is also sent once.
             return INVALID
         if not self.queue:
             self.queue = [*(self.fixes.pop(0) if self.fixes else []), self.finish]

@@ -76,7 +76,10 @@ READING = ("browse", "read_page", "list_elements", "scroll", "look", "save_scree
 MIN_STEPS = 25  # searching, reading and saving a note: tasks planned smaller ran out before the end
 MIN_MINUTES = 15
 EXPIRY = timedelta(hours=24)
-LIMIT_REASONS = {"steps": "step budget reached", "time": "time budget reached", "loop": "it kept repeating the same step"}
+LIMIT_REASONS = {
+    "steps": "step budget reached", "time": "time budget reached", "model_deadline": "time budget reached",
+    "loop": "it kept repeating the same step",
+}
 WAITING = timedelta(hours=18)  # a task announced this recently is tonight's reading already, so no other is planned
 OWNER_QUIET = timedelta(minutes=10)  # the owner wrote this recently: still mid-conversation, even with Dom asleep
 CHAT_WINDOW = timedelta(hours=48)  # of the approved groups' and the owner's DM messages the planner may draw curiosity from

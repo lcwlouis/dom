@@ -195,7 +195,7 @@ async def run_synthetic(task: Task, arm: Arm) -> Result:
         worker._budget_ask[3].set_result(task.owner_yes)
         return True
 
-    async def complete(messages, schemas):
+    async def complete(messages, schemas, *, once=False):
         nonlocal model_calls, retained, wrap_reserve
         model_calls += 1
         if [s["function"]["name"] for s in schemas] == ["finish"]:
