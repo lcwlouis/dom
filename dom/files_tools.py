@@ -88,8 +88,10 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
         return f"error: action must be one of {', '.join(actions)}"
     path = args.get("path") or ""
     selected = args.get(_VERSION) if action == "write" else None
-    if action == "write" and (_VERSION in args and not _is_selected(args, ctx) or "path" not in args):
-        return NOT_SELECTED
+    if action == "write":
+        guarded = ctx.file_reads.request is not None or _VERSION in args
+        if "path" not in args or (guarded and not _is_selected(args, ctx)):
+            return NOT_SELECTED
     try:
         if action == "list":
             listing = await asyncio.to_thread(tree.list, path)
@@ -98,7 +100,7 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
             offset = args.get("offset", 0)
             offset = offset if isinstance(offset, int) else 0
             seen = None
-            if PurePosixPath(path).suffix.lower() in TEXT_SUFFIXES and ctx.answers_owner_request():
+            if isinstance(path, str) and PurePosixPath(path).suffix.lower() in TEXT_SUFFIXES and ctx.answers_owner_request():
                 result, seen = await asyncio.to_thread(tree.observe_text, path, offset)
             else:
                 result = await workspace.read_document(tree, path, offset)
@@ -160,6 +162,7 @@ def _call_args(function: dict) -> dict | None:
 def _is_selected(args: dict, ctx: TurnCtx) -> bool:
     edit = ctx.file_reads.edit
     return (edit is not None and edit.where == _where(ctx) and ctx.answers_owner_request()
+            and ctx.file_reads.request == ctx.request_key()
             and args.keys() == {*_EDIT_FIELDS, "path", _VERSION}
             and (args["path"], args[_VERSION]) == (edit.path, edit.version))
 
@@ -169,7 +172,12 @@ def bind_edit(call: dict, ctx: TurnCtx) -> dict:
     other call is left as the model made it, so a field beside the content is refused by the handler, not dropped.
     Bound before it runs, so a restarted turn finds the first result instead of writing again."""
     edit, args = ctx.file_reads.edit, _call_args(call["function"])
-    if edit is None or args is None or args.keys() != _EDIT_FIELDS or args["action"] != "write":
+    if edit is None or not args or args.get("action") != "write":
+        return call
+    if args.keys() == _EDIT_FIELDS | {"path"} and isinstance(args["path"], str):
+        if PurePosixPath(args["path"]).as_posix() != edit.path:
+            return call
+    elif args.keys() != _EDIT_FIELDS:
         return call
     bound = json.dumps({**args, "path": edit.path, _VERSION: edit.version})
     return {**call, "function": {**call["function"], "arguments": bound}}
@@ -196,15 +204,24 @@ async def edit_offer(ctx: TurnCtx, results: Iterable[tuple[dict, str]]) -> str |
         if before.version != view.version:
             read = ArtifactRead()
         reads.shown[view.path] = view, read.extended(view.start, view.end)
-    whole = {path: view for path, (view, read) in reads.shown.items() if read.covers(0, view.length)}
-    if not whole or ctx.app is None or not ctx.answers_owner_request():
+    if not reads.shown or ctx.app is None or not ctx.answers_owner_request():
+        return None
+    words = "\n".join(ctx.owner_texts or ())
+    if not _FILE_NAME.search(words) or (reads.request is not None and reads.request != ctx.request_key()):
         return None
     try:
         tree = workspace.workspace(ctx.app.home.root)
-        reads.edit = whole.get(await asyncio.to_thread(_owner_named, tree, "\n".join(ctx.owner_texts or ())))
+        named = await asyncio.to_thread(_owner_named, tree, words)
     except (OSError, WorkspaceError):
         return None
-    return EDIT_READY if reads.edit is not None else None
+    if named is None or named not in reads.shown:
+        return None
+    reads.request = ctx.request_key()
+    view, read = reads.shown[named]
+    if not read.covers(0, view.length) or not _change_requested(words, named):
+        return None
+    reads.edit = view
+    return EDIT_READY
 
 
 # Any file of a readable type, whether it exists or not: "save notes.md as final.md" names two.
@@ -217,6 +234,19 @@ def _mention(path: str) -> re.Pattern[str]:
     """`path` written out in full, or its bare file name, as a word of its own and not a part of another path."""
     full, name = re.escape(path), re.escape(PurePosixPath(path).name)
     return re.compile(rf"(?<![\w./\\~-])(?:(?:/?workspace/|\./)?{full}|{name})(?![\w/\\-]|\.\w)", re.IGNORECASE)
+
+
+def _change_requested(words: str, path: str) -> bool:
+    """A file name, even one like 'edit.md', is not a request to change it."""
+    text = _mention(unicodedata.normalize("NFC", path)).sub(" ", unicodedata.normalize("NFC", words)).casefold()
+    if re.search(r"\b(?:don['’]?t|do not|without|never|no changes?|read[ -]?only|leave it alone)\b", text):
+        return False
+    if re.match(r"\s*(?:what|why|how|when|where|who|should|did|would it)\b", text):
+        return False
+    return bool(re.search(
+        r"\b(?:edit|change|update|fix|revise|replace|rewrite|append|insert|add|remove|correct|amend|save|write|"
+        r"format|reformat|tidy|shorten|expand|rename|make|set|sort|translate|reorder|clean up)\b", text,
+    ))
 
 
 def _owner_named(tree: Tree, words: str) -> str | None:

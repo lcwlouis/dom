@@ -121,10 +121,10 @@ async def test_a_write_that_names_its_path_works_as_before(make_app):
     await ask(app, Model(do({"action": "write", "path": "new/list.md", "content": "eggs"}), reply(said("saved it."))),
               "write a list with eggs")
     assert on_disk(tree, "new/list.md") == "eggs"
-    # Also when it follows a read that selected a file, and for another file.
+    # Explicit source and destination are a copy request, not an in-place edit.
     model = Model(do(READ), do({"action": "write", "path": "copy.md", "content": BEFORE}), reply(said("copied.")))
-    await ask(app, model, msg_id=2)
-    assert offered(model.requests[1]) and on_disk(tree, "copy.md") == BEFORE == on_disk(tree)
+    await ask(app, model, "Read notes.md and save it as copy.md", msg_id=2)
+    assert not offered(model.requests[1]) and on_disk(tree, "copy.md") == BEFORE == on_disk(tree)
 
 
 # ---- which file the owner named ---------------------------------------------------------------------------------------
@@ -504,3 +504,37 @@ async def test_the_hooks_leave_other_calls_alone(make_app):
         assert bind_edit(item, ctx) is item
     assert await edit_offer(ctx, [(item["function"], "error: no")]) is None and ctx.file_reads.edit is None
     assert ctx.file_reads == FileReads()
+
+
+@pytest.mark.parametrize("path", ["notes.md", "./notes.md", "todo.md"])
+async def test_path_cannot_override_a_bound_edit_or_bypass_a_stale_refusal(make_app, path):
+    app, tree = await started(make_app, **{"todo.md": "separate"})
+    model = Steps(
+        do(READ), content_only(path=path), content_only("try again", path="notes.md"), reply(said("please check.")),
+        before={2: lambda: (tree.root / "notes.md").write_text("newer text")},
+    )
+    await ask(app, model)
+    assert on_disk(tree) == "newer text" and on_disk(tree, "todo.md") == "separate"
+    assert tool_result(model.requests[2]).startswith("error:")
+    assert tool_result(model.requests[3]).startswith("error:")
+
+
+@pytest.mark.parametrize("request_text", ["What's in notes.md?", "Show me notes.md, don't edit it.",
+                                          "Summarise notes.md without changing anything."])
+async def test_read_only_filename_is_not_an_edit_request(make_app, request_text):
+    app, tree = await started(make_app)
+    model = Model(do(READ), content_only(), content_only(path="notes.md"), reply(said("it's a trip plan.")))
+    await ask(app, model, request_text)
+    assert not any(map(offered, model.requests)) and on_disk(tree) == BEFORE
+
+
+async def test_shared_file_observation_cannot_move_to_a_new_request_in_the_same_chat(make_app):
+    app, tree = await started(make_app)
+    turn = await request_turn(app, 81, text=ASK)
+    read = call("files", READ)["function"]
+    result = await OWNER_FILES_TOOL.handler(READ, turn)
+    assert await edit_offer(turn, [(read, result)]) == EDIT_READY
+    bound = json.loads(bind_edit(call("files", {"action": "write", "content": AFTER}), turn)["function"]["arguments"])
+    fresh = replace(await request_turn(app, 82, text=ASK), file_reads=turn.file_reads)
+    assert await OWNER_FILES_TOOL.handler(bound, fresh) == NOT_SELECTED
+    assert on_disk(tree) == BEFORE

@@ -404,11 +404,11 @@ container and a remote desktop host never do. The browser profile stays outside 
   PDFs), twelve thousand characters at a time with the offset of the next part. What it returns is fenced as untrusted data.
   Writes are at most a million characters, a workspace holds at most 500 MB, and `private/`, `.env`, `state.db` and the
   rest of the home are not under the folder, so they cannot be named.
-- **Changing a file you name.** When your own message names exactly one text file and Dom has read all of it for that
+- **Changing a file you name.** When your message asks for a change to one named text file and Dom has read all of it for that
   message, he can save the change by sending only the new text. Code sets the path and the version he read, and refuses
   the save if the file was changed, replaced, linked or removed since. A name that several files have, a second file
-  name in the message, or a name found only in a file's text selects nothing. A write that names its own path works as
-  before and has no such check.
+  name in the message, or a name found only in a file's text selects nothing. When a file is selected, the same
+  check applies even if the model repeats the path. To make a separate copy, name both the source and destination.
 - **Links and tricks.** The desktop runs untrusted web content and can leave anything in `/workspace`, so every path
   is walked one directory at a time without following links (`O_NOFOLLOW` against the directory just opened), and only
   regular files and directories are touched. `..`, absolute and hidden paths are refused; links, pipes and devices are

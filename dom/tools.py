@@ -117,6 +117,8 @@ class FileReads:
     returned: dict[str, FileView] = field(default_factory=dict)
     shown: dict[str, tuple[FileView, ArtifactRead]] = field(default_factory=dict)  # by path, its latest version only
     edit: FileView | None = None
+    # Once a named file is in view, spelling out a path cannot bypass a refusal or switch to another file.
+    request: tuple | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
