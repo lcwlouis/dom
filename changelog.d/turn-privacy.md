@@ -1,1 +1,0 @@
-- **Private notes and plugin calls.** Chat stays responsive while Dom checks private notes and prepares a reply. Plugin commands check that the chat still has access, and an online tool call is held if its inputs or private context no longer match the check.

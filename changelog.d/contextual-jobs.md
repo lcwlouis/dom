@@ -1,1 +1,0 @@
-- **Pause or resume a scheduled job by name.** Ask in your DM using a unique title or the job ID. If the job changed meanwhile, Dom asks you to check it again. A status check alone cannot pause or resume it.

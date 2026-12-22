@@ -1,2 +1,0 @@
-- **Faster memory indexing.** Dom walks new texts in batches and keeps unchanged search entries in place. Progress reads avoid repeated full scans. Changes to a fact's date or pin now reach search even if its text stays the same.
-- **Safer model changes.** Reindex controls apply to the selection you saw. If a model is replaced or its data becomes incomplete during a build, a stale confirmation cannot switch it into service. Dashboard API clients should send the estimate's `revision` when confirming or cancelling.

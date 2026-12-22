@@ -1,7 +1,0 @@
-- **Less work on each dashboard refresh.** Chats, Between chats and Jobs read their lists in batches. Viewing the log no longer registers an unknown chat, and a busy run of previews no longer hides the last scheduled result.
-- **Faster Today with long chat histories.** The timeline and activity chart can skip old messages on each refresh.
-- **Lighter private drafts.** Dom rechecks access and history without downloading the same draft again. An interrupted refresh leaves save errors visible. All artifacts takes you back to the list you came from.
-- Faster side threads in long chats. Schema 86 adds a lookup index for threaded messages, leaving their content and visibility unchanged.
-- Jump to the latest messages from a draft’s original conversation. Sending a reply there takes you straight to it, even if hundreds of messages arrived in between.
-- Tasks skips overlapping polls and unused skill files. Inspect checks permission on each refresh and reuses a screenshot only while that same capture is still allowed and fresh.
-- Today can start loading the calendar and goals as soon as the dashboard confirms an owner. The navigation badge counts decisions without preparing review cards in the background.

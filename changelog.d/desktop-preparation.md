@@ -1,1 +1,0 @@
-- **Get the computer ready sooner.** For a direct browsing request Dom can start the default local computer while you review the card. The task still waits for approval.

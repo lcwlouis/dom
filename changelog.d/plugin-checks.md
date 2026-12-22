@@ -1,1 +1,0 @@
-- **Faster plugin checks.** The built-in form skips idle waits for local clicks. Storage and confirmation still get the full checks. Each build uses one Docker image throughout its checks.

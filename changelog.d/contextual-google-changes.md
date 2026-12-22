@@ -1,1 +1,0 @@
-- **Changing the event or file you mean.** When your message gives the full title of one event on a calendar Dom made, or links one Google Doc or Sheet, Dom can move, delete or add to it once he has read it, without copying its ID. If more than one item fits, he does not pick one. Approval works as before, and nothing is written if the item changed after Dom read it.

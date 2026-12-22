@@ -1,1 +1,0 @@
-- **Desktop attachments.** Dom checks upload permission before each document and drops changed attachments. Reading and clearing them no longer holds up other chats.
