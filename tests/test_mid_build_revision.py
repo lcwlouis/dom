@@ -798,18 +798,57 @@ async def test_a_false_status_is_corrected_and_the_edit_still_denied(make_app, s
     assert line == f"{kept}{NOT_QUEUED}"
 
 
-async def verified(app, texts=(ASK_BOTH,), **fields):
+async def verified(app, texts=(ASK_BOTH,), *, work_now=None, **fields):
     from dataclasses import replace
 
     from dom.actions import Actions, Bubble
     from dom.turn_ledger import TurnLedger, verify
     from test_confirmed_action_survives import owner_ctx
 
-    ctx = replace(owner_ctx(app, texts[0]), owner_texts=texts, edit_withheld=True,
+    ctx = replace(owner_ctx(app, texts[0]), owner_texts=texts, edit_withheld=True, work_now=work_now,
                   active_desktop_tasks=({"id": "d" + "0" * 15, "title": "Read the page", "status": "running"},))
     fields["bubbles"] = [Bubble(text=text) for text in fields.get("bubbles", ())]
     actions = Actions(**fields)
     return actions, await verify(actions, TurnLedger(), (), ctx, keep_word=True)
+
+
+@pytest.mark.parametrize("question", [
+    "Which color did the updated footer have?", "Do you want me to keep the changes I made?",
+    "How should we review the applied edits?", "Should I undo my footer changes?",
+    "Which of my edits do you like best?", "Which of those changes went through?",
+    "Should I change it back?", "Where did I put the updated footer?",
+])
+async def test_asking_about_an_edit_as_if_it_happened_is_a_claim(make_app, question):
+    _, checked = await verified(make_app(), bubbles=[f"Still running. {question}"])
+    assert checked.bubbles[0].text == f"Still running.\n{NOT_QUEUED}"
+
+
+@pytest.mark.parametrize("question", [
+    "What should the updated footer say?", "Would you like me to change the footer?",
+    "Do you want a revised footer?", "Which updated wording should I use?",
+    "Do you mean the finished draft or the one that's running?",
+])
+async def test_a_question_about_the_intended_edit_can_stand(make_app, question):
+    drafted, checked = await verified(make_app(), bubbles=[f"Still running. {question}"])
+    assert checked == drafted
+
+
+@pytest.mark.parametrize(("name", "recorded"), [
+    ("the build", False), ("the reading log", False), ("#d000000000000000", False),
+    ("#d000000000000099", False), ("the picnic list", True), ("#d000000000000001", True),
+])
+async def test_a_queued_edit_must_belong_to_the_build_being_discussed(make_app, name, recorded):
+    async def current():
+        return [
+            {"id": "d000000000000000", "project": "owner/reading-log", "status": "running"},
+            {"id": "d000000000000001", "project": "owner/picnic-list", "status": "running",
+             "revisions": [{"state": "queued", "delta": "Change the footer."}]},
+        ], []
+
+    answer = "The footer change is queued."
+    _, checked = await verified(make_app(), (f"Is {name} done? Can you update the footer?",),
+                                work_now=current, bubbles=[answer])
+    assert checked.bubbles[0].text == (answer if recorded else NOT_QUEUED)
 
 
 async def test_spoken_words_are_checked_like_written_ones(make_app):

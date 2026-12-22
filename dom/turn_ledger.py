@@ -2280,8 +2280,17 @@ _QUESTION_TO_OWNER = re.compile(
     r"(?:which|what(?!\s+(?:an?|else|do\s+you\s+think)\b)|(?:where|when|who)\s+(?:is|are|do|does|did|should|would)"
     r"|how\s+(?:should|do\s+you\s+want|would\s+you|big|small|much|many)"
     r"|do\s+you\s+(?:want(?!\s+to\s)|mean|have|know|remember)|did\s+you\s+(?:mean|want)|you\s+mean|(?:want|need)\s+me\s+to"
-    r"|(?:should|shall)\s+(?:i|we|it|that|this|the)"
+    r"|(?:should|shall)\s+(?:i|we|it|that|this|the)|would\s+you\s+like\s+me\s+to"
     r"|(?:is|are)\s+(?:that|this|it|the\s+\w+)\s+(?:for|on|the|about|meant|in)|(?:can|could|may)\s+i\s+(?:get|have|ask))\b", re.I,
+)
+# A question can take an edit for granted ("Which of my changes should I undo?").
+# Asking what a proposed version should say is still a request for instructions.
+_ASSUMES_EDIT = re.compile(
+    r"\b(?:undo|revert|roll\s+back|change\s+(?:it|that)\s+back|went\s+through)\b"
+    r"|\b(?:my|our)\s+(?:[\w-]+\s+){0,3}(?:edits?|changes?|updates?|fix(?:es)?|revisions?)\b"
+    r"|\b(?:i|we)\s+(?:made|sent|put|wrote|did)\b"
+    r"|\bthe\s+(?:updated|revised|applied|queued|edited|fixed)\s+(?!\s*[\w-]+\s+(?:say|look|be)\b)",
+    re.I,
 )
 # Words with no claim in them: the rest of a request ("... and the exact edit separately") or a question ("..., the blue one?").
 _NO_VERB = re.compile(
@@ -2349,13 +2358,13 @@ def _change_on_record(clause: str, tasks: list[dict], asked: frozenset[str]) -> 
     """Whether a clause reports a change the record has, in the state it has there. Every word it says of the change is in
     that change. It names something the new edit does not, or the record covers all of the new edit: a header change on
     record is no footer change, and a blue footer is not the red one asked for now."""
-    if not (said := next(filter(None, (pattern.fullmatch(clause) for pattern in _RECORDED)), None)):
+    if len(tasks) != 1 or not (said := next(filter(None, (pattern.fullmatch(clause) for pattern in _RECORDED)), None)):
         return False
     words = _edit_words(f"{said['what']} {said.groupdict().get('rest') or ''}") - _RECORD_TALK
     return any(
         item.get("state") == _RECORD_STATE[said["state"].lower()]
         and (words or asked) and words <= (recorded := _edit_words(item["delta"])) and (words - asked or asked <= recorded)
-        for task in tasks for item in task.get("revisions", [])
+        for item in tasks[0].get("revisions", [])
     )
 
 
@@ -2408,7 +2417,7 @@ def _shows_no_yes(sentence: str, tasks: list[dict], asked: frozenset[str], other
         ):
             reach = before
         elif asks := _REQUEST.match(clause) or (question and _QUESTION_TO_OWNER.match(clause)):
-            if _says_yes_beside(clause, asks):
+            if _says_yes_beside(clause, asks) or _ASSUMES_EDIT.search(clause):
                 return False
             reach = "joined"
         elif _ALL_BUT.search(clause) or not any(
@@ -2433,9 +2442,15 @@ async def _without_a_yes(
         turn_log.step("Reaction to an unrecorded revision cut")
     elif actions.no_response or actions.says_nothing():
         return actions
-    _, now = await _read_again(ledger, ctx)
+    ledger, now = await _read_again(ledger, ctx)
     tasks = [task for task in now.active_desktop_tasks if task["id"].startswith("d")]
     asked, other = _asked_beside_status(ctx.owner_texts or (), tasks)
+    owner = "\n".join(ctx.owner_texts or ())
+    # A change on another running build can't support a reply about the selected one.
+    if ids := _ids(owner, "d"):
+        tasks = [task for task in tasks if task["id"] in ids] if len(ids) == 1 else []
+    elif named := [task for task in tasks if _names_build(owner, task)]:
+        tasks = named
     voiced = [text for text in (spoken.voice, spoken.video_note and spoken.video_note.text) if text]
     said = [
         (part, _shows_no_yes(part, tasks, asked, other))
@@ -2443,7 +2458,7 @@ async def _without_a_yes(
     ]
 
     def verdict(sentence: str) -> tuple[bool | None, str]:
-        return _verdict(sentence, ledger, requested, "\n".join(ctx.owner_texts or ()), now, keep_word)
+        return _verdict(sentence, ledger, requested, owner, now, keep_word)
 
     fine = any(stands for _, stands in said) and all(stands is not False for _, stands in said)
     # A false word on the build alone ("finished yesterday") is one the usual checks replace with where it stands.
@@ -2454,7 +2469,9 @@ async def _without_a_yes(
     )
     checked = None
     if fine or misreported:
-        checked = await verify(spoken, ledger, requested, ctx, keep_word, required_reminder=required_reminder)
+        # Both checks refer to the same newly read tasks and cards.
+        snapshot = replace(now, work_now=None, card_now=None)
+        checked = await verify(spoken, ledger, requested, snapshot, keep_word, required_reminder=required_reminder)
         if fine and checked == spoken:
             return spoken
     turn_log.step("Unrecorded revision promise blocked")
