@@ -146,17 +146,25 @@ class MediaDescriber:
         # size and says None for one over `media_input_max_mb`, so those bytes never reach the chat model.
         self.image_reader = image_reader
         self._chat_model_rests_until = 0.0  # time.monotonic(): after a 429 there, pictures go to the media route
-        self._one_at_a_time = asyncio.Semaphore(1)  # one file in memory at once, across all chats
+        # Across all chats, the media model gets one file at a time and so does the speech-to-text server. A server that
+        # never answers so holds up other voices, not pictures and clips, and at most two files are in memory at once.
+        # A voice takes `_one_voice` first, then `_one_at_a_time` if it needs the media model: never the other way.
+        self._one_at_a_time = asyncio.Semaphore(1)
+        self._one_voice = asyncio.Semaphore(1)
 
     async def describe(
         self, media: dict, *, request: RequestContext | None = None, prompt: str = PROMPT,
     ) -> str | None:
         kind = media.get("kind")
-        async with self._one_at_a_time:
-            try:
-                return await self._describe(kind, media, request or nullcontext(), prompt, propagate_skip=False)
-            except PermanentMediaSkip:
-                return None
+        request = request or nullcontext()
+        if _PART_TYPES.get(kind) != "input_audio":
+            async with self._one_at_a_time:
+                return await self._describe(kind, media, request, prompt)
+        async with self._one_voice:
+            if self.stt is not None:  # the media model's turn is taken only if speech-to-text fails
+                return await self._describe(kind, media, request, prompt, model_turn=self._one_at_a_time)
+            async with self._one_at_a_time:
+                return await self._describe(kind, media, request, prompt)
 
     async def describe_sticker(
         self, media: dict, *, context: str = "", request: RequestContext | None = None,
@@ -192,8 +200,9 @@ class MediaDescriber:
 
     async def _describe(
         self, kind: str | None, media: dict, request: RequestContext, prompt: str,
-        *, propagate_skip: bool = False,
+        *, propagate_skip: bool = False, model_turn: AsyncContextManager[None] = nullcontext(),
     ) -> str | None:
+        """`model_turn` is entered around the media model's call, by a caller that doesn't hold its turn already."""
         try:
             part_type = _PART_TYPES.get(kind)
             if part_type is None or not await self._has_route(part_type):
@@ -203,9 +212,13 @@ class MediaDescriber:
             # a ContextDecorator) yields a fresh context per attempt; an AsyncContextManager instance is entered once
             # around both STT and its cloud fallback so a failed STT attempt never consumes it before fallback.
             if callable(request) and not hasattr(request, "__aenter__"):
-                return await self._describe_with_factory(kind, part_type, mime, data, request, prompt, propagate_skip=propagate_skip)
+                return await self._describe_with_factory(
+                    kind, part_type, mime, data, request, prompt, propagate_skip=propagate_skip, model_turn=model_turn,
+                )
             async with request:
-                return await self._describe_inside(kind, part_type, mime, data, prompt, propagate_skip=propagate_skip)
+                return await self._describe_inside(
+                    kind, part_type, mime, data, prompt, propagate_skip=propagate_skip, model_turn=model_turn,
+                )
         except PermanentMediaSkip:
             if propagate_skip:
                 raise
@@ -224,6 +237,7 @@ class MediaDescriber:
     async def _describe_with_factory(
         self, kind: str | None, part_type: str, mime: str, data: bytes,
         factory: Callable[[], AsyncContextManager[None]], prompt: str, *, propagate_skip: bool,
+        model_turn: AsyncContextManager[None],
     ) -> str | None:
         if part_type == "input_audio" and self.stt is not None:
             try:
@@ -238,11 +252,12 @@ class MediaDescriber:
                 log.warning("local STT failed for %s (%s); falling back to media model", kind, type(exc).__name__)
         if not self._can_describe(part_type):
             return None
-        async with factory():
+        async with model_turn, factory():
             return await self._describe_with_client(part_type, mime, data, prompt)
 
     async def _describe_inside(
         self, kind: str | None, part_type: str, mime: str, data: bytes, prompt: str, *, propagate_skip: bool,
+        model_turn: AsyncContextManager[None],
     ) -> str | None:
         if part_type == "input_audio" and self.stt is not None:
             try:
@@ -256,7 +271,8 @@ class MediaDescriber:
                 log.warning("local STT failed for %s (%s); falling back to media model", kind, type(exc).__name__)
         if not self._can_describe(part_type):
             return None
-        return await self._describe_with_client(part_type, mime, data, prompt)
+        async with model_turn:
+            return await self._describe_with_client(part_type, mime, data, prompt)
 
     def _media_ready(self) -> bool:
         return self.client is not None and getattr(self.client, "available", True)

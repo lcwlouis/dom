@@ -1,5 +1,7 @@
+import asyncio
 import io
 import tomllib
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -11,6 +13,7 @@ from dom.llm import ChatClient
 from dom.media import MediaDescriber
 from dom.modalities import Modalities
 from dom.stt import SttClient, transcriptions_url
+from dom.usage import check_model_allowed, model_request
 
 
 class FakeDownload:
@@ -213,3 +216,231 @@ async def test_unread_media_catch_up_respects_bot_media_and_excludes_bot_documen
     assert await app.store.get_unread_media_to_describe(-1001, 10, include_bots=False) == []
     got = await app.store.get_unread_media_to_describe(-1001, 10, include_bots=True)
     assert [msg_id for msg_id, _ in got] == [10]
+
+
+# --- a speech-to-text server that never answers ----------------------------------------------------------------------
+
+VOICE = {"kind": "voice", "file_id": "v1", "file_size": 100, "mime": "audio/ogg"}
+PHOTO = {"kind": "photo", "file_id": "p1", "file_size": 100, "mime": "image/jpeg"}
+
+
+class HeldStt:
+    """A server that says nothing until the test sets `answer`; with `error`, it fails then."""
+
+    def __init__(self, error: Exception | None = None):
+        self.error = error
+        self.started, self.answer = asyncio.Event(), asyncio.Event()
+        self.running = self.most = self.calls = 0
+
+    async def transcribe(self, audio, *, mime):
+        self.calls += 1
+        self.running += 1
+        self.most = max(self.most, self.running)
+        self.started.set()
+        try:
+            await self.answer.wait()
+        finally:
+            self.running -= 1
+        if self.error:
+            raise self.error
+        return "local transcript"
+
+
+class HeldMediaClient(FakeMediaClient):
+    """A media model that answers only once `answer` is set, and counts the calls it has open at once."""
+
+    def __init__(self):
+        super().__init__("cloud description")
+        self.started, self.answer = asyncio.Event(), asyncio.Event()
+        self.running = self.most = 0
+
+    async def complete(self, messages, tools=()):
+        self.running += 1
+        self.most = max(self.most, self.running)
+        self.started.set()
+        try:
+            await self.answer.wait()
+            return await super().complete(messages, tools)
+        finally:
+            self.running -= 1
+
+
+async def settle():
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+async def stop(*tasks):
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.parametrize(("total", "connect"), [(60.0, 5), (2.0, 2.0)])
+async def test_stt_connection_wait_is_short_and_the_transcription_keeps_its_time(total, connect):
+    seen = []
+
+    def handler(request):
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"text": "hello"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        await SttClient(http, "http://127.0.0.1:8000/v1", timeout=total).transcribe(b"audio")
+    assert seen == [{"connect": connect, "read": total, "write": total, "pool": total}]
+
+
+async def test_an_unreachable_stt_server_is_asked_again_for_the_next_voice():
+    tried = []
+
+    def handler(request):
+        tried.append(request)
+        if len(tried) == 1:
+            raise httpx.ConnectTimeout("no answer", request=request)
+        return httpx.Response(200, json={"text": "local transcript"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        cloud = FakeMediaClient("cloud transcript")
+        describer = MediaDescriber(cloud, FakeDownload(), stt=SttClient(http, "http://127.0.0.1:8000/v1"))
+        assert await describer.describe(VOICE) == "cloud transcript"
+        assert await describer.describe(VOICE) == "local transcript"
+    assert len(tried) == 2 and len(cloud.calls) == 1
+
+
+@pytest.mark.parametrize("picture", ["photo", "sticker", "desktop"])
+async def test_a_silent_stt_server_does_not_hold_up_pictures(picture):
+    stt, media = HeldStt(), FakeMediaClient("a cat")
+    describer = MediaDescriber(media, FakeDownload(), stt=stt)
+    voice = asyncio.create_task(describer.describe(VOICE))
+    await stt.started.wait()
+    look = asyncio.create_task({
+        "photo": lambda: describer.describe(PHOTO),
+        "sticker": lambda: describer.describe_sticker({**PHOTO, "kind": "sticker", "mime": "image/webp"}),
+        "desktop": lambda: describer.describe_desktop(b"png bytes"),
+    }[picture]())
+    try:
+        await settle()
+        assert look.done() and look.result() == "a cat"
+        assert not voice.done()
+        stt.answer.set()
+        assert await voice == "local transcript"
+        assert len(media.calls) == 1  # the voice never went to the cloud
+    finally:
+        await stop(voice, look)
+
+
+async def test_voices_still_go_to_the_stt_server_one_at_a_time():
+    stt, bot = HeldStt(), FakeDownload()
+    describer = MediaDescriber(FakeMediaClient(), bot, stt=stt)
+    voices = [asyncio.create_task(describer.describe(VOICE)) for _ in range(3)]
+    await stt.started.wait()
+    await settle()
+    assert stt.calls == 1 and len(bot.calls) == 1  # the others are not even downloaded
+    stt.answer.set()
+    assert await asyncio.gather(*voices) == ["local transcript"] * 3
+    assert stt.most == 1 and stt.calls == 3
+
+
+async def test_a_voice_that_falls_back_waits_for_the_media_model_to_be_free():
+    stt, media = HeldStt(httpx.ReadTimeout("silent")), HeldMediaClient()
+    describer = MediaDescriber(media, FakeDownload(), stt=stt)
+    voice = asyncio.create_task(describer.describe(VOICE))
+    await stt.started.wait()
+    photo = asyncio.create_task(describer.describe(PHOTO))
+    try:
+        await settle()
+        assert media.running == 1  # the photo is with the media model
+        stt.answer.set()
+        await settle()
+        assert not voice.done() and media.running == 1
+        media.answer.set()
+        assert await asyncio.gather(voice, photo) == ["cloud description"] * 2
+        assert media.most == 1 and len(media.calls) == 2
+    finally:
+        await stop(voice, photo)
+
+
+async def test_without_an_stt_server_one_file_is_held_at_a_time():
+    media, bot = HeldMediaClient(), FakeDownload()
+    describer = MediaDescriber(media, bot)
+    tasks = [asyncio.create_task(describer.describe(item)) for item in (PHOTO, VOICE, PHOTO, VOICE)]
+    await media.started.wait()
+    await settle()
+    assert len(bot.calls) == 1
+    media.answer.set()
+    assert await asyncio.gather(*tasks) == ["cloud description"] * 4
+    assert media.most == 1
+
+
+@pytest.mark.parametrize("when", ["transcribing", "queued", "falling back"])
+async def test_cancelling_a_voice_frees_its_place(when):
+    stt, media = HeldStt(httpx.ReadTimeout("silent") if when == "falling back" else None), HeldMediaClient()
+    describer = MediaDescriber(media, FakeDownload(), stt=stt)
+    first = asyncio.create_task(describer.describe(VOICE))
+    await stt.started.wait()
+    second = asyncio.create_task(describer.describe(VOICE))
+    await settle()
+    if when == "falling back":
+        photo = asyncio.create_task(describer.describe(PHOTO))
+        await settle()
+        stt.answer.set()
+        await settle()  # the first voice now waits for the photo's model call
+        await stop(first, second)
+        media.answer.set()
+        assert await photo == "cloud description"
+        stt.error = None
+    else:
+        await stop(*((first,) if when == "transcribing" else (second, first)))
+        stt.answer.set()
+        if when == "transcribing":
+            assert await second == "local transcript"
+    media.answer.set()
+    assert await asyncio.wait_for(describer.describe(VOICE), 1) == "local transcript"
+    assert await asyncio.wait_for(describer.describe(PHOTO), 1) == "cloud description"
+
+
+@pytest.mark.parametrize("single_use", [True, False])
+async def test_a_voice_withdrawn_while_it_waits_to_fall_back_is_not_sent_to_the_media_model(single_use):
+    allowed, sent = [True], []
+
+    async def may_send():
+        return allowed[0]
+
+    @asynccontextmanager
+    async def request():
+        with model_request("media", -1001, may_send):
+            await check_model_allowed()
+            yield
+
+    def cloud(req):
+        sent.append(req)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "cloud transcript"}}]})
+
+    stt = HeldStt(httpx.ReadTimeout("silent"))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(cloud)) as http:
+        endpoint = ProviderEndpoint(base_url="https://openrouter.ai/api/v1", model="media-audio", input=["audio"])
+        hold = asyncio.Event()
+        reading = asyncio.Event()
+
+        class Reader:
+            async def complete(self, messages, tools, *, once=False):
+                reading.set()
+                await hold.wait()
+                return {"content": "a cat"}
+
+        async def reader(size=None):
+            return Reader()
+
+        describer = MediaDescriber(ChatClient(endpoint, "fake-key", http), FakeDownload(), stt=stt, image_reader=reader)
+        voice = asyncio.create_task(describer.describe(VOICE, request=request() if single_use else request))
+        await stt.started.wait()
+        photo = asyncio.create_task(describer.describe(PHOTO))
+        try:
+            await asyncio.wait_for(reading.wait(), 1)
+            stt.answer.set()
+            await settle()
+            allowed[0] = False
+            hold.set()
+            assert await photo == "a cat"
+            assert await voice is None and not sent
+        finally:
+            await stop(voice, photo)
