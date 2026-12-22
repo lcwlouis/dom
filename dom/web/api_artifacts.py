@@ -41,9 +41,11 @@ async def listing(request: Request) -> dict:
 
 
 @router.get("/{key}")
-async def read(request: Request, key: str, version: int | None = Query(None, ge=1, le=artifacts.MAX_VERSIONS)) -> dict:
+async def read(
+    request: Request, key: str, version: int | None = Query(None, ge=1, le=artifacts.MAX_VERSIONS), metadata: bool = False,
+) -> dict:
     app = owner_app(request)
-    return await artifacts.get(app.store, app.owner_id, key, version)
+    return await artifacts.get(app.store, app.owner_id, key, version, metadata=metadata)
 
 
 _SUFFIXES = {

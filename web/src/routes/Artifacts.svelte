@@ -13,7 +13,7 @@
   import { byline, href, index, kind, type Metadata } from "$lib/components/artifacts/artifacts";
   import Reader from "$lib/components/artifacts/Reader.svelte";
   import type { Destination, Tab } from "$lib/nav";
-  import { navigate, route } from "$lib/router.svelte";
+  import { backConfirmed, navigate, route } from "$lib/router.svelte";
 
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
   const query = $derived(new URLSearchParams(route.search));
@@ -23,6 +23,16 @@
   let failed = $state(false);
   let retry = $state(0);
   let filter = $state("");
+  function openFromList(event: MouseEvent, item: Metadata) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(href(item), { state: { fromArtifactList: true } });
+  }
+
+  function closeReader() {
+    if (history.state?.fromArtifactList === true) backConfirmed();
+    else navigate(index, { replace: true });
+  }
   const visible = $derived(items?.filter(item =>
     [item.title, kind(item), item.kind].join(" ").toLowerCase().includes(filter.trim().toLowerCase())
   ));
@@ -63,8 +73,8 @@
   {#if id !== null}
     {#key route.search}
       <Reader {id} {version} prominent={query.get("download") === "1"}
-        onversion={card => navigate(href(card), { replace: true })}
-        onclose={() => navigate(index, { replace: true })} />
+        onversion={card => navigate(href(card), { replace: true, state: { fromArtifactList: history.state?.fromArtifactList } })}
+        onclose={closeReader} />
     {/key}
   {:else if failed}
     <StatusNote tone="error" title="Couldn’t load artifacts">
@@ -90,7 +100,8 @@
         {#each visible ?? [] as item (item.id)}
           {@const Icon = item.kind === "code" ? FileCode : FileText}
           <li>
-            <a href={href(item)} class="flex items-center gap-3 px-4 py-3 hover:bg-raised focus-visible:outline-offset-[-3px]">
+            <a href={href(item)} onclick={event => openFromList(event, item)}
+              class="flex items-center gap-3 px-4 py-3 hover:bg-raised focus-visible:outline-offset-[-3px]">
               <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-tint text-signal-strong"><Icon class="size-5" aria-hidden="true" /></span>
               <span class="grid min-w-0 flex-1 gap-0.5">
                 <strong class="truncate text-body font-semibold">{item.title}</strong>

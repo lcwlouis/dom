@@ -56,6 +56,12 @@ async def test_journey(make_app, browser):
         assert (await call({"action":"revise","body":"Do not overwrite","base_version":1}, stale)).startswith("error:")
         assert (await client.get(path + "/download?version=1", headers=SAME_SITE)).content == CREATE["body"].encode()
         assert (await client.get(path, headers=SAME_SITE)).json()["body"] == "# Sunday"
+        pinned = path + "?metadata=true&version=1"
+        info = (await client.get(pinned, headers=SAME_SITE)).json()
+        assert "body" not in info and info["current_version"] == 2 and info["version"] == 1
+        assert [item["version"] for item in info["history"]] == [2, 1]
+        assert (await client.get(path + "?metadata=true&version=10", headers=SAME_SITE)).status_code == 404
+        assert (await client.get(pinned, headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
         restore = {"base_version": 2, "version": 1, "operation_id": "restore-1"}
         assert (await client.post(path + "/restore", json=restore, headers=JSON)).json()["version"] == 3
         other = await request_turn(app, 3, thread=75)
@@ -65,12 +71,14 @@ async def test_journey(make_app, browser):
         assert len((await client.get(BASE+"list", headers=SAME_SITE)).json()["items"]) == 2
         app.store.owner_id = FRIEND
         try:
+            assert (await client.get(pinned, headers=SAME_SITE)).status_code == 404
             assert (await client.get(path, headers=SAME_SITE)).status_code == 404
             assert (await call(CREATE, ctx)).startswith("error:")
         finally:
             app.store.owner_id = OWNER
         assert (await client.post(path+"/delete", json={"base_version":3}, headers=JSON)).status_code == 200
         assert (await client.get(path+"/download?version=1", headers=SAME_SITE)).status_code == 404
+        assert (await client.get(pinned, headers=SAME_SITE)).status_code == 404
         assert (await call(CREATE, ctx)).startswith("error:")
 
 

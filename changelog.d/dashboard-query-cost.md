@@ -1,2 +1,3 @@
 - **Less work on each dashboard refresh.** Chats, Between chats and Jobs read their lists in batches. Viewing the log no longer registers an unknown chat, and a busy run of previews no longer hides the last scheduled result.
 - **Faster Today with long chat histories.** The timeline and activity chart can skip old messages on each refresh.
+- **Lighter private drafts.** Dom rechecks access and history without downloading the same draft again. An interrupted refresh leaves save errors visible. All artifacts takes you back to the list you came from.
