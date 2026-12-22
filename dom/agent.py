@@ -1056,6 +1056,12 @@ async def run_turn(
     stuck = False
     duplicate_rounds = 0
     repairing = False
+    revision = None  # the draft version revise_artifact would replace, once this turn has read all of it
+    draft_saved = False
+    if "artifact" in offered:
+        from dom.artifact_tool import ARGUMENT_ERROR, REVISION_READY, revision_target
+
+        revision = await revision_target(ctx)
     for _ in range(max_steps):
         round_tools = offered
         if required_tool and required_tool[0] == "search" and "web_search" in offered:
@@ -1065,6 +1071,8 @@ async def run_turn(
             name = required_tool[0]
             round_tools = {name: offered[name]}
         round_schemas = schemas if round_tools is offered else [s for s in schemas if s["function"]["name"] in round_tools]
+        if revision is not None:
+            round_schemas = revision.schemas(round_schemas)
         try:
             with response_metadata() as metadata:
                 reply = await complete(messages, round_schemas, repair=repairing)
@@ -1081,6 +1089,8 @@ async def run_turn(
             return await settle(actions, reply, restyle=False)
         calls = reply.get("tool_calls")
         if calls and _well_formed(calls):
+            if revision is not None and "artifact" in round_tools:
+                calls = [revision.pinned(call) for call in calls]  # the history keeps the call as the model made it
             if any(c["function"]["name"] == "web_search" for c in calls):
                 # The model may call the web before the parallel history verdict has arrived.
                 await resolve()
@@ -1135,6 +1145,7 @@ async def run_turn(
                 entry = record(call["function"], result)
                 if not incomplete and name in round_tools:
                     guard.observe(key, entry)
+                draft_saved = draft_saved or (entry.tool == "artifact" and entry.mutation and entry.outcome == "done")
                 statuses.append(feedback(entry))
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
                 if name in round_tools and not result.startswith("error:"):
@@ -1142,15 +1153,13 @@ async def run_turn(
                     # the retry set one): that answer is stale, so it is never sent in place of a later one.
                     required_first = None
                 if result.startswith("error:") and name in round_tools:
-                    if name == "artifact":
-                        from dom.artifact_tool import ARGUMENT_ERROR
-
+                    if name == "artifact" and result.startswith(ARGUMENT_ERROR):
                         # Parallel guesses precede any feedback. Count this validation failure
                         # once per response, preserving every call/result pair and all other limits.
-                        if result == ARGUMENT_ERROR:
-                            if artifact_format_refused:
-                                continue
-                            artifact_format_refused = True
+                        if artifact_format_refused:
+                            continue
+                        artifact_format_refused = True
+                        result = ARGUMENT_ERROR  # one kind of refusal, whichever fields it names
                     key = (name, result)
                     refusals[key] += 1
                     stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT
@@ -1166,6 +1175,11 @@ async def run_turn(
                 repair_state.media_nudge_withdrawn = True
                 turn_log.step("Media nudge withdrawn")
                 format_note += f" {NUDGE_WITHDRAWN}"
+            if "artifact" in batch_names & round_tools.keys():
+                # One save per request. Until then a read, a failed save or a newer version can change what is pinned.
+                revision = None if draft_saved else await revision_target(ctx)
+                if revision is not None and not stuck:
+                    format_note += f" {REVISION_READY}"
             if stuck:
                 format_note += f" {REPEATED_REFUSAL}"
             messages.append({"role": "user", "content": format_note})

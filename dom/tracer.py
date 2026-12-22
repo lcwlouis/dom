@@ -344,6 +344,21 @@ def _event(item: dict, started: float, drop_bodies: bool) -> dict:
     return out
 
 
+# Quotes are escaped once more for each layer an agent's text answer adds.
+_DRAFT_CALL = re.compile(r'revise_artifact|"artifact\\*"')
+
+
+def _carries_draft(item: dict) -> bool:
+    """Whether an event may hold a private draft. The reply that wrote it is checked as well as the tool event: a turn
+    cut off before the tool ran, or a malformed call, leaves only the reply. A mere mention costs only trace detail."""
+    if item.get("type") == "tool":
+        return item.get("name") in ("artifact", "revise_artifact")
+    if item.get("type") != "model_call" or not isinstance(item.get("call"), turn_log.ModelCall):
+        return False
+    response = _response(item["call"])[0]
+    return bool(_DRAFT_CALL.search(response if isinstance(response, str) else json.dumps(response, ensure_ascii=False)))
+
+
 def _parse_timing(text: str) -> dict:
     what, _, ms = text.rpartition("@")
     try:
@@ -386,7 +401,7 @@ def encode(
         secrets = Secrets(tuple(v for v in values if len(v) >= MIN_SECRET_CHARS), tuple(v for v in values if 0 < len(v) < MIN_SECRET_CHARS))
     # A draft can occur in the provider response, tool call and every following request. Retain timings
     # without keeping another copy of any version in traces after the owner deletes it.
-    if any(item.get("type") == "tool" and item.get("name") == "artifact" for item in trace.events):
+    if any(_carries_draft(item) for item in trace.events):
         stub = True
     meta = meta_of(trace)
     started = trace.started

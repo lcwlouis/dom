@@ -3976,7 +3976,8 @@ class Dispatcher:
                 tools = [tool for tool in tools if tool.name != "web_search"]
                 if intent.direct_chat_search(unread):
                     note += "\nUse search to check chat history locally. Only report what the results support."
-        if in_owner_dm and answers_unread and newest and newest.authored and any(t.name == "artifact" for t in tools):
+        if (in_owner_dm and answers_unread and newest and newest.authored and newest.sender_user_id == app.owner_id
+                and any(t.name == "artifact" for t in tools)):
             from dom.artifact_tool import SELECTED_EDIT
 
             if newest.origin == "dashboard-artifact":
