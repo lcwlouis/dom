@@ -1,4 +1,5 @@
 - **Move a reminder by replying.** Reply “Make it 6pm tomorrow” to a reminder and Dom keeps its wording, repeat, importance and goal. Moving a goal date also moves eligible one-off reminders. Dom checks for a single match and for changes since your request.
+- **Correct a memory by quoting it.** With memory edits on, tell Dom in your DM that “walnut” should be “oak”. A unique match gets one approval card. The rest of the line and its audience stay the same. Dom checks the request and the original again before applying it.
 - **Edit a named file.** Ask Dom to change one workspace text file. Once he has read the whole file, he can save the new text without copying its path. A new version, a replacement or a second matching name stops the save.
 - **Calendar and Drive edits.** Identify an event on a calendar Dom manages or link one Doc or Sheet. Dom checks the item he read and your permissions again before writing. Your existing approvals still apply.
 - **Pause or resume a job by name.** Use its exact title or ID in your DM. Asking about a job leaves it running. If two titles match, use the ID.

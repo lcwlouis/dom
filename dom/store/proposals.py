@@ -847,8 +847,10 @@ class ProposalsMixin:
         await self._run(prune)
 
     async def create_proposal(
-        self, kind: str, title: str, body: dict, source: str, at: str, *, since: str | None = None,
+        self, kind: str, title: str, body: dict, source: str, at: str, *, since: str | None = None, once: str | None = None,
     ) -> int | None:
+        """Save a proposal. None when one of this kind and source is newer than `since`, or when one of this kind was
+        ever filed for the same request (`once`, the `request.key` its body carries: dom.memory_correction)."""
         def insert() -> int | None:
             with self._tx() as conn:
                 revision = kind == "desktop_task" and "revision" in body
@@ -859,9 +861,11 @@ class ProposalsMixin:
                     body_for_card = body
                 row = conn.execute(
                     "INSERT INTO proposals (kind, title, body_json, source, created_at) "
-                    "SELECT ?, ?, ?, ?, ? WHERE ? IS NULL OR NOT EXISTS "
-                    "(SELECT 1 FROM proposals WHERE kind = ? AND source = ? AND created_at > ?) RETURNING id",
-                    (kind, title, json.dumps(body_for_card), source, at, since, kind, source, since),
+                    "SELECT ?, ?, ?, ?, ? WHERE (? IS NULL OR NOT EXISTS "
+                    "(SELECT 1 FROM proposals WHERE kind = ? AND source = ? AND created_at > ?)) "
+                    "AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM proposals WHERE kind = ? AND json_valid(body_json) "
+                    "AND json_extract(body_json, '$.request.key') = ?)) RETURNING id",
+                    (kind, title, json.dumps(body_for_card), source, at, since, kind, source, since, once, kind, once),
                 ).fetchone()
                 if revision and row:
                     bind_effect(conn, "desktop_revision", row["id"], {"card": True, "ref": body["revision"]["ref"]})

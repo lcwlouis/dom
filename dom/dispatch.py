@@ -25,8 +25,9 @@ from aiogram.exceptions import (
 )
 
 from dom import (
-    answers, artifact_receipts, asked_send, contextual, first_beat, google_pick, guard, intent, news, notice, preferred_name, projects,
-    room_style, salvage, secret_guard, selftest, side_threads, turn_effects, turn_ledger, turn_log, workspace,
+    answers, artifact_receipts, asked_send, contextual, first_beat, google_pick, guard, intent, memory_correction, news,
+    notice, preferred_name, projects, room_style, salvage, secret_guard, selftest, side_threads, turn_effects, turn_ledger,
+    turn_log, workspace,
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
@@ -4163,6 +4164,10 @@ class Dispatcher:
                 tools = [tool for tool in tools if tool.name != "web_search"]
                 if intent.direct_chat_search(unread):
                     note += "\nUse search to check chat history locally. Only report what the results support."
+        if in_owner_dm and answers_unread and attempt is not None:
+            # The one fact or note line this message picks is bound here, before the model runs.
+            tools, picked = await memory_correction.offer(app, tools, unread, newest)
+            note += picked
         if attempt is not None and attempt.saved_drafts:
             note += f"\n{artifact_receipts.note(attempt.saved_drafts)}"
         # A message whose own save is done has a stale card for that very reason: it is not asked to pick a version.

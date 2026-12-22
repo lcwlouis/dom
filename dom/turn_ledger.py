@@ -74,6 +74,7 @@ _MUTATIONS = {
     "artifact": {"create", "revise"},
     "propose_job": {"run"},
     "propose_memory_edit": {"run"},
+    "correct_memory": {"run"},
     "jobs": {"pause", "resume"},
     "between_chats": {"add", "remove", "drop"},
 }
@@ -636,6 +637,7 @@ _CORRECTION = re.compile(
     re.I,
 )
 _CORRECTED = re.compile(r"\b(?:fixed|updated|corrected|changed|swapped)\b", re.I)
+_CORRECTED_NOW = re.compile(r"\b(?:i|i've|i have|all|now)\s+(?:just\s+)?(?:fixed|updated|corrected|changed|swapped)\b", re.I)
 
 
 def correction(text: str) -> bool:
@@ -1524,7 +1526,10 @@ def _verdict(
         return False, "build receipt"  # "tap approve on the plugin card" when that build made no card
     # The asynchronous memory pass reports applied writes itself. Chat replies have no receipt for those writes.
     note_request = memory_request(ctx)
-    corrected = note_request == "keep" and any(map(correction, ctx.owner_texts or ()))
+    # A correction on its card (dom.memory_correction) is not made yet, whatever words the owner asked for it in.
+    waits = bool(ledger.match("correct_memory", "run", outcome="pending")) and (
+        not _WAITS_ON_OWNER.search(clean) or bool(_CORRECTED_NOW.search(clean)))
+    corrected = waits or note_request == "keep" and any(map(correction, ctx.owner_texts or ()))
     memory_requested = _MEMORY_REQUEST.search(owner_text) or corrected
     if (
         _claimed(_MEMORY, clean)
@@ -1845,6 +1850,8 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
     if "desktop" in reasons and ledger.match("desktop_task_control", "cancel"):
         return [Bubble(text="cancelled that task.")]
     if "memory" in reasons:
+        if ledger.match("correct_memory", "run", outcome="pending"):
+            return [Bubble(text="that correction is waiting on your ok.")]
         if request := memory_request(ctx):
             return [Bubble(text="i'll drop that note." if request == "remove" else "got it, i'll jot that down.")]
         return [Bubble(text="i haven't changed the notes in this reply.")]

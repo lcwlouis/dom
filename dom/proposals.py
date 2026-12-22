@@ -36,7 +36,7 @@ from dom.plugins.manifest import MAX_BYTES, MAX_FILES, NETWORK_NOTICE, SECRET_NE
 from dom.plugins.registry import LIVE_TRIES, update_note
 from dom.plugins.trial import STORAGE_NOTICE, test_run_summary
 from dom.review import CHANGED, SERVER, ReviewChanged, Revision, SettingsChanged, matches
-from dom import notes
+from dom import memory_correction, notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
 from dom.llm import ChatBudgetExhausted
 from dom.notice import REVIEW_LABEL, link_button, send_notice, shorten
@@ -543,13 +543,14 @@ class Proposals:
 
     async def create(
         self, kind: str, title: str, body: dict, source: str, *, notify: bool = True, draft: bool = True,
-        replaced: list[dict] | None = None, owner_texts: tuple[str, ...] = (),
+        replaced: list[dict] | None = None, owner_texts: tuple[str, ...] = (), request: dict | None = None,
     ) -> int:
         """`owner_texts` (a chat turn's: what the owner said that it answers): a note edit that only makes a change he
         stated there is refused, for the memory pass applies it (G-2). `draft=False` proposes a skill as written, without the drafting model's pass. A note edit of Dom's own
         replaces whatever waits on the same lines; the rows it closed are added to `replaced`. A plugin is never
         drafted here: its body is the exact files a build checked (`build`, the plugin's hash on its receipt and what
-        the review page shows of it), or, from Dom's own code, files to stage as they are."""
+        the review page shows of it), or, from Dom's own code, files to stage as they are. `request` is the owner's
+        message a note edit is bound to (dom.memory_correction): it gets one card ever, and Approve checks it again."""
         from_brief = kind == "skill" and "brief" in body
         if kind == "plugin" and "brief" in body:
             raise ValueError("A plugin is made by a build now, never drafted in one reply.")
@@ -628,6 +629,8 @@ class Proposals:
             raise ValueError("unknown proposal kind")
         if kind == "memory_edit" and source == CHAT_SOURCE and owner_texts and stated_by_owner(body, owner_texts, edit_op):
             raise ValueError(NO_CARD)
+        if request is not None:
+            body["request"] = request
         older: list[dict] = []
         if kind == "memory_edit" and source == CHAT_SOURCE:
             older = await self._replaceable(body)
@@ -641,8 +644,10 @@ class Proposals:
                 event = "Proposed a scheduled job after reading outside content (#{ref})" if body.get("outside_content") else None
                 await self._notify(proposal_id, kind, title, body, event=event)
             return proposal_id
-        proposal_id = await self.app.store.create_proposal(kind, title, body, source, at)
-        assert proposal_id is not None
+        proposal_id = await self.app.store.create_proposal(
+            kind, title, body, source, at, once=request["key"] if request is not None else None)
+        if proposal_id is None:
+            raise ValueError("that message already had its card")
         closed = [row for row in older if await self._close(row, "superseded")]
         if replaced is not None:
             replaced.extend(closed)
@@ -708,10 +713,13 @@ class Proposals:
 
     async def _replaceable(self, body: dict) -> list[dict]:
         """The waiting note edits, Dom's or the memory doctor's, on the lines a new edit of Dom's changes: one card per
-        line. Raises ValueError when Dom's own waiting edits are at their limit even without them."""
+        line. Raises ValueError when Dom's own waiting edits are at their limit even without them, or when a correction
+        the owner picked himself waits there: only another of his takes its place."""
         await self.close_stale()
         waiting = [row for row in await self.app.store.pending_proposals() if row["kind"] == "memory_edit"]
         older = [row for row in waiting if same_lines(_body(row), body)]
+        if "request" not in body and any("request" in _body(row) for row in older):
+            raise ValueError("the owner's own correction to that already waits on its card: propose nothing; say it waits")
         own = sum(row["source"] != DOCTOR_SOURCE and row not in older for row in waiting)
         if own >= PENDING_LIMIT:
             raise ValueError(f"{own} memory edit proposals already wait for the owner; wait for them to decide")
@@ -738,6 +746,8 @@ class Proposals:
         layered = await memory_service.ready(self.app)
         for row in pending:
             why = await self._overtaken(_body(row), layered)
+            if why is None and await self.app.store.pac_read(memory_correction.stale, self.app, _body(row)):
+                why = "superseded"
             if why is not None and await self._close(row, why):
                 closed.append(row["id"])
         if closed:
@@ -1569,6 +1579,7 @@ class Proposals:
                 if not layered:  # switched back on, the same card works
                     raise Refused("layered memory is off, so Dom reads his notes, not this fact")
                 try:
+                    memory_correction.recheck(conn, self.app, body)
                     fact_edits.apply(conn, int(self.app.config.owner_id), body, owner_today(self.app), self.app.config)  # type: ignore[arg-type]
                 except fact_edits.Stale as error:
                     raise Unapplicable(str(error)) from None
@@ -1579,6 +1590,7 @@ class Proposals:
                 raise Unapplicable("Dom's notes moved to layered memory since this card was made, so it would change "
                                    "a copy he no longer reads. The memory check looks at the facts again.")
             try:
+                memory_correction.recheck(conn, self.app, body)
                 apply_memory_edit(self.app.config, self.app.home, body)
             except NoteUnreadable as error:  # the same edit may pass in a moment
                 raise Refused(str(error)) from None

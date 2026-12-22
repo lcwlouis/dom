@@ -276,6 +276,21 @@ left to fail: after an approval, in daily upkeep, and before Waiting pages or `/
 **superseded** (the note changed in the same line) or **already in the note**. An approval that can't succeed for
 another reason (the note would pass its limit, say) says why and closes the card as **not applied**.
 
+**Correcting the words you pick.** With the same switch on, put the wrong words of one line or fact in quotation marks in
+your DM and say what is right: `"walnut" should be "oak"`. With layered memory you can also name a fact by the
+number in its dashboard address (`fact=12`): `fact #12 is wrong, it should say …`. When your words are
+in exactly one place in memory, Dom's code ties that place to your message before he answers, and all Dom can add is the
+new wording (`correct_memory`, `dom/memory_correction.py`). He can't pick another line, note or fact, and the rest of the
+line, its tags, who can see it and where it came from stay as they were.
+- You get one card for that message, showing only that change. Until you approve it, nothing is written. The memory pass
+  leaves that change to the card too, and still saves whatever else you said.
+- Approving checks again that the message is yours and unchanged, and that the line or fact, and who can see it, are as
+  they were. If not, the card closes with nothing written, and you can ask again. Only another correction of yours takes
+  the place of a waiting one. An edit Dom thinks of himself doesn't.
+- Only words you typed yourself count, not a forwarded message, a `>` quotation or something Dom said or read. When it is
+  unclear (the words are in two places, you quote two things, you ask to remove or keep something), Dom handles your
+  message as he always has.
+
 **Small edits read as one line.** When an edit only changes a few words of a line, the card shows that line once. In
 Telegram it starts with `~`, with the dropped words as `[-old-]` and the written ones as `{+new+}`, as
 `git diff --word-diff` marks them; the dashboard strikes through the dropped words and underlines the written ones,
@@ -456,7 +471,7 @@ Layered memory replaces the capped note files with facts in the database. Each f
   - From your DM, Dom can file onto any page: yours, a person's, or a place, project or goal. A person's page is one Dom already has, or someone who wrote in the chat.
   - A change to a fact needs a message a person wrote in that chat. A change to a fact you confirmed, or to a dated plan, is made only from your own words in your DM (for a plan, only when you ask for it). Anywhere else it becomes one question in the Inbox.
   - **Your note wins over an old plan.** When you ask Dom to note something in your DM ("note that my dentist is on 20 Dec", "jot down…", "remember that…"), or correct yourself in so many words ("correction: the stall is B-28, not B-27", "oh wait, I meant Sun 17 Jan for the fair, not Sat 16 Jan": Jev confirms it is your own correction, not something you're passing on, and without a confident answer the plan waits for you in the Inbox), and it clashes with a dated plan he already had, your note replaces that plan, as a change you can undo from *Recent changes*. Only the plan your request is about can change: something else in the same chat, a forwarded message, a question, a passing "nope, that was last sat", what someone else said ("Alice texted it's B-28"), a "remember to…", anything from someone else, or a group chat can't change a dated plan.
-  - One change is one question. A fact with a change already waiting for you, in the Inbox or in Waiting, gets no second card: the memory pass asks nothing about a fact Dom's own edit card waits on, and Dom files no edit card for a fact the pass already asked you about. When Jev is sure your message is your own correction of that fact, the pass applies the change itself and Dom's card closes with it; when it is unsure, Dom's one card waits for you. Until you answer, Dom's memory in your DM shows the waiting change where the old words stand ("…walk on (pending the owner's OK: Sat 30 → Sun 31) Jan 2027"), so he says it is waiting rather than giving the old version as settled.
+  - One change is one question. A fact with a change already waiting for you, in the Inbox or in Waiting, gets no second card: the memory pass asks nothing about a fact Dom's own edit card waits on, and Dom files no edit card for a fact the pass already asked you about. When Jev is sure your message is your own correction of that fact, the pass applies the change itself and Dom's card closes with it; when it is unsure, Dom's one card waits for you. Until you answer, Dom's memory in your DM shows the waiting change where the old words stand ("…walk on (pending the owner's OK: Sat 30 → Sun 31) Jan 2027"), so he says it is waiting rather than giving the old version as settled. A correction to [words you picked](#the-memory-doctor) always goes to its card, however sure Jev would be, and the pass files nothing for it even after you turn it down.
   - A dated fact whose day moves keeps its end in step: "Sat 23 Jan 2027" moved to "Sun 24 Jan 2027" now runs until 24 Jan, whether the memory pass, an approved edit card or an accepted Inbox card moved it. Only one sure move between full dates moves it; with several dates, or a day named without its year, the end stays as it was filed.
   - An update keeps the fact's lock, dates and kind, and never lets more chats see it than before.
   - A fact that changed while the pass was thinking (you edited it on the dashboard, say) is left as it now is: your change wins.

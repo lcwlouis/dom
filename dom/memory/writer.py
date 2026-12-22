@@ -18,6 +18,8 @@ What the model may do, and what code enforces whatever it says:
   `owners_corrections`), and is about that plan: `request_topics`); anywhere else the change becomes a
   Disputed card in the Inbox, one per fact, and the fact stays as it is. **dispute** always asks him. An update keeps the fact's lock, dates
   and kind, and never lets more chats see it than before.
+- A correction the owner picked in one of these messages has its own card, and only that card changes the fact
+  (`dom.memory_correction.Asked`).
 - One op can never cost the rest: each runs in its own savepoint, and at most MAX_OPS run per pass.
 - PAC §11: a window holding a reply Dom composed under the owner's status may only add to this chat's own page, and
   never a line repeating the status (`MemoryPass._status_guard`).
@@ -49,6 +51,7 @@ from dom.turn_ledger import UNSUPPORTED_NAG
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
+    from dom.memory_correction import Asked
     from dom.memory_pass import MemoryPass
     from dom.models import StoredMessage
 
@@ -221,13 +224,18 @@ class Window:
     # msg ids that aren't their sender's own words (forwarded, or the owner's not authored): never the owner's word,
     # and never anyone's word that a fact still holds
     relayed: frozenset[int] = frozenset()
+    # The corrections these messages already have a card for: the owner decides those there (`dom.memory_correction`)
+    asked: tuple[Asked, ...] = ()
 
 
 def apply(
     conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, ops: list[Any], window: Window,
 ) -> Outcome:
     """Every op, checked, in one `memory_pass` unit inside the caller's transaction."""
+    from dom.memory_correction import asked
+
     out = Outcome()
+    window.asked = asked(conn, [row for row, _ in window.messages.values()])  # in this transaction, so none is missed
     unit = engine.open_unit(conn, "memory_pass", "Noted from a chat", chat_id=str(chat_id))
     for op in ops[:MAX_OPS]:
         seq = unit.seq
@@ -268,6 +276,9 @@ def _one(
             return "repeats the owner's status"
     msg = model_id(op.get("msg"))
     row, sender = window.messages.get(msg, (None, None)) if msg is not None else (None, None)
+    changes = model_id(op.get("fact")) if op["op"] != "add" else None
+    if held := next((item for item in window.asked if item.holds_fact(changes, text, row)), None):
+        return held.WHY
     if op["op"] == "add":
         if window.said is not None and op.get("voice", "said") == "said":
             text = said_only(text, window.said, window.said_reasons)
