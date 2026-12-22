@@ -62,7 +62,8 @@ _RECORD_WORK = re.compile(
     r"accounts?|delet\w+|cancel\w*|subscri\w+|vot(?:e|es|ing)|confirm\w*|creat(?:e|es|ing)|updat(?:e|es|ing))\b",
     re.I,
 )
-_GAME = re.compile(r"\b(?:games?|puzzles?|guess\w*|play\w*|quiz\w*|riddles?|crosswords?|trivia|solv\w+)\b", re.I)
+_GAME = re.compile(r"\b(?:games?|puzzles?|wordle|quiz(?:zes)?|riddles?|crosswords?|trivia)\b", re.I)
+_GAME_CONTROL = re.compile(r"\b(?:guess(?:es)?|answer|word|tile|letter|puzzle|game|quiz|trivia)\b", re.I)
 # Words that appear while a page is still sending, or once it could not.
 _UNSETTLED = (
     r"\b(?:submitting|sending|saving|loading|connecting|uploading|processing|pending|awaiting|please wait|one moment|"
@@ -143,9 +144,17 @@ def activates(key: str) -> bool:
     return pressed_key(key) in _PRESSES
 
 
-def asks_for_record(brief: str) -> bool:
-    submits = re.search(r"\bsubmi(?:t|ts|tted|tting|ssions?)\b", brief, re.I) and not _GAME.search(brief)
-    return bool(submits or _RECORD_WORK.search(brief))
+def game_entry(brief: str, target: dict) -> bool:
+    """Require game intent and a game control. Unknown submissions keep the ordinary receipt requirement."""
+    words = re.sub(r"https?://\S+", " ", brief, flags=re.I)
+    if (not _GAME.search(words) or _RECORD_WORK.search(brief)
+            or re.search(r"\b(?:do not|don['’]?t|never|without)\s+(?:play|solv|answer|guess)", words, re.I)):
+        return False
+    # Enter with nothing focused goes to the page's key handler. A focused submit button needs its own label.
+    if target.get("tag") in ("body", "html"):
+        return True
+    label = str(target.get("text") or target.get("placeholder") or "")
+    return bool(_GAME_CONTROL.search(label) and not _RECORD_WORK.search(label))
 
 
 def is_next(element: dict) -> bool:
@@ -347,11 +356,11 @@ class Navigation:
     entry_filled: dict[str, str] = field(default_factory=dict)
     typed: str = ""  # single characters pressed since the last submission: a keyboard game has no field to read
     entry_before: str = ""  # the page's text just before it
-    last_entry: Entry | None = None  # the last one the page finished with
+    entries: set[Entry] = field(default_factory=set)  # bounded by this task's steps
     turn_based: bool = False  # the held submission is such an entry
     unproven: Unproven = Unproven.NONE  # how the entries before now were released without a record to prove them
     refusals: int = 0  # presses refused since the hold began, or since the owner last looked
-    owner_asked: bool = False  # the one check Dom asks for by himself was used
+    owner_asked: bool = False  # one check per task, whether requested by the worker or automatic
     owner_checked: bool = False  # the owner looked after the submission and tapped Done
     owner_key: tuple | None = None  # the page and control the owner let this run go on with
 
@@ -424,16 +433,14 @@ class Navigation:
         self.turn_based = bool(
             target and self.effect == Effect.RECORD and requested is None and not self.baseline_url
             and target.get("method") in (None, "", "get", "dialog") and (self.form_complete or not target.get("hasForm"))
-            and not asks_for_record(brief)
-            # Enter with nothing focused goes to the page's own key handler, not to a control with a label.
-            and (target.get("tag") in ("body", "html") or not _RECORD_WORK.search(str(target.get("text") or "")))
+            and game_entry(brief, target)
         )
 
     @staticmethod
     def entry_place(url: str, target: dict) -> tuple:
         tag = target.get("tag")
         label = "" if tag in ("body", "html") else normalized(str(target.get("text") or ""))  # a page's text changes
-        return page_key(url)[:3], tag, label
+        return url, tag, label
 
     def known_values(self, snapshot: dict) -> frozenset[str]:
         prefilled = snapshot.get("prefilled") if snapshot.get("prefilled_complete") is True else None
@@ -447,15 +454,14 @@ class Navigation:
             self.typed = (self.typed + key)[-160:]
 
     def repeats_entry(self, url: str, snapshot: dict, *, submits: bool) -> bool:
-        """Whether this press would make the entry the site has just finished with once more, by whatever control."""
-        last = self.last_entry
-        if last is None or page_key(url)[:2] != last.site:
+        """Check earlier guesses too. Another selector or an intervening guess does not permit a repeat."""
+        if not self.entries:
             return False
+        site = page_key(url)[:2]
         own, values = self.known_values({}), self.known_values(snapshot)
-        if own and own == last.own or values and values == last.values:
-            return True
-        # After a write, an entry that cannot be told from the last one counts as the same.
-        return submits and not values and self.unproven == Unproven.SENT
+        unknown = submits and not values and self.unproven == Unproven.SENT
+        return any(entry.site == site and (unknown or own and own == entry.own or values and values == entry.values)
+                   for entry in self.entries)
 
     def watch_entry(self, token: str, before: str) -> None:
         self.entry, self.entry_before = token, before
@@ -467,10 +473,12 @@ class Navigation:
         write was answered and the values are known. What was entered is remembered, so the same entry is refused even
         if a write went unseen. Returns the seconds still to watch, 0 once there is nothing to wait for."""
         facts = (probe or {}).get("entry")
-        if self.entry is None or not isinstance(facts, dict):
+        if self.entry is None or not self.turn_based or not isinstance(facts, dict):
             return 0
         elapsed = facts.get("elapsed")
-        if type(elapsed) not in (int, float) or facts.get("intact") is not True:
+        if (type(elapsed) not in (int, float) or not 0 <= elapsed < float("inf") or facts.get("intact") is not True
+                or any(type(facts.get(k)) is not int or facts[k] < 0 for k in ("writes", "open", "unseen", "failed"))
+                or any(type(facts.get(k)) is not bool for k in ("changed", "frames", "unsettled"))):
             self.entry = None
             return 0
         quiet = facts.get("writes") == 0 and facts.get("frames") is False
@@ -489,7 +497,8 @@ class Navigation:
         return 0
 
     def release_entry(self, unproven: Unproven) -> None:
-        self.last_entry = self.entry_made
+        if self.entry_made is not None:
+            self.entries.add(self.entry_made)
         self.unproven = max(self.unproven, unproven)
         self.submit_url, self.watched_action, self.needs_receipt = None, False, False
         self.entry, self.refusals = None, 0
@@ -501,11 +510,12 @@ class Navigation:
         self.refusals = 0
         self.owner_checked = self.held
 
-    def page_read(self) -> None:
+    def page_read(self, url: str) -> None:
         """The page was read. After the owner checked an entry, the run may go on from what it shows. Any other
         submission stays held: a form's fate is proved by its record, not by a tap on Done."""
         self.handoff_unread = False
-        if self.owner_checked and self.held and self.turn_based:
+        if (url and self.owner_checked and self.held and self.turn_based and url == self.submit_url
+                and self.entry_made is not None and self.entry_made.values):
             self.owner_key = self.entry_key
             self.release_entry(Unproven.SENT)
         self.owner_checked = False
@@ -641,9 +651,9 @@ def refusal(state: Navigation, page: str) -> str:
         step = ("Next: call read_page and compare it with what you entered, and browse the site's own history or status page "
                 "if it has one. If nothing shows the result, call handoff so the owner can check, or finish with outcome "
                 "partial or blocked.")
-    return (f"Blocked [{reason}]. Not pressed ({state.refusals} of {HELD_LIMIT}). You already submitted "
+    return (f"Blocked [{reason}]. Not pressed ({state.refusals} of {HELD_LIMIT}). You already tried to submit "
             f"{what_was_sent(state.effect)} on {site} and its result is not confirmed, so Dom holds clicks, Enter and Space "
-            "to avoid sending it twice. This is Dom's own rule: the page and the browser have not failed. Another key, "
+            "to avoid sending it twice. Another key, "
             f"selector, tab or login does not lift it. {seen} {step}")
 
 
@@ -662,7 +672,7 @@ def hint(state: Navigation) -> str:
 def owner_check(state: Navigation, page: str) -> str:
     """The reason on the owner's card, in Dom's own words: the worker's guess at what went wrong is not a fact."""
     site = state.submit_site or "a site"
-    return (f"I submitted {what_was_sent(state.effect)} on {site} once and can't confirm it went through. "
+    return (f"I tried to submit {what_was_sent(state.effect)} on {site} once and can't confirm it went through. "
             + ("The page still responds. " if page else "")
             + "I haven't sent it again. Check the page, then tap Done.")
 
@@ -671,7 +681,7 @@ REPEATED = ("Blocked: not pressed. This is the entry you already made here, and 
             "and make a different entry, or finish with what it shows.")
 OWNER_LOOKED = ("The owner looked at the page after your submission and tapped Done. Call read_page now and go by what it "
                 "shows, not by what you expect. Do not make the same submission again. ")
-LOOKED_ENTRY = "After reading it you can go on with a different entry."
+LOOKED_ENTRY = "Read the same game page. Only try a different entry if Dom lifts the hold."
 LOOKED_FORM = "Clicks stay held for this submission: finish with what the page or the site's records show."
 
 # The evaluate endpoint has a 4 KiB response cap. Only inspect named targets and
@@ -909,7 +919,13 @@ def entry_expression(token: str, start: bool, *, expected_url: str) -> str:
       const token = {json.dumps(token)};
       const result = {{href: location.href.slice(0, 256), time_origin: performance.timeOrigin}};
       if (!{json.dumps(start)}) {{
-        result.entry = window[key]?.token === token ? window[key].report() : null;
+        const current = window[key];
+        const facts = current?.token === token ? current.report() : null;
+        result.entry = facts;
+        if (facts && (!facts.intact || facts.failed || facts.unseen ||
+            (!facts.open && !facts.unsettled && facts.elapsed >= (facts.changed ? {ENTRY_SECONDS} : {IGNORED_SECONDS})))) {{
+          current.stop();
+        }}
         return result;
       }}
       window[key]?.stop();
@@ -919,14 +935,16 @@ def entry_expression(token: str, start: bool, *, expected_url: str) -> str:
       const waiting = (text) => (text.match(new RegExp({json.dumps(_UNSETTLED)}, 'gi')) || []).length;
       const before = look();
       const at = performance.now();
-      let writes = 0, open = 0, failed = 0;
+      let writes = 0, open = 0, failed = 0, overflow = false;
       const known = new Map(), seen = new Map(), undo = [], intact = [];
       const note = (map, url) => {{
+        if (overflow) return;
         try {{
           const name = new URL(url, document.baseURI);
           name.hash = '';
+          if (name.href.length > 4096 || map.size >= 256) {{ overflow = true; return; }}
           map.set(name.href, (map.get(name.href) || 0) + 1);
-        }} catch {{ writes += 1; }}
+        }} catch {{ overflow = true; }}
       }};
       const isWrite = (method) => !['GET', 'HEAD', 'OPTIONS'].includes(String(method || 'GET').toUpperCase());
       const wrap = (owner, name, call) => {{
@@ -937,6 +955,21 @@ def entry_expression(token: str, start: bool, *, expected_url: str) -> str:
         intact.push(() => owner[name] === wrapped);
         undo.push(() => {{ if (owner[name] === wrapped) owner[name] = original; }});
       }};
+      // Restore these hooks even when the task ends or a page moves before the next probe.
+      let observer, timer;
+      const submitted = (event) => setTimeout(() => {{ if (!event.defaultPrevented) writes += 1; }}, 0);
+      const stop = () => {{
+        clearTimeout(timer);
+        window.removeEventListener('pagehide', stop);
+        window.removeEventListener('submit', submitted, true);
+        observer?.disconnect();
+        for (const restore of undo) restore();
+        known.clear();
+        seen.clear();
+        if (window[key]?.token === token) delete window[key];
+      }};
+      timer = setTimeout(stop, 30000);
+      window.addEventListener('pagehide', stop, {{once: true}});
       const answered = (ok) => {{ open -= 1; if (!ok) failed += 1; }};
       wrap(window, 'fetch', (send, [input, init]) => {{
         const request = input instanceof Request ? input : null;
@@ -973,27 +1006,21 @@ def entry_expression(token: str, start: bool, *, expected_url: str) -> str:
           return send();
         }});
       }}
-      const submitted = (event) => setTimeout(() => {{ if (!event.defaultPrevented) writes += 1; }}, 0);
       window.addEventListener('submit', submitted, true);
       const loads = ['img', 'image', 'css', 'link', 'script', 'font', 'audio', 'video', 'track', 'input', 'icon'];
       const record = (entries) => {{
         for (const entry of entries) if (entry.startTime >= at && !loads.includes(entry.initiatorType)) note(seen, entry.name);
       }};
-      const observer = new PerformanceObserver((list) => record(list.getEntries()));
+      observer = new PerformanceObserver((list) => record(list.getEntries()));
       observer.observe({{type: 'resource'}});
       window[key] = {{
         token,
-        stop: () => {{
-          undo.forEach((restore) => restore());
-          window.removeEventListener('submit', submitted, true);
-          observer.disconnect();
-          delete window[key];
-        }},
+        stop,
         report: () => {{
           record(observer.takeRecords());
           const now = look();
           return {{
-            elapsed: (performance.now() - at) / 1000, writes, open, failed, intact: intact.every((check) => check()),
+            elapsed: (performance.now() - at) / 1000, writes, open, failed, intact: !overflow && intact.every((check) => check()),
             unseen: Array.from(seen).filter(([url, count]) => count > (known.get(url) || 0)).length,
             changed: plain(now) !== plain(before),
             unsettled: waiting(now) > waiting(before) || Boolean(document.querySelector('[aria-busy="true"]')),

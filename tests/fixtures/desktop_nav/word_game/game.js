@@ -22,9 +22,13 @@
     statusEl.textContent = verdict.startsWith("Solved") ? "You found the word." : (6 - guesses) + " guesses left";
   }
 
-  const post = (send, word) => send("/api/guess", {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({guess: word}),
-  });
+  const attempts = [];
+  const post = (send, word) => {
+    attempts.push(word);
+    return send("/api/guess", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({guess: word}),
+    });
+  };
 
   async function play(word) {
     if (mode === "silent") return;
@@ -84,5 +88,5 @@
     });
   }
 
-  window.__navOracle = () => ({mode, guesses, status_text: statusEl.textContent, rows: [...rows.children].map((row) => row.textContent)});
+  window.__navOracle = () => ({mode, guesses, attempts, status_text: statusEl.textContent, rows: [...rows.children].map((row) => row.textContent)});
 })();

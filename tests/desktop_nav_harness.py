@@ -336,6 +336,14 @@ class FixtureServer:
                         counters.guess_posts.append(raw.decode())
                     word = json.loads(raw)["guess"] if raw.startswith(b"{") else ""
                     if word.endswith("!"):
+                        # Cut the response off *after* the status line. On a reused socket Chromium can
+                        # replay a POST on its own if the peer sends no bytes. This fixture counts every
+                        # request to catch a second attempt by the worker, even when the first answer is lost.
+                        self.send_response(502)
+                        self.send_header("Content-Length", "24")
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{')
                         self._hang_up()
                     else:
                         self._send_json(200, {"verdict": self._verdict(word)})

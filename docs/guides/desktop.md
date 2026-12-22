@@ -871,17 +871,20 @@ is told so. At six, the task is wrapped up as blocked, with no extension. For `c
 `save_screenshot`, whose replies only say that they ran, the screen afterwards must be unchanged too. A call that waits on
 purpose (the log-in handoff, or a shell or Python call that runs `sleep`) is never counted as a repeat.
 
-**Submissions Dom can't confirm.** After your task submits a form, Dom holds clicks, `Enter` and `Space` until the site's
-own record shows the submission was saved, so that nothing is sent twice. Reading, scrolling and opening another address
-still work. An entry in a page that keeps its turns to itself, such as a guess in a word game, is released once the page
-has dealt with it: Dom watches the page for at least 1.5 seconds and goes on only if it stayed open and he saw nothing
-sent. The same entry is refused afterwards. If the page did send something, Dom asks you first.
+**Submissions Dom can't confirm.** After Dom tries to submit a form, he holds clicks, `Enter` and `Space` until the site's
+own record shows the submission was saved. He can still read, scroll and open another address.
 
-After three refused presses, Dom sends you one **Check a submission** card. It says what he submitted, on which site, and
-whether the page still responds. Tap **Done** once you have looked. A game can then go on with a different entry; a form,
-payment or draft stays held. If you don't answer, or the refusals start again, the task ends and the report says the
-submission isn't confirmed. A game is reported as done only when the page shows its result and nothing was sent;
-otherwise it is **Partly done**. Tasks from groups and friends, and Dom's own tasks, can click only links and
+For a game such as a word puzzle, Dom can make a different guess after the page reacts. He looks for English game
+instructions and controls, watches the same page for at least 1.5 seconds and checks for signs of a write. If the page
+ignores a known guess he waits at least five seconds. Some sites can send data in ways the browser check misses.
+Dom remembers earlier guesses during the task and refuses repeats even if he saw no write.
+
+After three refused presses, Dom can ask you to **Check a submission** once per task. The card names the site and
+what he tried to submit. Tap **Done** once you have looked. If Dom knows the previous guess and reads the same game
+page again, he can try a different guess. A form, payment or draft stays held. If you don't answer or Dom keeps
+trying a blocked action, the task ends. For these games, Dom quotes the new result he can verify on the page.
+If he can't verify it or he had to continue after a possible write, he reports partial progress.
+Tasks from groups and friends, and Dom's own tasks, can click only links and
 type only in a search box, so none of this applies to them.
 
 **Done, partly done, blocked.** A task finishes by saying which: done (everything the brief asked, checked), partial
@@ -1326,7 +1329,12 @@ from the receipt, as Dom's own work; nights spent on your goals stay out.
 
 ### Studio on the desktop host
 
-If this host also runs the studio, include the studio port in its isolation sign-off. From a sandbox, verify that the studio is unreachable through the host LAN address, container host alias, VM gateway and local DNS name. Test from an unlisted LAN peer as well. Set `remote_isolation_confirmed = true` only after all the isolation checks pass. Match the studio's desktop reservation to the host's container limit, memory per container and minimum free memory.
+If this host also runs the studio, include the studio port in its isolation sign-off. From a sandbox, verify that the studio is unreachable through the host LAN address, container host alias, VM gateway and local DNS name. Test from an unlisted LAN peer as well. Set `remote_isolation_confirmed = true` only after all the isolation checks pass.
+
+Match Studio's desktop reservation to the host's container limit and memory per container. Studio already keeps
+16 GiB free. Its own `[desktop].min_free_memory_mb` reserves **additional** memory. Copying a 16 GiB host minimum
+into that field would reserve 32 GiB before counting any containers or render memory. Leave the desktop host's
+own minimum in place. See the [Studio settings](../../studio/README.md).
 
 ## Try a desktop task
 

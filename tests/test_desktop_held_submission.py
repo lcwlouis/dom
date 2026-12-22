@@ -110,6 +110,13 @@ async def test_a_keyboard_game_goes_on_with_enter(make_app, cdp_browser, tmp_pat
     assert (trace.worker_status, trace.worker_outcome) == ("done", "done"), trace.metadata
 
 
+async def test_a_guess_earlier_than_the_last_one_is_not_repeated(make_app, cdp_browser, tmp_path):
+    trace = await play(make_app, cdp_browser, tmp_path, "local", *guess("CRANE"), *guess("PLATE"),
+                       *guess("crane"), *guess("PLUMB"), finish(evidence="Guess 3: PLUMB"))
+    assert [row.split(" - ")[0] for row in rows(trace)] == ["Guess 1: CRANE", "Guess 2: PLATE", "Guess 3: PLUMB"]
+    assert trace.worker_outcome == "done"
+
+
 @pytest.mark.parametrize("how", [("click", GUESS), ("press", {"key": "Enter"})], ids=["click", "enter"])
 async def test_the_same_entry_is_not_made_twice_by_any_control(make_app, cdp_browser, tmp_path, pressed, how):
     trace = await play(make_app, cdp_browser, tmp_path, "local", *guess("CRANE"), *guess("crane ", how),
@@ -153,6 +160,25 @@ async def test_done_without_new_evidence_on_the_page_is_only_partial(make_app, c
     assert (trace.worker_status, trace.worker_outcome) == ("done", "partial")
     assert "isn't marked done" in trace.metadata["worker_result"]
     assert "The page shows" not in trace.metadata["worker_result"]
+    assert "Solved the word game" not in trace.metadata["worker_result"]
+
+
+async def test_unrelated_page_cannot_supply_the_quote(make_app, monkeypatch):
+    worker = await worker_for(make_app())
+    state = held()
+    state.settle_entry({"entry": facts()})
+    run = Run(1, OWNER, "2026-01-01", "", "", frozenset(), 5, 999, step=None, tool=None, navigation=state)
+
+    async def address(client):
+        return "https://example.org/?other"
+
+    async def content(*args):
+        return "Solved in two tries"
+
+    monkeypatch.setattr(worker, "_browser_url", address)
+    monkeypatch.setattr(worker, "_navigation_text", content)
+    report, outcome = await worker._entry_result(run, worker.sandbox, {"evidence": "Solved in two tries", "result": "I won"})
+    assert outcome == "partial" and "I won" not in report
 
 
 # ---- anything that may have been sent stays held --------------------------------------------------------------------------
@@ -169,6 +195,9 @@ async def test_an_entry_that_may_have_been_sent_is_never_sent_again(make_app, cd
     trace = await play(make_app, cdp_browser, tmp_path, variant, *guess("CRANE"), *guess("PLUMB")[:1], *loop, *loop)
     assert pressed == [("click", "#guess-btn")]
     assert len(trace.metadata["final_oracle"]["guess_posts"]) <= 1 and len(rows(trace)) <= 1
+    if variant == "dropped":
+        assert trace.metadata["final_oracle"]["attempts"] == ["CRANE!"]
+        assert len(trace.metadata["final_oracle"]["guess_posts"]) == 1
     assert trace.stop_reason == "submitted_unconfirmed"
     assert (trace.worker_status, trace.worker_outcome) == ("failed", "blocked")
 
@@ -219,7 +248,7 @@ async def test_a_loop_of_different_presses_ends_with_an_accurate_card(make_app, 
     refused = [step.observation for step in trace.steps if step.observation.startswith("Blocked [")]
     assert len(refused) == navigation.HELD_LIMIT
     card, report = trace.metadata["owner_messages"][:2]
-    assert card.startswith("Check a submission\nI submitted a form or entry on 127.0.0.1 once and can't confirm it went through. "
+    assert card.startswith("Check a submission\nI tried to submit a form or entry on 127.0.0.1 once and can't confirm it went through. "
                            "The page still responds.")
     assert "couldn't confirm it saved" in report
     assert not any(word in " ".join(trace.metadata["owner_messages"]).casefold() for word in ("froze", "crash", "log-in", "timed out"))
@@ -236,7 +265,8 @@ async def test_a_refusal_shows_the_page_and_the_next_step(make_app, cdp_browser,
 
     await run_navigation_scenario(make_app, cdp_browser, tmp_path, "word_game", "server", model_factory=Listens)
     refusal = next(text for text in seen if "Blocked [submitted_unconfirmed]" in text)
-    assert "Not pressed (1 of 3)" in refusal and "the browser have not failed" in refusal
+    assert "Not pressed (1 of 3)" in refusal and "Dom holds clicks" in refusal
+    assert "have not failed" not in refusal
     assert "Guess 1: CRANE - 0 letters placed" in refusal  # what the page shows, read just now
     assert "call read_page" in refusal and "call handoff" in refusal and "partial or blocked" in refusal
 
@@ -263,7 +293,7 @@ async def test_a_handoff_for_a_held_submission_never_repeats_the_workers_guess(m
     task_id = await worker.enqueue(OWNER, "Pay a synthetic invoice once")
     await wait_task(worker)
     card = app.bot.of("send", OWNER)[0][2]
-    assert card.startswith("Check a submission\nI submitted a payment on example.org once and can't confirm it went through.")
+    assert card.startswith("Check a submission\nI tried to submit a payment on example.org once and can't confirm it went through.")
     assert ("The page still responds." in card) is readable
     assert "froze" not in card
     row = await task_row(app, task_id)
@@ -306,12 +336,20 @@ async def test_after_the_owner_looked_the_page_is_read_and_a_different_guess_goe
     assert (trace.worker_status, trace.worker_outcome) == ("done", "partial")
 
 
+async def test_explicit_handoffs_cannot_request_the_same_check_twice(make_app, cdp_browser, tmp_path):
+    cards = []
+    await play(make_app, cdp_browser, tmp_path, "server", *guess("CRANE"), FROZE, FROZE, *LOOP,
+               finish("blocked"), on_handoff=owner_taps_done(cards))
+    assert len(cards) == 1
+
+
 async def test_the_owner_going_on_does_not_cover_a_guess_whose_answer_is_lost(make_app, cdp_browser, tmp_path, pressed):
     cards = []
     trace = await play(make_app, cdp_browser, tmp_path, "dropped", *guess("CRANE"), FROZE, ("read_page", {}),
                        *guess("PLATE"), *guess("PLUMB"), *LOOP, on_handoff=owner_taps_done(cards))
     posts = [json.loads(post)["guess"] for post in trace.metadata["final_oracle"]["guess_posts"]]
     assert posts == ["CRANE!", "PLATE!"]
+    assert trace.metadata["final_oracle"]["attempts"] == posts
     assert trace.stop_reason == "submitted_unconfirmed"
 
 
@@ -454,6 +492,8 @@ def held(brief="Play the word game", target=None, *, values=("crane",), requeste
     ({"writes": 1}, False), ({"unseen": 1}, False), ({"frames": True}, False),
     ({"unsettled": True}, False), ({"intact": False}, False), ({"open": 1}, False),
     ({"elapsed": None}, False), ({"writes": None}, False), ({"changed": None, "elapsed": 3.0}, False), ({"unsettled": None}, False),
+    ({"elapsed": float("nan")}, False), ({"elapsed": -2}, False), ({"writes": False}, False),
+    ({"open": False}, False), ({"failed": False}, False), ({"changed": "unknown"}, False),
 ])
 def test_only_an_entry_that_stayed_on_the_page_is_released(changes, released):
     state = held()
@@ -510,6 +550,13 @@ def test_an_owners_go_ahead_needs_known_values_and_the_same_control():
     ({"baseline": {"url": "https://example.org/history", "rows": [], "complete": True}}, False),  # a record can prove it
     ({"brief": "Play the word game and pay for the hint"}, False),
     ({"brief": "Submit the feedback form"}, False), ({"brief": "Submit it"}, False),
+    ({"brief": "Enter my details and see what happens"}, False),
+    ({"brief": "Play the new video and answer the question"}, False),
+    ({"brief": "Solve my problem with the delivery"}, False),
+    ({"brief": "Open https://example.org/game/ and enter my details"}, False),
+    ({"brief": "Don't play the game, just check its availability"}, False),
+    ({"brief": "Play the game", "target": {"text": "Join mailing list"}}, False),
+    ({"brief": "Play the game", "target": {"text": "Submit"}}, False),
     ({"brief": "Submit guesses until the puzzle is solved"}, True),
     ({"brief": "Play the game and send me a screenshot"}, True),
     ({"brief": "Play the game and send Sam the score"}, False),
@@ -520,8 +567,24 @@ def test_forms_payments_and_records_are_never_treated_as_a_turn(changes, turn):
     assert state.turn_based is turn
     state.owner_looked()
     assert state.held
-    state.page_read()
+    state.page_read("https://example.org/")
     assert state.held is not turn
+
+
+@pytest.mark.parametrize("url", ["", "https://other.example/", "https://example.org/orders",
+                                 "https://example.org/?other", "https://example.org/#other"])
+def test_owner_check_does_not_transfer_to_another_page(url):
+    state = held()
+    state.owner_looked()
+    state.page_read(url)
+    assert state.held and state.owner_key is None
+
+
+def test_owner_check_needs_a_known_guess_to_guard_against_repeats():
+    state = held(values=())
+    state.owner_looked()
+    state.page_read("https://example.org/")
+    assert state.held and state.owner_key is None
 
 
 def test_a_snapshot_that_could_not_be_taken_is_never_a_turn():
@@ -577,7 +640,12 @@ async def test_the_observer_leaves_the_page_as_it_was(cdp_browser, tmp_path):
             assert (await sandbox.navigation_probe(None, [], expected_url=url, watch=("entry:one", False)))["entry"] is None
             report = (await sandbox.navigation_probe(None, [], expected_url=url, watch=("entry:two", False)))["entry"]
             assert (report["writes"], report["unseen"], report["changed"], report["intact"]) == (0, 0, False, True)
-            sandbox._eval("window[Symbol.for('dom:entry')].stop()")
+            sandbox._eval("window.dispatchEvent(new Event('pagehide'))")
+            assert sandbox._eval(natives) is True
+            sandbox._eval("window.setTimeout = (cb, ms) => { window.expire = {cb, ms}; return 1; }")
+            await sandbox.navigation_probe(None, [], expected_url=url, watch=("entry:third", True))
+            assert sandbox._eval("expire.ms > 5000 && expire.ms <= 30000")
+            sandbox._eval("expire.cb()")
             assert sandbox._eval(natives) is True
         finally:
             sandbox.close()

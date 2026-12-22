@@ -2289,7 +2289,7 @@ class DesktopWorker:
                                     ):
                                         return progress.unverified(problem, run.navigation.submit_site)
                                     if args["outcome"] == "done" and run.navigation.unproven:
-                                        result, args["outcome"] = await self._entry_result(run, client, args, result)
+                                        result, args["outcome"] = await self._entry_result(run, client, args)
                                 if run.build is not None and (held := await self._fix_round(client, run, args, steps)):
                                     raise building.NotFinished(held)
                                 if args.get("files") and await self._secret_live(run, client):
@@ -2355,6 +2355,9 @@ class DesktopWorker:
                                     await self._settle_entry(run, client, run.navigation)
                                     if not run.navigation.held:
                                         raise SandboxError(SETTLED)
+                                    if run.navigation.owner_asked:
+                                        raise SandboxError("The owner already checked. Read the game page or finish with what is known.")
+                                    run.navigation.owner_asked = True
                                     reason = await self._owner_check(run, client)
                                 host = await self._browser_host(client)
                                 observed = self.app.dispatch.now()
@@ -2537,7 +2540,7 @@ class DesktopWorker:
             self.app.dispatch.now(), True,
         )
 
-    async def _entry_result(self, run: Run, client: SandboxClient, args: dict, result: str) -> tuple[str, str]:
+    async def _entry_result(self, run: Run, client: SandboxClient, args: dict) -> tuple[str, str]:
         """A finish that says done after entries no record proves. It is done only when nothing was sent and the line
         it quotes appeared on the page after the last entry; that line goes in the report. Otherwise it is partial."""
         state = run.navigation
@@ -2545,9 +2548,10 @@ class DesktopWorker:
         evidence = " ".join(args.get("evidence", "").split())
         if state.unproven == navigation.Unproven.SHOWN and evidence:
             url = await self._browser_url(client) or ""
-            if state.shows_result(evidence, await self._navigation_text(run, client, url)):
-                return f'{result}\nThe page shows: "{self._redact(client, evidence, run)}"', "done"
-        return f"{result}\n{UNPROVEN_ENTRY}", "partial"
+            if (url and state.entry_key and state.entry_key[0] == url and state.entry_before
+                    and state.shows_result(evidence, await self._navigation_text(run, client, url))):
+                return f'The page shows: "{self._redact(client, evidence, run)}"', "done"
+        return UNPROVEN_ENTRY, "partial"
 
     async def _fix_round(self, client: SandboxClient, run: Run, args: dict, steps: int) -> str | None:
         """Before a build may finish: Dom's checks on it as it stands (building.self_check). While one fails and a fix
@@ -3109,7 +3113,7 @@ class DesktopWorker:
         if name in PAGE_TOOLS and (refusal := await self._landing_refusal(run, client, name)) is not None:
             return refusal
         if state is not None and name == "read_page" and navigation.page_text(result):
-            state.page_read()
+            state.page_read(url)
         return result
 
     async def _navigate_owner(
@@ -3278,7 +3282,7 @@ class DesktopWorker:
                 text = await self._navigation_text(run, client, landed)
             state.page(landed, text, next_page=next_page)
             if name == "read_page" and text:
-                state.page_read()
+                state.page_read(landed)
                 state.export(text, asyncio.get_running_loop().time())
         return result
 
