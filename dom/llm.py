@@ -91,9 +91,12 @@ class _AnswerRoute:
             self.blocked_at.pop(index, None)
 
     def next_up(self, start: int) -> int | None:
-        """The provider that gave the latest reply, when every provider before it blocked within the window. With any
-        other provider in between, the configured order stands: that one never answered here."""
-        if self.served is None or self.served <= start:
+        """Reuse a local reply route only if every preceding server blocked recently.
+        Always try a recovered local server before sending any more context to a hosted provider."""
+        if self.served is None or self.served <= start or self.client is None:
+            return None
+        provider = self.client.providers[self.served]
+        if not isinstance(provider, ChatClient) or not is_local_url(provider.endpoint.base_url):
             return None
         now = monotonic()
         blocked = all(now - self.blocked_at.get(index, -math.inf) < CONNECT_RECHECK_SECONDS
@@ -187,11 +190,17 @@ def turn_effort(effort: TurnEffort):
     fallbacks. A route set to auto outside one (background work, a probe) sends no effort, so the server keeps its own
     default, as before auto; so does a turn whose models are unknown (source `unknown_model`). The same span is one
     answer, so what its calls learn about the route (`_AnswerRoute`) starts and ends here too."""
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:  # synchronous effort selection outside the event loop
+        task = None
     token = _turn_effort.set(effort)
-    answer = _answer.set(_AnswerRoute(asyncio.current_task()))
+    route = _AnswerRoute(task)
+    answer = _answer.set(route)
     try:
         yield effort
     finally:
+        route.task = route.client = None  # a tool can keep its copy of the context after the turn
         _answer.reset(answer)
         _turn_effort.reset(token)
 
