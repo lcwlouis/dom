@@ -217,6 +217,27 @@ async def test_a_keyboard_game_goes_on_with_enter(make_app, cdp_browser, tmp_pat
     assert (trace.worker_status, trace.worker_outcome) == ("done", "done"), trace.metadata
 
 
+@pytest.mark.parametrize("label", ["Guess", "Enter"])
+async def test_an_on_screen_submit_key_observes_the_same_turns_as_enter(
+    make_app, cdp_browser, tmp_path, pressed, game_pages, label,
+):
+    page = game_pages / "keys.html"
+    page.write_text(page.read_text().replace("</body>", f"""
+        <button type="button" id="go">{label}</button>
+        <script>
+          document.querySelector('#go').onclick = () =>
+            document.dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter'}}));
+        </script></body>"""))
+
+    def keys(word):
+        return *(("press", {"key": letter}) for letter in word), ("click", {"selector_or_index": "#go"}), ("read_page", {})
+
+    trace = await play(make_app, cdp_browser, tmp_path, "keys", *keys("crane"), *keys("plate"), *keys("crane"),
+                       finish("partial"))
+    assert [row.split(" - ")[0] for row in rows(trace)] == ["Guess 1: CRANE", "Guess 2: PLATE"]
+    assert pressed.count(("click", "#go")) == 2
+
+
 async def test_a_guess_earlier_than_the_last_one_is_not_repeated(make_app, cdp_browser, tmp_path):
     trace = await play(make_app, cdp_browser, tmp_path, "local", *guess("CRANE"), *guess("PLATE"),
                        *guess("crane"), *guess("PLUMB"), finish(evidence="Guess 3: PLUMB"))
@@ -684,6 +705,8 @@ def test_forms_payments_and_records_are_never_treated_as_a_turn(changes, turn):
     ("Leave a five star review for the game", "Rate the game"), ("Play the word game", "Enter the prize game"),
     ("Play the quiz", "Join quiz"), ("Play the game", "Submit game rating"),
     ("Look up the rules for the word game", "Submit guess"), ("Play the game", "Submit a game review"),
+    ("Look up the answer to this puzzle", "Submit guess"), ("Show me how to play the word game", "Submit guess"),
+    ("Play a video about the word game", "Submit guess"), ("Read the rules of play for this quiz", "Submit answer"),
 ])
 def test_an_event_or_record_cannot_be_released_as_a_turn(brief, button):
     state = held(brief, target={"text": button})

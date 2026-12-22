@@ -3167,6 +3167,8 @@ class DesktopWorker:
                     elif state.typed and element.get("tag") in ("body", "html"):
                         submits |= navigation.game_entry(run.brief, element)
             if name == "click" or activation:
+                if (state.typed or state.filled) and navigation.game_key(element):
+                    submits |= navigation.game_entry(run.brief, element)
                 submits |= snapshot is None or args.get("effect") in ("payment", "draft")
             if submits:
                 if state.repeats_completed(url, target):

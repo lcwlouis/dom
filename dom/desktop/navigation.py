@@ -65,7 +65,12 @@ _RECORD_WORK = re.compile(
     re.I,
 )
 _GAME = re.compile(r"\b(?:games?|puzzles?|wordle|quiz(?:zes)?|riddles?|crosswords?|trivia)\b", re.I)
-_PLAY = re.compile(r"\b(?:play|solve|guess|answer|beat|finish|complete|win|submit\s+(?:guesses|answers)|do\s+(?:the\s+)?wordle)\b", re.I)
+_PLAY = re.compile(
+    r"(?:^|[,.;:!?]\s*|\b(?:and|then|please|you|you to|try to)\s+)"
+    r"(?:play(?!\s+(?:(?:a|the|this|that)\s+)?(?:video|tutorial|recording|song|trailer)\b)|"
+    r"solve|guess|answer|beat|finish|complete|win|submit\s+(?:guesses|answers)|do\s+(?:the\s+)?wordle)\b",
+    re.I,
+)
 _GAME_CONTROL = re.compile(r"\b(?:guess(?:es)?|answer|word|tile|letter|puzzle|game|quiz|trivia)\b", re.I)
 # Words that appear while a page is still sending, or once it could not.
 _UNSETTLED = (
@@ -147,14 +152,23 @@ def activates(key: str) -> bool:
     return pressed_key(key) in _PRESSES
 
 
+def game_key(target: dict) -> bool:
+    """A stand-alone submit key on a game board, not a form's Enter button."""
+    return bool(
+        target.get("hasForm") is False and (target.get("tag") == "button" or target.get("role") == "button")
+        and normalized(str(target.get("text") or "")) in {"enter", "guess", "check answer", "check guess"}
+    )
+
+
 def game_entry(brief: str, target: dict) -> bool:
     """Require game intent and a game control. Unknown submissions keep the ordinary receipt requirement."""
-    words = re.sub(r"https?://\S+", " ", brief, flags=re.I)
+    # A URL can contain the name of a game. Keep any punctuation that introduces the actual request.
+    words = re.sub(r"https?://\S*[^,.;:!?\s]", " ", brief, flags=re.I).strip()
     if (not _GAME.search(words) or not _PLAY.search(words) or _RECORD_WORK.search(brief)
             or re.search(r"\b(?:do not|don['’]?t|never|without)\s+(?:play|solv|answer|guess|beat|finish|complete|win|submit|do)", words, re.I)):
         return False
     # Enter with nothing focused goes to the page's key handler. A focused submit button needs its own label.
-    if target.get("tag") in ("body", "html"):
+    if target.get("tag") in ("body", "html") or game_key(target):
         return True
     label = " ".join(str(target.get(key) or "") for key in ("text", "placeholder", "submitter"))
     return bool(_GAME_CONTROL.search(label) and not _RECORD_WORK.search(label) and not re.search(r"\bscores?\b", label, re.I))
