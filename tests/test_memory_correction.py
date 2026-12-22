@@ -54,7 +54,8 @@ async def say(app, text, msg_id=1, *, thread=None, **fields):
 async def turn(app, *rows):
     """What dispatch does for these unread messages: the tools and the note, and the turn's context."""
     newest = rows[-1]
-    unread = [UnreadText(row.text, row.authored, row.msg_id, row.sender_user_id) for row in rows]
+    unread = [UnreadText(row.text, row.authored, row.msg_id, row.sender_user_id, reply_to=row.reply_to_msg_id)
+              for row in rows]
     tools, note = await memory_correction.offer(app, await enabled_tools(app, "owner_dm"), unread, newest)
     ctx = TurnCtx("owner_dm", OWNER, newest.sender_user_id, app.home, app.store, OWNER, app=app, reply_turn=True,
                   thread_id=newest.thread_id, owner_texts=tuple(row.text for row in rows if row.authored),
@@ -253,6 +254,50 @@ async def test_a_private_line_never_moves_into_one_other_chats_read(make_app, la
 
 
 # ---- what picks nothing ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    'In weekend.md, change "walnut" to "oak".',
+    'Change "walnut" to "oak" in my draft.',
+    'In the reminder, replace "walnut" with "oak".',
+    'Update the event title from "walnut" to "oak".',
+    'Change "walnut" to "oak" on the shopping list.',
+    'If I changed "walnut" to "oak", would that work?',
+    'I already changed "walnut" to "oak".',
+    'What would happen if you replaced "walnut" with "oak"?',
+    'Change "walnut" to "oak" or to "maple"?',
+])
+async def test_quotes_for_another_edit_or_a_discussion_do_not_select_memory(make_app, text):
+    app = await make(make_app)
+    tools, note, _ = await turn(app, await say(app, text))
+    assert "correct_memory" not in tools and DESK not in note
+
+
+@pytest.mark.parametrize("text", ['Change "walnut" to "oak".', 'Make it oak.'])
+async def test_an_edit_to_the_selected_draft_cannot_pick_a_matching_note(make_app, text):
+    app = await make(make_app)
+    tools, note, _ = await turn(app, await say(app, text, origin="dashboard-artifact"))
+    assert not {"correct_memory", "propose_memory_edit"} & tools.keys() and DESK not in note
+
+
+async def test_bare_edits_in_replies_need_a_memory_subject(make_app):
+    app = await make(make_app)
+    tools, note, _ = await turn(app, await say(app, ASK, reply_to_msg_id=97))
+    assert not {"correct_memory", "propose_memory_edit"} & tools.keys() and DESK not in note
+    tools, note, _ = await turn(app, await say(app, "In your notes, " + ASK, 2, reply_to_msg_id=97))
+    assert "correct_memory" in tools and "walnut" in note
+
+
+@pytest.mark.parametrize("word", ["the next event", "the file is wrong", "if possible", "reminder", "receipt.pdf"])
+async def test_topic_words_in_the_replacement_are_only_text(make_app, word):
+    app = await make(make_app)
+    await picks(app, f'Change "walnut" to "{word}".')
+
+
+async def test_a_follow_up_can_point_the_change_elsewhere(make_app):
+    app = await make(make_app)
+    tools, note, _ = await turn(app, await say(app, ASK), await say(app, "I mean in the document.", 2))
+    assert not {"correct_memory", "propose_memory_edit"} & tools.keys() and DESK not in note
 
 
 @pytest.mark.parametrize("text", [

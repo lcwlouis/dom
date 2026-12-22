@@ -14,7 +14,8 @@ What the binding (`Correction`) holds, all of it read by code and none of it an 
 
 Only the owner's own typed words in an unread message pick anything. A forwarded message, Dom's reply, a tool result,
 an earlier read, or text inside a fact or a longer quotation never does. Whatever is unclear (words in two places, two
-things picked, a removal, a "don't change") binds nothing, and the turn goes on exactly as it did before.
+things picked, a removal, a "don't change") binds nothing. A selected draft, a retraction or a correction aimed
+elsewhere also hides the general proposal tool for that turn.
 
 The change is a `memory_edit` card like any other, so its diff, privacy checks, receipts and Undo are the usual ones.
 One message makes one card at most, even after a restart (`Store.create_proposal`). Nothing is written before
@@ -33,7 +34,7 @@ import sqlite3
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Iterable, Sequence
 
-from dom import contextual, notes
+from dom import contextual, notes, workspace
 from dom.memory import db, edits as fact_edits, service as memory_service
 from dom.memory_edit import CHAT_SOURCE, NoteUnreadable, PROPOSE_MEMORY_EDIT_TOOL, read_regular_note, resolve_note_path
 from dom.models import StoredMessage
@@ -118,6 +119,18 @@ _WITHDRAWN = re.compile(
     r"\b(?:never\s*mind|scratch (?:it|that)|cancel (?:that|it|the (?:edit|change))|forget (?:it|that)|"
     r"hold off|not yet|on second thought don't)\b|^(?:wait|stop|don'?t|no)[.!\s]*$", re.I,
 )
+# A matching word is not enough to turn an edit to another resource into a memory proposal.
+_OTHER_TARGET = re.compile(
+    r"\b(?:artifact|draft|document|spreadsheet|worksheet|reminder|calendar|event|plugin|workspace|file|"
+    r"shopping list|to[ -]?do list|google (?:docs?|sheets?|drive))\b|https?://",
+    re.I,
+)
+_DISCUSSION = re.compile(
+    r"\b(?:if|unless|suppose|imagine|whether)\b|\b(?:i|we|you|they) (?:already |just )?"
+    r"(?:changed|replaced|edited|updated|fixed|corrected)\b|\bor\s+(?:to\s+)?\ufffc",
+    re.I,
+)
+_MEMORY_SUBJECT = re.compile(r"\b(?:memory|memories|notes?|facts?|remember)\b", re.I)
 _REMOVAL = re.compile(  # taking a line out is no correction: it stays with the memory pass and propose_memory_edit
     r"\b(?:forget|remov|delet|eras|scrap)\w*|\b(?:drop|get rid|no longer|(?:not|isn't|doesn't|don't)\b[^.!?\n]*\bany ?more)\b"
     r"|\u5220|\u53bb\u6389|\u79fb\u9664|\u5fd8|\u4e0d\u518d", re.IGNORECASE,
@@ -266,14 +279,13 @@ async def _target(app: App, text: str) -> Target | None:
 # ---- the binding --------------------------------------------------------------------------------------------
 
 
-def _withdrawn(words: Sequence[UnreadText]) -> bool:
-    """A follow-up can retract an earlier instruction. Quoted text is data, including the requested replacement."""
-    for item in words:
-        if item.authored:
-            outside = _PICK.sub(" ", item.text.translate(_SAME)).strip()
-            if _WITHDRAWN.search(outside) or _NOT_WANTED.search(outside):
-                return True
-    return False
+def _ambiguous(words: Sequence[UnreadText]) -> bool:
+    """Check the whole burst. A follow-up can retract or redirect a change. Leave quoted content alone."""
+    outside = [_PICK.sub("\ufffc", item.text.translate(_SAME)).strip() for item in words]
+    if any(item.reply_to for item in words) and not any(map(_MEMORY_SUBJECT.search, outside)):
+        return True  # a bare "change x to y" on a card points at the card
+    return any(_WITHDRAWN.search(text) or _NOT_WANTED.search(text) or _DISCUSSION.search(text)
+               or _OTHER_TARGET.search(text) or workspace.FILE_NAME.search(text) for text in outside)
 
 
 @dataclass(frozen=True)
@@ -405,20 +417,22 @@ class Correction:
 
 async def offer(
     app: App, tools: list[Tool], unread: Sequence[UnreadText], newest: StoredMessage,
+    *, selected_draft: bool = False,
 ) -> tuple[list[Tool], str]:
-    """The turn's tools and what its note adds: with something picked, `correct_memory` in place of
-    `propose_memory_edit`. Otherwise, or if memory can't be read just now, both are as they were."""
+    """Bind a correction before the model runs. A selected draft takes precedence over both memory tools."""
     owner = app.owner_id
     if (owner is None or owner != app.config.owner_id or newest.id is None
             or not any(tool.name == PROPOSE_MEMORY_EDIT_TOOL.name for tool in tools)):
         return tools, ""  # memory self-edit is off, or this turn runs no tools
+    if selected_draft or newest.origin == "dashboard-artifact":
+        return [tool for tool in tools if tool.name != PROPOSE_MEMORY_EDIT_TOOL.name], ""
     try:
         words = [item for item in unread if item.authored]
         picks = [i for i, item in enumerate(words) if item.sender_id == owner and item.msg_id and _picks(item.text)]
         if not picks:
             return tools, ""
         without_edit = [tool for tool in tools if tool.name != PROPOSE_MEMORY_EDIT_TOOL.name]
-        if _withdrawn(words):
+        if _ambiguous(words):
             return without_edit, ""
         stamp = await app.store.pac_read(contextual.stamp, owner, newest, words)
         if stamp is not None:

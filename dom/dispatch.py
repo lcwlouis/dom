@@ -4179,16 +4179,13 @@ class Dispatcher:
                 tools = [tool for tool in tools if tool.name != "web_search"]
                 if intent.direct_chat_search(unread):
                     note += "\nUse search to check chat history locally. Only report what the results support."
-        if in_owner_dm and answers_unread and attempt is not None:
-            # The one fact or note line this message picks is bound here, before the model runs.
-            tools, picked = await memory_correction.offer(app, tools, unread, newest)
-            note += picked
+        selected_draft = False
         if attempt is not None and attempt.saved_drafts:
             note += f"\n{artifact_receipts.note(attempt.saved_drafts)}"
+            selected_draft = newest is not None and any(item.msg_id == newest.msg_id for item in attempt.saved_drafts)
         # A message whose own save is done has a stale card for that very reason: it is not asked to pick a version.
         if (in_owner_dm and answers_unread and newest and newest.authored and newest.sender_user_id == app.owner_id
-                and any(t.name == "artifact" for t in tools)
-                and not (attempt is not None and any(item.msg_id == newest.msg_id for item in attempt.saved_drafts))):
+                and any(t.name == "artifact" for t in tools) and not selected_draft):
             from dom.artifact_tool import SELECTED_EDIT
 
             if newest.origin == "dashboard-artifact":
@@ -4196,8 +4193,13 @@ class Dispatcher:
             elif newest.reply_to_msg_id:
                 from dom import artifacts
 
-                if await artifacts.card_in_thread(app.store, app.owner_id, newest.reply_to_msg_id, newest.thread_id):
+                selected_draft = await artifacts.card_in_thread(app.store, app.owner_id, newest.reply_to_msg_id, newest.thread_id)
+                if selected_draft:
                     note += "\nThe owner replied to an artifact card. " + SELECTED_EDIT
+        if in_owner_dm and answers_unread and attempt is not None:
+            # A draft reply already has a target, even when its text also matches a note.
+            tools, picked = await memory_correction.offer(app, tools, unread, newest, selected_draft=selected_draft)
+            note += picked
         # The one reminder or goal this message points at, found by code, with a tool that takes only its new time.
         pointed = contextual.Offer()
         if (in_owner_dm and chat_id == app.owner_id and answers_unread and attempt is not None and newest is not None

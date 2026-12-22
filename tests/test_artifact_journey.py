@@ -90,7 +90,9 @@ async def test_dispatch_from_telegram_and_selected_dashboard_reply(make_app, bro
     from tghelpers import drain_dispatch
 
     app = make_app()
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
     await capability(app)
+    assert "propose_memory_edit" in {t.name for t in await enabled_tools(app, "owner_dm")}
     await app.store.set_chat_auth_status(OWNER, "approved")
     await app.dispatch.presence.wake(OWNER, parse_habits(""))
     script = Script(reply(tool_calls=[call("artifact", CREATE)]),
@@ -111,6 +113,7 @@ async def test_dispatch_from_telegram_and_selected_dashboard_reply(make_app, bro
         assert result.status_code == 200, result.text
         await drain_dispatch(app.dispatch)
         assert (await artifacts.get(app.store, OWNER, draft["id"]))["body"] == "# Rainy Sunday"
+        assert not any({"correct_memory", "propose_memory_edit"} & offered_tools(req).keys() for req in script.requests[2:])
         assert (await client.post("/api/talk/send", json=post, headers=JSON)).status_code == 409
         jump = await client.get("/api/talk", params={"message": draft["message_id"]}, headers=SAME_SITE)
         assert jump.json()["messages"][0]["id"] == draft["message_id"]
@@ -333,7 +336,9 @@ async def test_card_edit_can_correct_one_batch_of_invalid_artifact_calls(make_ap
     from tghelpers import BOT_USER, tg
 
     app = make_app()
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
     handler = await capability(app)
+    assert "propose_memory_edit" in {t.name for t in await enabled_tools(app, "owner_dm")}
     await app.dispatch.presence.wake(OWNER, parse_habits(""))
     original = CREATE["body"] + "\n\n# Sunday\n\nBeach"
     revised = original.replace("Beach", "Gallery")
@@ -351,6 +356,7 @@ async def test_card_edit_can_correct_one_batch_of_invalid_artifact_calls(make_ap
     await deliver(app, 13, chat_id=OWNER, sender=OWNER, text="Change Sunday to indoors. Keep Saturday.",
                   reply_to=message.model_copy(update={"from_user": BOT_USER}))
 
+    assert not any({"correct_memory", "propose_memory_edit"} & offered_tools(req).keys() for req in script.requests)
     current = await artifacts.get(app.store, OWNER, draft["id"])
     assert current["version"] == 2 and current["body"] == revised
     assert (await artifacts.get(app.store, OWNER, draft["id"], 1))["body"] == original

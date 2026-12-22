@@ -64,6 +64,10 @@ TEXT_SUFFIXES = frozenset({
 })
 PDF_SUFFIX = ".pdf"
 READABLE_SUFFIXES = TEXT_SUFFIXES | {PDF_SUFFIX}
+# A file name can be a target even before the file exists. "Save notes.md as final.md" names two.
+FILE_NAME = re.compile(
+    rf"\S\.(?:{'|'.join(sorted(suffix[1:] for suffix in READABLE_SUFFIXES))})(?![a-z0-9_])", re.IGNORECASE,
+)
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 
 

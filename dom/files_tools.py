@@ -22,7 +22,7 @@ from dom.desktop.tools import OUTSIDE_RULE, untrusted
 from dom.models import Scope
 from dom.store.store import TURN_EFFECT
 from dom.tools import ArtifactRead, FileView, Tool, TurnCtx
-from dom.workspace import PDF_SUFFIX, READ_CHARS, TEXT_SUFFIXES, Tree, WorkspaceError
+from dom.workspace import FILE_NAME, READ_CHARS, TEXT_SUFFIXES, Tree, WorkspaceError
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -95,7 +95,7 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
         if "path" not in args or (guarded and not _is_selected(args, ctx)):
             return NOT_SELECTED
         words = unicodedata.normalize("NFC", "\n".join(ctx.owner_texts or ()))
-        named_write = ctx.answers_owner_request() and bool(_FILE_NAME.search(words))
+        named_write = ctx.answers_owner_request() and bool(FILE_NAME.search(words))
         if named_write and selected is None:
             # An explicit path can create a named destination ("save as copy.md"). It cannot overwrite a
             # source, choose between two files or quietly retarget a read-only question to another path.
@@ -231,7 +231,7 @@ async def edit_offer(ctx: TurnCtx, results: Iterable[tuple[dict, str]]) -> str |
     if not reads.shown or ctx.app is None or not ctx.answers_owner_request():
         return None
     words = "\n".join(ctx.owner_texts or ())
-    if not _FILE_NAME.search(words) or (reads.request is not None and reads.request != ctx.request_key()):
+    if not FILE_NAME.search(words) or (reads.request is not None and reads.request != ctx.request_key()):
         return None
     # A read of a different file cannot select the one named. Only a possible match needs the full walk to
     # rule out duplicate names. The write still makes its own fresh check, even after this one succeeds.
@@ -250,12 +250,6 @@ async def edit_offer(ctx: TurnCtx, results: Iterable[tuple[dict, str]]) -> str |
         return None
     reads.edit = view
     return EDIT_READY
-
-
-# Any file of a readable type, whether it exists or not: "save notes.md as final.md" names two.
-_FILE_NAME = re.compile(
-    rf"\S\.(?:{'|'.join(sorted(suffix[1:] for suffix in (*TEXT_SUFFIXES, PDF_SUFFIX)))})(?![a-z0-9_])", re.IGNORECASE,
-)
 
 
 def _mention(path: str, *, full_only: bool = False) -> re.Pattern[str]:
@@ -300,7 +294,7 @@ def _only_named(paths: Iterable[str], words: str) -> str | None:
             continue
         remaining, count = _mention(spelled).subn(" ", words)
         if count:
-            if named is not None or _FILE_NAME.search(remaining):
+            if named is not None or FILE_NAME.search(remaining):
                 return None
             named = path
     return named

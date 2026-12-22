@@ -287,9 +287,9 @@ line, its tags, who can see it and where it came from stay as they were.
 - Approving checks again that the message is yours and unchanged, and that the line or fact, and who can see it, are as
   they were. If not, the card closes with nothing written, and you can ask again. Only another correction of yours takes
   the place of a waiting one. An edit Dom thinks of himself doesn't.
-- Only words you typed yourself count, not a forwarded message, a `>` quotation or something Dom said or read. When it is
-  unclear (the words are in two places, you quote two things, you ask to remove or keep something), Dom handles your
-  message as he always has.
+- Only words you typed yourself count. A forward, a `>` quotation or something Dom said or read can't pick a line.
+  If the words occur twice, Dom can't pin the correction to one place. When replying to a message, say "in your notes"
+  to make your intent clear. A reply to a draft card or a draft you selected in the dashboard stays with that draft.
 
 **Small edits read as one line.** When an edit only changes a few words of a line, the card shows that line once. In
 Telegram it starts with `~`, with the dropped words as `[-old-]` and the written ones as `{+new+}`, as
