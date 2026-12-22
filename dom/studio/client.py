@@ -6,9 +6,10 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from time import monotonic
-from typing import Callable
+from typing import Callable, Literal, NamedTuple
 
 import httpx
 
@@ -23,8 +24,30 @@ LOST_AFTER = 30 * 60  # away this long and the owner is told
 MAX_MEDIA_BYTES = 25 * 1024 * 1024
 RENDER_PAUSE = 15
 
+# What the owner's diagnostics may say about a refusal: these words only, never the studio's own text.
+RefusalReason = Literal["low_memory", "worker_failed", "busy", "unavailable", "timeout", "token", "not_allowed",
+                        "invalid_request", "other"]
+RequestKind = Literal["health", "portrait", "voice", "photo", "video_note", "special"]
+VersionState = Literal["reported", "unreported", "waiting", "away"]
+RENDER_REASONS: dict[str, RefusalReason] = {
+    "low-memory": "low_memory", "worker-failed": "worker_failed", "busy": "busy"}
+STATUS_REASONS: dict[int, RefusalReason] = {401: "token", 403: "not_allowed", 502: "unavailable", 503: "unavailable", 504: "timeout"}
 
-async def _refusal(response: httpx.Response) -> str | None:
+
+class Refusal(NamedTuple):
+    """The studio answered a request with an error status: why, for what kind of request, and when."""
+    reason: RefusalReason
+    request: RequestKind
+    at: datetime
+
+
+def reported_version(health: object) -> str | None:
+    """The studio's version from its health, only as a plain X.Y.Z: any other text stays out of the dashboard."""
+    version = health.get("version") if isinstance(health, dict) else None
+    return version if isinstance(version, str) and re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){2}", version) else None
+
+
+async def _refusal(response: httpx.Response) -> RefusalReason | None:
     """Only a small, explicit renderer response can distinguish one failed worker from a full queue."""
     if response.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
         return None
@@ -38,10 +61,9 @@ async def _refusal(response: httpx.Response) -> str | None:
                     return None
                 body.extend(chunk)
             data = json.loads(body)
-            if data in ({"error": "low-memory"}, {"error": "worker-failed"}):
-                return "worker"
-            if data == {"error": "busy"}:
-                return "busy"
+            for error, reason in RENDER_REASONS.items():
+                if data == {"error": error}:
+                    return reason
     except (ValueError, TimeoutError, httpx.HTTPError):
         pass
     return None
@@ -66,6 +88,7 @@ class StudioClient:
         self._busy_until = 0.0
         self._queue_full_until = 0.0
         self._paused_until: dict[str, float] = {}
+        self.last_refusal: Refusal | None = None  # for the owner's diagnostics only: nothing is decided from it
 
     @property
     def health(self) -> dict | None:
@@ -96,6 +119,19 @@ class StudioClient:
             return "busy"
         return "on" if self.ready else "away"
 
+    @property
+    def version(self) -> str | None:
+        """What the last good health check said, until the studio is away: a check that is merely due changes nothing."""
+        return reported_version(self._health)
+
+    @property
+    def version_state(self) -> VersionState:
+        if self._away_since is not None:
+            return "away"
+        if self._health is None:
+            return "waiting"
+        return "reported" if self.version is not None else "unreported"
+
     def model_for(self, worker: str) -> str:
         """The model a studio worker ("voice", "image", "video" or "special") runs, when the studio's health says."""
         models = (self.health or {}).get("models")
@@ -120,15 +156,18 @@ class StudioClient:
                     "GET" if payload is None else "POST", self.config.base_url + "/v1/" + path,
                     json=payload, headers=self._headers, timeout=timeout, follow_redirects=False,
                 ) as response:
+                    reason = None
                     if response.status_code == 503 and kind:
                         # A voice note may still fit after a video refusal. A full queue affects every renderer.
                         reason = await _refusal(response)
-                        if reason == "worker":
+                        if reason in ("low_memory", "worker_failed"):
                             self._paused_until[kind] = self._clock() + RENDER_PAUSE
                         else:
                             self._busy_until = self._clock() + RENDER_PAUSE
                             if reason == "busy":
                                 self._queue_full_until = self._busy_until
+                    if not response.is_success:
+                        self._note_refusal(reason, response.status_code, kind or ("health" if name == "health" else "portrait"))
                     response.raise_for_status()
                     if response.headers.get("content-type", "").split(";")[0].strip().lower() != mime:
                         raise ValueError("unexpected content type")
@@ -153,6 +192,10 @@ class StudioClient:
         except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
             self._log_failure(name, "failed", error)
         return None
+
+    def _note_refusal(self, reason: RefusalReason | None, status: int, request: RequestKind) -> None:
+        reason = reason or STATUS_REASONS.get(status) or ("invalid_request" if 400 <= status < 500 else "other")
+        self.last_refusal = Refusal(reason, request, datetime.now(timezone.utc))
 
     def _log_failure(self, name: str, what: str, error: BaseException | str) -> None:
         """A request failing is a WARNING, except a health probe: the first is Wi-Fi noise (INFO), and later ones are

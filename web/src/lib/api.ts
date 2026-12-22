@@ -1447,12 +1447,25 @@ export type ServiceField = {
   min: number | null;
   max: number | null;
 };
+/** Why the studio last refused a request, in allowlisted words only (dom/studio/client.py). */
+export type StudioRefusal = {
+  reason: "low_memory" | "worker_failed" | "busy" | "unavailable" | "timeout" | "token" | "not_allowed" | "invalid_request" | "other";
+  request: "health" | "portrait" | "voice" | "photo" | "video_note" | "special";
+  at: string;
+};
+export type StudioDiagnostics = {
+  version: string | null;
+  version_state: "reported" | "unreported" | "waiting" | "away" | "not_running";
+  last_refusal: StudioRefusal | null;
+};
 export type Service = {
   configured: boolean | null;
   connected: boolean | null;
   permitted: boolean | null;
   working: boolean | null;
   pending_restart: boolean | null;
+  /** The local studio's only, once it is switched on and set up. */
+  diagnostics: StudioDiagnostics | null;
   id: string;
   label: string;
   state: ServiceState;
@@ -1466,7 +1479,7 @@ export type Service = {
   restart_required: boolean;
 };
 export type ServicesView = { revision: string; services: Service[]; notices: { id: string; glyph: "info"; text: string }[] };
-export type ServiceTestResult = { ok: boolean; detail: string; latency_ms: number };
+export type ServiceTestResult = { ok: boolean; detail: string; latency_ms: number; version: string | null };
 
 /** GET /api/integrations/google and its writes (dom/web/api_google.py). The client id and secret are only ever set or
  * not set; the tokens never leave Dom. */

@@ -11,6 +11,8 @@ is unchanged; a secret set to null is removed. Fields are validated, config.toml
 settings save, and the running service is rebuilt at once, except desktop hosts and the T3 switch, which are
 built at startup (`restart_required`). POST /api/services/test takes ServiceTest and makes one real, harmless
 request: KLIPY's search with the key, the studio's health with its token, T3's list of linked machines.
+The studio also carries `diagnostics`: its version and why it last refused a request, from what the running client
+already holds, so reading them asks the studio nothing. Only allowlisted values and a plain X.Y.Z ever leave.
 Both return the changed service as ServiceView (the test returns ServiceTestResult). Owner only, same-origin JSON.
 """
 
@@ -19,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from datetime import datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
@@ -30,7 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from dom.config import Config, DesktopHost, StudioConfig
 from dom.gifs import GifSearch
 from dom.onboarding.notices import STUDIO_NOTE_TAILSCALE, ZDR_RECOMMENDATION
-from dom.studio.client import StudioClient
+from dom.studio.client import RefusalReason, RequestKind, StudioClient, VersionState, reported_version
 from dom.t3.auth import SCOPES
 from dom.t3.client import READS, T3Unavailable
 from dom.web.model_settings import REVISION, Snapshot, _check_revision, _input, _snapshot, save_values
@@ -73,6 +76,18 @@ class PermissionView(BaseModel):
     detail: str
 
 
+class RefusalView(BaseModel):
+    reason: RefusalReason
+    request: RequestKind
+    at: datetime
+
+
+class StudioDiagnostics(BaseModel):
+    version: str | None = None  # set only when version_state is "reported"
+    version_state: VersionState | Literal["not_running"]
+    last_refusal: RefusalView | None = None  # since this client was built: at startup, or when the studio was last saved
+
+
 class ServiceView(BaseModel):
     id: str
     label: str
@@ -91,6 +106,7 @@ class ServiceView(BaseModel):
     permitted: bool | None = None
     working: bool | None = None
     pending_restart: bool | None = None
+    diagnostics: StudioDiagnostics | None = None  # the studio's only, once it is switched on and set up
 
 
 class Notice(BaseModel):
@@ -122,6 +138,7 @@ class ServiceTestResult(BaseModel):
     ok: bool
     detail: str
     latency_ms: int
+    version: str | None = None  # the studio's, when its health said one
 
 
 def _secret(name: str, label: str, value: str | None, help_: str) -> FieldView:
@@ -161,6 +178,15 @@ async def _test_klipy(app: App, config: Config) -> ServiceTestResult:
 STUDIO_ORIGIN_RULE = "Use an http:// or https:// address such as http://studio.example.test:8765, with no path."
 
 
+def _studio_diagnostics(app: App, studio: StudioConfig) -> StudioDiagnostics:
+    client = app.studio
+    if client is None or client.config.base_url != studio.base_url:  # what it holds is not about the address shown
+        return StudioDiagnostics(version_state="not_running")
+    refusal = client.last_refusal
+    return StudioDiagnostics(version=client.version, version_state=client.version_state,
+                             last_refusal=RefusalView(**refusal._asdict()) if refusal else None)
+
+
 def _studio(app: App, config: Config) -> ServiceView:
     studio = config.studio
     token = config.secret(studio.token_env)
@@ -186,6 +212,7 @@ def _studio(app: App, config: Config) -> ServiceView:
         connected=bool(app.studio and (app.studio.ready or app.studio.status == "busy")),
         working=False if state == "error" else True if app.studio and app.studio.ready else None,
         pending_restart=bool(studio.enabled and studio.base_url and token and app.studio is None),
+        diagnostics=_studio_diagnostics(app, studio) if studio.enabled and studio.base_url and token else None,
         help="The media server that makes Dom's voice notes, round videos and photos: on this machine, or on a rented "
              "cloud GPU. " + STUDIO_NOTE_TAILSCALE,
         fields=[
@@ -205,6 +232,7 @@ async def _test_studio(app: App, config: Config) -> ServiceTestResult:
 
 async def test_studio(http: httpx.AsyncClient, base_url: str, token: str | None) -> ServiceTestResult:
     start = monotonic()
+    version = None
     if not base_url or not token:
         return ServiceTestResult(ok=False, detail="Set the address and the token first.", latency_ms=0)
     try:
@@ -216,6 +244,11 @@ async def test_studio(http: httpx.AsyncClient, base_url: str, token: str | None)
         response.raise_for_status()
         ok = response.headers.get("content-type", "").split(";")[0].strip().lower() == "application/json"
         detail = "The studio answered." if ok else "That address answered, but it does not look like the studio."
+        if ok:
+            try:
+                version = reported_version(response.json())
+            except (ValueError, RecursionError):
+                pass  # it answered; what it runs stays unknown
     except httpx.HTTPStatusError as error:
         ok, detail = False, ("The studio refused the token." if error.response.status_code in (401, 403)
                              else f"The studio answered HTTP {error.response.status_code}.")
@@ -223,7 +256,7 @@ async def test_studio(http: httpx.AsyncClient, base_url: str, token: str | None)
         ok, detail = False, "The studio did not answer in time."
     except (httpx.HTTPError, httpx.InvalidURL, OSError):
         ok, detail = False, "Could not reach the studio."
-    return ServiceTestResult(ok=ok, detail=detail, latency_ms=round((monotonic() - start) * 1000))
+    return ServiceTestResult(ok=ok, detail=detail, latency_ms=round((monotonic() - start) * 1000), version=version)
 
 
 # ---- desktop hosts ----------------------------------------------------------------------------------------------

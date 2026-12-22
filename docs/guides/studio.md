@@ -41,7 +41,10 @@ for 30 minutes, the owner gets one note in their DM history ("The studio host ha
 only what the outage actually stops (the switches that are on and have no cloud backup with a key; when a backup covers
 every one, it says nothing Dom sends is held up), and another when it answers again (what was told is kept in the database, so a restart in the middle of an outage neither
 repeats the first note nor loses the second); Dom reads them like any failure independently work, so Dom can say why there are no voice
-notes. Settings → Services shows "away since HH:MM UTC, next check HH:MM UTC". Every studio log line names the request
+notes. Settings → Services shows "away since HH:MM UTC, next check HH:MM UTC". Once the studio
+is set up, its card there also shows the version from the last good health check and why the studio last refused a
+request (low memory, a failed model, a full queue, a refused token and so on), with the kind of request and when. Opening the page
+sends the studio nothing, and the refusal is kept only until Dom restarts or you save the studio. Every studio log line names the request
 (`health`, `voice`, ...).
 
 A failed, refused or limited generation leaves one short, rate-limited event in
