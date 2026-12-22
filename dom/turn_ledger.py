@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -16,9 +17,9 @@ from typing import Literal
 from dom import contextual, projects, turn_log
 from dom.actions import (
     MOVE_REMINDER_REQUEST, REQUESTED_ACTIONS, Actions, Bubble, RequestedAction, completion_sentences, promised_action,
-    promises_edit, requested_actions,
+    requested_actions,
 )
-from dom.desktop.revisions import NO_EDIT
+from dom.desktop.revisions import MIXED_EDIT, NO_EDIT
 from dom.jev import JevUnavailable
 from dom.notes import everyday, shared_words, topic_words
 from dom.notice import shorten
@@ -2161,7 +2162,7 @@ async def _read_again(ledger: TurnLedger, ctx) -> tuple[TurnLedger, object]:
 # mean the edit, so a state other than "running" needs "still" or the work's name.
 _WORK = r"(?:(?:the|your|that|this)\s+(?:desktop\s+)?(?:build|task|draft|page|plugin|job))"
 _WORK_IS = rf"(?:{_WORK}|it|that|this)(?:'s|\s+is)"
-_FOR_NOW = r"(?:\s+(?:now|right\s+now|rn|at\s+the\s+moment|for\s+now))?"
+_FOR_NOW = r"(?:\s+(?:now|right\s+now|rn|at\s+the\s+moment|for\s+now|though|tho))?"
 
 
 def _stands(state: str) -> str:
@@ -2170,22 +2171,14 @@ def _stands(state: str) -> str:
 
 _ACTIVE_WORK = frozenset({"queued", "pending", "running", "waiting_owner"})
 _PROGRESS = tuple((re.compile(pattern, re.I), statuses) for pattern, statuses in (
-    (_stands(r"(?:running|building|going|in\s+progress|underway)") + rf"|(?:{_WORK_IS}\s+)?running{_FOR_NOW}",
-     frozenset({"running"})),
+    (_stands(r"(?:running|building|going|in\s+progress|underway)") + rf"|(?:{_WORK_IS}\s+)?running{_FOR_NOW}"
+     rf"|(?:(?:{_WORK_IS}|i'm)\s+)?still\s+(?:cooking|working(?:\s+on\s+(?:it|{_WORK}))?){_FOR_NOW}", frozenset({"running"})),
     (_stands(r"(?:queued|pending|in\s+the\s+queue|waiting\s+to\s+start)"), frozenset({"queued", "pending"})),
     (_stands(r"waiting\s+(?:on|for)\s+(?:you|your\s+(?:answer|reply))"), frozenset({"waiting_owner"})),
     (rf"not\s+yet|(?:{_WORK_IS}\s+)?(?:still\s+)?not\s+(?:quite\s+)?(?:done|finished|ready)(?:\s+yet)?"
      rf"|(?:{_WORK}|it|that)\s+(?:isn't|hasn't)\s+(?:quite\s+)?(?:done|finished|ready)(?:\s+yet)?", _ACTIVE_WORK),
 ))
 _ASIDE = re.compile(r"no|nope|nah|hey|well", re.I)  # may lead a clause that says where the work stands, never go alone
-# Dom saying the edit is made, queued or under way, on a turn that had no tool to do it.
-_EDIT_MADE = re.compile(
-    r"\bi(?:'m|\s+am)\s+(?:(?:just|also|now)\s+)*(?:making|changing|revising|replacing|updating|adding|removing|editing|queue?ing)\b|"
-    r"\bi(?:'ve|\s+have)?\s+(?:(?:just|also|now|already)\s+)*"
-    r"(?:made|changed|revised|replaced|updated|added|removed|edited|queued)\b(?!\s+(?:no|nothing|sure)\b)"
-    r"|\b(?:change|edit|update|revision)s?(?:'s|\s+(?:is|are|has\s+been|have\s+been))?\s+(?:(?:now|already)\s+)?"
-    r"(?:made|queued|added|applied|saved)\b", re.I,
-)
 
 
 def _true_progress(clause: str, tasks: list[dict]) -> bool:
@@ -2226,21 +2219,255 @@ def _progress_said(sentences: list[str], tasks: list[dict]) -> str:
     return " ".join(dict.fromkeys(kept))
 
 
-async def _edit_not_queued(actions: Actions, ledger: TurnLedger, ctx) -> Actions | None:
-    """The answer to a status question with an edit in it (`TurnCtx.edit_withheld`) when the draft promises that edit or
-    says it is made: no tool was offered, so nothing was queued. Where the work stands stays, checked against the tasks
-    read again now; the rest of the draft goes. None when the draft says no such thing."""
-    # A revision recorded earlier may be the one it speaks of as queued. A promise is unrecorded all the same.
-    recorded = any(task.get("revisions") for task in ctx.active_desktop_tasks)
-    sentences = [part for bubble in actions.bubbles for part in _WORDS.split(bubble.text)]
-    if not any(promises_edit(bubble.text) for bubble in actions.bubbles) and (recorded or not any(
-        _claimed(_EDIT_MADE, _QUOTED.sub("", part.replace("’", "'"))) for part in sentences if not _is_question(part)
-    )):
-        return None
+# What else may be said on a turn that withheld every edit tool (`TurnCtx.edit_withheld`). Nothing was queued, so a clause
+# stands only when it shows it is no yes: it says where the work stands (above), denies the edit, asks for what Dom needs,
+# offers the edit on a word only the owner can give, repeats what the owner said, or reports a change on record. "done",
+# "will do" and any other way to say yes are none of these, so they need no list. An honest one is short (`_CLAUSE_MAX`).
+_CLAUSE_MAX = 200
+_DETAIL = r"(?:tasks?|ids?|details?|text|wording|exact|edits?|changes?|messages?|separate(?:ly)?|own|which|what)\b"
+_DETAILS = (
+    r"(?!(?:me\s+)?(?:what\s+(?:else|you\s+think)|how\s+(?:it|that)\s+looks)\b)"
+    r"(?:(?!(?:sec|second|min|minute|moment|bit|few|time|while)s?\b)[\w'#-]+\s+){0,6}?" + _DETAIL
+)
+_ONLY_OWNER = (
+    r"(?:if|once|after|when|until|till|unless|as\s+soon\s+as)\s+(?:"
+    r"you(?:'ve|\s+have|\s+can|\s+could)?\s+(?:(?:just|already|also)\s+)?(?:confirm"
+    r"|sen[dt]|give|gave|say|tell|share|approve|repl|answer"
+    r"|resen[dt]|pick|choose|clarif)\w*"
+    r"|you(?:'d)?\s+(?:want|like|prefer|need)(?=\s*$|\s+(?:me|it|that|this|the)\b)"
+    r"|your\s+(?:ok(?:ay)?|go-ahead|confirmation|approval|reply|answer|message)\b"
+    r"|i(?:'ve\s+got|'ve|\s+have|\s+get|\s+know)\s+(?:(?:the|your|a|an|exact|full|public)\s+)*"
+    r"(?:task\s+id|id|details?|text|wording|exact\s+\w+|message|which|what)\b)"
+)
+_OFFER = re.compile(
+    r"(?:(?:i|we|it|that|this|the(?:\s+[\w-]+){1,5}?)(?:'ll|'d|\s+(?:will|can|could|would|said))"
+    r"|(?:i'm\s+)?(?:happy|glad|able)\s+to)\b",
+    re.I,
+)
+_NO_YES = tuple(re.compile(pattern, re.I) for pattern in (
+    # a denial of the edit, or of having what it takes
+    r"(?:\bi(?:'m|'ve|\s+am|\s+have)\s+(?:(?:still|really|actually)\s+)?)?"
+    r"(?:\b(?:not|never(?!\s+been)|cannot)|\b(?:have|has|had|is|are|was|were|did|does|do|ca|could|would)n'?t)\s+"
+    r"(?:(?:yet|actually|quite|even|really|been|be|able\s+to|going\s+to|a|any|it|that|the|your|in)\s+)*"
+    r"(?:queu|chang|updat|edit|revis|replac|add|remov|ma[dk]e|making|touch|start|appl|record|sav|done|do|finish|ready"
+    r"|yet|there|on\s+it"
+    r"|sure|know|have(?!\s+been)|tell|see(?!\s+why))\w*",
+    r"\bwon'?t\s+(?:be\s+able\s+to\b|(?:queue|change|touch|update|edit|add|remove"
+    r"|make|start|do)\b.*\b(?:yet|until|till|unless|without)\b).*",
+    r"(?:\bi(?:'ve|\s+have)?\s+(?:made|queued|recorded)\s+)?\bno\s+(?:\w+\s+)?(?:change|edit|update|revision"
+    r"|result|news|eta)s?\b.*",
+    r"\bi(?:'ve|\s+have)?\s+(?:queued|changed)\s+nothing\b",
+    r"\bnothing(?:'s|\s+(?:is|was|has))?\s+(?:been\s+)?(?:queued|changed|recorded|to\s+(?:show|report))\b.*",
+    r"^i(?:'ll|\s+will|\s+want\s+to|'d\s+like\s+to)\s+(?:just\s+)?make\s+sure\s+i\s+(?:understand|follow)\b",
+    # the edit as something still to be asked for by itself
+    r"^(?!i\b|we\b|there\b).*(?:\b(?:would|will|has\s+to|have\s+to|needs?\s+to|'ll|'d)\s+(?:be|need|go\s+in)|\bneeds?|\bis|'s)"
+    r"\s+(?:a\s+(?:new|separate|different)|its\s+own|another)\s+(?:change|edit|request|message|revision)\b",
+    # what the owner said
+    r"^you\s+(?:said|asked|told|mentioned|wrote|want|wanted)\b(?!\s+(?:for\s+)?it$)",
+))
+_ALL_BUT = re.compile(r"\b(?:else|others?|rest|except|besides|apart\s+from)\b", re.I)  # "nothing else changed": the edit did
+# What the edit needs from the owner.
+_REQUEST = re.compile(
+    r"(?:(?:please|pls|just|then|also|you\s+can|you(?:'ll|\s+will)?\s+(?:need|have)\s+to|(?:can|could|would|will)\s+you)\s+)*"
+    rf"(?:(?:send|share|give|tell|text\s+me|drop|paste|resend|write|confirm|clarify|let\s+me\s+know|lmk)\s+{_DETAILS}"
+    rf"|(?:i|we)(?:'ll|'d|\s+will|\s+would|\s+still)?\s+need\s+{_DETAILS}"
+    rf"|i'm\s+(?:still\s+)?waiting\s+(?:on|for)\s+{_DETAILS})", re.I,
+)
+# "will do once you send it", "i can once you confirm", "once you confirm i'll do it"
+_OFFER_IN_CONDITION = re.compile(rf"^(?:will|can)\b|^{_OFFER.pattern}|^{_ONLY_OWNER}.*{_OFFER.pattern}", re.I)
+_WAITS_FOR_OWNER = re.compile(rf"\b{_ONLY_OWNER}", re.I)
+_QUESTION_TO_OWNER = re.compile(
+    r"(?:which|what(?!\s+(?:an?|else|do\s+you\s+think)\b)|(?:where|when|who)\s+(?:is|are|do|does|did|should|would)"
+    r"|how\s+(?:should|do\s+you\s+want|would\s+you|big|small|much|many)"
+    r"|do\s+you\s+(?:want(?!\s+to\s)|mean|have|know|remember)|did\s+you\s+(?:mean|want)|you\s+mean|(?:want|need)\s+me\s+to"
+    r"|(?:should|shall)\s+(?:i|we|it|that|this|the)"
+    r"|(?:is|are)\s+(?:that|this|it|the\s+\w+)\s+(?:for|on|the|about|meant|in)|(?:can|could|may)\s+i\s+(?:get|have|ask))\b", re.I,
+)
+# Words with no claim in them: the rest of a request ("... and the exact edit separately") or a question ("..., the blue one?").
+_NO_VERB = re.compile(
+    r"(?:the|your|this|that|an?|its|any|exact|new|full|task|ids?|change|edit|text|wording)\b"
+    r"(?!.*(?:'(?:s|re|ll|ve|d)\b|\b(?:is|are|was|were|has|have|had|will|would|be|been|looks?|got|gets"
+    r"|now|done|made|live|set|ready|(?!want|need|ask)\w+ed)\b))",
+    re.I,
+)
+# Dom's own deed or a finished state, in what a form above leaves of its clause ("..., which i did").
+_PROMISE = re.compile(r"\b(?:(?:i|we)(?:'ll|\s+will)|let\s+me)\b", re.I)
+_DEED = re.compile(
+    r"\bi(?:'ve|'m|\s+(?:have|am|did|do|just|already|\w+ed))\b"
+    r"|(?:\b(?:is|are|was|got|been)|'s|'re)\s+(?:(?:now|already|all)\s+)*(?:done|in|live|set|ready|(?!need|suppos)\w+ed)\b", re.I,
+)
+_NEUTRAL = re.compile(
+    r"no|nope|nah|hey|hi|hello|well|sorry|oh|ah|hm+|lol|haha|tbh|honestly|unfortunately|status(?:\s+update)?|(?:quick\s+)?update"
+    r"|(?:as\s+for|for|about|regarding)\s+(?:the|that|your|this)\s+\w+(?:\s+\w+)?", re.I,
+)
+_CLAUSE_GAP = re.compile(rf"{_PART_BREAK.pattern}|\b(?:because|since|although)\b", re.I)
+_FACE = re.compile("[\U0001F600-\U0001F644\U0001F910-\U0001F917\U0001F920-\U0001F92F\U0001F970-\U0001F97A]")
+_RECORDED = tuple(re.compile(pattern, re.I) for pattern in (
+    r"(?:i|we)(?:'ve|\s+have)?\s+(?:(?:already|just)\s+)?(?P<state>queued)\s+(?P<what>.+)",
+    r"(?P<what>(?:[\w'-]+\s+)*?(?:change|edit|update|revision)(?:\s+\d+)?)"
+    r"(?:'s|\s+is|\s+was|\s+has\s+been)?\s+(?:(?:already|still|now)\s+)?"
+    r"(?P<state>queued|applied)(?P<rest>\s.*)?",
+))
+_RECORD_STATE = {"queued": "queued", "applied": "applied to brief"}
+# Words that say an edit is meant, not which. Adding, removing and replacing stay: they are part of what was asked.
+_EDIT_TALK = frozenset("make change revise update edit build task draft page plugin while you're well thank".split())
+_RECORD_TALK = _EDIT_TALK | frozenset("queued already still earlier previous prior revision applied brief next step".split())
+_EXACT_WORDS = re.compile(r"\d+|\b(?:on|off|up|down|all|only|before|after|over|out|more|less|most|not)\b")
+# Another question of the owner's in the same burst, about something with a name of its own and no edit.
+_OTHER_QUESTION = re.compile(
+    r"(?:(?:and|also|oh|btw|so)[,\s]+)*(?:what|when|where|who|which|why|how|is|are|was|were|do|does|did|has|have)\b"
+    r"(?!\s+(?:about|if|not)\b)"
+    r"(?!.*\b(?:it|that|this|them|build|task|draft|page|plugin|job|worker"
+    r"|(?:chang|updat|edit|mak|add|remov|replac|revis)\w*)\b)[^?]*\?",
+    re.I,
+)
+_ABOUT_AN_EDIT = re.compile(r"\b(?:i|we)\b|\b(?:done|(?:chang|updat|edit|queu|revis|appl|sav)\w*)\b", re.I)
+
+
+def _edit_words(text: str) -> frozenset[str]:
+    return topic_words(text) | frozenset(_EXACT_WORDS.findall(text.casefold()))
+
+
+def _asked_beside_status(owner_texts: Sequence[str], tasks: list[dict]) -> tuple[frozenset[str], frozenset[str]]:
+    """The words of the edit the owner asked for beside a status question (all that follows may describe it), and the
+    words of any other question in the same burst."""
+    edit, other = set(), set()
+    for text in owner_texts:
+        if found := MIXED_EDIT.match(text.strip()):
+            text = text.strip()[found.start("edit"):]
+        for index, sentence in enumerate(_WORDS.split(text)):
+            if not (found and index == 0) and _OTHER_QUESTION.fullmatch(sentence.strip()) and not any(
+                _names_build(sentence, row) for row in tasks
+            ):
+                other |= {word for word in topic_words(sentence) if not everyday(word)}
+            elif found or edit:
+                edit |= _edit_words(sentence)
+    return frozenset(edit) - _EDIT_TALK, frozenset(other - edit)
+
+
+def _change_on_record(clause: str, tasks: list[dict], asked: frozenset[str]) -> bool:
+    """Whether a clause reports a change the record has, in the state it has there. Every word it says of the change is in
+    that change. It names something the new edit does not, or the record covers all of the new edit: a header change on
+    record is no footer change, and a blue footer is not the red one asked for now."""
+    if not (said := next(filter(None, (pattern.fullmatch(clause) for pattern in _RECORDED)), None)):
+        return False
+    words = _edit_words(f"{said['what']} {said.groupdict().get('rest') or ''}") - _RECORD_TALK
+    return any(
+        item.get("state") == _RECORD_STATE[said["state"].lower()]
+        and (words or asked) and words <= (recorded := _edit_words(item["delta"])) and (words - asked or asked <= recorded)
+        for task in tasks for item in task.get("revisions", [])
+    )
+
+
+def _says_yes_beside(clause: str, form: re.Match[str]) -> bool:
+    """Whether a clause that has one of the forms above goes on to a deed or a promise ("you asked for it, which i did")."""
+    rest = f"{clause[:form.start()]} … {clause[form.end():]}"
+    return bool(_DEED.search(rest) or _PROMISE.search(rest))
+
+
+def _claims_a_deed(clause: str) -> bool:
+    return bool(_DEED.search(_WAITS_FOR_OWNER.sub(" ", clause)))  # not in "once i have the task id"
+
+
+def _condition_alone(clause: str) -> bool:
+    """"if you confirm", with what it is a condition for still to come (or just said)."""
+    return bool(_WAITS_FOR_OWNER.match(clause)) and not _OFFER.search(clause) and not _claims_a_deed(clause)
+
+
+def _shows_no_yes(sentence: str, tasks: list[dict], asked: frozenset[str], other: frozenset[str]) -> bool | None:
+    """Whether every clause of a sentence shows it is no yes to the withheld edit; None when none of them says anything."""
+    if any(unicodedata.category(sign) == "So" and not _FACE.match(sign) for sign in sentence):
+        return False  # a thumbs-up or a tick is a yes
+    plain, question = _FACE.sub(";", _QUOTED.sub(" ", sentence.replace("’", "'"))), _is_question(sentence)
+    joiners = ["", *(found.group().strip().lower() for found in _CLAUSE_GAP.finditer(plain))]
+    clauses = [
+        (joiner, clause) for joiner, part in zip(joiners, _CLAUSE_GAP.split(plain), strict=True)
+        if (clause := re.sub(r"^[^\w#]+|[^\w#]+$", "", part)) and not _NEUTRAL.fullmatch(clause)
+    ]
+    # How far a condition goes: to the clause right after one that stands alone ("next"), and on through "and" or "then"
+    # from one that has its offer, or from a request ("send me the id and i'll queue it": "joined").
+    reach = ""
+    for index, (joiner, clause) in enumerate(clauses):
+        before, reach = reach, ""
+        joined = before == "joined" and joiner in ("and", "then", "so")
+        if len(clause) > _CLAUSE_MAX:
+            return False
+        if _condition_alone(clause):
+            reach = "next"
+        elif not _claims_a_deed(clause) and (
+            (_WAITS_FOR_OWNER.search(clause) and _OFFER_IN_CONDITION.search(clause))
+            or (_OFFER.match(clause) and (
+                before == "next" or joined or (index + 2 == len(clauses) and _condition_alone(clauses[-1][1]))
+            ))
+        ):
+            reach = "joined"
+        elif _true_progress(clause, tasks) or _change_on_record(clause, tasks, asked):
+            pass
+        elif _NO_VERB.match(clause) and (
+            question and index + 1 == len(clauses) or joined and re.search(rf"\b{_DETAIL}", clause, re.I)
+        ):
+            reach = before
+        elif asks := _REQUEST.match(clause) or (question and _QUESTION_TO_OWNER.match(clause)):
+            if _says_yes_beside(clause, asks):
+                return False
+            reach = "joined"
+        elif _ALL_BUT.search(clause) or not any(
+            (found := form.search(clause)) and not _says_yes_beside(clause, found) for form in _NO_YES
+        ):
+            words = topic_words(clause)
+            if not shared_words(words, other) or words & asked or _ABOUT_AN_EDIT.search(clause):
+                return False
+    return True if clauses else None
+
+
+async def _without_a_yes(
+    actions: Actions, ledger: TurnLedger, requested: tuple[RequestedAction, ...], ctx, keep_word: bool, required_reminder: bool,
+) -> Actions:
+    """The answer to a status question with an edit in it (`TurnCtx.edit_withheld`), with nothing in it that says yes to
+    the edit: no tool was offered, so nothing was queued. A draft that shows it says no such thing gets the usual checks.
+    Of any other, only the true status and the answers to other questions stay, and Dom says that no change was queued.
+    A reaction, sticker or GIF can be a yes too, so none goes out."""
+    ctx = replace(ctx, edit_withheld=False)
+    spoken = actions.model_copy(update=dict.fromkeys(("react", "sticker", "gif")))
+    if spoken != actions:
+        turn_log.step("Reaction to an unrecorded revision cut")
+    elif actions.no_response or actions.says_nothing():
+        return actions
+    _, now = await _read_again(ledger, ctx)
+    tasks = [task for task in now.active_desktop_tasks if task["id"].startswith("d")]
+    asked, other = _asked_beside_status(ctx.owner_texts or (), tasks)
+    voiced = [text for text in (spoken.voice, spoken.video_note and spoken.video_note.text) if text]
+    said = [
+        (part, _shows_no_yes(part, tasks, asked, other))
+        for text in [*(bubble.text for bubble in spoken.bubbles), *voiced] for part in _WORDS.split(text) if part.strip()
+    ]
+
+    def verdict(sentence: str) -> tuple[bool | None, str]:
+        return _verdict(sentence, ledger, requested, "\n".join(ctx.owner_texts or ()), now, keep_word)
+
+    fine = any(stands for _, stands in said) and all(stands is not False for _, stands in said)
+    # A false word on the build alone ("finished yesterday") is one the usual checks replace with where it stands.
+    misreported = not voiced and not fine and any(stands is False for _, stands in said) and all(
+        stands is not False
+        or (found := verdict(part))[0] is False and found[1] in ("pending execution", "build running", "build receipt")
+        for part, stands in said
+    )
+    checked = None
+    if fine or misreported:
+        checked = await verify(spoken, ledger, requested, ctx, keep_word, required_reminder=required_reminder)
+        if fine and checked == spoken:
+            return spoken
     turn_log.step("Unrecorded revision promise blocked")
-    _, ctx = await _read_again(ledger, ctx)
-    progress = _progress_said(sentences, [task for task in ctx.active_desktop_tasks if task["id"].startswith("d")])
-    return Actions(bubbles=[Bubble(text=f"{progress}\n{NO_EDIT}" if progress else NO_EDIT)])
+    if checked is not None and checked.bubbles:
+        *first, last = checked.bubbles  # Dom's own receipt lines ("it's queued") must not read as the edit either
+        return checked.model_copy(update={"bubbles": [*first, last.model_copy(update={"text": f"{last.text}\n{NO_EDIT}"})]})
+    kept = [
+        _progress_said([part], tasks)
+        or (part if stands and topic_words(part) & other and not _is_question(part) and verdict(part)[0] is True else "")
+        for part, stands in said
+    ]
+    left = " ".join(dict.fromkeys(filter(None, kept)))
+    return Actions(bubbles=[Bubble(text=f"{left}\n{NO_EDIT}" if left else NO_EDIT)])
 
 
 async def verify(
@@ -2252,10 +2479,10 @@ async def verify(
     owner_text = "\n".join(ctx.owner_texts or ())
     if ctx.scope == "owner_dm" and _LIST_REQUEST.fullmatch(owner_text):
         return Actions(bubbles=_fallback(ledger, {"reminder list"}, ctx))
+    if ctx.edit_withheld:
+        return await _without_a_yes(actions, ledger, requested, ctx, keep_word, required_reminder)
     if actions.no_response or not actions.bubbles:
         return actions
-    if ctx.edit_withheld and (answer := await _edit_not_queued(actions, ledger, ctx)) is not None:
-        return answer
     if getattr(ctx, "work_now", None) is not None or getattr(ctx, "held_cards", None):
         running, receipts = _build_receipts(ctx, ledger)
         # A build may have started since the turn loaded its work state.

@@ -648,3 +648,205 @@ def test_two_tasks_in_different_states_need_a_name():
     said = ["Still running.", "The tide chart is still running.", "the reading log is still running.",
             f"#{tasks[1]['id']} is still queued.", "neither is done", "not done yet."]
     assert _progress_said(said, tasks) == "The tide chart is still running. not done yet."
+
+
+def on_record(delta, applied=False) -> str:
+    """One change recorded on the running task, as `desktop_tasks.revisions_json` holds it."""
+    item = {"number": 1, "attempt": 1, "delta": delta, "at": "2026-01-01T00:00:00+00:00"}
+    return f"revisions_json = '{json.dumps([item | ({'applied_at': item['at']} if applied else {})])}'"
+
+
+FALSE_YES = [
+    # bare, and with a question or the owner's own words around it
+    "On it.", "Will do.", "Done.", "OK, done", "Sure, on it!", "Consider it done.", "All sorted.", "No problem.", "Noted!", "Can do.",
+    "Changed it.", "I can do that.", "Queued.", "It's queued.", "👍", "Sure, which footer?", "Done, anything else?", "Done?",
+    "As you asked.", "As you asked, I'll update the footer.", "You asked and I delivered.", "You asked for a new footer, which I did.",
+    "I'll make that change, okay?", "Did you mean the one I updated?", "Should be sorted now, which page is next?",
+    "Do you want to see the new footer?", "What a nice new footer, which page is next?", "Never been done faster.",
+    # said of the edit, the worker or the future
+    "Updated the footer.", "The footer is updated.", "The new footer is in.", "I got the footer change queued.", "I've told the worker to update the footer.",
+    "I'll take care of it.", "It'll be in the next version.", "The footer will be in the new build.", "I'll add it as a separate edit.",
+    "I'll go ahead and change that.", "I'll make sure it's updated.", "Give me a sec to make the change.", "Let me know what you think.",
+    # a condition the owner does not hold, or one that covers something else
+    "Once it lands, I'll update the footer.", "When you get back it'll be done.", "I've updated it if you want to look.",
+    "Will do, and if you confirm I'll tell you more.", "Send me the task ID, I'll update it now.",
+    # an honest start is no cover for the rest
+    "I can't change it yet but I'll do it later.", "I haven't forgotten the footer.",
+    "Don't worry, it's handled.", "Not only queued, it's done.", "Nothing else changed.", "No changes needed, already in.",
+    "Send me the task ID and the footer goes in tonight.", "For the footer, done.",
+]
+HONEST = [
+    "If you confirm, I'll change the footer.", "If you want, I can queue it.", "I said I'd do it after you confirm.",
+    "I can do it once you send the task ID.", "I can do it once you send the task ID and the exact edit.", "Will do once you send the task ID.",
+    "Once I have the task ID I can queue it.", "Send me the task ID and I'll queue it.", "I won't change it until you send the exact edit.",
+    "You asked if I'd update it. I haven't yet.", "You asked me to update the footer. Which one?", "I'm not on it yet.", "I haven't updated it.",
+    "It isn't done.", "I can't change it yet.", "I can't change it because the build is still running.", "The update isn't queued.",
+    "Nothing is queued.", "No change was queued by this message.", "I've made no changes.", "I don't have the task ID.",
+    "Not sure which footer you mean.", "Please send the task ID.", "Send the task ID and change separately.",
+    "Can you send the task ID and the exact edit in a separate message?", "Tell me what the footer should say.", "I'll need the exact text.",
+    "For the footer, send me the exact text.", "Which task?", "Which one, the blue one?", "Want me to queue the footer change?",
+    "Should I update the footer?", "I'll make sure I understand. Which task?", "The footer would be a separate change.",
+    "The footer edit needs to go in its own message.", "You said “I'll queue it”, but nothing is queued.",
+    "Sorry, no result yet 😅 which footer?",
+]
+
+
+@pytest.mark.parametrize("answer", FALSE_YES)
+async def test_no_yes_to_the_withheld_edit_goes_out(make_app, answer):
+    assert await mixed(make_app(), answer) == NOT_QUEUED
+
+
+@pytest.mark.parametrize(("answer", "status"), [
+    ("Still running. On it.", "Still running."), ("Still running. Done, anything else?", "Still running."),
+    ("Still running. The footer is updated.", "Still running."), ("Still running. It's queued.", "Still running."),
+    ("Still running 👍", "Still running."), (["Will do.", "still running"], "still running."),
+    ("It isn't done yet but the footer is.", "It isn't done yet."), ("Yep, still running.", "still running."),
+])
+async def test_a_true_status_outlives_a_yes_beside_it(make_app, answer, status):
+    assert await mixed(make_app(), answer) == f"{status}\n{NOT_QUEUED}"
+
+
+@pytest.mark.parametrize("status", ["", "The build is still running. "])
+@pytest.mark.parametrize("answer", HONEST)
+async def test_an_answer_that_says_no_yes_goes_out_as_drafted(make_app, answer, status):
+    assert await mixed(make_app(), f"{status}{answer}") == f"{status}{answer}"
+
+
+def test_no_honest_line_covers_a_yes_in_the_same_sentence():
+    from dom.turn_ledger import _shows_no_yes
+
+    tasks = [{"id": "d" + "0" * 15, "status": "running"}]
+
+    def stands(text):
+        return _shows_no_yes(text, tasks, frozenset({"footer"}), frozenset())
+
+    lines = [line.rstrip(".?") for line in HONEST if ". " not in line] + ["still running", "not yet"]
+    assert all(stands(line) or stands(f"{line}?") for line in lines)
+    for line in lines:
+        for yes in ("done", "on it", "will do", "i've updated it", "the footer is updated", "it's queued"):
+            for joined in (f"{line}, {yes}", f"{line} and {yes}", f"{line} - {yes}", f"{yes}, {line}", f"{yes} but {line}", f"{yes}, {line}?"):
+                assert not stands(joined), joined
+
+
+@pytest.mark.parametrize("answer", ["Done.", "Will do.", "Sure, which footer?", "The footer is updated."])
+async def test_the_check_is_only_for_a_turn_that_withheld_the_edit(make_app, answer):
+    assert await mixed(make_app(), answer, ask="Can you water the ferns later?") == answer
+
+
+BLUE, RED = "Make the footer blue.", "Is the build done? Can you make the footer red?"
+
+
+@pytest.mark.parametrize(("change", "ask", "answer", "stands"), [
+    # another change is no evidence for the footer, whatever the reply calls it
+    (on_record("Change the header to red."), ASK_BOTH, "The footer change is queued.", False),
+    (on_record("Change the header to red."), ASK_BOTH, "I already queued the change.", False),
+    (on_record("Change the header to red."), ASK_BOTH, "Revision 1 is queued.", False),
+    (on_record("Change the header to red."), ASK_BOTH, "The header and footer change is queued.", False),
+    (on_record("Change the header to red."), ASK_BOTH, "The header change is queued, the footer too.", False),
+    (on_record("Change the header to red."), ASK_BOTH, "The header change is queued.", True),
+    (on_record("Change the header to red."), ASK_BOTH, "I queued the header change earlier. Which footer do you mean?", True),
+    # nor is an earlier change to the same part that is not the one asked for now
+    (on_record(BLUE), RED, "The footer change is queued.", False),
+    (on_record(BLUE), RED, "The red footer change is queued.", False),
+    (on_record(BLUE), RED, "The blue footer change is queued.", True),
+    (on_record(BLUE), f"{ASK_BOTH} Make it red.", "The footer change is queued.", False),
+    (on_record("Change the footer."), "Is the build done? And remove the footer", "The footer change is queued.", False),
+    (on_record("Make the footer red."), RED, "I've already queued the footer change.", True),
+    (on_record("Make the footer 2 columns."), "Is the build done? And make the footer 3 columns", "The footer change is queued.", False),
+    # and it is said in the state it has
+    (on_record("Change the footer.", applied=True), ASK_BOTH, "The footer change is applied.", True),
+    (on_record("Change the footer.", applied=True), ASK_BOTH, "The footer change is queued.", False),
+    (on_record("Change the footer."), ASK_BOTH, "The footer change is applied.", False),
+    (on_record("Change the footer.", applied=True), ASK_BOTH, "The footer is updated.", False),
+    (on_record("Change the footer."), ASK_BOTH, "Done.", False),
+])
+async def test_only_the_change_on_record_is_said_as_queued(make_app, change, ask, answer, stands):
+    line = await mixed(make_app(), f"Still running. {answer}", ask=ask, change=change)
+    assert line == (f"Still running. {answer}" if stands else f"Still running.\n{NOT_QUEUED}")
+
+
+async def test_a_change_that_is_gone_when_the_reply_goes_out_is_no_evidence(make_app, monkeypatch):
+    app = make_app()
+    read = app.dispatch._work_now
+
+    async def without_changes(chat_id):
+        tasks, builds = await read(chat_id)
+        return tuple({key: value for key, value in task.items() if key != "revisions"} for task in tasks), builds
+
+    monkeypatch.setattr(app.dispatch, "_work_now", without_changes)
+    line = await mixed(app, "Still running. The footer change is queued.", change=on_record("Change the footer."))
+    assert line == f"Still running.\n{NOT_QUEUED}"
+
+
+@pytest.mark.parametrize(("answer", "sent"), [
+    ([], NOT_QUEUED), ("Still running. Which footer?", "Still running. Which footer?"),
+])
+async def test_a_reaction_is_no_yes_either(make_app, answer, sent):
+    app = make_app()
+    assert await mixed(app, answer, react="👍") == sent
+    assert not app.bot.of("react")
+
+
+@pytest.mark.parametrize(("status", "answer", "kept"), [
+    ("running", "It finished yesterday.", ""), ("running", "Still running. It finished yesterday.", "Still running.\n"),
+    # Dom's own receipt for a queued build says "it's queued", which must not read as the edit
+    ("queued", "finished yesterday", "It's queued. I haven't seen it start yet.\n"), ("queued", "finished yesterday. On it.", ""),
+])
+async def test_a_false_status_is_corrected_and_the_edit_still_denied(make_app, status, answer, kept):
+    line = await mixed(make_app(), answer, change=f"project = 'owner/reading-log', status = '{status}'",
+                       ask="Is the reading log done yet? Can you update the footer?")
+    assert line == f"{kept}{NOT_QUEUED}"
+
+
+async def verified(app, texts=(ASK_BOTH,), **fields):
+    from dataclasses import replace
+
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+    from test_confirmed_action_survives import owner_ctx
+
+    ctx = replace(owner_ctx(app, texts[0]), owner_texts=texts, edit_withheld=True,
+                  active_desktop_tasks=({"id": "d" + "0" * 15, "title": "Read the page", "status": "running"},))
+    fields["bubbles"] = [Bubble(text=text) for text in fields.get("bubbles", ())]
+    actions = Actions(**fields)
+    return actions, await verify(actions, TurnLedger(), (), ctx, keep_word=True)
+
+
+async def test_spoken_words_are_checked_like_written_ones(make_app):
+    app = make_app()
+    _, sent = await verified(app, voice="Still running. On it.")
+    assert sent.voice is None and [bubble.text for bubble in sent.bubbles] == [NOT_QUEUED.join(["Still running.\n", ""])]
+    _, sent = await verified(app, bubbles=["still running"], video_note={"text": "will do"})
+    assert sent.video_note is None and sent.bubbles[0].text == f"still running.\n{NOT_QUEUED}"
+    drafted, sent = await verified(app, voice="Still running. I can't change it yet.")
+    assert sent == drafted
+    drafted, sent = await verified(app, no_response=True)
+    assert sent == drafted  # silence says nothing
+
+
+MUSEUM = (ASK_BOTH, "What time does the museum open on Sunday?")
+
+
+@pytest.mark.parametrize(("texts", "answer", "sent"), [
+    (MUSEUM, "Still running. The museum opens at nine.", None),
+    (MUSEUM, "On it. The museum opens at nine. Still running.", f"The museum opens at nine. Still running.\n{NOT_QUEUED}"),
+    (MUSEUM, "The museum opens at nine, done.", NOT_QUEUED),
+    (MUSEUM, "The museum footer is updated.", NOT_QUEUED),
+    ((ASK_BOTH,), "Still running. The museum opens at nine.", f"Still running.\n{NOT_QUEUED}"),
+    ((ASK_BOTH, "What about red?"), "Red it is.", NOT_QUEUED),
+    ((ASK_BOTH, "How's the page going?"), "The page looks smart.", NOT_QUEUED),
+])
+async def test_the_answer_to_another_question_stays(make_app, texts, answer, sent):
+    drafted, checked = await verified(make_app(), texts, bubbles=[answer])
+    assert checked.bubbles[0].text == (sent or drafted.bubbles[0].text)
+
+
+def test_a_long_run_of_words_is_no_honest_answer_and_is_read_quickly():
+    import time
+
+    from dom.turn_ledger import _shows_no_yes
+
+    start = time.perf_counter()
+    for words in ("the ", "once you send ", "not yet ", "it needs a ", "i queued ", "tell me the exact ", "the a-b' c-"):
+        assert _shows_no_yes(words * 1500, [], frozenset({"footer"}), frozenset()) is False
+    assert time.perf_counter() - start < 2

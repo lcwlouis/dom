@@ -54,6 +54,7 @@ EMPTY_REPAIR_KEEPS = (STYLE_PUT_BACK, MEDIA_PROMISE)
 CUTS = ("media promise cut", "Unsupported action claim blocked", "sticker labels taken out")
 # Dom answered a status question with an edit in it himself: the true status words of the draft, if any, then NO_EDIT.
 EDIT_NOT_QUEUED = "Unrecorded revision promise blocked"
+EDIT_REACTION_CUT = "Reaction to an unrecorded revision cut"  # a thumbs-up on that question would have said yes
 STAND_INS = (NO_ANSWER_NOTICE, FRIEND_NO_ANSWER_LINE)
 # dom/dispatch.py's step when no call gave a usable answer (NoFinalAnswer); with no one waiting on a reply (an opener, a
 # scheduled message) its stand-in is silence, so nothing delivered after it is Dom's, not a chosen silence.
@@ -129,7 +130,9 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
         return result("stand-in", "desktop status receipt")
     if "Queued build receipt" in steps and sent == Actions(bubbles=[Bubble(text=QUEUED_BUILD)]):
         return result("stand-in", "queued build receipt")
-    if "Queue receipt" in steps and text in (QUEUE_REPORT, PENDING_REPORT) and sent == Actions(bubbles=[Bubble(text=text)]):
+    receipt = text.removesuffix(NO_EDIT).strip() if EDIT_NOT_QUEUED in steps else text
+    if ("Queue receipt" in steps and receipt in (QUEUE_REPORT, PENDING_REPORT)
+            and sent == Actions(bubbles=[Bubble(text=sent.bubbles[0].text)])):
         return result("stand-in", "queue receipt")
     if ("Timing receipt" in steps and len(sent.bubbles) == 1 and sent == Actions(bubbles=[Bubble(text=text)])
             and (text.endswith(TIMING_LIMIT) or text == NO_TIMINGS)):
@@ -150,9 +153,13 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
         if _fields(sent) != _fields(Actions()) or not _cut_from(kept, bubbles, clauses=True):
             return result("unattributed", "text matches no named call")
         return result("edited", "revision clarification", bubbles=named.bubbles_from, fields=named.fields_from)
+    if EDIT_REACTION_CUT in steps:
+        fields = fields.model_copy(update=dict.fromkeys(("react", "sticker", "gif")))
     if _fields(sent) != _fields(fields):
         return result("unattributed", "fields match no named call")
     if text == _text(bubbles):
+        if EDIT_REACTION_CUT in steps:
+            return result("edited", "revision clarification", bubbles=named.bubbles_from, fields=named.fields_from)
         label: Label = "first" if named.bubbles_from == named.first and named.fields_from == named.first else "repair"
         return result(label, bubbles=named.bubbles_from, fields=named.fields_from)
     if named.cut and _cut_from(sent, bubbles):

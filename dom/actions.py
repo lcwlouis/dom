@@ -329,23 +329,6 @@ def _waits(words: str, promise: re.Match[str]) -> bool:
     )
 
 
-# A mixed status/edit turn withheld all tools. Even a promise for later would imply a recorded change.
-_EDIT_PROMISE = re.compile(
-    rf"\b{_FIRST_PERSON}\s+(?:(?:just|also|now)\s+)?(?:make(?!\s+sure\b)|change|revise|replace|update|add|remove|edit|queue"
-    r"|(?:put|get|have)\b[^.!?\n]*\bqueued?)\b", re.I,
-)
-_EDIT_QUALIFIER = re.compile(r"\b(?:if|unless|said|asked|wrote|quoted|maybe|might)\b", re.I)
-
-
-def promises_edit(text: str) -> bool:
-    masked = _QUOTE_CHARS.sub(" ", text.replace("’", "'"))
-    for sentence in _SENTENCE.finditer(masked):
-        words = sentence.group()
-        if not words.rstrip().endswith("?") and _EDIT_PROMISE.search(words) and not _EDIT_QUALIFIER.search(words):
-            return True
-    return False
-
-
 def promised_action(text: str) -> str | None:
     """The first sentence of a bubble that promises Dom is about to do something now, as written, else None. Quoted
     words and questions are not looked at; a negation, a deferral or reported speech rules a promise out."""

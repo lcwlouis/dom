@@ -38,7 +38,7 @@ MIXED_EDIT = re.compile(
     rf"\A{_MIXED_LEAD}(?:is|are|how(?:['’]?s| is)|have you|did you)\b[^?\n]{{0,140}}\b"
     rf"(?:done|ready|finish(?:ed)?|going|progressing|build|task|draft|page)\b[^?\n]{{0,35}}\?\s*"
     rf"{_MIXED_FOLLOW}"
-    r"(?:make|change|revise|replace|update|add|remove)\s+(?:the|its|that|this)\s+", re.I,
+    r"(?P<edit>make|change|revise|replace|update|add|remove)\s+(?:the|its|that|this)\s+", re.I,
 )
 QUESTION = {
     "type": "choice",
