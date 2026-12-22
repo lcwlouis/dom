@@ -13,6 +13,7 @@
   import * as Sheet from "$lib/components/ui/sheet";
   import { attribution, LAYER_LABELS, memory, when, type FactDetail } from "$lib/memory-api";
   import { toast } from "$lib/toast.svelte";
+  import { HISTORY_MARK_LABELS, historyMarks, reviewCorrection } from "./correction";
 
   // A fact's drawer (spec §9.3): its words (an edit is yours, so it counts as confirmed), where it sits, who can see it,
   // how Dom may move it, what it rests on, its History, and Forget. Every change is its own unit in Recent changes.
@@ -29,6 +30,9 @@
   let forgetting = $state(false);
   let excludeMessages = $state(false);
   let open = $state(false);
+  // What the correction would change, and what saving keeps (correction.ts).
+  const review = $derived(detail ? reviewCorrection(detail.fact, draft) : null);
+  const marks = $derived(detail ? historyMarks(detail.history) : new Map());
 
   function resetDetail() {
     detail = null;
@@ -157,8 +161,28 @@
         <section class="grid gap-2">
           <Label for="fact-text">The fact, on {fact.page_kind === "owner" ? "your" : `${fact.page_label}'s`} page</Label>
           <textarea disabled={library && busy} id="fact-text" bind:value={draft} rows="3" maxlength="1000"
+            aria-describedby={review?.pending ? "fact-review" : undefined}
             class="w-full rounded-lg border border-input bg-canvas/50 px-3 py-2 text-sm"></textarea>
-          <div class="flex flex-wrap gap-2">
+          {#if review?.pending}
+            <!-- The correction before it is saved: the words now and after, side by side when there is room, and what
+                 saving keeps, so who can see it is never a guess. -->
+            <div id="fact-review" role="group" aria-label="Unsaved correction" class="grid min-w-0 gap-2 rounded-lg border border-dashed bg-surface px-3 py-2 text-sm">
+              <dl class="grid min-w-0 gap-2 sm:grid-cols-2">
+                <div class="min-w-0">
+                  <dt class="text-meta text-muted-foreground">Now</dt>
+                  <dd class="[overflow-wrap:anywhere]">{review.before}</dd>
+                </div>
+                <div class="min-w-0">
+                  <dt class="text-meta text-muted-foreground">After saving</dt>
+                  <dd class="font-medium [overflow-wrap:anywhere]">{review.after || "—"}</dd>
+                </div>
+              </dl>
+              <ul class="flex flex-wrap gap-x-3 gap-y-1 text-meta text-muted-foreground">
+                {#each review.notes as note, index (note)}<li class="inline-flex items-center gap-1">{#if index === 0 && fact.audience === "owner_dm"}<Lock class="size-3" aria-hidden="true" />{/if}{note}</li>{/each}
+              </ul>
+            </div>
+          {/if}
+          <div class="flex flex-wrap items-center gap-2">
             {#if library}
               <Button size="sm" variant="outline" disabled={busy} onclick={() => {
                 if (draft === fact.text || window.confirm("Discard unsaved wording?")) {
@@ -167,13 +191,14 @@
                 }
               }}>Cancel</Button>
             {/if}
-            <Button size="sm" disabled={busy || draft.trim() === fact.text || !draft.trim()} onclick={() => act("correct", draft.trim(), "Edited.")}>Save wording</Button>
+            <Button size="sm" disabled={busy || !review?.savable} onclick={() => act("correct", draft.trim(), "Edited.")}>Save wording</Button>
             {#if !fact.confirmed}<Button size="sm" variant="outline" disabled={busy} onclick={() => act("confirm", null, "Confirmed.")}>It's right</Button>{/if}
             {#if fact.status === "current" || fact.status === "disputed"}
               <Button size="sm" variant="outline" disabled={busy} onclick={() => act("retire", null, "Marked no longer true.")}>No longer true</Button>
             {:else}
               <Button size="sm" variant="outline" disabled={busy} onclick={() => act("restore", null, "Brought back.")}>Bring it back</Button>
             {/if}
+            <span role="status" class="text-meta text-muted-foreground">{review?.pending ? "Unsaved wording" : ""}</span>
           </div>
         </section>
 
@@ -237,7 +262,9 @@
           <h3 class="text-sm font-semibold">History</h3>
           <ol class="grid gap-1.5">
             {#each detail.history as entry (entry.event)}
+              {@const mark = marks.get(entry.event)}
               <li class="text-sm">
+                {#if mark}<span class={mark === "current" ? "mr-1.5 rounded bg-tint px-1.5 text-meta text-signal-strong" : "mr-1.5 text-meta text-muted-foreground"}>{HISTORY_MARK_LABELS[mark as keyof typeof HISTORY_MARK_LABELS]}<span class="sr-only">:</span></span>{/if}
                 <span class={entry.undone ? "line-through opacity-60" : ""}>{entry.summary}</span>
                 <span class="block text-meta text-muted-foreground">{entry.who} · {when(entry.at)}{entry.reason ? ` · ${noteReason(entry.reason)}` : ""}</span>
               </li>

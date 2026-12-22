@@ -10,7 +10,8 @@ import secrets
 import shutil
 import sqlite3
 import tomllib
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from difflib import unified_diff
@@ -63,6 +64,9 @@ class PluginRegistry:
         self.store = store
         self.lock = asyncio.Lock()
         self.runner = runner or PluginRunner(home=home.root, store=store)
+        # Limit snapshots to this registry and the actual requesting task.
+        # Background work started by that task must never inherit a stale listing.
+        self._inventories: dict[asyncio.Task, list[Plugin] | None] = {}
         self._trial_lock = asyncio.Lock()
         self._trials: dict[tuple[str, str], asyncio.Task[dict | None]] = {}
         self.on_change = on_change  # called after the owner approves, rejects, disables or deletes a plugin
@@ -421,8 +425,28 @@ class PluginRegistry:
             return live, pending
 
     async def approved(self) -> list[Plugin]:
+        task = asyncio.current_task()
+        if task is not None and (held := self._inventories.get(task)) is not None:
+            return list(held)
         async with self.lock:
-            return await self._approved()
+            found = await self._approved()
+        if task is not None and task in self._inventories:
+            self._inventories[task] = found
+        return list(found)
+
+    @asynccontextmanager
+    async def inventory(self) -> AsyncIterator[None]:
+        """Reuse one approved listing across a read-only view's scopes. Each scope still filters its tools.
+        Execution through approved_folder and approval decisions always rescan under the lock."""
+        task = asyncio.current_task()
+        if task is None or task in self._inventories:
+            yield
+            return
+        self._inventories[task] = None
+        try:
+            yield
+        finally:
+            del self._inventories[task]
 
     async def review(self, name: str, digest: str) -> dict | None:
         validate_name(name)

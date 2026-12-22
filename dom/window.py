@@ -43,6 +43,7 @@ from dom.models import StoredMessage
 if TYPE_CHECKING:
     from dom.config import Config
     from dom.store import Store
+    from dom.store.reading import TopicRows
 
 log = logging.getLogger("dom.window")
 MIN_KEPT = 4  # a trim never leaves fewer messages than this, however large they are
@@ -204,13 +205,17 @@ def _cut_mark(trims: int, floor: int, limit: int) -> str:
     return f"{trims}:{floor}:{limit}"
 
 
-async def _read(store: Store, chat_id: int, config: Config, through_id: int | None, thread_id: int | None) -> _Read:
+async def _read(
+    store: Store, chat_id: int, config: Config, through_id: int | None, thread_id: int | None, topic_rows: TopicRows | None = None,
+) -> _Read:
     state = await _state(store, chat_id, thread_id)
     start, floor = state.start, await _floor(store, chat_id)
     if floor is not None and (start is None or floor[0] > start[0]):
         start = floor
     limit = config.window_size * (FETCH_FACTOR if start else 1)  # with no start yet, begin from the newest `window_size`
-    rows = await store.get_window_from(chat_id, start, limit, through_id=through_id, thread_id=thread_id, filter_thread=True)
+    rows = await store.get_window_from(
+        chat_id, start, limit, through_id=through_id, thread_id=thread_id, filter_thread=True, topic_rows=topic_rows,
+    )
     floor_id, own, moved = floor[0] if floor else 0, _own_limit(chat_id, config), False
     if own and state.cut_for != (mark := _cut_mark(state.trims, floor_id, own)):
         state, moved = replace(state, cut=_pick_cut(rows, own), cut_for=mark), True
@@ -227,9 +232,11 @@ async def peek(store: Store, chat_id: int, config: Config, thread_id: int | None
     return Window(read.rows, read.tokens, trim_seq=read.state.trims), read.state.fixed
 
 
-async def preview(store: Store, chat_id: int, config: Config, thread_id: int | None = None) -> tuple[Window, int, Window]:
+async def preview(
+    store: Store, chat_id: int, config: Config, thread_id: int | None = None, *, topic_rows: TopicRows | None = None,
+) -> tuple[Window, int, Window]:
     """Stored history and next-turn estimate from one read, without advancing the window."""
-    read = await _read(store, chat_id, config, None, thread_id)
+    read = await _read(store, chat_id, config, None, thread_id, topic_rows)
     held = Window(read.rows, read.tokens, trim_seq=read.state.trims)
     return held, read.state.fixed, await _prepare(store, chat_id, config, thread_id, read, persist=False)
 

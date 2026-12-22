@@ -43,6 +43,12 @@ class Views:
     shared: str
     notes: dict[str, str]
     loaded: frozenset[int]
+    versions: tuple[tuple[int, str], ...] = ()
+
+
+def prompt_version(fact: dict, waiting: dict[int, str]) -> str:
+    """Bind a saved reply to the fact and any proposed wording actually offered to the owner."""
+    return db.content_hash(db.revision(fact) + repr(waiting.get(fact["id"])))
 
 
 OLD = timedelta(days=182)
@@ -143,6 +149,11 @@ def shared_fact(fact: dict[str, Any], owner_chat: str) -> bool:
     return db.audience(fact, owner_chat) == vis.ANY and fact["entity_kind"] not in ("person", "owner")
 
 
+def waiting_for_chat(conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str) -> dict[int, str]:
+    """A proposed change may quote a different chat, even when the underlying fact is shared."""
+    return db.waiting_changes(conn) if scope == "owner_dm" and str(chat_id) == str(owner_id) else {}
+
+
 def render(
     conn: sqlite3.Connection, owner_id: int, scope: str, chat_id: int | str, participant_ids: list[int],
 ) -> Views:
@@ -158,7 +169,7 @@ def render(
     speakers = _speakers(conn, [*shared, *chat_hot, *warm])
     # The waiting words can come from any chat, so only the owner's DM reads them. The shared block stays the same in
     # every chat, so a shared fact with a change waiting is repeated, marked, in the DM's own Always in mind block.
-    waiting = db.waiting_changes(conn) if scope == "owner_dm" else {}
+    waiting = waiting_for_chat(conn, owner_id, scope, chat_id)
     chat_lines = [*chat_hot, *(f for f in shared if f["id"] in waiting)]
     notes: dict[str, str] = {}
     if chat_lines:
@@ -170,7 +181,8 @@ def render(
             notes[f"{PAGE_PREFIX}{entity_id}:{label}"] = "\n".join(fact_line(f, speakers, waiting) for f in mine)
             loaded.update(f["id"] for f in mine)
     body = "\n".join(fact_line(f, speakers) for f in shared)
-    return Views(f"{SHARED_OPEN}\n{body}\n</always_in_mind>", notes, frozenset(loaded))
+    versions = tuple((f["id"], prompt_version(f, waiting)) for f in (*hot, *warm) if f["id"] in loaded)
+    return Views(f"{SHARED_OPEN}\n{body}\n</always_in_mind>", notes, frozenset(loaded), versions)
 
 
 def _top(facts: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:

@@ -208,6 +208,13 @@ class Unit:
         if confirmed is not None:
             changes["confirmed_by_owner"] = int(confirmed)
         self._update(fact_id, "correct", changes, "Corrected: {text}", reason)
+        if old["content_hash"] != changes["content_hash"]:
+            # Retire the question alongside its old wording. Undo restores both in the same unit.
+            for (card,) in self.conn.execute(
+                "SELECT id FROM memory_inbox WHERE kind='disputed' AND target_fact_id=? "
+                "AND state IN ('needs_owner','waiting','refused')", (fact_id,),
+            ).fetchall():
+                self.inbox_resolve(card, "dismissed", reason="The fact was corrected")
 
     def replace(self, old_id: int, new_id: int, *, reason: str = "") -> None:
         """`old_id` is outdated by `new_id`: kept as Replaced, pointing at the newer fact."""
@@ -403,6 +410,9 @@ class Unit:
         errors: int = 0,
         retry_at: str | None = None,
     ) -> int:
+        if kind == "disputed" and target_fact_id is not None:
+            target = self._fact(target_fact_id)
+            payload = db.dumps({**(db.loads(payload) or {}), "version": target["content_hash"]})
         stamp = db.now()
         cur = self.conn.execute(
             "INSERT INTO memory_inbox (kind, state, import_batch_id, target_fact_id, candidate_entity_id, "
@@ -988,9 +998,8 @@ def moved_day(day: str | None, old: str, new: str) -> str | None:
     without its year, "moved from Wed 13 Jan", is not a new one).
 
     The writer's own note on a change ("(corrected 11 Dec 2026 from Thu 7 Jan)", "(moved from …)") names no date of
-    the fact and is left out of both wordings (F-5). When the old wording names `day` among other dates ("Sat 16 Jan
-    2027 …; flying up Fri 15 Jan"), `day` is the date that moves, and only once the new wording no longer names it: a
-    change to another of the dates leaves the fact's own where it was.
+    the fact and is left out of both wordings (F-5). When the new wording still names the filed day, adding or
+    changing a second date leaves the fact's own where it was, unless it explicitly moved from the filed day.
 
     It fails safe by staying as it was, the end the fact was filed with, whenever the move is not one sure pair: the old
     wording names more than one date and none is `day`, the new one more than one other, or either date has no year (a
@@ -1000,19 +1009,25 @@ def moved_day(day: str | None, old: str, new: str) -> str | None:
         return day
     old, new = _CHANGE_NOTE.sub("", old), _CHANGE_NOTE.sub("", new)
     before = set(fact_match.named_dates(old))
+    after = fact_match.named_dates(new)
     filed = date.fromisoformat(day)
-    if len(before) > 1 and (filed.month, filed.day, filed.year) in before:
-        # Another date in the text may change while the fact's own stays: only the filed day gone from the new wording
-        # (named without a year, or with its own year) is evidence that it moved.
-        if any(named[:2] == (filed.month, filed.day) and named[2] in (None, filed.year)
-               for named in fact_match.named_dates(new)):
-            return day
+    if (filed.month, filed.day, filed.year) in before:
+        kept_day = next((d for d in after if d[:2] == (filed.month, filed.day) and d[2] in (None, filed.year)), None)
+        if kept_day:
+            # "Moved from 22 Dec to 24 Dec" and "24 Dec, moved from 22 Dec" both name the old day as history.
+            move = re.search(r"\b(?:moved|changed|rescheduled|postponed)\s+from\s+", new, re.IGNORECASE)
+            if len(after) != 2 or not move:
+                return day
+            # The origin itself must name the old date. A venue move can also have two dates.
+            origin = re.split(r"\b(?:to|until)\b", new[move.end():], maxsplit=1, flags=re.IGNORECASE)[0]
+            if fact_match.named_dates(origin) != [kept_day]:
+                return day
         before = {(filed.month, filed.day, filed.year)}
     if len(before) != 1:
         return day
     was = next(iter(before))
     kept = set(fact_match.named_dates(old))  # a date the old wording named too is no new one
-    came = {named for named in fact_match.named_dates(new)
+    came = {named for named in after
             if named not in kept and not (named[:2] == was[:2] and named[2] in (None, was[2]))}
     if len(came) != 1:
         return day

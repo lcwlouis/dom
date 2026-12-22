@@ -3643,12 +3643,12 @@ test.describe("interactions under the CSP", () => {
   test("talk: Dom right now pairs the DM's presence with the DM's own activity, never another chat's", async ({ page }) => {
     const problems = await watch(page);
     // Dom asleep in the DM while a turn runs in a group: the global activity is "replying", the DM's is "asleep".
-    await page.route("**/api/home", async (route) => {
+    await page.route("**/api/chats/list", async (route) => {
       const response = await route.fetch();
       const data = await response.json();
-      data.dm_presence = { ...data.dm_presence, state: "asleep" };
-      data.activity = "replying";
-      data.dm_activity = "asleep";
+      data.summary.dm_presence = { ...data.summary.dm_presence, state: "asleep" };
+      data.summary.activity = "replying";
+      data.summary.dm_activity = "asleep";
       await route.fulfill({ response, json: data });
     });
     for (const viewport of [viewports.phone, viewports.desktop]) {

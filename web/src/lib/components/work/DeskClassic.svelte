@@ -154,10 +154,13 @@
 
   onMount(() => {
     if (linked) selected = linked; // so the first read asks for it
-    Promise.all([desk.load(query()), own.load(ownQuery())]).then(() => {
+    const deskReady = desk.load(query());
+    const ownReady = own.load(ownQuery());
+    // A linked desktop task can open as soon as the scoped desk read completes.
+    void (taskId ? deskReady : Promise.all([deskReady, ownReady])).then(() => {
       if (shell.expired || !linked) return;
-      if (desk.data?.linked) linked = deskKey(desk.data.linked);
-      else if (own.data?.linked) linked = ownKey(own.data.linked);
+      if (taskId && desk.data?.linked) linked = deskKey(desk.data.linked);
+      else if (ownId && own.data?.linked) linked = ownKey(own.data.linked);
       if (items.some((item) => item.key === linked)) {
         selected = linked;
         if (look.on && linked.startsWith("task-") && activeDesk) {
@@ -170,7 +173,7 @@
             openInspect(hist.id, linkedAttempt ?? hist.attempt ?? 1, "receipt");
           }
         }
-      } else if (desk.data && own.data) {
+      } else if (desk.data && (taskId || own.data)) {
         selected = null;
         gone = true;
       }

@@ -10,7 +10,7 @@
   import Send from "@lucide/svelte/icons/send";
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import { onMount } from "svelte";
-  import { getJSON, onWrite, remembered, send, type HomeData, type RemindersData } from "$lib/api";
+  import { getJSON, onWrite, remembered, send, type HomeData } from "$lib/api";
   import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import HourlyBars from "$lib/components/HourlyBars.svelte";
@@ -38,27 +38,16 @@
   const REFRESH_MS = 15_000; // the orbit follows Dom's activity this closely
   let data = $state<HomeData | null>(remembered("/api/home"));
   let failed = $state("");
-  let overdue = $state<number | null>(null);
+  const overdue = $derived(data && !data.setup ? data.today.overdue ?? null : null);
   const items = $derived(data && !data.setup ? data.surfacing ?? [] : []);
   const local = $derived(items.find(item => item.id === "coming")?.rows ?? []);
   const other = $derived(items.filter(item => item.id !== "coming"));
   const reminderSurfaced = $derived(local.some(row => row.kind === "reminder"));
-  const controller = new AbortController();
-
-  async function countOverdue() {
-    try {
-      const list = await getJSON<RemindersData>("/api/work/reminders", controller.signal);
-      overdue = list.reminders.filter(row => row.status === "active" && row.due_at && Date.parse(row.due_at) < Date.parse(list.now)).length;
-    } catch {
-      overdue = null;
-    }
-  }
 
   async function load() {
     try {
       data = await getJSON<HomeData>("/api/home", undefined, { keep: true });
       failed = "";
-      if (!data.setup && !controller.signal.aborted) void countOverdue();
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
     }
@@ -73,7 +62,6 @@
     const wrote = onWrite(load);
     return () => {
       wrote();
-      controller.abort();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };

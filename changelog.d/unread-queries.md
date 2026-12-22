@@ -1,0 +1,1 @@
+- **Faster unread checks.** Dom uses the chat and topic read positions to spend less time checking long histories for new messages.

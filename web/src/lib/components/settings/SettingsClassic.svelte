@@ -123,14 +123,33 @@
   let savingId = $state(""); // the switch being saved, which shows its progress
   let servicesRestart = $state(false); // a saved service (desktop hosts, T3) waits for a restart
 
+  // A cached form or confirmation belongs to the config it opened against.
+  // Remount panel-local drafts only on a changed read, never on an ordinary save.
+  let snapshot = $state(0);
+  function refreshSnapshot(stamp: string) {
+    if (!revision || stamp === revision) return;
+    if (editing || removing || removingBackup || pending) {
+      toast.show("error", "Settings changed elsewhere. Review the latest values before trying again.");
+    }
+    editing = null;
+    removing = null;
+    removingBackup = null;
+    pending = null;
+    tests = {};
+    snapshot++;
+  }
+
   async function load() {
     try {
       const [loadedModels, loadedPermissions] = await Promise.all([
         getJSON<ModelSettings>("/api/models", undefined, { keep: true }),
         getJSON<Permissions>("/api/permissions", undefined, { keep: true }),
       ]);
+      if (loadedModels.revision !== loadedPermissions.revision) {
+        throw new Error("Settings changed while loading. Reload to see the latest values");
+      }
+      refreshSnapshot(loadedModels.revision);
       take(loadedModels, loadedPermissions);
-      void loadStudio();
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -155,7 +174,7 @@
   {
     const keptModels = remembered<ModelSettings>("/api/models");
     const keptPermissions = remembered<Permissions>("/api/permissions");
-    if (keptModels && keptPermissions) take(keptModels, keptPermissions);
+    if (keptModels && keptPermissions && keptModels.revision === keptPermissions.revision) take(keptModels, keptPermissions);
   }
   onMount(load);
 
@@ -170,7 +189,7 @@
   $effect(() => {
     const current = section;
     untrack(() => {
-      if (current === "models" && models !== null) void loadStudio();
+      if (current === "models") void loadStudio();
     });
   });
 
@@ -807,6 +826,7 @@
 <PageHeader kicker={`${destination.label} / Configuration`} title="Settings" subtitle="Fine-tune how Dom thinks and what he may do." />
 <PageTabs {destination} {tab} />
 
+{#key snapshot}
 {#if models === null && failed}
   <StatusNote tone="error" title="Couldn't load settings" detail={`Dom's dashboard answered: ${failed}.`}>
     <Button variant="secondary" onclick={load}>Retry</Button>
@@ -1104,6 +1124,8 @@
     </Tabs.Content>
   </Tabs.Root>
 {/if}
+
+{/key}
 
 <AlertDialog.Root open={pending !== null} onOpenChange={(open) => !open && (pending = null)}>
   <AlertDialog.Content>

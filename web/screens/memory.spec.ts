@@ -235,18 +235,27 @@ test.describe("layered memory", () => {
     await page.getByRole("button", { name: /Works the night shift/ }).click();
     const drawer = page.getByRole("dialog");
     await drawer.getByRole("textbox", { name: /^The fact, on Alex/ }).fill("Works the late shift at the station");
+    const preview = drawer.getByRole("group", { name: "Unsaved correction" });
+    await expect(preview).toContainText("Works the night shift");
+    await expect(preview).toContainText("Works the late shift at the station");
+    await expect(preview).toContainText("Same audience · Only your DM");
     await drawer.getByRole("button", { name: "Save wording" }).click();
+    await expect(preview).toHaveCount(0);
+    await expect(drawer.getByText("Current wording", { exact: false }).first()).toBeVisible();
     await expect(page.getByText("Works the late shift at the station").first()).toBeVisible();
     await page.keyboard.press("Escape");
     await page.goto("/app/memory");
     const change = page.getByRole("region", { name: "Recent changes" }).getByRole("listitem").filter({ hasText: "Works the late shift" }).first();
     await change.getByRole("button", { name: /^Undo/ }).click();
-    const confirm = page.getByRole("alertdialog", { name: "Undo this change?" });
+    // This fact also had an open dispute. The correction retired it, and undo restores both.
+    const confirm = page.getByRole("alertdialog", { name: "Undo all 2 changes?" });
     await expect(confirm).toContainText("After undo: Only your DM");
-    await confirm.getByRole("button", { name: "Confirm undo" }).click();
+    await confirm.getByRole("button", { name: "Undo all 2" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Undone." })).toBeVisible();
     await alexPage(page);
     await expect(page.getByRole("button", { name: /Works the night shift/ })).toBeVisible();
+    await page.goto("/app/memory/inbox");
+    await expect(page.getByText("Works the day shift at the station now", { exact: true }).first()).toBeVisible();
   });
 
   test("Add a fact puts your own words on the page", async ({ page }) => {

@@ -40,7 +40,7 @@ export type Source = {
   excerpt: string; import: string | null; noted_at: string;
   message: { chat: string; text: string; at: string; from: string } | null;
 };
-export type HistoryEntry = { unit: number; op: string; summary: string; reason: string; at: string; who: string; undone: boolean; event: number };
+export type HistoryEntry = { unit: number; op: string; summary: string; reason: string; at: string; who: string; undone: boolean; inverse?: boolean; event: number };
 export type FactDetail = {
   version: string;
   fact: Fact; sources: Source[]; history: HistoryEntry[];

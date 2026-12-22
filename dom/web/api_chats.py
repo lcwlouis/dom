@@ -24,7 +24,8 @@ from dom.mind import switch_for
 from dom.reachability import check_reachability
 from dom.telegram import owner
 from dom.traits import NAMES
-from dom.web.api import _line, _local, _when
+from dom.web import owner_queue
+from dom.web.api import _line, _local, _when, chat_summary
 from dom.web.api_talk import _media, _message_turns
 from dom.web.chat_photos import ChatPhotos
 from dom.web.model_settings import _input
@@ -194,7 +195,7 @@ async def chat_photo(request: Request, chat_id: int) -> Response:
 
 
 @router.get(CHAT_LIST)
-async def list_chats(request: Request) -> dict:
+async def list_chats(request: Request, panel: bool = True) -> dict:
     """The chat switcher: every approved chat with its presence, unread count and last line, the owner's DM first and
     then the most recent. A last line is what the conversation itself shows for that chat: the owner's DM and any other
     chat as one line (`_line`), with who wrote it; a private-scope message never reaches another chat's line (the
@@ -206,14 +207,14 @@ async def list_chats(request: Request) -> dict:
     chats, order = [], {}
     for row in rows:
         chat_id = row["id"]
-        unread, _ = await app.store.get_unread(chat_id)
+        unread = 0 if chat_id == app.owner_id else (await app.store.get_unread(chat_id))[0]
         newest, _ = await app.store.get_recent_chat_messages(chat_id, 1)
         last = newest[0] if newest else None
         own = chat_id == app.owner_id
         order[chat_id] = (last.created_at, last.id) if last is not None else ("", 0)
         chats.append({
             "id": chat_id, "title": _list_title(row, app.owner_id), "scope": row["scope"],
-            "state": row["state"], "until": row["when"], "unread": 0 if own else unread,
+            "state": row["state"], "until": row["when"], "unread": unread,
             "typing": app.dispatch.turn_running(chat_id),
             "last": {
                 "who": "Dom" if last.role == "assistant" else "You" if own else (last.sender_name or "Someone"),
@@ -226,7 +227,20 @@ async def list_chats(request: Request) -> dict:
         key=lambda chat: order[chat["id"]], reverse=True,
     )
     gone = await app.store.list_unreachable_chats(include_hidden=True)
+    # A side panel failure must not prevent the list from dropping revoked rooms.
+    summary = None
+    if panel:
+        try:
+            async with asyncio.timeout(2):
+                now = app.dispatch.now().astimezone(app.dispatch.presence.tz)
+                queue = await owner_queue.read(app, summaries=True)
+                queue.pop("sending")
+                vibe = await traits.vibe(app.home, app.store, now)
+                summary = await chat_summary(app, rows, now, queue=queue, vibe=vibe)
+        except Exception:
+            log.exception("could not load the DM panel")
     return {
+        "summary": summary,
         "chats": owner_dm + others,
         "more": {"unreachable": sum(not row["hidden"] for row in gone), "hidden": sum(bool(row["hidden"]) for row in gone)},
     }

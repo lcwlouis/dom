@@ -155,6 +155,8 @@ class _MigratedReply:
     typing_cps: float
     pac_turn: PacTurn | None = None  # what the reply was composed with: re-checked and linked when it is sent again
     follow_ups: list[int] = field(default_factory=list)  # the follow-up it was offered, not yet settled (dom.follow_ups)
+    memory_uses: memory_recall.Uses | None = None
+    count_memory: bool = True
 
 
 @dataclass
@@ -236,6 +238,7 @@ class TurnAttempt:
     repair_state: TurnRepairState = field(default_factory=TurnRepairState)
     follow_ups: list[int] = field(default_factory=list)  # the follow-up the note offered (dom.follow_ups.offer)
     memory_check: tuple[int, str] | None = None  # the fact the note's <memory_check> named: asked once a reply asks it
+    memory_uses: memory_recall.Uses | None = None  # the facts the note used: counted when its reply reaches the chat
 
     def commit(self) -> None:
         self.committed = True
@@ -329,11 +332,12 @@ class _CutOff:
     memory_check: tuple[int, str] | None
     pac: PacTurn | None  # the owner-status view it was composed with: a resend checks it again first (PAC §6.6)
     tell_effects: tuple[int, ...] = ()  # cut-off changes this tell message reports (shared MAX_TELL_ATTEMPTS budget)
+    memory_uses: memory_recall.Uses | None = None  # counted if a resend records the reply's first message
 
 
 def _reply_json(
     actions: Actions, *, pac_turn: PacTurn | None, follow_ups: list[int], memory_check: tuple[int, str] | None,
-    tell_effects: Sequence[int] = (),
+    tell_effects: Sequence[int] = (), memory_uses: memory_recall.Uses | None = None,
 ) -> str:
     """What `_reconcile_send` needs of a reply whose send is cut off (see `_CutOff`)."""
     studio = (
@@ -348,11 +352,16 @@ def _reply_json(
     }
     if tell_effects:
         payload["tell_effects"] = list(tell_effects)
+    if memory_uses is not None:
+        payload["memory_uses"] = memory_uses.as_json()
     return json.dumps(payload)
 
 
 def _cut_off(chat_id: int, text: str) -> _CutOff:
     data = json.loads(text)
+    uses = memory_recall.Uses.from_json(data.get("memory_uses"))
+    if "memory_uses" in data and uses is None:
+        raise ValueError("Invalid memory dependencies for pending reply")
     # model_copy, not validation: the reply was validated when composed, and validating it again could fold or
     # reinterpret its bubbles, so it would no longer be word for word.
     actions = Actions().model_copy(update={
@@ -367,15 +376,56 @@ def _cut_off(chat_id: int, text: str) -> _CutOff:
             chat_id, View(chat_id, lines=tuple(pac["lines"])), pac["withdrawn_mark"], "",
         ),
         tell_effects=tuple(int(effect_id) for effect_id in (data.get("tell_effects") or ())),
+        memory_uses=uses,
     )
 
 
-def _both(*hooks: Callable[[Any, StoredMessage], None]) -> Callable[[Any, StoredMessage], None]:
-    """Several `commit_with` hooks, run in the one record transaction."""
+def _both(*hooks: Callable[[Any, StoredMessage], None] | None) -> Callable[[Any, StoredMessage], None]:
+    """Several `commit_with` hooks, run in order in the one record transaction (None for none)."""
+    hooks = tuple(hook for hook in hooks if hook is not None)
+
     def run(conn: Any, msg: StoredMessage) -> None:
         for hook in hooks:
             hook(conn, msg)
     return run
+
+
+def _counts_uses(
+    owner_id: int | str, chat_id: int | str, thread_id: int | None, uses: memory_recall.Uses | None,
+) -> Callable[[Any, StoredMessage], None] | None:
+    """For `commit_with`, ahead of `send_progress`: a reply's memory uses count once, when its first message is
+    recorded, in that transaction. Check the pending send before advancing it. If a bubble, sticker or GIF has
+    already been recorded, even a resend after a crash (`_reconcile_send`) adds no further uses."""
+    if uses is None:
+        return None
+    key = (str(chat_id), 0 if thread_id is None else int(thread_id))
+
+    def count(conn: Any, _msg: StoredMessage) -> None:
+        row = conn.execute(
+            "SELECT sent, sticker_sent, gif_sent FROM pending_sends WHERE chat_id = ? AND topic = ?", key,
+        ).fetchone()
+        if row is not None and not any(row):
+            memory_recall.count_uses(conn, uses, owner_id, chat_id)
+
+    return count
+
+
+def _counts_once(
+    owner_id: int | str, chat_id: int | str, uses: memory_recall.Uses | None,
+) -> Callable[[Any, StoredMessage], None] | None:
+    """Count the first recorded message for studio-only replies and replies resumed in an upgraded group.
+    Neither has a pending send in the destination chat."""
+    if uses is None:
+        return None
+    done = False
+
+    def count(conn: Any, _msg: StoredMessage) -> None:
+        nonlocal done
+        if not done:
+            memory_recall.count_uses(conn, uses, owner_id, chat_id)
+            done = True
+
+    return count
 
 
 async def _settled(write: Awaitable[Any]) -> Any:
@@ -1601,6 +1651,11 @@ class Dispatcher:
         async with self._dispatch_slot(target_id, wait_media=False):
             if not await self._approved(target_id):
                 return
+            if reply.memory_uses is not None and not await app.store.pac_read(
+                memory_recall.still_valid, reply.memory_uses, app.config.owner_id, target_id, "group",
+            ):
+                await self._tell_cut_off(target_id, "The memory behind the reply changed during the group upgrade.")
+                return
             in_group = reply.ephemeral_recipient is None or await self._is_admin(target_id)
             pac_heard: tuple[int, ...] = ()
             if reply.pac_turn is not None:
@@ -1630,6 +1685,7 @@ class Dispatcher:
                         ephemeral_ineligible_reason=reply.ephemeral_ineligible_reason,
                         typed_already=executor.MAX_REPLY_TYPING_SECONDS, typing_cps=reply.typing_cps,
                         before_send=commit, on_sent=on_sent,
+                        commit_with=_counts_once(app.config.owner_id, target_id, reply.memory_uses) if reply.count_memory else None,
                     )
                 except Exception:
                     log.warning("could not deliver migrated reply in chat %s", target_id, exc_info=True)
@@ -2066,6 +2122,11 @@ class Dispatcher:
             if cut.pac is not None and not await app.active_context.still_valid(cut.pac)
             else None
         )
+        scope = store.scope_for(chat_id, "group" if chat_id < 0 else "private")
+        if why is None and cut.memory_uses is not None and not await store.pac_read(
+            memory_recall.still_valid, cut.memory_uses, app.config.owner_id, chat_id, scope,
+        ):
+            why = "the memory behind the reply changed or is no longer available to this chat"
         if why is not None:
             await self._give_up_send(chat_id, pending, cut, why)
             return False
@@ -2082,8 +2143,11 @@ class Dispatcher:
                 settled = True
                 await self._settle_carried(chat_id, cut)
 
-        scope = store.scope_for(chat_id, "group" if chat_id < 0 else "private")
-        hooks = [store.marks_read(chat_id, trigger, thread_id), store.send_progress(chat_id, thread_id)]
+        hooks = [
+            store.marks_read(chat_id, trigger, thread_id),
+            _counts_uses(app.config.owner_id, chat_id, thread_id, cut.memory_uses),
+            store.send_progress(chat_id, thread_id),
+        ]
         if cut.tell_effects:
             hooks.append(store.effects_told(cut.tell_effects))
         settles = _both(*hooks)
@@ -3062,6 +3126,8 @@ class Dispatcher:
                         typing_cps=typing_cps,
                         pac_turn=attempt.pac_turn,
                         follow_ups=weaves(actions),
+                        # Even after a recorded bubble, recheck the rest without counting this turn twice.
+                        memory_uses=attempt.memory_uses, count_memory=not confirmed and not private_in_group,
                     )
 
             if self._beat_reactions.get(chat_id) == newest.msg_id and actions.react:
@@ -3072,7 +3138,10 @@ class Dispatcher:
                     if not self._closing:
                         self._spawn(executor.deliver_studio(
                             app, chat_id, scope, thread_id, newest.msg_id, actions, on_sent, pac_turn=attempt.pac_turn,
-                            commit_with=read,
+                            # its words, when it has any, count the reply's memory uses (`_counts_uses`)
+                            commit_with=read if tracked or private_in_group else _both(read, _counts_once(
+                                app.config.owner_id, chat_id, attempt.memory_uses,
+                            )),
                         ))
 
             sticker_cooldown = app.config.dispatch.sticker_cooldown_seconds
@@ -3102,16 +3171,20 @@ class Dispatcher:
             pac_heard = await app.active_context.heard_at_send(chat_id) if attempt.pac_turn is not None else ()
             # A reply that will be recorded is noted before its first send and forgotten once the send settles. A send
             # cut off past its boundary leaves the note, and the chat's next dispatch finishes it (`_reconcile_sends`).
-            tracked = not actions.no_response and not (actions.private and chat_id < 0) and bool(
+            private_in_group = actions.private and chat_id < 0  # the owner's private answer: no use of the group's memory
+            tracked = not actions.no_response and not private_in_group and bool(
                 actions.bubbles or actions.sticker or actions.gif
             )
-            commit_with = _both(read, app.store.send_progress(chat_id, thread_id)) if tracked else read
+            commit_with = _both(
+                read, _counts_uses(app.config.owner_id, chat_id, thread_id, attempt.memory_uses),
+                app.store.send_progress(chat_id, thread_id),
+            ) if tracked else read
             try:
                 if tracked:
                     replaced = await _settled(app.store.begin_send(
                         chat_id, thread_id, newest.msg_id, at=self.now(), reply_json=_reply_json(
                             actions, pac_turn=attempt.pac_turn, follow_ups=weaves(actions),
-                            memory_check=attempt.memory_check,
+                            memory_check=attempt.memory_check, memory_uses=attempt.memory_uses,
                         ),
                     ))
                     if replaced is not None:  # every path settles the last one first: never lost without a word
@@ -4018,9 +4091,12 @@ class Dispatcher:
                         note += f"\n{answers.note(asks)}"
                 except Exception:
                     log.exception("could not check whether the owner answered an ask")
-            if recalled := await memory_recall.block_for_turn(
+            recalled, uses = await memory_recall.block_for_turn(
                 app, chat_id, scope, participants, [item.text for item in unread], layered,
-            ):
+            )
+            if attempt is not None:  # counted when this turn's reply reaches the chat (`_counts_uses`)
+                attempt.memory_uses = uses
+            if recalled:
                 note += f"\n{recalled}"
             if (check := await memory_recall.check_for_turn(app, chat_id, scope, layered)) is not None:
                 attempt.memory_check, block = check

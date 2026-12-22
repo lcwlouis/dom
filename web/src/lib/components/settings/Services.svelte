@@ -63,10 +63,12 @@
       </span>
     </InfoGlyph>
   </div>
-  <div class="grid gap-2 xl:grid-cols-2 xl:gap-4">
+{/if}
+<div class="grid gap-2 xl:grid-cols-2 xl:gap-4">
+  {#if view}
     {#each view.services as service (service.id)}
       <ServiceCard {service} revision={view.revision} onsaved={saved} />
     {/each}
-    <GoogleCard />
-  </div>
-{/if}
+  {/if}
+  <GoogleCard />
+</div>

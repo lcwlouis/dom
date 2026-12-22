@@ -13,7 +13,7 @@ import pytest
 
 from studio_service.config import Config, GIB, MIB, read_token
 from studio_service.http import VERSION, create_app
-from studio_service.memory import Reading, parse_vm_stat
+from studio_service.memory import DarwinMemory, Reading, VMStatistics64, available_bytes
 from studio_service.process import WorkerError
 from studio_service.service import DEADLINES, LowMemory, Studio
 from studio_service.sources import Sources
@@ -67,16 +67,48 @@ def client(studio, peer=PEER, *, authorized=True, extra_headers=None):
     )
 
 
-def test_vm_stat():
-    raw = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
-Pages free:                            166.
-Pages inactive:                     952632.
-Pages purgeable:                    142153.
-Pages speculative:                       0.
-"""
-    assert parse_vm_stat(raw) == (166 + 952632 + 142153) * 16384
-    with pytest.raises(ValueError):
-        parse_vm_stat(raw.replace("Pages inactive", "Pages active"))
+def test_available_memory_counts_what_vm_stat_reports():
+    stats = VMStatistics64(free_count=166 + 40, speculative_count=40, inactive_count=952632, purgeable_count=142153,
+                           active_count=7)
+    assert available_bytes(stats, 16384) == (166 + 952632 + 142153) * 16384
+    with pytest.raises(OSError):
+        available_bytes(VMStatistics64(free_count=1, speculative_count=2), 16384)
+    with pytest.raises(OSError):
+        available_bytes(stats, 0)
+
+
+def test_short_native_sample_is_unavailable():
+    import ctypes
+
+    def short_read(host, flavor, stats, count):
+        ctypes.cast(count, ctypes.POINTER(ctypes.c_uint32))[0] = VMStatistics64.speculative_count.offset // 4
+        return 0
+
+    memory = DarwinMemory.__new__(DarwinMemory)
+    memory.host, memory.page_size, memory.statistics = 1, 16384, short_read
+    with pytest.raises(OSError, match="incomplete"):
+        memory._available()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="host memory telemetry is macOS only")
+def test_native_sample_matches_vm_stat_and_process_groups():
+    import re
+    import subprocess
+
+    memory = DarwinMemory()
+    raw = subprocess.check_output(["/usr/bin/vm_stat"], text=True, timeout=5)
+    page = int(re.search(r"page size of ([0-9]+) bytes", raw)[1])
+    pages = dict(re.findall(r"(?m)^(Pages free|Pages inactive|Pages purgeable):\s+(\d+)\.$", raw))
+    assert memory.page_size == page
+    assert abs(memory._available() - page * sum(map(int, pages.values()))) < 2 * GIB  # moments apart
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+    try:
+        assert memory._members(child.pid) == [child.pid]
+        assert memory._sample({child.pid}).footprint > 0
+        assert memory._members(2**22) == []
+    finally:
+        child.kill()
+        child.wait()
 
 
 def test_reserve_and_token(config):

@@ -180,6 +180,9 @@ test("owner midnight in a UTC browser, old overdue reminders, all-day expiry and
   const late = page.getByRole("list", { name: "Overdue" });
   await expect(late).toContainText("15 Jan 2027, 23:30");
   await expect(late).toContainText("Sample 1");
+  const home = await read(page, "/api/home");
+  const overdue = reminders.filter(row => Date.parse(row.due_at) < Date.parse(clock)).length;
+  await page.route("**/api/home", route => route.fulfill({ json: { ...home, today: { ...home.today, overdue } } }));
   await page.goto("/app/today");
   await expect(page.getByRole("link", { name: /3 overdue/ })).toHaveAttribute("href", agenda);
   await expect(page.locator("h1")).toHaveCount(1);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import LazyPage from "$lib/components/LazyPage.svelte";
   import { look, provideLookScope } from "$lib/look.svelte";
   import Sidebar from "$lib/components/shell/Sidebar.svelte";
   import TopBar from "$lib/components/shell/TopBar.svelte";
@@ -13,37 +13,7 @@
   import { shell } from "$lib/shell.svelte";
   import { sidebar } from "$lib/sidebar.svelte";
   import { cn } from "$lib/utils";
-  import Access from "./routes/Access.svelte";
-  import Gallery from "./routes/Gallery.svelte";
-  import BetweenChats from "./routes/BetweenChats.svelte";
-  import Briefs from "./routes/Briefs.svelte";
   import Chat from "./routes/Chat.svelte";
-  import Chats from "./routes/Chats.svelte";
-  import Desk from "./routes/Desk.svelte";
-  import Files from "./routes/Files.svelte";
-  import Home from "./routes/Home.svelte";
-  import Memory from "./routes/Memory.svelte";
-  import Activities from "./routes/Activities.svelte";
-  import Carried from "./routes/Carried.svelte";
-  import World from "./routes/World.svelte";
-  import LayeredMemory from "./routes/LayeredMemory.svelte";
-  import OwnWork from "./routes/OwnWork.svelte";
-  import Reminders from "./routes/Reminders.svelte";
-  import Jobs from "./routes/Jobs.svelte";
-  import Plugins from "./routes/Plugins.svelte";
-  import PluginReview from "./routes/PluginReview.svelte";
-  import TracePage from "./routes/TracePage.svelte";
-  import Turns from "./routes/Turns.svelte";
-  import Usage from "./routes/Usage.svelte";
-  import Context from "./routes/Context.svelte";
-  import Spend from "./routes/Spend.svelte";
-  import Library from "./routes/Library.svelte";
-  import Waiting from "./routes/Waiting.svelte";
-  import Search from "./routes/Search.svelte";
-  import SecretEntry from "./routes/SecretEntry.svelte";
-  import Onboarding from "./routes/Onboarding.svelte";
-  import Settings from "./routes/Settings.svelte";
-  import Setup from "./routes/Setup.svelte";
 
   const isOnboarding = $derived(route.path === onboarding.href || route.path.startsWith(`${onboarding.href}/`));
   const setupModule = $derived(route.path.startsWith(`${setupWizard}/`) ? route.path.slice(setupWizard.length + 1).split("/")[0] : undefined);
@@ -94,13 +64,20 @@
     void route.path;
     if (isOnboarding) return; // setup mode serves only the wizard's routes: the shell's own would all be refused
     shell.refresh();
-    // Memory's Review badge (the Inbox's, with layered memory on), on Library's tab strip: the notes' Memory page, Review
-    // and the Inbox count it from the memory index they load; Library's other pages ask.
-    const counted = where.tab?.id === "review" || where.tab?.id === "inbox" || (where.tab?.id === "notes" && !shell.layered);
-    if (!aside && where.destination.id === "library" && where.tab && !counted) void shell.refreshReview();
   });
-  // Whether Settings → Carried history is in the navigation: asked once, then kept fresh by its own pages.
-  onMount(() => void (isOnboarding || shell.refreshCarried()));
+  const library = $derived(!aside && where.destination.id === "library");
+  // Files, Media and Briefs don't depend on which memory view is active.
+  const needsMode = $derived(library && route.path.startsWith("/app/memory"));
+  $effect(() => {
+    if (!library || !shell.known) return;
+    const id = where.tab?.id;
+    // The notes editor and Inbox already refresh these counts from their own reads.
+    if (id && id !== "review" && id !== "inbox" && (id !== "notes" || shell.layered)) {
+      const controller = new AbortController();
+      void shell.refreshReview(controller.signal);
+      return () => controller.abort();
+    }
+  });
   $effect(() => {
     if (isOnboarding) return;
     const poll = () => document.visibilityState === "visible" && shell.refresh();
@@ -142,7 +119,7 @@
     </StatusNote>
   </main>
 {:else if isOnboarding}
-  <Onboarding />
+  <LazyPage page={import("./routes/Onboarding.svelte")} props={{}} />
   <Toaster />
 {:else}
 <Tooltip.Provider delayDuration={250}>
@@ -182,71 +159,79 @@
       >
         {#if isGallery && new URLSearchParams(route.search).get("view") === "new-look"}
           <!-- Loaded only when opened: nobody else downloads the redesign's kit. -->
-          {#await import("./routes/GalleryNewLook.svelte") then kit}<kit.default />{/await}
+          <LazyPage page={import("./routes/GalleryNewLook.svelte")} props={{}} />
         {:else if isGallery}
-          <Gallery />
+          <LazyPage page={import("./routes/Gallery.svelte")} props={{}} />
         {:else if isWaiting}
-          <Waiting />
+          <LazyPage page={import("./routes/Waiting.svelte")} props={{}} />
         {:else if isSearch}
-          <Search />
+          <LazyPage page={import("./routes/Search.svelte")} props={{}} />
         {:else if isSecret}
-          <SecretEntry />
+          <LazyPage page={import("./routes/SecretEntry.svelte")} props={{}} />
         {:else if where.missing}
           <StatusNote class="mt-8" title="There's no page at this address" detail={`Nothing in Dom's dashboard lives at ${route.path}. The link may be old or mistyped.`}>
             <Button href="/app" variant="secondary">Open Chat</Button>
           </StatusNote>
+        {:else if needsMode && !shell.known}
+          {#if shell.unavailable}
+            <StatusNote tone="error" title="Couldn’t open Library">
+              <Button onclick={() => shell.refresh()}>Try again</Button>
+            </StatusNote>
+          {:else}
+            <p role="status" class="sr-only">Loading Library…</p>
+          {/if}
         {:else if where.tab?.id === "overview"}
-          <Home destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Home.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "talk"}
           <Chat destination={where.destination} tab={where.tab} />
         {:else if where.tab?.id === "chats"}
-          <Chats destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Chats.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "activities"}
-          <Activities destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Activities.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "carried"}
-          <Carried destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Carried.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "inbox" || where.tab?.id === "dom-life" || (where.tab?.id === "notes" && shell.layered)}
-          <LayeredMemory destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/LayeredMemory.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "world"}
-          <World destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/World.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "notes" || where.tab?.id === "review"}
-          <Memory destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Memory.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "settings"}
-          <Settings destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Settings.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "setup"}
-          {#key route.path}<Setup destination={where.destination} tab={where.tab} module={setupModule} />{/key}
+          {#key route.path}<LazyPage page={import("./routes/Setup.svelte")} props={{ destination: where.destination, tab: where.tab, module: setupModule }} />{/key}
         {:else if where.tab?.id === "access"}
-          <Access destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Access.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "desk"}
-          <Desk destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Desk.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "own-work"}
-          <OwnWork destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/OwnWork.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "reminders"}
-          <Reminders destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Reminders.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "jobs"}
-          <Jobs destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Jobs.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "files"}
-          <Files destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Files.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "between"}
-          <BetweenChats destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/BetweenChats.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "briefs"}
-          <Briefs destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Briefs.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "plugins" && review.length === 2}
-          {#key route.path}<PluginReview destination={where.destination} tab={where.tab} name={review[0]} digest={review[1]} />{/key}
+          {#key route.path}<LazyPage page={import("./routes/PluginReview.svelte")} props={{ destination: where.destination, tab: where.tab, name: review[0], digest: review[1] }} />{/key}
         {:else if where.tab?.id === "plugins"}
-          <Plugins destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Plugins.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "library"}
-          <Library destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Library.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "spend"}
-          <Spend destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Spend.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "usage"}
-          <Usage destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Usage.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "context"}
-          <Context destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Context.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {:else if where.tab?.id === "turns" && traced !== null}
-          <TracePage destination={where.destination} tab={where.tab} turnId={traced} />
+          <LazyPage page={import("./routes/TracePage.svelte")} props={{ destination: where.destination, tab: where.tab, turnId: traced }} />
         {:else if where.tab?.id === "turns"}
-          <Turns destination={where.destination} tab={where.tab} />
+          <LazyPage page={import("./routes/Turns.svelte")} props={{ destination: where.destination, tab: where.tab }} />
         {/if}
       </main>
     </div>

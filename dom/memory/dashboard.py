@@ -368,7 +368,7 @@ def fact_detail(conn: sqlite3.Connection, owner_id: int, fact_id: int) -> dict[s
                         "message": message})
     history = [
         {"unit": e[0], "op": e[1], "summary": e[2], "reason": e[3], "at": e[4], "who": ACTOR_LABELS.get(e[5], e[5]),
-         "undone": e[6] is not None, "event": e[7]}
+         "undone": e[6] is not None, "event": e[7], "inverse": e[5] == "undo"}
         for e in conn.execute(
             "SELECT e.unit_id, e.op, e.summary, e.reason, e.created_at, u.actor, e.undone_by_unit_id, e.id "
             "FROM memory_events e JOIN memory_change_units u ON u.id = e.unit_id WHERE e.fact_id = ? ORDER BY e.id DESC",
@@ -575,16 +575,23 @@ def resolve(conn: sqlite3.Connection, owner_id: int, item_id: int, action: str, 
         target = item["target_fact_id"]
         if target is None or db.fact_row(conn, target) is None:
             raise engine.Refused("no_such_fact")
+        if not db.live_dispute(conn, target, payload):
+            raise engine.Refused("not_open")
         if payload.get("op") == "outdated":
             unit.retire(target, reason="You agreed it's no longer true")
             fact_id = target
         else:
             old = db.fact_row(conn, target)
             fact_id = unit.add(old["about_entity_id"], item["proposed_text"], voice="said", source_kind="owner",
-                               kind=old["kind"], layer=old["layer"], confirmed=True, reason="You accepted the change",
+                               kind=old["kind"], layer=old["layer"], policy=old["demote_policy"],
+                               confirmed=True, reason="You accepted the change",
                                valid_until=engine.moved_day(old["valid_until"], old["text"], item["proposed_text"]),
                                event_date=engine.moved_day(old["event_date"], old["text"], item["proposed_text"]))
             if fact_id != target:
+                # add() may have reused a current row. Preserve the stronger of the two policies.
+                existing = db.fact_row(conn, fact_id)["demote_policy"]
+                if db.POLICIES.index(old["demote_policy"]) > db.POLICIES.index(existing):
+                    unit.set_policy(fact_id, old["demote_policy"], reason="Kept your movement rule")
                 unit.replace(target, fact_id, reason="You accepted the change")
         unit.inbox_resolve(item_id, "resolved", fact_id=fact_id)
     elif item["kind"] in ("unfiled", "import_fact") and action == "file":

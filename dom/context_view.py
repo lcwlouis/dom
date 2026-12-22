@@ -10,6 +10,7 @@ recorded hash is compared with the one before it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from typing import TYPE_CHECKING
 
@@ -21,11 +22,13 @@ from dom.tools import enabled_tools
 from dom.turn_log import prompt_hash
 
 if TYPE_CHECKING:
+    from dom.store.reading import TopicRows
     from dom.telegram.handlers import App
 
 SCOPES: tuple[Scope, ...] = ("owner_dm", "friend_dm", "group")
 SCOPE_LABELS = {"owner_dm": "Your DM", "friend_dm": "A friend's DM", "group": "A group"}
 CACHE_TURNS = 30  # how many of a chat's latest turns the cache series covers
+BATCH_TOPICS = 8  # on a 6,000-message fixture, separate reads were faster with two or four topics
 
 
 def _percent(part: int | None, whole: int | None) -> float | None:
@@ -65,16 +68,21 @@ def cache_series(rows: list[dict]) -> dict:
 
 async def _sheets(app: App) -> list[dict]:
     sheets = []
-    for scope in SCOPES:
-        text = await capabilities.sheet(app, scope, await enabled_tools(app, scope))
-        sheets.append({"scope": scope, "label": SCOPE_LABELS[scope], "text": text, "chars": len(text)})
+    # One plugin scan for the three scopes; each still keeps only the tools its own scope may see.
+    inventory = getattr(getattr(app, "plugins", None), "inventory", None)
+    async with inventory() if inventory is not None else contextlib.nullcontext():
+        for scope in SCOPES:
+            text = await capabilities.sheet(app, scope, await enabled_tools(app, scope))
+            sheets.append({"scope": scope, "label": SCOPE_LABELS[scope], "text": text, "chars": len(text)})
     return sheets
 
 
-async def _window(app: App, chat_id: int, thread_id: int | None, label: str | None) -> dict:
+async def _window(
+    app: App, chat_id: int, thread_id: int | None, label: str | None, topic_rows: TopicRows | None = None,
+) -> dict:
     """One window the model reads: the chat's, or one forum topic's (each keeps its own start and measured fixed part)."""
     config = app.config
-    view, fixed, projected = await window.preview(app.store, chat_id, config, thread_id)
+    view, fixed, projected = await window.preview(app.store, chat_id, config, thread_id, topic_rows=topic_rows)
     shown = [m for m in view.rows if not m.prompt_hidden]
     spoken = [m for m in shown if m.role != "event"]
     return {
@@ -94,9 +102,16 @@ async def _windows(app: App, chat_id: int) -> list[dict]:
     topics = await app.store.chat_topics(chat_id)
     sides = {row["thread_id"]: row["title"] for row in await side_threads.listed(app.store, chat_id)}
     main = await _window(app, chat_id, None, "General" if topics else None)
-    return [*([main] if main["messages"] or main["events"] or not topics else []),
-            *[await _window(app, chat_id, topic, f"Side thread: {sides[topic]}" if topic in sides else f"Topic {topic}")
-              for topic in topics]]
+    windows = [main] if main["messages"] or main["events"] or not topics else []
+    # A few individual previews are cheaper than gathering IDs for every topic up front.
+    rows = None
+    if len(topics) >= BATCH_TOPICS:
+        floor = await window.fresh_floor(app.store, chat_id)
+        rows = await app.store.topic_rows(chat_id, topics, app.config.window_size * window.FETCH_FACTOR, floor)
+    for topic in topics:
+        label = f"Side thread: {sides[topic]}" if topic in sides else f"Topic {topic}"
+        windows.append(await _window(app, chat_id, topic, label, rows))
+    return windows
 
 
 class _Prefixes:

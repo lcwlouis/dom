@@ -1,6 +1,5 @@
-import { getJSON, onExpired, onSessionEnd, type MemoryIndex, type ShellData, type ShellStatus } from "$lib/api";
+import { getJSON, onExpired, onSessionEnd, type ShellData, type ShellStatus } from "$lib/api";
 import { clearDrafts } from "$lib/components/chat/drafts";
-import { memoryReviewCount } from "$lib/components/waiting/review";
 import { toast } from "$lib/toast.svelte";
 
 /** What the navigation shows on every page: the count of things waiting for the owner, Dom's status (the pill and
@@ -28,9 +27,20 @@ class Shell {
    * until a reload signs in again. Nothing sets it back. */
   expired = $state(false);
 
+  unavailable = $state(false);
+  private generation = 0;
+  private applied = 0;
+
   async refresh(): Promise<void> {
+    const generation = ++this.generation;
     try {
       const answer = await getJSON<ShellData>("/api/shell");
+      // A slow successful read can open Library while the next poll is still in flight.
+      // Once a newer answer lands, an older one must never roll it back.
+      if (generation <= this.applied || this.expired) return;
+      this.applied = generation;
+      this.unavailable = false;
+      this.carried = answer.carried ?? false;
       this.waiting = answer.waiting;
       this.decisions = answer.queue?.decisions ?? answer.waiting;
       this.automaticSends = answer.queue?.automatic_sends ?? 0;
@@ -40,7 +50,7 @@ class Shell {
       this.session = answer.session ?? false;
       this.known = true;
     } catch {
-      // the pages say when Dom can't be reached; the dot just keeps its last answer
+      if (generation === this.generation) this.unavailable = true;
     }
   }
 
@@ -52,22 +62,14 @@ class Shell {
     toast.current = null;
   }
 
-  /** Library → Review's count, for the Memory pages that don't load the memory index themselves (the Memory page sets it as it loads). */
-  async refreshReview(): Promise<void> {
+  async refreshReview(signal: AbortSignal): Promise<void> {
     try {
-      this.review = memoryReviewCount(await getJSON<MemoryIndex>("/api/memory"));
+      const counts = await getJSON<{ review: number; inbox: number }>("/api/memory/badges", signal);
+      if (signal.aborted) return;
+      this.review = counts.review;
+      this.inbox = counts.inbox;
     } catch {
-      // the badge keeps its last count
-    }
-  }
-
-  /** Whether Carried history shows, from the Activities page model (its pages also set it as they load). */
-  async refreshCarried(): Promise<void> {
-    try {
-      const answer = await getJSON<{ has_history: boolean; settings: { mode: string } }>("/api/memory/activities");
-      this.carried = answer.has_history || answer.settings.mode !== "off";
-    } catch {
-      // the tab keeps its last state
+      // Keep the last counts on a transient failure.
     }
   }
 }

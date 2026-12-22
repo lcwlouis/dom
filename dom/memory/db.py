@@ -83,31 +83,43 @@ def inbox_row(conn: sqlite3.Connection, inbox_id: int) -> dict[str, Any] | None:
     return _row(conn, f"SELECT {', '.join(INBOX_COLUMNS)} FROM memory_inbox WHERE id = ?", (inbox_id,), INBOX_COLUMNS)
 
 
+def live_dispute(conn: sqlite3.Connection, fact_id: int, payload: dict[str, Any]) -> bool:
+    fact = fact_row(conn, fact_id)
+    return bool(fact and fact["status"] in ("current", "disputed")
+                and payload.get("version", fact["content_hash"]) == fact["content_hash"])
+
+
 def waiting_changes(conn: sqlite3.Connection) -> dict[int, str]:
     """Fact id -> the words a change waiting for the owner's OK would give it ("" for one that takes it out): an open
-    Disputed card or a pending memory-edit card on the fact. Each fact has one such question (R3-1)."""
+    Disputed card or a pending memory-edit card. Ignore an edit whose recorded version no longer matches, even
+    before stale proposals are closed. Unversioned cards still count as a waiting question (R3-1)."""
     found: dict[int, str] = {}
     for fact_id, text in conn.execute(
         "SELECT json_extract(body_json, '$.fact'), json_extract(body_json, '$.new') FROM proposals "
         "WHERE kind = 'memory_edit' AND status = 'pending' AND json_valid(body_json) "
-        "AND json_type(body_json, '$.fact') = 'integer' ORDER BY id",
+        "AND json_type(body_json, '$.fact') = 'integer' AND (json_extract(body_json, '$.version') IS NULL OR "
+        "json_extract(body_json, '$.version') = (SELECT content_hash FROM memory_facts "
+        "WHERE id = json_extract(body_json, '$.fact'))) ORDER BY id",
     ):
         found[int(fact_id)] = str(text or "")
     for fact_id, text, payload in conn.execute(
         "SELECT target_fact_id, proposed_text, payload_json FROM memory_inbox WHERE kind = 'disputed' "
         "AND state IN ('needs_owner', 'waiting') AND target_fact_id IS NOT NULL ORDER BY id",
     ):
-        op = (loads(payload) or {}).get("op")
+        request = loads(payload) or {}
+        if not live_dispute(conn, fact_id, request):
+            continue
+        op = request.get("op")
         found.setdefault(int(fact_id), "" if op == "outdated" else str(text or ""))
     return found
 
 
 def disputed(conn: sqlite3.Connection, fact_id: int) -> bool:
     """Whether an open Disputed card asks the owner about the fact (`waiting_changes`)."""
-    return conn.execute(
-        "SELECT 1 FROM memory_inbox WHERE kind = 'disputed' AND state IN ('needs_owner', 'waiting') AND target_fact_id = ?",
-        (fact_id,),
-    ).fetchone() is not None
+    return any(live_dispute(conn, fact_id, loads(row[0]) or {}) for row in conn.execute(
+        "SELECT payload_json FROM memory_inbox WHERE kind = 'disputed' AND state IN ('needs_owner', 'waiting') "
+        "AND target_fact_id = ?", (fact_id,),
+    ))
 
 
 def sources(conn: sqlite3.Connection, fact_id: int) -> list[dict[str, Any]]:
@@ -317,6 +329,19 @@ def facts(
          fact["heard_at"]) = row[len(FACT_COLUMNS):]
         out.append(fact)
     return out
+
+
+def fact_audiences(conn: sqlite3.Connection, ids: Sequence[int]) -> list[dict[str, Any]]:
+    """Only the columns visible_facts needs for a batch of recall candidates."""
+    fields = ("id", "about_entity_id", "visibility_override", "source_kind", "source_chat_id",
+              "entity_kind", "entity_default", "entity_chat")
+    rows = conn.execute(
+        "SELECT f.id, f.about_entity_id, f.visibility_override, f.source_kind, f.source_chat_id, "
+        "e.kind, e.default_visibility, e.telegram_chat_id FROM memory_facts f "
+        "JOIN memory_entities e ON e.id = f.about_entity_id "
+        f"WHERE f.id IN ({_marks(ids)}) AND f.status = 'current' AND f.layer IN ('hot', 'warm')", ids,
+    )
+    return [dict(zip(fields, row)) for row in rows]
 
 
 def audience(fact: dict[str, Any], owner_chat_id: str) -> str:

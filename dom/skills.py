@@ -35,6 +35,10 @@ _IGNORABLE = (
 
 def _visible(text: str) -> bool:
     """No invisible, bidi, tag, private-use, unassigned, control or line-separator characters (newline and tab aside)."""
+    # Source files and manifests are often entirely ASCII. For these, the
+    # only exceptions to printable characters are the two allowed separators.
+    if text.isascii():
+        return text.replace("\n", "").replace("\t", "").isprintable()
     return all(
         char in "\n\t" or (
             unicodedata.category(char) not in ("Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp")

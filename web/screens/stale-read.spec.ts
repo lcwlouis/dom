@@ -313,9 +313,9 @@ test("identical reads in flight together share one request", async ({ page }) =>
 });
 
 test("a read with its own signal, aborted as its page closes, holds up no other read of the same path", async ({ page }) => {
-  // The chat page reads /api/home with its own signal; leaving it aborts that read while Today asks for the same path.
+  // The chat page reads /api/chats with its own signal; leaving it aborts that read while All chats asks for the same path.
   let first = true;
-  await page.route("**/api/home", async (route) => {
+  await page.route("**/api/chats", async (route) => {
     if (first) {
       first = false;
       return; // never answered: aborted when the chat page closes
@@ -324,8 +324,8 @@ test("a read with its own signal, aborted as its page closes, holds up no other 
   });
   await page.goto("/app");
   await expect.poll(() => first).toBe(false);
-  await page.evaluate(() => { history.pushState({}, "", "/app/today"); dispatchEvent(new PopStateEvent("popstate")); });
-  await expect(page.getByRole("heading", { level: 1, name: "Good evening." })).toBeVisible();
+  await page.evaluate(() => { history.pushState({}, "", "/app/chats"); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.locator("#vibe-title")).toBeVisible();
 });
 
 test("signing out forgets the remembered reads and reads nothing more, without the expired screen", async ({ page }) => {

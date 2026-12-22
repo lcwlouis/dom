@@ -1,18 +1,18 @@
 <script lang="ts">
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import Monitor from "@lucide/svelte/icons/monitor";
-  import type { HomeData } from "$lib/api";
+  import type { ChatSummary } from "$lib/api";
   import { waitingTargetHref } from "$lib/deep-link";
   import { queueSentence } from "$lib/queue";
   import { ACTIVITY_LABELS } from "$lib/components/Orbit.svelte";
 
   // Dom right now, at the top of your DM's info: his presence and what he is doing in your DM (never another chat's
-  // activity), the vibe, what waits for your yes or no, and the desktop task he is on (GET /api/home).
-  let { home }: { home: HomeData | null } = $props();
+  // activity), the vibe, what waits for your yes or no, and the desktop task he is on (GET /api/chats/list).
+  let { home }: { home: ChatSummary | null } = $props();
   const stateWord = { online: "Online", asleep: "Asleep", offline: "Away" } as const;
 </script>
 
-{#if home && !home.setup}
+{#if home}
   <div class="grid gap-5">
     <section aria-labelledby="talk-profile">
       <h2 id="talk-profile" class="text-meta font-semibold text-muted-foreground">Dom right now</h2>

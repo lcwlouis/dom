@@ -39,19 +39,38 @@ func sessions(_ database: Database, _ key: SymmetricKey) throws -> [String: [Ses
     return found
 }
 
-func memberCount(_ database: Database, _ session: Int64) throws -> Int {
-    let query = "SELECT COUNT(DISTINCT ZMEMBERJID) FROM ZWAGROUPMEMBER WHERE ZCHATSESSION = ? AND typeof(ZMEMBERJID) = 'text'"
-    guard case .integer(let count) = try database.rows(query, [.integer(session)])[0][0] else { return 0 }
-    return Int(count)
+/// Aggregate only the groups eligible for listing. Bound the number of SQLite parameters per read.
+private func memberCounts(_ database: Database, _ groups: [Int64]) throws -> [Int64: Int] {
+    var counts = [Int64: Int]()
+    let batch = 500
+    for start in stride(from: 0, to: groups.count, by: batch) {
+        let ids = groups[start..<min(start + batch, groups.count)]
+        let slots = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        let query = """
+            SELECT ZCHATSESSION, COUNT(DISTINCT ZMEMBERJID) FROM ZWAGROUPMEMBER
+            WHERE ZCHATSESSION IN (\(slots)) AND typeof(ZMEMBERJID) = 'text'
+            GROUP BY ZCHATSESSION
+            """
+        try database.each(query, ids.map(Value.integer)) { row in
+            if case .integer(let session) = row[0], case .integer(let count) = row[1] {
+                counts[session] = Int(count)
+            }
+        }
+    }
+    return counts
 }
 
 /// The chats that can be allowed: name, kind, members and last activity. No messages are read.
 func listing(_ database: Database, _ key: SymmetricKey) throws -> [[String: Any]] {
     var chats = [[String: Any]]()
-    for (id, matches) in try sessions(database, key) {
+    let all = try sessions(database, key)
+    let counts = try memberCounts(database, all.values.compactMap { matches in
+        matches.count == 1 && matches.first?.kind == "group" ? matches.first?.pk : nil
+    })
+    for (id, matches) in all {
         guard matches.count == 1, let session = matches.first, let kind = session.kind else { continue }
         var chat: [String: Any] = ["id": id, "name": session.name, "kind": kind, "last": iso(session.last)]
-        chat["members"] = kind == "group" ? try memberCount(database, session.pk) : NSNull()
+        chat["members"] = kind == "group" ? (counts[session.pk] ?? 0) : NSNull()
         chats.append(chat)
     }
     return chats.sorted {

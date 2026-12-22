@@ -1,0 +1,1 @@
+- **Faster dashboard loads.** Dom compresses the dashboard’s versioned scripts and styles for browsers that support gzip. Your browser can reuse those files on later visits. Personal content and dashboard data still load afresh.

@@ -73,7 +73,7 @@ async def test_every_write_needs_auth_a_same_origin_json_request(make_app, brows
 
 
 @pytest.mark.parametrize("path", [
-    "/api/memory", "/api/memory/file?file=SOUL.md", "/api/memory/index/estimate",
+    "/api/memory", "/api/memory/badges", "/api/memory/file?file=SOUL.md", "/api/memory/index/estimate",
     "/api/memory/index/progress", "/api/memory/doctor", "/api/chats",
 ])
 async def test_reads_need_the_dashboard_auth(make_app, browser, path):
@@ -282,6 +282,7 @@ async def test_import_uses_the_shared_pipeline_and_limits_then_review_decides_in
         assert body["message"].startswith("Imported 2 facts from claude. Skipped 1 duplicate.") and body["count"] == 2
         assert [fact["text"] for fact in body["imports"][0]["facts"]] == ["Owns a kettle", "Likes book clubs"]
         assert body["imports"][0]["service"] == "Claude"
+        assert (await client.get("/api/memory/badges")).json() == {"review": 1, "inbox": 0}
         events = await app.store.get_recent_chat_window(OWNER)
         assert any(e.role == "event" and "Imported 2 facts from claude" in e.text for e in events)
         for service, name, raw, expected in (
