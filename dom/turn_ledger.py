@@ -892,7 +892,7 @@ def _names_build(text: str, item: dict) -> bool:
 
 # The owner asking about a build, or a sentence about one: what makes a bare "done" or "it's running" a build claim.
 _BUILD_TALK = re.compile(
-    r"\b(?:builds?|built|plugins?|did it work|is it (?:ready|done|live|working|built)|how did it go)(?![-\w])",
+    r"\b(?:builds?|built|plugins?|did it work|is it (?:ready|done|live|working|built))(?![-\w])",
     re.I,
 )
 # A whole message that asks after work without naming anything ("ready yet?", "any update?", "so?"): about whatever
@@ -904,7 +904,7 @@ _STATUS_ASK = re.compile(
     r"|any (?:updates?|news|luck|progress)(?: yet)?"
     r"|how(?:'s| is) it(?: (?:going|looking|coming along))?|how(?:'s| are) things(?: (?:going|looking))?"
     r"|what(?:'s| is) the status|where are we(?: at)?"
-    r"|did it (?:go through|work|finish)|(?:has|is) it (?:gone through|done|finished)(?: yet)?"
+    r"|how did it go|did it (?:go through|work|finish)|(?:has|is) it (?:gone through|done|finished)(?: yet)?"
     r"|can i (?:use|try|open) it(?: now| yet)?|approved,? now)"
     r"\s*[?!.]*\s*",
     re.I,

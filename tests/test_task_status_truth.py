@@ -519,7 +519,7 @@ async def test_a_declined_card_is_closed_whatever_else_ran_on_the_project(make_a
 
 # ---- review round 3: short asks about what's in flight, a card mid-start ---------------------------------------------
 
-TERSE = ["ready yet?", "done yet?", "any update?", "can i use it now?", "so?", "how's it looking", "did it go through?",
+TERSE = ["how did it go?", "ready yet?", "done yet?", "any update?", "can i use it now?", "so?", "how's it looking", "did it go through?",
          "what's the status", "ok approved, now?"]
 CLAIMS = ["yep, all done!", "it's ready", "it's finished and working"]
 RUNNING_LINE = "it's still running, so nothing is built or tested yet. i'll tell you what my checks say when it's done."
@@ -644,3 +644,12 @@ async def test_short_completion_needs_a_receipt_for_a_queued_build(draft):
 @pytest.mark.parametrize("draft", ["finished yesterday?", "it isn't ready now", "finished reading that book", "not done yet"])
 async def test_a_question_denial_or_other_subject_can_stand(draft):
     assert await said(draft, owner="is the score board ready?", active_desktop_tasks=(QUEUED,)) == [draft]
+
+
+@pytest.mark.parametrize("draft", ["finished, and it was a good book", "done, it was fun", "done, milk's on the list"])
+async def test_an_old_build_does_not_take_over_a_conversation_about_something_else(draft):
+    assert await said(draft, builds=[FAILED | {"at": ago(hours=8)}], owner="how did it go?") == [draft]
+
+
+async def test_an_actual_build_question_still_checks_an_old_receipt():
+    assert await said("finished", builds=[FAILED | {"at": ago(hours=8)}], owner="how did the score board go?") == [FAILED_LINE]

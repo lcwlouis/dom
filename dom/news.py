@@ -23,7 +23,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 from zoneinfo import ZoneInfo
 
 from dom import reflection, webread
@@ -72,10 +72,36 @@ def queries(where: str) -> list[str]:
     return [f"top news today in {where}", f"events in {where} in the next few days"]
 
 
+_PUBLISHER = re.compile(r"\s+[|–—-]\s+([a-zA-Z0-9][a-zA-Z0-9 .'-]{2,39})$")
+_PUNCTUATION = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-"})
+
+
+def _headline(result: Result) -> str:
+    """Drop a trailing publication name only when the source domain corroborates it.
+
+    An arbitrary clause after a dash can reverse the headline's meaning. Never shorten the model's answer
+    to make it match, or add words from that answer to the news file.
+    """
+    title = _flat(result.title)
+    suffix = _PUBLISHER.search(title)
+    if suffix and len((headline := title[:suffix.start()]).split()) >= 3:
+        label = re.sub("[^a-z0-9]", "", suffix[1].lower())
+        source = {word.replace("-", "") for word in result.domain.lower().split(".")[:-1] if len(word) >= 3}
+        if label in source or label.removeprefix("the") in source:
+            return headline
+    return title
+
+
 def _excerpt(headline: object, title: str) -> bool:
-    """True when `headline` is the title or a trim of it: the same words in the same order, covering enough of it."""
-    said, whole = _norm(str(headline or "")), _norm(title)
-    return bool(said) and said in whole and len(said) >= OVERLAP * len(whole)
+    """Compare the copied headline with the source, accepting punctuation and the listing's XML escapes."""
+    if not isinstance(headline, str):
+        return False
+    whole = _norm(title).translate(_PUNCTUATION)
+    for quote in (headline, unescape(headline)):
+        said = _norm(quote).translate(_PUNCTUATION)
+        if said and said in whole and len(said) >= OVERLAP * len(whole):
+            return True
+    return False
 
 
 def parse(reply: object, found: list[Result], limit: int = MAX_LINES) -> list[Item]:
@@ -96,8 +122,11 @@ def parse(reply: object, found: list[Result], limit: int = MAX_LINES) -> list[It
             day = date.fromisoformat(str(entry.get("date")))
         except ValueError:
             continue
-        title = _title(result.title)
-        if _excerpt(entry.get("headline"), result.title) and safe(title, result.domain):
+        headline = _headline(result)
+        title, quote = _title(headline), entry.get("headline")
+        if safe(title, result.domain) and (_excerpt(quote, headline) or (
+            headline != result.title and _excerpt(quote, result.title)
+        )):
             used.add(number)
             kept.append(Item(day.isoformat(), title, result.domain))
         if len(kept) == limit:
