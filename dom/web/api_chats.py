@@ -205,11 +205,10 @@ async def list_chats(request: Request, panel: bool = True) -> dict:
     if not any(row["id"] == app.owner_id for row in rows):
         rows.insert(0, {"id": app.owner_id, "title": "Your DM", "scope": "owner_dm", "state": "offline", "when": ""})
     chats, order = [], {}
+    previews = await app.store.chat_previews(row["id"] for row in rows)
     for row in rows:
         chat_id = row["id"]
-        unread = 0 if chat_id == app.owner_id else (await app.store.get_unread(chat_id))[0]
-        newest, _ = await app.store.get_recent_chat_messages(chat_id, 1)
-        last = newest[0] if newest else None
+        unread, last = previews[str(chat_id)]
         own = chat_id == app.owner_id
         order[chat_id] = (last.created_at, last.id) if last is not None else ("", 0)
         chats.append({
@@ -314,9 +313,8 @@ RECENT_MESSAGES = 20
 
 async def _scope(app, chat_id: int) -> str:
     """The scope of an approved or unreachable chat; 404 for one the bot has no row for."""
-    chat = next((row for row in (await _chats(app))["rows"] if row["id"] == chat_id), None)
-    if chat is not None:
-        return chat["scope"]
+    if await app.store.is_listed_chat(chat_id):
+        return app.store.scope_for(chat_id, "group" if chat_id < 0 else "private")
     unreachable = await app.store.list_unreachable_chats(include_hidden=True)
     match = next((row for row in unreachable if int(row["chat_id"]) == chat_id), None)
     if match is None:

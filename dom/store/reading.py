@@ -74,6 +74,7 @@ _MAYBE_UNREAD = (
     "(SELECT t.thread_id FROM chat_topic_reads t WHERE t.chat_id = :chat))"
 )
 _UNREAD_ROW = "m.chat_id = :chat AND m.is_deleted = 0 AND m.is_command = 0 AND m.role = 'user'"
+PREVIEW_BATCH = 8  # rooms per statement of chat_previews; few, as an unread count can scan a long history under the lock
 
 
 @dataclass
@@ -414,6 +415,37 @@ class ReadingMixin:
             (chat_id, after_id, *narrow_args, limit),
         ).fetchall()
         return [_row_to_message(r) for r in rows]
+
+    async def chat_previews(self, chat_ids: Iterable[int | str]) -> dict[str, tuple[int, StoredMessage | None]]:
+        """What the chat list shows of each room: its unread count, as `get_unread` counts it (always 0 for the owner's
+        DM, whose messages are his own), and its newest visible message, as `get_recent_chat_messages` finds it. Each
+        statement reads PREVIEW_BATCH rooms, and the store's lock is free between them."""
+        rooms = [str(chat_id) for chat_id in chat_ids]
+        found: dict[str, tuple[int, StoredMessage | None]] = {}
+        for start in range(0, len(rooms), PREVIEW_BATCH):
+            found.update(await self._run(self._chat_previews, rooms[start:start + PREVIEW_BATCH]))
+        return found
+
+    def _chat_previews(self, rooms: list[str]) -> dict[str, tuple[int, StoredMessage | None]]:
+        # Each room is an arm of its own with its own parameter, so the unread rule stays as it is and SQLite still reads
+        # a room's cursors once. Taking the room from an outer row instead would look them up again for every message.
+        unread, _ = self._unread_clause(None, False)
+        arms = []
+        for place, room in enumerate(rooms):
+            own = self._is_owner_chat(room)
+            hide = "" if own else f" AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+            count = "0" if own else f"(SELECT COUNT(*) FROM messages m WHERE {_UNREAD_ROW}{unread}{hide})"
+            arms.append((
+                f"SELECT :chat AS room, {count} AS unread_count, {_MESSAGE_COLUMNS_M} "
+                "FROM (SELECT 1) LEFT JOIN messages m ON m.id = (SELECT m.id FROM messages m WHERE m.chat_id = :chat "
+                f"AND m.is_deleted = 0 AND m.role IN {_roles(False)}{hide} ORDER BY m.id DESC LIMIT 1)"
+            ).replace(":chat", f":chat{place}"))
+        rows = self._conn.execute(
+            " UNION ALL ".join(arms), {f"chat{place}": room for place, room in enumerate(rooms)},
+        ).fetchall()
+        return {
+            row["room"]: (row["unread_count"], _row_to_message(row) if row["id"] is not None else None) for row in rows
+        }
 
     async def chat_participant_names(self, chat_id: int | str, *, but: int | None = None) -> list[list[str]]:
         """For each person who has written in this chat (`but` one of them), the names and Telegram handles they go by

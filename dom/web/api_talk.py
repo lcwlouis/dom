@@ -192,6 +192,16 @@ async def _chat(app, chat: int | None) -> dict:
     return found
 
 
+async def _listed_id(app, chat: int | None) -> int:
+    """The id of the chat `_chat` would find, or its 404, without loading every room: the page polls this."""
+    if chat is None or chat == app.owner_id:
+        return app.owner_id
+    resolved = int(await app.store.resolve_chat_id(chat))
+    if resolved != app.owner_id and not await app.store.is_listed_chat(resolved):
+        raise HTTPException(404, "Unknown chat.")
+    return resolved
+
+
 @router.get("/api/talk")
 async def read_talk(
     request: Request,
@@ -211,8 +221,8 @@ async def read_talk(
     messages still arrives. The main chat leaves its side threads' messages out and lists the threads; `thread` reads
     one of them instead, with the message it started from."""
     app = owner_app(request)
-    shown = await _chat(app, chat)
-    chat_id, full = shown["id"], shown["scope"] == "owner_dm"
+    chat_id = await _listed_id(app, chat)
+    full = chat_id == app.owner_id
     if side_from is not None:
         preview = await _new_side_thread(app, chat_id, full, side_from)
         if not request_id:
