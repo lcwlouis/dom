@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { ModelSettings, ProviderSetup } from "../src/lib/api";
 
 function reads(page: Page) {
   const paths: string[] = [];
@@ -99,16 +100,28 @@ test("a successful shell response opens Memory even with the next poll in flight
 for (const action of ["Edit", "Remove"]) {
   test(`a delayed settings refresh invalidates an open provider ${action} on revision change`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 950 });
+    // The provider lifecycle test removes Spare box on the shared preview server. Give this page its own
+    // unused provider on both reads so only the revision changes, regardless of test order or sharding.
+    const provider: ProviderSetup = {
+      name: "Revision fixture", kind: "openai", type: "chat", base_url: "http://revision.fixture:8000/v1",
+      api_key_env: null, key_set: false, is_local: true, saved: true, listable: true, uses: [],
+      capabilities: { effort: "per_model", efforts: [], default_effort: null, listing: true },
+    };
+    let hold = false;
+    const pending: Array<() => Promise<void>> = [];
+    await page.route("**/api/models", async route => {
+      const response = await route.fetch();
+      const data: ModelSettings = await response.json();
+      data.providers.push(provider);
+      if (hold) pending.push(() => route.fulfill({ response, json: { ...data, revision: "changed" } }));
+      else await route.fulfill({ response, json: data });
+    });
     await page.goto("/app/system?section=providers");
-    const button = page.getByRole("button", { name: action + " Spare box" });
+    const button = page.getByRole("button", { name: action + " " + provider.name, exact: true });
     await expect(button).toBeVisible();
     await page.getByRole("link", { name: "Services", exact: true }).click();
     await expect(page.locator("#google-title")).toBeVisible();
-    const pending: Array<() => Promise<void>> = [];
-    await page.route("**/api/models", async route => {
-      const data = await (await route.fetch()).json();
-      pending.push(() => route.fulfill({ json: { ...data, revision: "changed" } }));
-    });
+    hold = true;
     await page.getByRole("link", { name: "Providers", exact: true }).click();
     await expect.poll(() => pending.length).toBe(1);
     await button.click();
