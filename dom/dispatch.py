@@ -31,7 +31,7 @@ from dom import (
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
-from dom.actions import SEEN, Actions, Bubble, SendFile, asked_media, asks_for_media, asks_for_sticker, promises_edit
+from dom.actions import SEEN, Actions, Bubble, SendFile, asked_media, asks_for_media, asks_for_sticker
 from dom.active_context.service import PacTurn, View
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
 from dom.follow_ups import FollowUps
@@ -4420,6 +4420,7 @@ class Dispatcher:
             thread_id=newest.thread_id if newest is not None else None,
             task_mode_active=task is not None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
+            edit_withheld=mixed_edit,
             recent_builds=tuple(recent_builds),
             work_now=partial(self._work_now, chat_id) if scope == "owner_dm" and chat_id == app.owner_id else None,
             card_now=self._card_now if scope == "owner_dm" and chat_id == app.owner_id else None,
@@ -4556,9 +4557,6 @@ class Dispatcher:
                 if attempt is None and ctx.t3_notes:
                     notice = self._spawn(self._send_coding_notice(chat_id, ctx.t3_notes), committed=True)
                     await asyncio.shield(notice)
-        if mixed_edit and any(promises_edit(b.text) for b in actions.bubbles):
-            turn_log.step("Unrecorded revision promise blocked")
-            actions = Actions(bubbles=[Bubble(text=revisions.NO_EDIT)])
         # A lost reply is evidence about delivery only. For a bare lookup nudge
         # without a fresh tool result, give uncertainty instead of guessing.
         if (lookup_gap and turn_intent is not None and turn_intent.lookup_nudge and attempt is not None

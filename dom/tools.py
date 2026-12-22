@@ -153,6 +153,7 @@ class TurnCtx:
     task_mode_active: bool = False
     active_reminders: tuple[dict, ...] = ()
     active_desktop_tasks: tuple[dict, ...] = ()
+    edit_withheld: bool = False  # the owner asked how the work goes and for an edit at once: no tool may queue the edit
     recent_builds: tuple[dict, ...] = ()  # builds waiting on a start card, then the latest receipts (dom.projects.summary)
     # Reads the two above again, as they stand now: the claim check uses it just before a reply goes out.
     work_now: Callable[[], Awaitable[tuple[tuple[dict, ...], tuple[dict, ...]]]] | None = None

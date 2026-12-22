@@ -518,3 +518,133 @@ async def test_mixed_edit_never_promises_work_without_a_revision(make_app, answe
         assert not await app.store.pending_proposals("desktop_task")
     finally:
         await worker.close()
+
+
+ASK_BOTH = "Is the build done? Can you update the footer?"
+NOT_QUEUED = "I haven't queued a change. Can you send the task ID and exact edit in a separate message?"
+
+
+async def mixed(app, answer, *, ask=ASK_BOTH, change=None, **fields) -> str:
+    """The reply to a status question with an edit in it, while one task runs. The task itself never changes."""
+    worker, task, _ = await running(app)
+    app.dispatch.jev = None
+    if change:
+        app.store._conn.execute(f"UPDATE desktop_tasks SET {change} WHERE id = ?", (task,))
+    before = await task_row(app, task)
+    bubbles = [{"text": text} for text in ([answer] if isinstance(answer, str) else answer)]
+    app.client.replies = iter([{"content": json.dumps({"bubbles": bubbles, **fields})}] * 2)
+    try:
+        line = await request(app, ask)
+        assert await task_row(app, task) == before and len(await app.store.desktop_tasks(OWNER)) == 1
+        assert not await app.store.pending_proposals("desktop_task")
+        return line
+    finally:
+        await worker.close()
+
+
+@pytest.mark.parametrize(("answer", "status"), [
+    ("Still running. I'll queue the footer change.", "Still running."),
+    ("Still running. I’ll add the footer change to the queue.", "Still running."),
+    ("It’s still running, and I'll update the footer after.", "It’s still running."),
+    ("I'll update the footer in a bit, but it's still running.", "it's still running."),
+    ("Not yet, the build is still running. I'll change the footer once it lands.", "Not yet, the build is still running."),
+    ("Nope, still running - I'll queue that edit.", "Nope, still running."),
+    (["your build's still going.", "I'll make the footer smaller next."], "your build's still going."),
+    ("Still running. I'll get that queued for you.", "Still running."),
+    ("Still running, I'm queueing the footer change now.", "Still running."),
+    ("Still running. I've queued the footer change.", "Still running."),
+    ("Still running. The footer change is queued.", "Still running."),
+])
+async def test_a_true_status_outlives_a_false_promise_to_queue_the_edit(make_app, answer, status):
+    line = await mixed(make_app(), answer)
+    assert line == f"{status}\n{NOT_QUEUED}"
+
+
+async def test_the_status_stays_when_the_edit_reads_as_a_removal(make_app):
+    """The removal is also a request the claim check knows: it cut the whole sentence, status and all."""
+    line = await mixed(make_app(), "It's still running, and I'll remove the footer now.",
+                          ask="Is the build done? And remove the footer")
+    assert line == f"It's still running.\n{NOT_QUEUED}"
+
+
+@pytest.mark.parametrize("answer", [
+    # Nothing beside a cut promise may still say yes to the edit, or say more than the task record shows.
+    "Yes. I'll update the footer.", "Sure! I'll update the footer.", "On it, I'll update the footer.",
+    "Done. I'll update the footer too.", "It's done. I'll update the footer.", "Got it. I'll queue the footer change.",
+    "The footer will be smaller by tonight. I'll update it now.", "It's almost there, I'll update the footer.",
+    "The build is still queued. I'll update the footer.",  # it is running
+    "It's queued. I'll update the footer.",  # reads as the edit
+    "The footer update is still running. I'll add the rest.", "The tide-chart build is still running. I'll update it.",
+    "Task #d0123456789abcde is still running. I'll update it.", "Is it still running? I'll update the footer.",
+    "If it's still running, fine. I'll update the footer.", "It isn't running. I'll update the footer.",
+    '"Still running." I\'ll update the footer.',
+])
+async def test_only_a_status_the_record_backs_outlives_the_promise(make_app, answer):
+    line = await mixed(make_app(), answer, react="👍")
+    assert line == NOT_QUEUED
+
+
+async def test_a_kept_status_carries_no_reaction_that_would_say_yes(make_app):
+    app = make_app()
+    line = await mixed(app, "Still running. I'll queue the footer change.", react="👍")
+    assert line == f"Still running.\n{NOT_QUEUED}"
+    assert not app.bot.of("react")
+
+
+@pytest.mark.parametrize(("change", "answer", "status"), [
+    ("project = 'owner/reading-log'", "The reading log is still running. I'll update the footer.",
+     "The reading log is still running."),
+    ("project = 'owner/reading-log'", "the reading-log build isn't ready yet, I'll queue that.",
+     "the reading-log build isn't ready yet."),
+    ("status = 'waiting_owner'", "It's still waiting on you. I'll update the footer.", "It's still waiting on you."),
+    ("status = 'waiting_owner'", "Still running. I'll update the footer.", ""),
+    ("status = 'done', finished_at = created_at", "Still running. I'll update the footer.", None),
+])
+async def test_the_status_is_checked_against_the_named_task(make_app, change, answer, status):
+    line = await mixed(make_app(), answer, change=change)
+    if status is None:  # nothing is in flight, so this is no edit of running work and the check does not apply
+        assert NOT_QUEUED not in line
+    else:
+        assert line == (f"{status}\n{NOT_QUEUED}" if status else NOT_QUEUED)
+
+
+async def test_a_task_that_ends_while_dom_composes_is_not_said_to_run(make_app, monkeypatch):
+    app = make_app()
+    read = app.dispatch._work_now
+
+    async def ended(chat_id):
+        tasks, builds = await read(chat_id)
+        return (), builds
+
+    monkeypatch.setattr(app.dispatch, "_work_now", ended)
+    line = await mixed(app, "Still running. I'll queue the footer change.")
+    assert line == NOT_QUEUED
+
+
+@pytest.mark.parametrize("answer", [
+    "Still running. Send me the footer text and the task ID separately?", "Still running. No change is queued.",
+    "Still running. I haven't queued the footer change.", "You said “I'll queue it”, but nothing is queued. Which task?",
+])
+async def test_an_honest_mixed_answer_is_left_alone(make_app, answer):
+    line = await mixed(make_app(), answer)
+    assert line == answer
+
+
+@pytest.mark.parametrize(("answer", "sent"), [
+    ("Still running. The footer change is queued.", "Still running. The footer change is queued."),
+    ("Still running. I'll queue the footer change.", f"Still running.\n{NOT_QUEUED}"),
+])
+async def test_a_change_recorded_earlier_may_be_said_as_queued_but_not_promised(make_app, answer, sent):
+    revisions = json.dumps([{"number": 1, "attempt": 1, "delta": "Change the footer.", "at": "2026-01-01T00:00:00+00:00"}])
+    line = await mixed(make_app(), answer, change=f"revisions_json = '{revisions}'")
+    assert line == sent
+
+
+def test_two_tasks_in_different_states_need_a_name():
+    from dom.turn_ledger import _progress_said
+
+    tasks = [{"id": "d" + "0" * 15, "status": "running", "project": "owner/tide-chart"},
+             {"id": "d" + "1" * 15, "status": "queued", "project": "owner/reading-log"}]
+    said = ["Still running.", "The tide chart is still running.", "the reading log is still running.",
+            f"#{tasks[1]['id']} is still queued.", "neither is done", "not done yet."]
+    assert _progress_said(said, tasks) == "The tide chart is still running. not done yet."

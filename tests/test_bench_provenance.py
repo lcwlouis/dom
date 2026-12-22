@@ -258,3 +258,16 @@ def test_receipt_replacing_entire_answer_gets_no_model_credit():
         assert attribute(calls, steps, sent(line)).label == "stand-in"
         assert attribute(calls, steps, sent(line, private=True)).label == "unattributed"
         assert attribute(calls, ["final"], sent(line)).label == "unattributed"
+
+
+def test_a_status_kept_beside_the_edit_refusal_is_the_model_s_words_cut():
+    from dom.desktop.revisions import NO_EDIT
+
+    calls = [chat(answer("not yet, it's still queued, and i'll make the dates bold later.", react="👍"))]
+    steps = [provenance.EDIT_NOT_QUEUED, "final"]
+    kept = attribute(calls, steps, sent(f"not yet, it's still queued.\n{NO_EDIT}"))
+    assert (kept.label, kept.reason, kept.bubbles_from) == ("edited", "revision clarification", 0)
+    assert attribute(calls, steps, sent(NO_EDIT)).label == "stand-in"
+    assert attribute(calls, steps, sent(f"it's done.\n{NO_EDIT}")).label == "unattributed"
+    assert attribute(calls, steps, sent(f"not yet, it's still queued.\n{NO_EDIT}", react="👍")).label == "unattributed"
+    assert attribute(calls, ["final"], sent(f"not yet, it's still queued.\n{NO_EDIT}")).label == "unattributed"

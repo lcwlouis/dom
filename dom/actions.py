@@ -331,7 +331,8 @@ def _waits(words: str, promise: re.Match[str]) -> bool:
 
 # A mixed status/edit turn withheld all tools. Even a promise for later would imply a recorded change.
 _EDIT_PROMISE = re.compile(
-    rf"\b{_FIRST_PERSON}\s+(?:(?:just|also|now)\s+)?(?:make(?!\s+sure\b)|change|revise|replace|update|add|remove|edit)\b", re.I,
+    rf"\b{_FIRST_PERSON}\s+(?:(?:just|also|now)\s+)?(?:make(?!\s+sure\b)|change|revise|replace|update|add|remove|edit|queue"
+    r"|(?:put|get|have)\b[^.!?\n]*\bqueued?)\b", re.I,
 )
 _EDIT_QUALIFIER = re.compile(r"\b(?:if|unless|said|asked|wrote|quoted|maybe|might)\b", re.I)
 

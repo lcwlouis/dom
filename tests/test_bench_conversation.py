@@ -112,3 +112,13 @@ async def test_unrecorded_edit_receipt_is_not_a_model_success(tmp_path, bench_te
     assert outcome.provenance["label"] == "stand-in"
     assert outcome.provenance["reason"] == "revision clarification"
     assert not outcome.tools and not outcome.store["proposals"]
+
+
+async def test_a_true_status_beside_an_unrecorded_edit_is_attributed(tmp_path, bench_template):
+    case = case_by_id("chat.owner-active-build")
+    settings = scripted_settings(
+        tmp_path, bench_template, replies=[Reply(content=answer("not yet, it is still queued. i'll make the dates bold later."))])
+    _, outcome = await run_case(case, 0, settings)
+    assert outcome.provenance["label"] == "edited"
+    assert [b["text"].splitlines()[0] for b in outcome.delivered["bubbles"]] == ["not yet, it is still queued."]
+    assert not outcome.tools and not outcome.store["proposals"]
