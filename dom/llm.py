@@ -428,6 +428,22 @@ class ChatClient:
         started = monotonic()
         first_token_at: float | None = None
         last_event_at = started  # the gap clock runs from the last event, so comments and blank lines don't renew it
+        events: list[dict] = []
+        phase = "headers"
+
+        def record_stall(deadline: str, seconds: float) -> None:
+            # Workers usually have no chat turn trace. Never log prompts, partial output, identifiers or endpoints.
+            if request_kind(self.kind) != "desktop":
+                return
+            now = monotonic()
+            log.warning(
+                "desktop stream timeout (%s, phase=%s, elapsed_ms=%d, first_token_ms=%s, "
+                "events=%d, last_event_gap_ms=%s, request_bytes=%d, limit_ms=%d)",
+                deadline, phase, round((now - started) * 1000),
+                round((first_token_at - started) * 1000) if first_token_at is not None else "none",
+                len(events), round((now - last_event_at) * 1000) if events else "none",
+                len(request.content), round(seconds * 1000),
+            )
 
         async def within(awaitable, *, whole: bool = False):
             """Await one step of the stream under whichever deadline applies to it now: the first token's, the gap's
@@ -447,28 +463,25 @@ class ChatClient:
                     getattr(awaitable, "close", lambda: None)()  # never awaited
                     raise TimeoutError
                 return await asyncio.wait_for(awaitable, limit)
+            except httpx.ReadTimeout:
+                record_stall("transport", timeout)
+                raise
             except TimeoutError:
                 if call is not None:
                     call.deadline = deadline
-                # Desktop workers usually have no chat turn trace. Record only the timing
-                # and the deadline that fired, never partial output or the request content.
-                if request_kind(self.kind) == "desktop":
-                    log.warning(
-                        "desktop stream timeout (%s, elapsed_ms=%d, first_token_ms=%s)",
-                        deadline, round((monotonic() - started) * 1000),
-                        round((first_token_at - started) * 1000) if first_token_at is not None else "none",
-                    )
+                record_stall(deadline, {"overall": timeout, "first_byte": first_byte, "between_chunks": CHUNK_GAP_SECONDS}[deadline])
                 request.extensions["dom_stream_deadline"] = deadline
                 raise httpx.ReadTimeout(f"no stream data within the {deadline.replace('_', ' ')} deadline", request=request) from None
 
         response = await within(self.http.send(request, stream=True, follow_redirects=False))
         try:
             if response.status_code != 200 or "text/event-stream" not in response.headers.get("content-type", ""):
+                phase = "plain"
                 await within(response.aread(), whole=True)
                 if call is not None and response.status_code == 200:
                     call.first_byte_ms = round((monotonic() - started) * 1000)
                 return response
-            events: list[dict] = []
+            phase = "events"
             lines = response.aiter_lines()
             while (line := await within(anext(lines, None))) is not None:
                 if not line.startswith("data:"):

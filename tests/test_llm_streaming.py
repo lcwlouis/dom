@@ -586,3 +586,48 @@ async def test_desktop_stall_is_diagnosable_even_without_a_turn_trace(quick, cap
     assert reply["content"] == "hi" and attempts == ["home", "cloud"]
     assert f"desktop stream timeout ({phase}," in caplog.text and "elapsed_ms=" in caplog.text
     assert "private" not in caplog.text and "31234" not in caplog.text
+
+
+@pytest.mark.parametrize("phase", ["headers", "plain", "events"])
+async def test_desktop_deadline_records_only_the_stalled_read_and_timings(phase, quick, caplog):
+    from dom.usage import model_request
+
+    async def handler(request):
+        if phase == "headers":
+            await asyncio.Event().wait()
+        if phase == "plain":
+            return httpx.Response(200, stream=Stream(["hidden text"], {0: 9}))
+        return streaming(sse(chunk({"content": "hidden text"}), chunk(finish="stop")), {1: 9})
+
+    async def allowed():
+        return True
+
+    with model_request("desktop", 31234, allowed):
+        with pytest.raises(httpx.ReadTimeout):
+            await client(handler).complete([{"role": "user", "content": "hidden brief"}], [], timeout=0.25, once=True)
+    lines = [record.message for record in caplog.records if "desktop stream timeout" in record.message]
+    assert len(lines) == 1
+    line = lines[0]
+    assert f"phase={phase}," in line
+    assert "request_bytes=" in line and "limit_ms=" in line and "elapsed_ms=" in line
+    if phase == "events":
+        assert "events=1," in line and "last_event_gap_ms=none" not in line
+    else:
+        assert "events=0," in line and "last_event_gap_ms=none" in line
+    assert all(secret not in line for secret in ("hidden", "31234", "home", "http"))
+
+
+async def test_transport_read_timeout_keeps_its_original_failure_and_privacy(caplog):
+    from dom.usage import model_request
+
+    def handler(request):
+        raise httpx.ReadTimeout("unlogged detail", request=request)
+
+    async def allowed():
+        return True
+
+    with model_request("desktop", 31234, allowed):
+        with pytest.raises(httpx.ReadTimeout, match="unlogged detail"):
+            await client(handler).complete([], [], timeout=10, once=True)
+    warning = next(record.message for record in caplog.records if "desktop stream timeout" in record.message)
+    assert "(transport, phase=headers," in warning and "unlogged detail" not in warning
