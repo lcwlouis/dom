@@ -4141,14 +4141,14 @@ class Dispatcher:
                 if await artifacts.card_in_thread(app.store, app.owner_id, newest.reply_to_msg_id, newest.thread_id):
                     note += "\nThe owner replied to an artifact card. " + SELECTED_EDIT
         # The one reminder or goal this message points at, found by code, with a tool that takes only its new time.
-        pointed: tuple[contextual.Action, ...] = ()
+        pointed = contextual.Offer()
         if (in_owner_dm and chat_id == app.owner_id and answers_unread and attempt is not None and newest is not None
                 and any(tool.name in ("remind", "goals") for tool in tools)):
-            pointed, pointed_note = await contextual.offered(
+            pointed = await contextual.offered(
                 app.store, app.owner_id, newest, [item.msg_id for item in unread], self.reminders,
             )
-            if pointed_note:
-                note += f"\n{pointed_note}"
+            if pointed.note:
+                note += f"\n{pointed.note}"
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
         media_offered: set[str] = set()  # media kinds this turn's note offers
@@ -4311,7 +4311,7 @@ class Dispatcher:
                 answers_unread and attempt is not None,
             ) if in_owner_dm else None,
             artifact_request=newest if in_owner_dm and answers_unread and attempt is not None else None,
-            contextual=pointed,
+            contextual=pointed.actions, date_only=pointed.date_only,
             thread_id=newest.thread_id if newest is not None else None,
             task_mode_active=task is not None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),

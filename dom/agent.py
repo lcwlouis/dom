@@ -466,6 +466,10 @@ def _turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
     if offered.get("jobs") is JOBS_TOOL:
         overrides["jobs"] = ctx.job_selection.schema(ctx, JOBS_TOOL)
     # A contextual tool is only a schema: its call runs as the tool it is pinned to (`Action.pinned`).
+    if ctx.date_only:
+        for name in ("remind", "goals"):
+            if name in offered:
+                overrides[name] = contextual.list_schema(name)
     pointed = [item.schema for item in ctx.contextual if item.tool in offered]
     if "draft_plugin" in offered and "page_capabilities" in offered:
         from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, checked_draft_schema, draft_before_page_check

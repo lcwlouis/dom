@@ -172,6 +172,7 @@ class TurnCtx:
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
     # What the owner's message points at, each with its own tool (`dom.contextual`), found by code when the turn is composed.
     contextual: tuple[contextual.Action, ...] = ()
+    date_only: bool = False
     change: contextual.Change | None = None  # set only while a pinned call of one of those runs
     _request_token: object = field(default_factory=object, repr=False, compare=False)
 
@@ -372,8 +373,8 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     if (ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.reminders is None
             or ctx.sender_id not in (None, ctx.owner_id)):
         return "error: reminders are available only in the owner's DM"
-    if contextual.PIN in args:
-        return await contextual.run(_remind, args, ctx)
+    if contextual.guarded(args, ctx):
+        return await contextual.run(_remind, args, ctx, "reminder")
     action = args.get("action", "create")
     if action not in ("list", "create", "update", "cancel"):
         return "error: use list, create, update or cancel"
@@ -710,8 +711,8 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
         or (ctx.sender_id is not None and ctx.sender_id != ctx.owner_id)
     ):
         return "error: goals are available only in the owner's DM"
-    if contextual.PIN in args:
-        return await contextual.run(_goals, args, ctx)
+    if contextual.guarded(args, ctx):
+        return await contextual.run(_goals, args, ctx, "goal")
     action = args.get("action")
     if action in _GOAL_FIELDS and (unused := sorted(
         key for key, value in args.items() if key not in _GOAL_FIELDS[action] and not _placeholder(value)

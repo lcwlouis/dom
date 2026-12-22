@@ -49,10 +49,10 @@ async def dom_said(app, msg_id: int, about: str | None, *, thread=None, chat=OWN
 async def turn(app, msg_id: int, text: str, *, reply=None, thread=None, beside=()):
     """The turn that answers a stored owner message, with whatever it was offered."""
     ctx = await request_turn(app, msg_id, thread=thread, reply=reply, text=text)
-    actions, note = await contextual.offered(
+    offer = await contextual.offered(
         app.store, OWNER, ctx.artifact_request, [*beside, msg_id], app.dispatch.reminders,
     )
-    return replace(ctx, reminders=app.dispatch.reminders, contextual=actions), note
+    return replace(ctx, reminders=app.dispatch.reminders, contextual=offer.actions, date_only=offer.date_only), offer.note
 
 
 async def ask(app, ctx, args: dict | str, name: str | None = None) -> str:
@@ -209,8 +209,8 @@ async def test_only_the_owners_own_written_message_points_at_anything(make_app, 
     ctx, _ = await turn(app, 2, "make it 6pm", reply=1)
     write(app, f"UPDATE messages SET {column} = ? WHERE id = ?", value, ctx.artifact_request.id)
     before = snapshot(app)
-    actions, _ = await contextual.offered(app.store, OWNER, ctx.artifact_request, [2], app.dispatch.reminders)
-    assert actions == ()
+    offer = await contextual.offered(app.store, OWNER, ctx.artifact_request, [2], app.dispatch.reminders)
+    assert offer.actions == ()
     # The turn that was composed before the row changed can't write either.
     assert (await ask(app, ctx, {"when": SIX})).startswith("error:")
     assert snapshot(app) == before and receipts(app) == []
@@ -221,7 +221,7 @@ async def test_another_owner_is_offered_nothing_and_changes_nothing(make_app):
     row = await remind(app)
     await dom_said(app, 1, about(row))
     ctx, _ = await turn(app, 2, "make it 6pm", reply=1)
-    assert await contextual.offered(app.store, FRIEND, ctx.artifact_request, [2], app.dispatch.reminders) == ((), "")
+    assert await contextual.offered(app.store, FRIEND, ctx.artifact_request, [2], app.dispatch.reminders) == contextual.Offer()
     before = snapshot(app)
     for wrong in ({"sender_id": FRIEND}, {"scope": "friend_dm"}, {"chat_id": GROUP}, {"owner_id": FRIEND}):
         assert (await ask(app, replace(ctx, **wrong), {"when": SIX})).startswith("error:")
@@ -477,9 +477,9 @@ async def test_a_repeat_after_a_restart_and_a_later_edit_never_moves_it_back(mak
     await app.dispatch.close()
     restart(app, Model(), minutes=5)
     # The row as this start reads it, with no memory of the first turn.
-    fresh, _ = await contextual.offered(app.store, OWNER, ctx.artifact_request, [2], app.dispatch.reminders)
-    assert fresh[0].made["value"] == SIX_UTC and "already changed its time" in fresh[0].note(app.dispatch.reminders)
-    ctx = replace(ctx, contextual=fresh, reminders=app.dispatch.reminders)
+    fresh = await contextual.offered(app.store, OWNER, ctx.artifact_request, [2], app.dispatch.reminders)
+    assert fresh.actions[0].made["value"] == SIX_UTC and "already changed its time" in fresh.note
+    ctx = replace(ctx, contextual=fresh.actions, date_only=fresh.date_only, reminders=app.dispatch.reminders)
     assert json.loads(await ask(app, ctx, {"when": SIX}))["note"] == contextual.ALREADY
     current = await app.store.get_reminder(OWNER, row["id"])
     await app.dispatch.reminders.update(row["id"], {"when": "2026-01-03T08:00"}, expected_created_at=current["created_at"])
@@ -619,7 +619,7 @@ async def test_the_usual_tools_still_work_beside_an_offered_one(make_app):
     app = make_app()
     row, aim = await remind(app), await goal(app)
     await dom_said(app, 1, about(row))
-    ctx, _ = await turn(app, 2, "make it 6pm", reply=1)
+    ctx, _ = await turn(app, 2, "make it 6pm and rename it Ferns. Rename the kite goal Fly it", reply=1)
     edit = {"action": "update", "id": row["public_id"], "when": SIX, "text": "Ferns"}
     result = json.loads(await ask(app, ctx, edit, "remind"))
     assert (result["text"], result["when"]) == ("Ferns", SIX_UTC)
@@ -670,6 +670,8 @@ async def test_a_reply_to_a_delivered_reminder_moves_it_and_a_reply_to_that_move
     await handlers.handle_message(app, answering(app, 50, text, message["msg_id"]))
     await drain_dispatch(app.dispatch)
     assert "reschedule_reminder" in tool_names(model.requests[0]) and "remind" in tool_names(model.requests[0])
+    ordinary = {t["function"]["name"]: t["function"]["parameters"] for t in model.requests[0]["tools"]}
+    assert ordinary["remind"]["properties"]["action"]["enum"] == ["list"]
     assert (await app.store.get_reminder(OWNER, row["id"]))["due_at"] == SIX_UTC
     assert sent_texts(app)[-1] == "Moved the ferns to tomorrow at 6pm."
     assert len(model.requests) == 2  # never asked to set a second reminder
@@ -862,3 +864,69 @@ async def test_a_whole_turn_moves_a_goal_and_its_reminders_and_the_reply_points_
     assert (await app.store.get_goal(aim["id"]))["target_date"] == "2026-02-08"
     assert (await app.store.get_reminder(OWNER, once["id"]))["due_at"] == "2026-02-06T09:00:00+00:00"
     assert (await last_said(app))["origin"] == about(aim)
+
+
+@pytest.mark.parametrize("case", ["retarget", "cancel", "wording", "duplicate", "other-goal", "stale", "second-time"])
+async def test_plain_tools_cannot_bypass_a_time_only_reply(make_app, case):
+    app = make_app()
+    row, other, aim = await remind(app), await remind(app, "Lunch"), await goal(app)
+    await dom_said(app, 1, about(row))
+    ctx, _ = await turn(app, 2, "make it 6pm", reply=1)
+    args = {"action": "update", "when": SIX, "id": row["public_id"]}
+    tool = "remind"
+    if case == "retarget":
+        args["id"] = other["public_id"]
+    elif case == "cancel":
+        args = {"action": "cancel", "id": row["public_id"]}
+    elif case == "wording":
+        args["text"] = "Reworded"
+    elif case == "duplicate":
+        args = {"action": "create", "text": "Another reminder", "when": SIX}
+    elif case == "other-goal":
+        tool, args = "goals", {"action": "update", "goal_id": aim["public_id"], "target_date": "2026-01-04"}
+    elif case == "stale":
+        write(app, "UPDATE reminders SET text='Edited' WHERE id=?", row["id"])
+    elif case == "second-time":
+        assert not (await ask(app, ctx, {"when": SIX})).startswith("error:")
+        args["when"] = "2026-01-03T18:00"
+    before = snapshot(app)
+    response = await ask(app, ctx, args, tool)
+    assert snapshot(app) == before
+    assert response.startswith("error:")
+
+
+@pytest.mark.parametrize("text", ["what time is this?", "don't move it to 6pm", "did you move this to 6pm?", "ok thanks"])
+async def test_read_only_reply_never_offers_or_makes_a_change(make_app, text):
+    app = make_app()
+    row = await remind(app)
+    await dom_said(app, 1, about(row))
+    ctx, _ = await turn(app, 2, text, reply=1)
+    before = snapshot(app)
+    assert not ctx.contextual
+    assert json.loads(await ask(app, ctx, {"action": "list"}, "remind"))["reminders"]
+    assert (await ask(app, ctx, {"action": "update", "id": row["public_id"], "when": SIX}, "remind")).startswith("error:")
+    assert snapshot(app) == before and receipts(app) == []
+
+
+async def test_ambiguous_time_change_cannot_be_solved_by_guessing_an_id(make_app):
+    app = make_app()
+    row = await remind(app)
+    await remind(app, when="2026-01-05T09:00")
+    ctx, _ = await turn(app, 2, "move Water the ferns to 6pm")
+    before = snapshot(app)
+    assert not ctx.contextual
+    result = await ask(app, ctx, {"action": "update", "id": row["public_id"], "when": SIX}, "remind")
+    assert snapshot(app) == before and result.startswith("error:")
+
+
+async def test_plain_goal_update_uses_the_same_receipt_and_cannot_retarget(make_app):
+    app = make_app()
+    first, second = await goal(app), await goal(app, "New goal")
+    await dom_said(app, 1, about(first))
+    ctx, _ = await turn(app, 2, "a week later", reply=1)
+    args = {"action": "update", "goal_id": first["public_id"], "target_date": "2026-02-08"}
+    assert json.loads(await ask(app, ctx, args, "goals"))["target_date"] == "2026-02-08"
+    assert len(receipts(app)) == 1
+    before = snapshot(app)
+    assert (await ask(app, ctx, {**args, "goal_id": second["public_id"]}, "goals")).startswith("error:")
+    assert snapshot(app) == before

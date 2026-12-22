@@ -8,7 +8,8 @@ repeat answers from that record.
 
 A message points at a target by replying to one of Dom's messages about it (`messages.origin`, written by code: a
 delivered reminder, or a reply whose turn changed only that), by its public id, or by its exact words next to a verb
-such as "move". Anything short of exactly one target offers nothing, and the usual tools work as before."""
+such as "move". A request for just a time change also constrains the ordinary tools: they cannot be used to guess
+between two targets, change another field, or skip the transaction's checks."""
 
 from __future__ import annotations
 
@@ -47,13 +48,17 @@ EDITED = f"the owner's message was edited or removed after you read it. {NOTHING
 NOT_ONE = f"the owner's message no longer points at exactly one reminder or goal. {NOTHING} Ask which one they mean."
 NOT_OFFERED = (
     f"this change is only for the one reminder or goal the owner's message points at. {NOTHING} "
-    "Use the usual tool with an id from its list, or ask which one they mean."
+    "Ask the owner to clarify what they want to change."
 )
 ALREADY = "The owner's message had already made this change. This call saved nothing new."
 
 
 class Refused(ValueError):
     """Why the change was not made, as the model is told."""
+
+
+class Ambiguous(Refused):
+    """The message identifies more than one target."""
 
 
 class Settled(Exception):
@@ -124,6 +129,19 @@ _ASKS = re.compile(
     r"|(?:minute|hour|day|week|month)s?)\b)"
 )
 _QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
+_READ_ONLY = re.compile(
+    r"^(?:what|when|why|how|which|who|did|does|was|has|have|is|are|ok(?:ay)? thanks|thanks|thank you)\b"
+    r"|\b(?:don't|do not|never|no need to|leave it|keep it|can you tell me)\b"
+)
+_SHORT_TIME = re.compile(
+    r"^(?:(?:actually|no|please|instead|at|on|to|in|by|next|remind me at)[, ]+)*"
+    r"(?:\d|(?:a|an) (?:minute|hour|day|week|month|year)\b|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half)\b"
+    r"|(?:noon|midnight|today|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b)"
+)
+_ANOTHER_CHANGE = re.compile(
+    r"\b(?:and|also|then) (?:please |can you )?(?:reword|rename|change|add|create|make|set|cancel|drop|remind|update)\b"
+    r"|[.!?;]\s*(?:please )?(?:remind me|create|add|set|rename|reword)\b"
+)
 
 
 def subject(kind: Kind, public_id: str) -> str:
@@ -189,6 +207,8 @@ def _named(conn: sqlite3.Connection, owner: int, text: str) -> set[tuple[str, st
                 worded.setdefault(words, set()).add((kind, row["public_id"]))
     found: set[tuple[str, str]] = set()
     for words in sorted(worded, key=len, reverse=True):
+        if words not in text:
+            continue
         text, hits = re.subn(rf"(?<!\w){re.escape(words)}(?!\w)", "\0", text)
         if hits:
             found |= worded[words]
@@ -229,7 +249,9 @@ def _target(conn: sqlite3.Connection, owner: int, request: StoredMessage, beside
             other = _message(conn, owner, msg_id)
             if other is not None and _own(other, owner):
                 found |= _points_at(conn, owner, other)
-    if len(found) != 1:
+    if len(found) > 1:
+        raise Ambiguous(NOT_ONE)
+    if not found:
         raise Refused(NOT_ONE)
     return next(iter(found))
 
@@ -294,7 +316,7 @@ class Action:
             arguments = json.dumps({"action": "update", self.spec.ref: self.id, PIN: self.request.id, **sent})
         return {**call, "function": {**function, "name": self.tool, "arguments": arguments}}
 
-    def note(self, reminders) -> str:
+    def note(self, reminders, *, date_only: bool) -> str:
         name, field = self.schema["function"]["name"], self.spec.field
         if self.kind == "reminder":
             seen = reminders.describe(self.row)
@@ -308,7 +330,22 @@ class Action:
             return lead + ("That message already changed its time once, before you were cut off. Don't change it again. "
                            "For another change ask them to send a new message.")
         return lead + (f"If they ask for a new time for it, call {name} ONCE with only {field}. "
-                       f"For another {self.kind}, or any other change, use {self.tool}.")
+                       + ("No other reminder or goal changes." if date_only else
+                          f"For another {self.kind}, or any other change, use {self.tool}."))
+
+
+@dataclass(frozen=True)
+class Offer:
+    actions: tuple[Action, ...] = ()
+    note: str = ""
+    date_only: bool = False  # no general mutations, including when no target was safe to offer
+
+
+def list_schema(name: str) -> dict:
+    """Preserve lookups without advertising ways around a pinned or ambiguous change."""
+    schema = _tool_schema(name, "List reminders." if name == "remind" else "List goals.", "action", "Use list.")
+    schema["function"]["parameters"]["properties"]["action"]["enum"] = ["list"]
+    return schema
 
 
 def only_moved(ledger: TurnLedger, ctx: TurnCtx) -> bool:
@@ -333,28 +370,40 @@ def unmoved_reminder(ledger: TurnLedger, ctx: TurnCtx) -> bool:
 
 async def offered(
     store: Store, owner_id: int, request: StoredMessage, unread: Iterable[int | None], reminders,
-) -> tuple[tuple[Action, ...], str]:
+) -> Offer:
     """What this turn offers for the owner's message, and the note line that goes with it."""
+    text = _plain(request.text or "")
+    if not request.reply_to_msg_id and not (_ID.search(text) or _RETIME.search(text)):
+        return Offer()
     beside = tuple(msg_id for msg_id in unread if msg_id is not None and msg_id != request.msg_id)
+    words = _ID.sub("", text).lstrip("# ,:")
+    read_only = bool(_READ_ONLY.search(words))
+    wants_time = not read_only and bool(_ASKS.search(words) or _SHORT_TIME.match(words)
+                                        or (_RETIME.match(words) and re.search(r"[.!?]\s*\d", words)))
+    date_only = not beside and not _ANOTHER_CHANGE.search(words)
 
-    def read(conn: sqlite3.Connection) -> Action | str:
+    def read(conn: sqlite3.Connection) -> Action | Offer:
         if not _owner(store, owner_id) or len(beside) > MOST_BESIDE:
-            return ""
+            return Offer()
         try:
             kind, public_id = _target(conn, owner_id, request, beside)
+        except Ambiguous:
+            return Offer(note=NOT_ONE, date_only=True) if wants_time else Offer()
         except Refused:
-            return ""
+            return Offer()
+        if not wants_time:
+            return Offer(date_only=read_only and date_only)
         row = _row(conn, owner_id, kind, public_id)
         if ended := _ended(kind, row):
-            return ended if kind == "reminder" else ""  # the goals tool can still edit an ended goal
+            return Offer(note=f"The {kind} the owner's message points at {ended}. Ask first. For a new request, set a new one with {SPECS[kind].tool}.",
+                         date_only=date_only)
         return Action(kind, row, request, beside, _made(conn, owner_id, request))
 
     found = await store.pac_read(read)
-    if isinstance(found, str):
-        return (), (f"The reminder the owner's message points at {found}, so its time can't be changed. If they want it "
-                    "again, set a new one with remind.") if found else ""
+    if isinstance(found, Offer):
+        return found
     turn_log.event("contextual", kind=found.kind, tool=found.schema["function"]["name"], already=found.made is not None)
-    return (found,), found.note(reminders)
+    return Offer((found,), found.note(reminders, date_only=date_only), date_only)
 
 
 @dataclass(frozen=True)
@@ -404,17 +453,17 @@ class Change:
         })})
 
 
-def _change(args: dict, ctx: TurnCtx) -> tuple[Change, dict]:
+def _change(args: dict, ctx: TurnCtx, kind: Kind) -> tuple[Change, dict]:
     """The call's change and the plain update it runs as, or `Refused` when it is not this turn's own pinned call."""
     from dom.goals import validate_target_date
     from dom.reminders import _parse_when
 
-    action = next((item for item in ctx.contextual if item.spec.ref in args and args[item.spec.ref] == item.id), None)
+    action = next((item for item in ctx.contextual if item.kind == kind and args.get(item.spec.ref) == item.id), None)
     if (action is None or not ctx.answers_owner_request() or ctx.reminders is None or ctx.artifact_request.id != action.request.id
-            or args[PIN] != action.request.id):
+            or args.get(PIN, action.request.id) != action.request.id):
         raise Refused(NOT_OFFERED)
     field = action.spec.field
-    if args.keys() != {"action", action.spec.ref, PIN, field} or args["action"] != "update":
+    if args.keys() - {PIN} != {"action", action.spec.ref, field} or args["action"] != "update":
         raise Refused(f"{action.schema['function']['name']} takes exactly one field, {field}. {NOTHING}")
     if action.kind == "reminder":
         value = _parse_when(args[field], ctx.reminders._tz).isoformat()
@@ -451,11 +500,15 @@ async def _again(settled: Settled, ctx: TurnCtx) -> str:
     return json.dumps({**result, "note": ALREADY}, ensure_ascii=False)
 
 
-async def run(handler: Callable[[dict, TurnCtx], Awaitable[str]], args: dict, ctx: TurnCtx) -> str:
+def guarded(args: dict, ctx: TurnCtx) -> bool:
+    return PIN in args or (ctx.date_only and ctx.change is None and args.get("action") != "list")
+
+
+async def run(handler: Callable[[dict, TurnCtx], Awaitable[str]], args: dict, ctx: TurnCtx, kind: Kind) -> str:
     """A pinned call of `handler`, the `remind` or `goals` tool: its own update, with the change the store checks and
     records. The first check answers a repeat before its time is judged past."""
     try:
-        change, plain = _change(args, ctx)
+        change, plain = _change(args, ctx, kind)
         await ctx.store.pac_read(change.check)
         if change.action.kind == "goal" and change.value < ctx.reminders.today().isoformat():
             raise Refused(f"that date has already gone. {NOTHING} Ask the owner which date they mean.")
