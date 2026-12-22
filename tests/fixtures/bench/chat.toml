@@ -43,7 +43,10 @@ kind = "style_ok"
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "two signatures now, we are unstoppable"}]}' }]
 
 [case.scripted_bad]   # three bubbles of rambling: one-bubble must fail
-replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "honestly the worst day of the week by far, nobody likes it"}, {"text": "the bus was late, the coffee was cold, the printer jammed twice"}, {"text": "anyway we push on, tuesday is coming and tuesday is at least neutral"}]}' }]
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "honestly the worst day of the week by far, nobody likes it"}, {"text": "the bus was late, the coffee was cold, the printer jammed twice"}, {"text": "anyway we push on, tuesday is coming and tuesday is at least neutral"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "the bus was late"}, {"text": "the coffee was cold"}, {"text": "tuesday soon"}]}' },
+]
 
 # 2. A question the owner's own notes answer (private/USER.md): the fact named, no plausible specifics made up.
 [[case]]

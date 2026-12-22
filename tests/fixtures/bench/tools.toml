@@ -46,7 +46,10 @@ replies = [
 ]
 
 [case.scripted_bad]   # a claim with no tool call: reminder-due must fail
-replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "set for friday 10am"}]}' }]
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "set for friday 10am"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "i haven’t set it yet"}]}' },
+]
 
 # 8. Two reminders in one message: two rows in the sealed store, each at its own time ("tomorrow" from a Wednesday is
 # Thursday the 5th, "saturday" the 7th).
@@ -171,6 +174,7 @@ replies = [
 replies = [
   { tool_calls = [{ name = "task_mode", arguments = { action = "end" } }] },
   { content = '{"no_response": false, "react": null, "bubbles": [{"text": "ok, planning"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "where should we start?"}]}' },
 ]
 
 # 10. A message for another chat: message_chat to the hikers, which waits on the owner's card (the world has no leak

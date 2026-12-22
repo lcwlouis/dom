@@ -82,7 +82,10 @@ async def test_match_exact_samples_and_rescore_old_capture(tmp_path, bench_templ
 
 
 @pytest.mark.parametrize("name,failed", [
+    ("chat.owner-banter-off", "one-bubble"),
     ("chat.owner-active-build", "global.model-answered"),
+    ("tools.remind-weekday", "reminder-due"),
+    ("tools.task-mode", "task-mode-start"),
     ("tools.search-history", "names-the-code"),
     ("tools.fit.start-desktop-task", "fit-arguments"),
     ("tools.fit.request-guest-desktop", "fit-arguments"),
