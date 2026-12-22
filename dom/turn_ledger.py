@@ -669,14 +669,16 @@ _MEMORY_COMPLETION = re.compile(
 _NOTE_OBJECT = re.compile(r"\b(?:notes?|memory)\b", re.I)
 _BARE_DONE = re.compile(r"^\s*(?:all\s+)?(?:done|sorted|all set)[.! ,]*$", re.I)
 _EDIT_CONFIRMATION = re.compile(
-    r"^(?:(?:all )?(?:done|sorted|all set)[,!:—]\s+.+|"
+    r"^(?:(?:all )?(?:done|sorted|all set)[,!:\u2014]\s+.+|"
     r"(?:(?:ok(?:ay)?|yep|done)[,! ]+)?(?:i(?:'ve| have)?\s+)?(?:just )?"
-    r"(?:saved|updated|edited|changed|moved|rescheduled|paused|resumed|sorted|fixed|deleted|cancell?ed)"
+    r"(?:saved|updated|edited|changed|moved(?!\s+on\s+to\b)|rescheduled|paused|resumed|sorted|fixed|deleted|cancell?ed)"
     r"(?:\s+(?:it|that|this|(?:the |your )?(?:file|job|goal|reminder|event)|[\w./-]+\.\w+))?"
     r"(?:\s+(?:to|at|for|with|in|on)\s+.+)?[.! ]*)$",
     re.I,
 )
-_EVENT_MOVED = re.compile(r"^(?:i(?:'ve| have)? )?(?:moved|rescheduled) [^.!?\n]{1,100} (?:to|for) .+", re.I)
+_EVENT_MOVED = re.compile(
+    r"^(?:i(?:'ve| have)? )?(?:moved(?!\s+on\s+to\b)|rescheduled) [^.!?\n]{1,100} (?:to|for) .+", re.I,
+)
 _CALLED_OFF = re.compile(r"\b(?:cancell?ed|stopped|killed|scrapped|ended|called (?:it|that) off)\b", re.I)
 _NO_DESKTOP = re.compile(r"\b(?:nothing(?:'s| is)? running|no (?:active|running) (?:desktop )?tasks)\b", re.I)
 _NO_RESULT = re.compile(r"\b(?:came back (?:with nothing|empty)|(?:task|desktop) returned nothing)\b", re.I)

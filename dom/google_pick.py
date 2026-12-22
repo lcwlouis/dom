@@ -147,7 +147,7 @@ _DELETE = re.compile(r"\b(?:cancel|delete|remove)\b")
 _WRITE = re.compile(r"\b(?:add|append|put|log|record|write|note|edit|update|replace|enter|insert|set|fill|change)\b")
 _LENGTH = re.compile(
     r"\b(?:until|end at|finish at|longer|shorter|extend|shorten|duration|(?:for|make it) \d+ (?:hours?|minutes?)"
-    r"|\d{1,2}(?::\d\d)?\s*(?:am|pm)?\s*(?:-|–|to)\s*\d{1,2}(?::\d\d\s*(?:am|pm)?|\s*(?:am|pm)))\b"
+    r"|\d{1,2}(?::\d\d)?\s*(?:am|pm)?\s*(?:-|\u2013|to)\s*\d{1,2}(?::\d\d\s*(?:am|pm)?|\s*(?:am|pm)))\b"
 )
 _NUDGE = re.compile(r"\b(?:nudge|remind|reminder|alert|notify|notification|heads[- ]up|ping me)\b")
 

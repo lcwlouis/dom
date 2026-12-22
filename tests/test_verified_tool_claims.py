@@ -180,6 +180,7 @@ async def test_unset_reminder_preserves_a_real_build_receipt(make_app, queued):
     ("files", "write", "Done, Saturday is the gallery now."),
     ("files", "write", "I updated notes.md with gallery."),
     ("calendar", "move", "I've moved it to Friday at 6pm."),
+    ("calendar", "move", "Done— Friday at 6pm."),
     ("calendar", "move", "Moved Dentist to Friday."),
     ("calendar", "delete", "Deleted the event."), ("calendar", "move", "Done!"),
     ("jobs", "pause", "Paused Morning digest."), ("jobs", "resume", "Resumed the job for you."),
@@ -209,6 +210,18 @@ async def test_refused_edits_keep_questions_and_honest_answers(make_app, draft):
     ctx = owner_ctx(make_app(), "Please edit this")
     ledger = TurnLedger()
     ledger.record(call("files", {"action": "write"})["function"], "error: no file selected", ("files", "", 1))
+    answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, False)
+    assert [bubble.text for bubble in answer.bubbles] == [draft]
+
+
+@pytest.mark.parametrize("draft", ["Moved on to chapter 4, I see.", "I've moved on to the next question."])
+async def test_progress_is_not_confirmation_of_a_refused_event_move(make_app, draft):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "Move my lesson, then read the next question.")
+    ledger = TurnLedger()
+    ledger.record(call("calendar", {"action": "move"})["function"], "error: stale", ("calendar", "", 1))
     answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, False)
     assert [bubble.text for bubble in answer.bubbles] == [draft]
 
