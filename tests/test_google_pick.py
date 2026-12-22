@@ -706,12 +706,29 @@ async def test_calendar_full_form_understands_explicit_ranges_and_reminders(setu
     "Check my calendar and don't move Dentist", "Move Dentist to 3pm? Actually, leave it alone.",
     "Did you move Dentist?", "Don't forget: never move Dentist", "Keep it as it is, don't move Dentist",
     "Can you check my calendar and tell me when to move Dentist?", "Don't move Dentist, just check it",
+    "Move Dentist to 3pm if they confirm", "Move Dentist to 3pm unless I'm working then",
+    "Move Dentist to 3pm. Actually, never mind.", "Move Dentist to 3pm. No, wait.",
+    "Move Dentist to 3pm only after I confirm", "Check my calendar and move Dentist to 3pm if it's free",
 ])
 async def test_calendar_question_quote_or_negation_does_not_grant_a_move(setup, text):
     app, fake, ctx = await calendar_turn(setup, text, dentist())
     assert await picked(ctx) is None
     assert (await _calendar({**MOVE, "event_id": "e9"}, ctx)).startswith("error:")
     assert not await app.desktop_permissions.pending_requests()
+
+
+@pytest.mark.parametrize("words", ["if Dana agrees", "unless it's already there", "No, wait."])
+async def test_conditional_or_withdrawn_drive_request_does_not_offer_an_unconditional_edit(setup, words):
+    app, fake, ctx = await file_turn(setup, f"Append the venue to {LINK} {words}")
+    assert await picked(ctx) is None
+    assert (await _drive({"action": "append", "file": DOC_ID, "text": "venue"}, ctx)).startswith("error:")
+    assert not fake.writes and not await app.desktop_permissions.pending_requests()
+
+
+async def test_literal_conditions_are_allowed_in_the_text_to_append(setup):
+    app, fake, ctx = await file_turn(setup, f'Append "Bring the board games if it rains" to {LINK}')
+    assert "Asked the owner" in await change(ctx, {"text": "Bring the board games if it rains"}, _drive)
+    assert not fake.writes
 
 
 async def test_editing_the_target_in_the_first_message_of_a_burst_expires_the_pending_change(setup):

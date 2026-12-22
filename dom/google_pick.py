@@ -137,8 +137,10 @@ def linked_file(ctx: TurnCtx) -> str | None:
 
 
 _NO_CHANGE = re.compile(r"\b(?:don't|do not|never|no need to|leave it|keep it|without|not to|never mind)\b")
+_NOT_YET = re.compile(r"\b(?:if|unless|provided that|only after|only when|no,? wait|hold off|not yet)\b")
+_QUOTED = re.compile(r"""(?<!\w)'[^']*'(?!\w)|"[^"]*"|“[^”]*”""")
 _POLITE = r"(?:(?:please|can you|could you|would you|will you|hey dom|dom|ok)[, ]+)*"
-_READ_FIRST = re.compile(r"^" + _POLITE + r"(?:list|read|check|show)\b[^?'\`\x22‘“”]*?(?:,? and(?: then)? |,? then )" + _POLITE)
+_READ_FIRST = re.compile(r"^" + _POLITE + r"""(?:list|read|check|show)\b[^?'`"‘“”]*?(?:,? and(?: then)? |,? then )""" + _POLITE)
 _REQUEST = re.compile(r"^" + _POLITE)
 _MOVE = re.compile(r"\b(?:move|reschedule|shift|postpone|push|delay|bring|change|rearrange)\b")
 _DELETE = re.compile(r"\b(?:cancel|delete|remove)\b")
@@ -150,12 +152,14 @@ _LENGTH = re.compile(
 _NUDGE = re.compile(r"\b(?:nudge|remind|reminder|alert|notify|notification|heads[- ]up|ping me)\b")
 
 
-def _instruction(words: str) -> str:
+def _instruction(words: str, *, writing_text: bool = False) -> str:
     """Look for the instruction itself. A title, a URL or a question about a change isn't an instruction."""
     words = " ".join(re.sub(r"https?://\S+", " ", words).split())
     words = re.sub(r"^keep it \d+ (?:minutes?|hours?), (?:just )?", "", words)
     words = re.sub(r"\bdon't forget to (?=remind me\b)", "", words)
-    if _NO_CHANGE.search(words):
+    # A conditional request mustn't become an unconditional approval card. A condition in the literal text
+    # to put in a file is data. Keep the quotes in the instruction itself so they can't supply its verb.
+    if _NO_CHANGE.search(words) or _NOT_YET.search(_QUOTED.sub(" ", words) if writing_text else words):
         return ""
     return words[(_READ_FIRST.match(words) or _REQUEST.match(words)).end():]
 
@@ -200,7 +204,7 @@ def _selection(ctx: TurnCtx, *, full: bool = False) -> tuple[bool, Pick | None]:
             if not full or not title or reads.file is None or reads.file.ids["file"] != file_id:
                 return True, None
             words = words.replace(_fold(title), " ")
-        return True, reads.file if _WRITE.match(_instruction(words)) else None
+        return True, reads.file if _WRITE.match(_instruction(words, writing_text=True)) else None
     [event] = events
     pick = event.pick
     if pick is None:

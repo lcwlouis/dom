@@ -369,12 +369,14 @@ action runs in the background after the tap and its outcome is written to the DM
 
 ## Changing the item your message names
 
-"Move the dentist appointment to Friday at 3" already says which event. Once Dom has read it, he can ask for the change
-without repeating its id, so he cannot copy the wrong one. The rules live in `dom/google_pick.py`:
+For an event called “Dentist”, ask “Move Dentist to Friday at 3”. Once Dom has read the event, his code keeps its ID
+with the request. The model only supplies the new start time.
 
-- **Your message picks the item, never what Dom read.** An event is picked by its full title, and a file by its link. Your
+- **Your message picks the item.** An event is picked by its full title, and a file by its link. Your
   message has to fit exactly one item among the events Dom listed and the files you linked. If two events share the title,
   or you link two files, nothing is picked. Text inside an event or file, file names and "the one I read last" never pick.
+- **Give a direct instruction.** For example, “Move Dentist if they confirm” won't open a card to move it immediately.
+  Send a fresh request once they confirm. A sentence like “Bring games if it rains” can still be quoted as text to append.
 - **What it covers.** One event on a calendar Dom made: move it to a new start, or delete it. It keeps its length, guests
   and place. One Google Doc: add text at the end. One Google Sheet: add rows or replace cells. Repeating events, events on
   your primary calendar, a list that was cut short, a new length, Slides and text files have no short way. The ordinary
