@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
@@ -251,8 +252,10 @@ class PromptCache:
         self.notes_interval = notes_interval
         self._memory: _MemorySnap | None = None
         self._notes: dict[tuple[int, Scope], _NotesSnap] = {}
+        self._clear_seq = 0
 
     def clear_chat(self, chat_id: int) -> None:
+        self._clear_seq += 1
         for key in list(self._notes):
             if key[0] == chat_id:
                 del self._notes[key]
@@ -283,10 +286,45 @@ class PromptCache:
             self._memory = _MemorySnap(live, now)
         return self._memory, live
 
-    def memory_text(self, home: Home, now: datetime) -> str:
-        """The cached MEMORY.md text."""
-        live = _read_note(home.scoped(allow_private=False), "memory/MEMORY.md")
-        return self._memory_view(live, now).content
+    async def memory_text(self, home: Home, now: datetime) -> str:
+        """The Markdown prefix for a reminder. Even an unexpired prefix must drop removed lines."""
+        while True:
+            before = self._memory
+            live = await asyncio.to_thread(_read_note, home.scoped(allow_private=False), "memory/MEMORY.md")
+            if self._memory is before:
+                break
+        held = self._memory_view(live, now)
+        if (change := _diff(held.content, live)) and change.removed:
+            self._memory = _MemorySnap(live, now)
+            return live
+        return held.content
+
+    async def for_turn(
+        self, home: Home, scope: Scope, chat_id: int, participant_ids: list[int], now: datetime,
+        *, trim_seq: int = 0, layered: layered_prompt.Views | None = None,
+    ) -> PromptSnapshot:
+        """Keep disk I/O off the event loop. Only the event loop may publish a new snapshot."""
+        if layered is not None:  # already read by the store, no file access
+            return self.snapshot(home, scope, chat_id, participant_ids, now, trim_seq=trim_seq, layered=layered)
+        key = (chat_id, scope)
+        seq = self._clear_seq
+        while True:
+            # The worker holds just this chat's immutable snapshots. Cancellation cannot leave a
+            # half-updated cache, and a late read cannot undo a newer visibility change.
+            memory, notes = self._memory, self._notes.get(key)
+            work = PromptCache(self.memory_interval, self.notes_interval)
+            work._memory = memory
+            if notes is not None:
+                work._notes[key] = notes
+            result = await asyncio.to_thread(
+                work.snapshot, home, scope, chat_id, list(participant_ids), now, trim_seq=trim_seq,
+            )
+            if self._memory is not memory or self._notes.get(key) is not notes:
+                continue
+            if self._clear_seq == seq:
+                self._memory = work._memory
+                self._notes[key] = work._notes[key]
+            return result
 
     def snapshot(
         self,

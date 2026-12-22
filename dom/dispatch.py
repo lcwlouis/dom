@@ -4238,7 +4238,7 @@ class Dispatcher:
         if newest is not None and self.now() - datetime.fromisoformat(newest.created_at) > LATE_REPLY:
             note += "\nyou are answering late. If it fits, you can give a reason from your life in your own words."
         layered = await memory_prompt.views(app, scope, chat_id, participants)  # None: the Markdown notes
-        snap = self.prompt_cache.snapshot(
+        snap = await self.prompt_cache.for_turn(
             app.home, scope, chat_id, participants, self.now(), trim_seq=self._trim_seq.get(chat_id, 0),
             layered=layered,
         )

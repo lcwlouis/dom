@@ -827,9 +827,10 @@ class Reminders:
                     mem_text, notes_blocks = layered
                 else:
                     prompt_cache = getattr(app.dispatch, "prompt_cache", None)
-                    mem_text = prompt_cache.memory_text(app.home, app.dispatch.now()) if prompt_cache is not None else None
+                    mem_text = await prompt_cache.memory_text(app.home, app.dispatch.now()) if prompt_cache is not None else None
                     notes_blocks = None
-                messages = build_messages(
+                messages = await asyncio.to_thread(
+                    build_messages,
                     app.home, "owner_dm", owner, [], "",
                     "Send one short in-character reminder using the reminder text below as content. "
                     "Keep every word that matters in the reminder text (the thing to do, names, numbers), in any order. "
