@@ -424,7 +424,7 @@ async def test_recorder_failure_does_not_fail_worker_or_log_payload(make_app, mo
     assert row["result"] == "Finished"
     summary = inspect_events.build_inspect_summary(await inspect_events.recent(app.store, task_id), attempt=1)
     assert summary["headline"] == "No activity reported yet"
-    assert "Could not record desktop inspection observation" in caplog.text
+    assert "Could not record desktop inspection observation (RuntimeError)" in caplog.text
     assert "raw recorder failure marker" not in caplog.text
 
 

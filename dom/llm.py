@@ -450,6 +450,14 @@ class ChatClient:
             except TimeoutError:
                 if call is not None:
                     call.deadline = deadline
+                # Desktop workers usually have no chat turn trace. Record only the timing
+                # and the deadline that fired, never partial output or the request content.
+                if request_kind(self.kind) == "desktop":
+                    log.warning(
+                        "desktop stream timeout (%s, elapsed_ms=%d, first_token_ms=%s)",
+                        deadline, round((monotonic() - started) * 1000),
+                        round((first_token_at - started) * 1000) if first_token_at is not None else "none",
+                    )
                 request.extensions["dom_stream_deadline"] = deadline
                 raise httpx.ReadTimeout(f"no stream data within the {deadline.replace('_', ' ')} deadline", request=request) from None
 

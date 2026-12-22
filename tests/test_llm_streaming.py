@@ -562,3 +562,27 @@ async def test_local_tool_stream_recovery_is_bounded(quick, mode):
     assert local.streams and seen[1]["tools"] == tools
     if mode != "fallback":
         assert not seen[1].get("stream")
+
+
+@pytest.mark.parametrize("started,phase", [(False, "first_byte"), (True, "between_chunks")])
+async def test_desktop_stall_is_diagnosable_even_without_a_turn_trace(quick, caplog, started, phase):
+    from dom.usage import model_request
+
+    attempts = []
+
+    def handler(request):
+        attempts.append(request.url.host)
+        if request.url.host == "home":
+            return streaming(sse(chunk({"content": "private partial"}), chunk(finish="stop")), {int(started): 5})
+        return httpx.Response(200, json=OK)
+
+    async def allowed():
+        return True
+
+    with model_request("desktop", 31234, allowed):
+        reply = await FallbackClient(client(handler), client(handler, "cloud")).complete(
+            [{"role": "user", "content": "private brief"}], [],
+        )
+    assert reply["content"] == "hi" and attempts == ["home", "cloud"]
+    assert f"desktop stream timeout ({phase}," in caplog.text and "elapsed_ms=" in caplog.text
+    assert "private" not in caplog.text and "31234" not in caplog.text

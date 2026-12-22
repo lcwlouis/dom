@@ -46,8 +46,9 @@ class Task:
                     self.store, chat_id=self.chat_id, task_id=self.task_id, attempt=self.attempt,
                     kind=kind, phase=phase, outcome=outcome, artifact_kind=artifact_kind, reason=reason,
                 )
-        except Exception:
-            log.warning("Could not record desktop inspection observation")
+        except Exception as exc:
+            # Never log the arguments or the exception text. Either might contain page data.
+            log.warning("Could not record desktop inspection observation (%s)", type(exc).__name__)
 
     async def recover_queued(self) -> None:
         if self.attempt is None:
