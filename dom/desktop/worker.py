@@ -190,6 +190,10 @@ RESERVE_SECONDS = 180.0
 # from the first result it shortens, so it is done in big, rare batches.
 KEEP_RESULTS = 10
 TRIM_BATCH = 20
+# 120 kB of whole observations alone can be about 30k tokens. Shorten
+# large batches sooner, still keeping at least ten changes between rewrites.
+LARGE_BATCH_BYTES = 120_000
+MIN_TRIM_BATCH = 10
 SHORTENED_CHARS = 600
 # A run whose step budget is past this prunes its old results instead of shortening them: past the newest KEEP_RESULTS,
 # each becomes one line saying which tool it was. It happens before any budget is raised past it, not after.
@@ -680,34 +684,34 @@ class _Results:
     """The tool results a run still sends whole, and the shortening (or, on a long budget, pruning) of the older ones."""
 
     def __init__(self) -> None:
-        self.whole: list[tuple[int, str]] = []  # (index in the messages, the full text)
+        # The full result already lives in messages. Only keep the prefix
+        # needed for a later shortening, plus its original size on the wire.
+        self.whole: list[tuple[int, str, int]] = []
         self.names: dict[int, str] = {}  # index in the messages -> the tool that gave it, for every result
         self.pruned: set[int] = set()
 
-    def add(self, index: int, text: str, name: str) -> None:
-        self.whole.append((index, text))
+    def add(self, index: int, text: str, name: str, content: str) -> None:
+        self.whole.append((index, text[:SHORTENED_CHARS + 1], len(content.encode("utf-8", "replace"))))
         self.names[index] = name or "tool"
 
     def trim(self, messages: list[dict], *, prune: bool = False) -> None:
         """Shorten the text of the older tool results, or prune them to one line each when `prune`. Nothing else in the
         history changes: the model's own replies, thinking included, go back as they were."""
-        if len(self.whole) <= KEEP_RESULTS + TRIM_BATCH:
+        older = len(self.whole) - KEEP_RESULTS
+        if older < MIN_TRIM_BATCH or (older <= TRIM_BATCH and sum(n for _, _, n in self.whole) <= LARGE_BATCH_BYTES):
             return
         if prune:
             self.prune(messages)
             return
         old, self.whole = self.whole[:-KEEP_RESULTS], self.whole[-KEEP_RESULTS:]
-        edited = [index for index, text in old if len(text) > SHORTENED_CHARS]
-        if not edited:
-            return
-        for index, text in old:
-            if index in edited:  # a new dict: a request already sent keeps what it was sent
+        for index, text, _ in old:
+            if len(text) > SHORTENED_CHARS:  # a new dict: a request already sent keeps what it was sent
                 content = tools.untrusted(text, limit=SHORTENED_CHARS) + "\n(older result, shortened)"
                 messages[index] = {**messages[index], "content": content}
 
     def prune(self, messages: list[dict]) -> None:
         """Every result but the newest KEEP_RESULTS becomes one line naming its tool, shortened ones included."""
-        keep = {index for index, _ in self.whole[-KEEP_RESULTS:]}
+        keep = {index for index, _, _ in self.whole[-KEEP_RESULTS:]}
         self.whole = self.whole[-KEEP_RESULTS:]
         for index, name in self.names.items():
             if index in keep or index in self.pruned:
@@ -2416,7 +2420,7 @@ class DesktopWorker:
                                 )
                         content += f"\n[{run.budget_left(steps)}]"
                         if name != "skill_view":  # a skill is a reference for the whole task
-                            results.add(len(messages), text, name)
+                            results.add(len(messages), text, name, content)
                         messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
                 # Freeze the scope while asking for more time/steps. An earlier queued change
                 # still belongs to this attempt and will be picked up if work actually resumes.

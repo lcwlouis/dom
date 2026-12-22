@@ -870,9 +870,14 @@ purpose (the log-in handoff, or a shell or Python call that runs `sleep`) is nev
 `/tasks`, `/ownwork`, the Work page and what Dom remembers show **Partly done** or **Blocked**; under Dom's own report of
 such a task a plain line says it too. A skill is proposed only from a task that finished as done.
 
-**Long tasks.** The newest 10 tool results are sent to the model whole. Once 30 are whole, all but the newest 10 are cut to
-their first 600 characters, in one batch so that the prompt cache is rewritten rarely (a task of 50 steps does it once);
-an approved skill the task opened stays whole. Only the text of old results changes: the model's own replies, thinking
+**Model interruptions.** If the desktop model times out after any configured fallbacks, Dom stops and reports
+the interruption without asking the same route for a summary. Build checks can still run locally on saved work.
+When the working time runs out before even the first model reply, the task stops without requesting an extension.
+
+**Long tasks.** The newest 10 tool results are sent to the model whole. Once more than 30 are whole, Dom shortens
+the older ones to about 600 characters in one batch. For large pages this can happen sooner, when the whole results
+exceed 120 kB and at least 10 are old enough to shorten. This keeps requests smaller without rewriting the prompt
+cache after every action. An approved skill the task opened stays whole. Only the text of old results changes. The model's own replies, thinking
 included, go back as they were. A task whose step budget is over 50 (a larger `max_steps`, or an extension that takes it
 past 50) prunes old results instead of cutting them: past the newest 10, each becomes one line naming the tool it came
 from. It prunes before the budget goes past 50, not after.
