@@ -1,0 +1,1 @@
+- **Less work on each dashboard refresh.** Chats, Between chats and Jobs read their lists in batches. Viewing the log no longer registers an unknown chat, and a busy run of previews no longer hides the last scheduled result.

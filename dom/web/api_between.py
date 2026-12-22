@@ -119,10 +119,10 @@ def _local(value: str | None, tz: ZoneInfo) -> str | None:
     return datetime.fromisoformat(value).astimezone(tz).strftime("%d %b %H:%M") if value else None
 
 
-async def _row(app, item: dict, tz: ZoneInfo, now: datetime) -> dict:
+def _row(app, item: dict, tz: ZoneInfo, now: datetime, people: dict[int, list[str]]) -> dict:
     said_by = item["said_by"]
     labels = [] if said_by is None else ["You"] if said_by == app.owner_id else [
-        label for label in await app.store.person_labels(said_by) if not label.lstrip("@-").isdigit()
+        label for label in people.get(said_by, ()) if not label.lstrip("@-").isdigit()
     ]  # a name that is only a number says nothing
     owner_dm = item["source_chat_id"] == app.owner_id
     expired = item["state"] in ("open", "acting", "waiting") and datetime.fromisoformat(item["expires_at"]) <= now
@@ -155,7 +155,7 @@ async def _row(app, item: dict, tz: ZoneInfo, now: datetime) -> dict:
         "source_scope": item["source_scope"],
         "chat_id": item["source_chat_id"],
         "source_msg_id": item["source_msg_id"],
-        "target": "Your DM" if item["kind"] == "ask" else await _target(app, item),
+        "target": "Your DM" if item["kind"] == "ask" else _target(app, item, people),
         "due": _local(item["due_at"], tz) if follow_up else None,
         "why": plain(item["why"]),
         "state": state,
@@ -175,7 +175,7 @@ async def _row(app, item: dict, tz: ZoneInfo, now: datetime) -> dict:
     }
 
 
-async def _target(app, item: dict) -> str:
+def _target(app, item: dict, people: dict[int, list[str]]) -> str:
     """Where a follow-up or news goes: the chat by its title (a friend's DM by their name); the owner's DM is "Your DM"."""
     target = item.get("target_chat_id")
     if target is None:
@@ -184,9 +184,9 @@ async def _target(app, item: dict) -> str:
         return "Your DM"
     if target == item["source_chat_id"]:
         return "the same chat"
-    if title := (await app.store.get_chat_auth_status(str(target)))["title"]:
+    if title := item["target_title"]:
         return title
-    labels = await app.store.person_labels(target) if target > 0 else []
+    labels = people.get(target) if target > 0 else None
     return f"{labels[0]}'s DM" if labels else ""
 
 
@@ -197,8 +197,12 @@ async def _rows(app, before: int | None) -> dict:
     now = app.dispatch.now()
     items = await app.store.mind_log(PAGE + 1, before)
     page = items[:PAGE]
+    people = await app.store.person_labels_many(
+        person for item in page for person in (item["said_by"], item["target_chat_id"])
+        if person and person > 0 and person != app.owner_id
+    )
     return {
-        "items": [await _row(app, item, tz, now) for item in page],
+        "items": [_row(app, item, tz, now, people) for item in page],
         "next_before": page[-1]["id"] if len(items) > PAGE else None,
     }
 
@@ -220,8 +224,10 @@ async def _chats(app) -> list[dict]:
 async def _view(app) -> dict:
     tz = ZoneInfo(app.config.timezone)
     rules = []
-    for rule in await app.store.mind_rules():
-        labels = await app.store.person_labels(rule["person_id"]) if rule["person_id"] is not None else []
+    current = await app.store.mind_rules()
+    people = await app.store.person_labels_many(rule["person_id"] for rule in current if rule["person_id"] is not None)
+    for rule in current:
+        labels = people.get(rule["person_id"])
         rules.append({
             "id": rule["id"], "text": describe_rule(rule, {"person": labels[0] if labels else "someone"}),
             "source": rule["source"], "at": _local(rule["created_at"], tz),

@@ -7,7 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import EllipsisType
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from dom.deletion import stamp_matches
 from dom.review import Revision, check_proposal, proposal_revision
@@ -181,16 +181,25 @@ class ProposalsMixin:
     async def person_labels(self, user_id: int, *, preferred: bool = True) -> list[str]:
         """What one person goes by now: the name they go by, their display name and their handle (with the @), those they
         have. `preferred=False` leaves out the name the owner set for them, which only his DM knows them by."""
-        def select() -> list[str]:
-            row = self._conn.execute(
-                "SELECT preferred_name, display_name, current_handle FROM people_identities WHERE telegram_user_id = ?",
-                (user_id,),
-            ).fetchone()
-            if row is None:
-                return []
-            name_set, display, handle = row
-            return [name for name in (name_set if preferred else "", display, f"@{handle.lstrip('@')}" if handle else "")
-                    if name]
+        return (await self.person_labels_many([user_id], preferred=preferred)).get(user_id, [])
+
+    async def person_labels_many(self, user_ids: Iterable[int], *, preferred: bool = True) -> dict[int, list[str]]:
+        """The same labels, in the same order, for a page of people. Missing identities have no entry."""
+        ids = tuple(dict.fromkeys(user_ids))
+        if not ids:
+            return {}
+
+        def select() -> dict[int, list[str]]:
+            found = {}
+            for start in range(0, len(ids), 500):
+                batch = ids[start:start + 500]
+                for user_id, name_set, display, handle in self._conn.execute(
+                    "SELECT telegram_user_id, preferred_name, display_name, current_handle FROM people_identities "
+                    f"WHERE telegram_user_id IN ({','.join('?' for _ in batch)})", batch,
+                ):
+                    names = (name_set if preferred else "", display, f"@{handle.lstrip('@')}" if handle else "")
+                    found[user_id] = [name for name in names if name]
+            return found
 
         return await self._run(select)
 

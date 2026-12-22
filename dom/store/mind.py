@@ -226,17 +226,25 @@ class MindMixin:
         """The newest items other than `happening` lines (only those before `before_id`, when given), for the Between
         chats log, each with its deliveries."""
         def select() -> list[dict[str, Any]]:
-            rows = [dict(row) for row in self._conn.execute(
-                "SELECT m.*, (SELECT title FROM chats WHERE chat_id = CAST(m.source_chat_id AS TEXT)) AS chat_title "
-                "FROM mind m WHERE kind != 'happening' AND (? IS NULL OR m.id < ?) ORDER BY id DESC LIMIT ?",
-                (before_id, before_id, limit),
+            older = " AND m.id < :before" if before_id is not None else ""
+            rows = [dict(row, deliveries=[]) for row in self._conn.execute(
+                "SELECT m.*, source.title AS chat_title, target.title AS target_title "
+                "FROM mind m LEFT JOIN chats source ON source.chat_id = CAST(m.source_chat_id AS TEXT) "
+                "LEFT JOIN chats target ON target.chat_id = CAST(m.target_chat_id AS TEXT) "
+                f"WHERE m.kind != 'happening'{older} ORDER BY m.id DESC LIMIT :size",
+                {"before": before_id, "size": limit},
             )]
-            for row in rows:
-                row["deliveries"] = [dict(delivery) for delivery in self._conn.execute(
-                    "SELECT id, kind, target_chat_id, status, drop_reason, created_at, updated_at, text, unsent_at, "
-                    "(SELECT title FROM chats WHERE chat_id = CAST(target_chat_id AS TEXT)) AS target_title "
-                    "FROM cross_chat WHERE mind_id = ? ORDER BY id", (row["id"],),
-                )]
+            # The uniqueness index skips dropped deliveries. Include them too, in one pass over the page.
+            if rows:
+                groups = {row["id"]: row["deliveries"] for row in rows}
+                for delivery in self._conn.execute(
+                    "SELECT c.mind_id, c.id, c.kind, c.target_chat_id, c.status, c.drop_reason, c.created_at, "
+                    "c.updated_at, c.text, c.unsent_at, target.title AS target_title FROM cross_chat c "
+                    "LEFT JOIN chats target ON target.chat_id = CAST(c.target_chat_id AS TEXT) "
+                    f"WHERE c.mind_id IN ({','.join('?' for _ in groups)}) ORDER BY c.id", tuple(groups),
+                ):
+                    item = dict(delivery)
+                    groups[item.pop("mind_id")].append(item)
             return rows
 
         return await self._run(select)
