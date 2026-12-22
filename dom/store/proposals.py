@@ -7,7 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import EllipsisType
-from typing import Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from dom.deletion import stamp_matches
 from dom.review import Revision, check_proposal, proposal_revision
@@ -27,6 +27,8 @@ from dom.store.store import (
     _now_here as _now,
 )
 
+if TYPE_CHECKING:
+    from dom.contextual import Change
 
 # An opener Dom asks the owner about (K2): its proposal's body has an `opener` object. No column tells it apart.
 OPENER_BODY = "(CASE WHEN json_valid(body_json) THEN json_extract(body_json, '$.opener') IS NOT NULL ELSE 0 END)"
@@ -1336,14 +1338,17 @@ class ProposalsMixin:
 
     async def update_reminder(
         self, chat_id: int, reminder_id: int, previous: dict[str, Any], *,
-        text: str, due_at: str, importance: str, repeat: str,
+        text: str, due_at: str, importance: str, repeat: str, change: Change | None = None,
     ) -> dict[str, Any] | None:
-        """Update the same active occurrence, preserving its id, links and delivery history."""
+        """Update the same active occurrence, preserving its id, links and delivery history. `change` (dom.contextual)
+        checks its target and records itself in this transaction."""
         def update() -> dict[str, Any] | None:
             with self._tx() as conn:
                 return changed(conn)
 
         def changed(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            if change is not None:
+                change.check(conn)
             row = conn.execute(
                 "UPDATE reminders SET text = ?, due_at = ?, importance = ?, repeat = ?, undeliverable = 0, "
                 "wall_time = CASE WHEN due_at = ? THEN wall_time END "  # a new time is the owner's own wall time
@@ -1357,6 +1362,8 @@ class ProposalsMixin:
             ).fetchone()
             if row is not None:
                 self._bind_reminder(conn, row["id"])
+                if change is not None:
+                    change.done(conn, dict(row))
             return dict(row) if row else None
 
         return await self._run(update)

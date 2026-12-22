@@ -29,7 +29,7 @@ from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
 from dom.salvage import lookup_reply
 from dom.turn_ledger import (
     FOLLOW_UP_OPEN, GOAL_UNCHANGED, NO_ACTIVE_DESKTOP, NO_TIMINGS, NOT_DONE, NOTHING_TO_BACK, PENDING_REPORT, QUEUE_REPORT,
-    TIMING_LIMIT, UNSET_REMINDER,
+    TIMING_LIMIT, UNMOVED_REMINDER, UNSET_REMINDER,
     WAITING_LINE, WAITING_TASK_LINE,
 )
 
@@ -57,8 +57,8 @@ STAND_INS = (NO_ANSWER_NOTICE, FRIEND_NO_ANSWER_LINE)
 # scheduled message) its stand-in is silence, so nothing delivered after it is Dom's, not a chosen silence.
 NO_ANSWER = "no answer"
 FIXED_LINES = (
-    NOTHING_LEFT, NO_STICKER, NOT_DONE, UNSET_REMINDER, GOAL_UNCHANGED, FOLLOW_UP_OPEN, NOTHING_TO_BACK, WAITING_LINE,
-    WAITING_TASK_LINE,
+    NOTHING_LEFT, NO_STICKER, NOT_DONE, UNSET_REMINDER, UNMOVED_REMINDER, GOAL_UNCHANGED, FOLLOW_UP_OPEN, NOTHING_TO_BACK,
+    WAITING_LINE, WAITING_TASK_LINE,
 )
 # Steps where Dom replaces the whole Actions object with one fixed history-search reply (agent.py:567-572).
 # Kept separate from CUTS/FIXED_LINES so attribution requires BOTH the matching marker AND exact text/default fields.

@@ -28,6 +28,7 @@ from aiogram.types import MessageEntity
 from pydantic import TypeAdapter, ValidationError
 
 from dom.agent import parse_actions
+from dom.contextual import Change, subject
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.instruction_text import reads_as_instruction, text_digest
 from dom.review import Revision
@@ -581,9 +582,15 @@ class Reminders:
             "undeliverable": bool(row["undeliverable"]),
         }
 
-    async def update(self, reminder_id: int, fields: dict, *, expected_created_at: str) -> dict:
+    async def update(
+        self, reminder_id: int, fields: dict, *, expected_created_at: str, change: Change | None = None,
+    ) -> dict:
+        """`change` is a contextual call's own check and record (dom.contextual). It is checked first here, so a repeat
+        is told apart from a new time, and again in the write's transaction."""
         app = self.app
         async with self._delivery_lock:
+            if change is not None:
+                await app.store.pac_read(change.check)
             previous = await app.store.get_reminder(app.owner_id, reminder_id)
             if previous is None or previous["status"] != "active" or previous["created_at"] != expected_created_at:
                 raise ValueError("that reminder is no longer active")
@@ -605,6 +612,7 @@ class Reminders:
                 raise ValueError("that reminder already has those settings")
             row = await app.store.update_reminder(
                 app.owner_id, reminder_id, previous, text=text, due_at=due_at, importance=importance, repeat=repeat,
+                change=change,
             )
             if row is None:
                 raise ValueError("the reminder changed already or another reminder has that schedule; check the list")
@@ -907,6 +915,7 @@ class Reminders:
                 await app.store.record_new_message(StoredMessage(
                     chat_id=str(owner), msg_id=message_id, role="assistant", is_bot=True,
                     visibility_scope=app.store.visibility_for(owner), text=chunk, created_at=now.isoformat(),
+                    origin=subject("reminder", row["public_id"]),  # a reply to it points at this reminder
                 ))
         except Exception:
             log.exception("could not record reminder %s in the chat", reminder_id)

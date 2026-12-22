@@ -27,6 +27,20 @@ applies at once, with no restart. On, Dom keeps your day in view, in your DM onl
 Settings shows both times and, for each message, when it was last sent or why not. When assistant mode is off, the morning plan and evening wrap-up stop.
 Nothing from assistant mode reaches groups or friends' DMs. Booking is separate: see [Booking within your windows](../guides/google.md#booking-within-your-windows).
 
+## Changing a time or a goal date
+
+Reply to Dom's message about one reminder, such as a repeating reminder when it goes off or his "moved it to 6pm", and
+give the new time: "make it 6pm tomorrow". Its words, repeat, importance and goal stay as they are, and a repeating one
+goes on from the new time. Reply to his message about a change to one goal to give that goal a new target date; its
+one-off reminders move with it once. You can also name one without a reply, by its whole wording beside a word such as
+"move", or by its id.
+
+Dom's code picks the reminder or goal from your message, so the model only fills in the time. This needs exactly one
+match. If your message fits two, or none, Dom works from the list as before or asks which one you mean. Before he saves,
+he checks again that you haven't edited or deleted your message and that nothing about the reminder or goal has changed.
+If something has, he changes nothing and tells you. One message makes one change, so send another to move it again. A
+one-off reminder that has already gone off can't be moved: ask for a new one.
+
 ## Reminders that read like instructions
 
 A reminder is sent word for word, so text that reads like an instruction for Dom, such as "every morning send me a

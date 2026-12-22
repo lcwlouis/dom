@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
-from dom import turn_log
+from dom import contextual, turn_log
 from dom.tool_feedback import SKIPPED_RESULTS, RepetitionGuard, feedback
 from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, NOTHING_LEFT, TEXT_REPLY, Actions, Bubble, RequestedAction
@@ -465,6 +465,8 @@ def _turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
         overrides["desktop_task_control"] = ctx.task_cancel.schema(ctx, DESKTOP_TASK_CONTROL)
     if offered.get("jobs") is JOBS_TOOL:
         overrides["jobs"] = ctx.job_selection.schema(ctx, JOBS_TOOL)
+    # A contextual tool is only a schema: its call runs as the tool it is pinned to (`Action.pinned`).
+    pointed = [item.schema for item in ctx.contextual if item.tool in offered]
     if "draft_plugin" in offered and "page_capabilities" in offered:
         from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, checked_draft_schema, draft_before_page_check
 
@@ -474,7 +476,7 @@ def _turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
                      if check.needs and check.matches(ctx, monotonic())
                      else draft_before_page_check())
             overrides["draft_plugin"] = draft
-    return [overrides.get(t.name) or t.openai_schema() for t in offered.values()]
+    return [overrides.get(t.name) or t.openai_schema() for t in offered.values()] + pointed
 
 
 async def run_turn(
@@ -572,14 +574,23 @@ async def run_turn(
     trace: list[str] = []  # one entry per model call, logged once per turn
     tools_called = required_reminder and ledger.reminder_created()
     called: set[str] = set()  # every tool the model called this turn
-    intent_resolved = False
+    intent_resolved = reminder_guessed = False
+
+    def drop_moved() -> None:
+        """A reminder only the wording fallback thinks was asked for is not asked for again once this turn moved the
+        one the message points at ("remind me at 6 instead"): the put-back would set a second one."""
+        if reminder_guessed and contextual.only_moved(ledger, ctx):
+            apply(tuple(action for action in requested if action.kind != "reminder"),
+                  None if required_reminder else required_tool)
 
     async def resolve() -> None:
-        nonlocal intent_resolved, tools_called
+        nonlocal intent_resolved, reminder_guessed, tools_called
         if intent_resolved or intent is None:
+            drop_moved()
             return
         intent_resolved = True
         verdict = await intent()
+        reminder_guessed = verdict.source == "regex"
         next_required = required_tool
         if verdict.reminders and "remind" in offered:
             suffix = f" {REMIND_SEVERAL}" if verdict.reminders > 1 else ""
@@ -594,6 +605,7 @@ async def run_turn(
                 next_required = ("task_mode", "For sustained planning together, call task_mode with action=start "
                                  "and a short reason, then continue the plan. Only say you switched if it worked.")
         apply(verdict.requested, next_required)
+        drop_moved()
         tools_called = tools_called or (required_reminder and ledger.reminder_created())
 
     withdrawn_tools: set[str] = set()
@@ -1105,6 +1117,8 @@ async def run_turn(
                 calls = [pinned(call, revision) for call in calls]  # the history keeps the call as the model made it
             if "files" in round_tools:
                 calls = [bind_edit(call, ctx) for call in calls]
+            for item in ctx.contextual:
+                calls = [item.pinned(call) for call in calls]
             if any(c["function"]["name"] == "web_search" for c in calls):
                 # The model may call the web before the parallel history verdict has arrived.
                 await resolve()

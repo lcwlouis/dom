@@ -23,6 +23,7 @@ from dom.models import Scope
 from dom.owner_time import day_label
 
 if TYPE_CHECKING:
+    from dom.contextual import Change
     from dom.telegram.handlers import App
 
 log = logging.getLogger(__name__)
@@ -250,6 +251,7 @@ class Goals:
         target_date: object = ...,
         check_in_rhythm: object = None,
         source: str = "owner",
+        change: Change | None = None,
     ) -> dict:
         self._require_owner()
         if await self.app.store.get_goal(goal_id) is None:
@@ -275,6 +277,7 @@ class Goals:
                 at=self._now().isoformat(),
                 source=source,
                 retime=partial(self._retime, new_due, reminders.is_delivering) if isinstance(new_due, str) else None,
+                change=change,
             )
 
         # The goal and its reminders move in one transaction, under the reminders' delivery lock: none is claimed for

@@ -18,7 +18,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from pydantic import ValidationError
 
-from dom import global_search, own_code, projects, turn_log
+from dom import contextual, global_search, own_code, projects, turn_log
 from dom.job_selection import JobSelection
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, UNSUPPORTED_NAG
@@ -170,6 +170,9 @@ class TurnCtx:
     artifact_reads: dict[tuple[str, int], ArtifactRead] = field(default_factory=dict)  # by draft ID and version, this turn
     file_reads: FileReads = field(default_factory=FileReads)
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
+    # What the owner's message points at, each with its own tool (`dom.contextual`), found by code when the turn is composed.
+    contextual: tuple[contextual.Action, ...] = ()
+    change: contextual.Change | None = None  # set only while a pinned call of one of those runs
     _request_token: object = field(default_factory=object, repr=False, compare=False)
 
     def request_key(self) -> tuple:
@@ -369,6 +372,8 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     if (ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.reminders is None
             or ctx.sender_id not in (None, ctx.owner_id)):
         return "error: reminders are available only in the owner's DM"
+    if contextual.PIN in args:
+        return await contextual.run(_remind, args, ctx)
     action = args.get("action", "create")
     if action not in ("list", "create", "update", "cancel"):
         return "error: use list, create, update or cancel"
@@ -411,7 +416,9 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
             if isinstance(new_text := args.get("text"), str) and new_text != row["text"] and await ctx.reminders.holds(new_text):
                 return _instruction_refused(ctx)
             try:
-                result = await ctx.reminders.update(reminder_id, args, expected_created_at=row["created_at"])
+                result = await ctx.reminders.update(
+                    reminder_id, args, expected_created_at=row["created_at"], change=ctx.change,
+                )
             except PastReminderTime as past:
                 if not past.earlier_day:
                     raise
@@ -703,6 +710,8 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
         or (ctx.sender_id is not None and ctx.sender_id != ctx.owner_id)
     ):
         return "error: goals are available only in the owner's DM"
+    if contextual.PIN in args:
+        return await contextual.run(_goals, args, ctx)
     action = args.get("action")
     if action in _GOAL_FIELDS and (unused := sorted(
         key for key, value in args.items() if key not in _GOAL_FIELDS[action] and not _placeholder(value)
@@ -750,7 +759,7 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
                 category=args.get("category") if "category" in args else None,
                 target_date=target,
                 check_in_rhythm=args.get("check_in_rhythm") if "check_in_rhythm" in args else None,
-                source="owner",
+                source="owner", change=ctx.change,
             )
             result = {
                 "id": goal["public_id"], "text": goal["text"], "category": goal["category"],

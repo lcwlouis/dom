@@ -1,0 +1,2 @@
+- **Reply to move a reminder or goal date.** Reply to a reminder with a new time, such as “make it 6pm tomorrow”, and Dom moves that one. Its words, repeat, importance and goal stay. A reply about a goal can change its target date, and its one-off reminders move with it once. If your message could mean two of them, or the reminder changed in the meantime, Dom changes nothing on a guess.
+- Dom no longer says he moved the reminder you replied to when the change did not go through.

@@ -13,7 +13,7 @@ from functools import partial
 from statistics import median
 from typing import Literal
 
-from dom import projects, turn_log
+from dom import contextual, projects, turn_log
 from dom.actions import (
     MOVE_REMINDER_REQUEST, REQUESTED_ACTIONS, Actions, Bubble, RequestedAction, completion_sentences, promised_action,
     requested_actions,
@@ -1111,6 +1111,24 @@ def _says_it_did(pattern: re.Pattern, text: str) -> bool:
     return False
 
 
+# Dom saying he gave a reminder its new time ("moved the ferns to 6pm", "set it for 6", "done, 6pm it is").
+_MOVED_IT = re.compile(
+    r"\b(?:(?:moved|shifted|rescheduled|pushed|bumped|snoozed)|(?:changed|updated) (?:it|that|this|the)"
+    r"|set (?:it|that|this) (?:to|for|at)|(?P<bare>done|sorted|all set))\b", re.I,
+)
+
+
+def _false_move(clean: str, ledger: TurnLedger, ctx) -> bool:
+    """Whether `clean` says outright that Dom moved the reminder the owner's message points at, on a turn that was asked
+    to and did not. How it stands ("it's still set for 9am", "that one changed meanwhile") is not such a claim."""
+    if not contextual.unmoved_reminder(ledger, ctx):
+        return False
+    other = any(item.mutation and item.outcome == "done" for item in ledger.entries)
+    lead = rf"\s*(?:{_AFFIRM.pattern}\s*)?(?:i(?:'ve| have)?\s+)?{_ADVERBS}"
+    return any(re.fullmatch(lead, _CLAUSE.split(clean[:match.start()])[-1], re.I) and not (other and match["bare"])
+               for match in _MOVED_IT.finditer(clean))
+
+
 def _goal_claim(
     clean: str, ledger: TurnLedger, requested: tuple[RequestedAction, ...], named_reminder: bool,
 ) -> tuple[bool | None, str] | None:
@@ -1504,6 +1522,8 @@ def _verdict(
     if _false_picture_claim(clean, ledger):
         return False, "picture"
 
+    if _false_move(clean, ledger, ctx):
+        return False, "unmoved reminder"
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     move_requested = bool(ctx.active_reminders and MOVE_REMINDER_REQUEST.search(owner_text) and not ledger.match("calendar", "move"))
     # Only a sentence about a reminder is held to the reminder receipts: "i sent you the link" is not a fired reminder.
@@ -1723,6 +1743,7 @@ async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger,
 NO_ACTIVE_DESKTOP = "nothing's active on the desktop right now. the task reports are on Talk."
 NOT_DONE = "nah, i haven't got that done."
 UNSET_REMINDER = "i haven't set that reminder yet."
+UNMOVED_REMINDER = "i haven't moved that reminder."
 PENDING_REPORT = "It's queued. I haven't seen it start yet."
 QUEUE_REPORT = "I've queued it. I'll let you know how it goes."
 TIMING_LIMIT = "I can't tell what caused a delay from those figures alone."
@@ -1808,6 +1829,8 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         return [Bubble(text="i didn't see the picture on that one, only got the words.")]
     if reasons == {"unset reminder"} and not ledger.match("remind", "create", "update", "cancel"):
         return [Bubble(text=UNSET_REMINDER)]
+    if reasons == {"unmoved reminder"}:
+        return [Bubble(text=UNMOVED_REMINDER)]
     if reasons == {"goal"} and not ledger.goal_changed():
         return [Bubble(text=GOAL_UNCHANGED)]  # what went through besides is added after it, from its receipts
     if reasons == {"follow-up"}:
@@ -2068,6 +2091,7 @@ async def verify(
     # A goal change said and not made: where it stood, Dom says the goal did not change (no goal changed this turn); a
     # follow-up said to be dropped and not dropped, that it wasn't.
     unchanged = [GOAL_UNCHANGED] if "goal" in bad.values() and not ledger.goal_changed() else []
+    unchanged += [UNMOVED_REMINDER] if "unmoved reminder" in bad.values() else []
     unchanged += [FOLLOW_UP_OPEN] if "follow-up" in bad.values() else []
     if draft_failure:
         unchanged.append(DRAFT_UNCONFIRMED)

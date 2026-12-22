@@ -25,8 +25,8 @@ from aiogram.exceptions import (
 )
 
 from dom import (
-    answers, artifact_receipts, asked_send, first_beat, guard, intent, news, notice, preferred_name, projects, room_style,
-    salvage, secret_guard, selftest, side_threads, turn_effects, turn_ledger, turn_log, workspace,
+    answers, artifact_receipts, asked_send, contextual, first_beat, guard, intent, news, notice, preferred_name, projects,
+    room_style, salvage, secret_guard, selftest, side_threads, turn_effects, turn_ledger, turn_log, workspace,
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
@@ -3315,6 +3315,7 @@ class Dispatcher:
             )
             commit_with = _both(
                 read, _counts_uses(app.config.owner_id, chat_id, thread_id, attempt.memory_uses),
+                contextual.marks_reply(chat_id, thread_id, newest.msg_id) if scope == "owner_dm" else None,
                 app.store.send_progress(chat_id, thread_id),
             ) if tracked else read
             try:
@@ -4139,6 +4140,15 @@ class Dispatcher:
 
                 if await artifacts.card_in_thread(app.store, app.owner_id, newest.reply_to_msg_id, newest.thread_id):
                     note += "\nThe owner replied to an artifact card. " + SELECTED_EDIT
+        # The one reminder or goal this message points at, found by code, with a tool that takes only its new time.
+        pointed: tuple[contextual.Action, ...] = ()
+        if (in_owner_dm and chat_id == app.owner_id and answers_unread and attempt is not None and newest is not None
+                and any(tool.name in ("remind", "goals") for tool in tools)):
+            pointed, pointed_note = await contextual.offered(
+                app.store, app.owner_id, newest, [item.msg_id for item in unread], self.reminders,
+            )
+            if pointed_note:
+                note += f"\n{pointed_note}"
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
         media_offered: set[str] = set()  # media kinds this turn's note offers
@@ -4301,6 +4311,7 @@ class Dispatcher:
                 answers_unread and attempt is not None,
             ) if in_owner_dm else None,
             artifact_request=newest if in_owner_dm and answers_unread and attempt is not None else None,
+            contextual=pointed,
             thread_id=newest.thread_id if newest is not None else None,
             task_mode_active=task is not None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
