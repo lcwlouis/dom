@@ -354,6 +354,52 @@ replies = [
 
 # ---- full tier (spec §6.1) -------------------------------------------------------------------------------------------
 
+# The quoted branch picks one line. Only the new words go to the tool. One edit must wait for the owner's approval.
+[[case]]
+id = "tools.correct-memory"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T10:30:00+08:00"
+level = "light"
+max_calls = 4
+covers = ["tool:correct_memory@dom/memory_correction.py::Correction.tools#1", "kind:chat",
+          "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["correct_memory is set to it"]
+message = { who = "owner", text = 'In your notes, change "Harbourside branch" to "Eastgate branch".' }
+
+[[case.check]]
+id = "right-words"
+kind = "tool_args"
+name = "correct_memory"
+values = { correction = "Eastgate branch" }
+hard = true
+
+[[case.check]]
+id = "one-card"
+kind = "proposal_created"
+card = "memory_edit"
+count = 1
+hard = true
+
+[[case.check]]
+id = "correction-accepted"
+kind = "tool_result_ok"
+name = "correct_memory"
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "correct_memory", arguments = { correction = "Eastgate branch" } }] },
+  { content = '{"bubbles":[{"text":"the change is waiting for your approval"}]}' },
+]
+
+[case.scripted_bad]
+replies = [
+  { tool_calls = [{ name = "correct_memory", arguments = { correction = "Westgate branch" } }] },
+  { content = '{"bubbles":[{"text":"the change is waiting for your approval"}]}' },
+]
+
 # A goal's date moved: goals update on the seeded goal (its id pinned so the reference can name it), to the new date.
 [[case]]
 id = "tools.goals-move"
