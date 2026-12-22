@@ -43,6 +43,7 @@ from dom.workspace import MOUNT as WORKSPACE_MOUNT
 from dom.desktop.vnc_type import vnc_type_text
 from dom.plugins import pages
 from dom.llm import ChatBudgetExhausted, MissingProviderKey, ProviderBudgetError
+from dom.notice import shorten
 from dom.search import MAX_URL, SearchOutcome
 from dom.secrets import SecretStoreError, redact_secrets, register_redaction, secret_redaction_scope
 from dom.skills import Skill, skills_list, view_text
@@ -237,7 +238,90 @@ NOT_RUN = "Not run: the task is being wrapped up."
 HOLD_UNANSWERED = "Stopped: this submission is still not confirmed, and it will not be sent again."
 SETTLED = ("No handoff was needed: the page has finished with your entry and clicks work again. Read the page and go on. "
            "Call handoff again only for a login, a captcha or a payment.")
+NOT_NEEDED = ("No handoff was needed: this page asks for no log-in, captcha or payment. A refused press is Dom's own rule against "
+              "making the same entry twice, not a frozen browser. Read the page and make a different entry, or finish with what "
+              "it shows.")
+OWNER_ASKED = ("The owner was already asked about this submission. Read the page or the site's own records, or finish with what "
+               "is known. Call handoff again only on another page that asks for a log-in or a captcha.")
 UNPROVEN_ENTRY = "I couldn't confirm this result from the page itself, so it isn't marked done."
+UNPROVEN_QUOTE = "The page shows: {shown}. I couldn't confirm more than that, so it isn't marked done."
+UNPROVEN_ASK = (" Quote the page's own line about your last entry as evidence, word for word: only what Dom finds on the page "
+                "is passed on.")
+UNCONFIRMED = " ".join(navigation.UNCONFIRMED_DETAIL)
+HELD_BACK = "I held back a press that would have repeated something already sent."
+
+# Once Dom has held or refused a press, a handoff may be the worker's guess at why. It then has to name a step only the
+# owner can take, and the page has to show that step.
+_LOGIN_STEP = re.compile(
+    r"\b(?:log(?:ging)?[\s-]?(?:in|on)|sign(?:ing)?[\s-]?(?:in|on)|pass(?:word|code|key|phrase)s?|credentials|2fa|"
+    r"two[\s-]factor|authenticator|(?:verification|security|one[\s-]time|access|e-?mailed|texted|\d[\s-]digit)\s+code|"
+    r"code\s+(?:\w+\s+){0,4}(?:sent|e-?mail(?:ed)?|text(?:ed)?|phone|inbox))\b", re.I)
+_PAYMENT_STEP = re.compile(r"\b(?:pay(?:ment|ing)?|check\s?out|card (?:number|details)|cvv|cvc)\b", re.I)
+_CAPTCHA_STEP = re.compile(r"captcha|\b(?:a|not) robot\b|\b(?:are|you['’]re) human\b", re.I)
+_NO_CAPTCHA = re.compile(r"\bno (?!way\b)(?:\w+\W+){0,3}?\w*captcha", re.I)
+_FAULT = (r"(?:froze|frozen|freez(?:es?|ing)|crash(?:ed|es|ing)?|hung|hangs|hanging|unresponsive|"
+          r"(?:no longer|not|never|stopped|stops|\w+n['’]t)\s+(?:\w+\s+)?(?:respond|react)(?:s|ing)?)\b")
+_ANY_FAULT = re.compile(r"\b" + _FAULT, re.I)
+_BROWSER_FAULT = re.compile(r"\b(?:browser|page|tab|screen|window|desktop|viewer|site|website|app)(?:\W+\w+){0,2}?\W+" + _FAULT, re.I)
+# What a page says once a game is over. A count of guesses left, or of letters placed, says it is not. A win, a loss or a
+# right answer can also be one round of many, so it counts only while the page does not say that the game goes on.
+_OVER = re.compile(
+    r"\bsolved\b(?!\s*:?\s*0\b)|\bgame over\b|\bfinal score\b|"
+    r"\b(?:game|puzzle|quiz|crossword) (?:(?:is|was) )?(?:completed?|finished|over|won|lost)\b|"
+    r"\bfound the (?:\w+ )?(?:word|answer)\b|\bthe (?:(?:secret|hidden|correct|right) )?(?:word|answer|solution) was\b|"
+    r"\byou (?:scored|got) \d+ (?:out )?of \d+\b|\b(?:no (?:more )?|0 |out of )(?:guesses|tries|attempts|turns|lives)\b", re.I)
+_ROUND_OVER = re.compile(
+    r"\byou(?:['’]ve| have)? (?:won|win|lost|lose)\b(?! (?:the |your )?(?:connection|session|signal))|\bcongratulations\b|"
+    r"^\W*(?:that(?:['’]s| is) )?(?:the )?correct(?: answer)?\W*$", re.I)
+_GOES_ON = re.compile(
+    r"\b[1-9]\d* (?:more )?(?:guess(?:es)?|tries|try|attempts?|turns?|lives|life|questions?|rounds?) (?:left|remaining|to go)\b|"
+    r"\bnext (?:question|round|puzzle|word)\b|\b(?:question|round) \d+ (?:of|/) \d+", re.I)
+_NOT_OVER = re.compile(
+    r"\?|\b(?:not|never|yet|\w+n['’]t|almost|nearly|if|until|when|once|\d+ (?:of|/) \d+ (?:\w+ )?solved)\b", re.I)
+_SENTENCES = re.compile(r"(?<=[.!?])\s+|\n+")
+QUOTES = 3  # lines of a page a report quotes
+QUOTE_CHARS = 300  # of each
+QUOTE_PLACES = 10  # a quote found in more places than this says nothing about the entry
+CHECKED_SENTENCES = 20  # of the worker's result, looked for on the page
+
+
+def without_fault(text: str, fault: re.Pattern = _ANY_FAULT) -> str:
+    """`text` less the sentences that blame the browser: after a press Dom refused, that is a guess and not a fact."""
+    return text if not fault.search(text) else " ".join(part for part in _SENTENCES.split(text) if not fault.search(part)).strip()
+
+
+def plain_lines(text: str) -> list[str]:
+    """The lines and sentences of a page, without the marks of a list, a quote or a heading."""
+    return [line for part in _SENTENCES.split(text) if (line := " ".join(re.sub(r"^\s*(?:[-*>]|#+)\s+", "", part).split()))]
+
+
+def page_lines(quote: str, page: str, before: str) -> list[list[str]]:
+    """Everywhere a quote is on the page now, as the whole lines it covers in the page's own words; nothing if it was
+    there before the entry. A whole line keeps what a short quote leaves out, such as the "not" before "solved"."""
+    wanted = navigation.normalized(" ".join(plain_lines(quote)))
+    if not 4 <= len(wanted) <= 500 or wanted in navigation.normalized(" ".join(plain_lines(before))):
+        return []
+    lines, text, spans = plain_lines(page), "", []
+    for line in lines:
+        start = len(text) + bool(text)
+        text = f"{text} {navigation.normalized(line)}" if text else navigation.normalized(line)
+        spans.append((start, len(text)))
+    if text.count(wanted) > QUOTE_PLACES:
+        return []
+    found, at = [], text.find(wanted)
+    while at >= 0:
+        found.append([line for line, (start, end) in zip(lines, spans) if start < at + len(wanted) and end > at])
+        at = text.find(wanted, at + 1)
+    return found
+
+
+def is_over(found: list[list[str]], page: str) -> bool:
+    """Whether a quote says how the game ended, wherever it is on the page. A line on a game that goes on is progress."""
+    def over(line: str) -> bool:
+        return not _NOT_OVER.search(line) and bool(
+            _OVER.search(line) or _ROUND_OVER.search(line) and not _GOES_ON.search(page))
+
+    return bool(found) and all(any(map(over, lines)) for lines in found)
 
 
 SWEEP_PENDING = ("Dom is still checking for Docker sandboxes a build may have left before it restarted; try again in "
@@ -589,6 +673,7 @@ class Run:
     progress_extension: bool = False  # an automatic grant at the progress gate buys steps only
     build: building.Build | None = None  # a build on a project: the coding tools, the localhost exception, the receipt
     navigation: navigation.Navigation | None = None
+    refused_handoffs: list[int] = field(default_factory=list)  # one item each: the entries finished by then
     attempt: int | None = None
     shadow: BuildShadow | None = field(default=None, init=False, repr=False)
     base_steps: int = field(init=False)  # the budget it started with; max_steps grows when it is extended
@@ -1513,8 +1598,10 @@ class DesktopWorker:
         try:
             try:
                 outcome = await self._loop(client, run, progress)
-            except (LimitReached, ModelCallSkipped):
-                if build is not None:  # cut short: the receipt still says what Dom's code found
+            except Exception as exc:
+                self._stopped_note(run, progress)
+                # A build cut short: the receipt still says what Dom's code found.
+                if build is not None and isinstance(exc, (LimitReached, ModelCallSkipped)):
                     progress.files = (*progress.files, *await self._close_build(client, run, progress))
                 raise
             if build is not None:
@@ -2276,8 +2363,8 @@ class DesktopWorker:
                                     raise SandboxError("finish needs outcome: done, partial or blocked")
                                 if run.navigation is not None:
                                     await self._settle_entry(run, client, run.navigation)
-                                    problem = run.navigation.pending_problem()
-                                    if args["outcome"] == "done":
+                                    problem = self._open_problem(run.navigation)
+                                    if problem is None and args["outcome"] == "done":
                                         problem = run.navigation.finish_problem(args.get("evidence", ""), args.get("files"))
                                         if (problem is None and run.navigation.needs_receipt
                                                 and not await self._receipt_still_verified(run, client, run.navigation)):
@@ -2288,8 +2375,7 @@ class DesktopWorker:
                                         )
                                     ):
                                         return progress.unverified(problem, run.navigation.submit_site)
-                                    if args["outcome"] == "done" and run.navigation.unproven:
-                                        result, args["outcome"] = await self._entry_result(run, client, args)
+                                    result, args["outcome"] = await self._report_text(run, client, args, result)
                                 if run.build is not None and (held := await self._fix_round(client, run, args, steps)):
                                     raise building.NotFinished(held)
                                 if args.get("files") and await self._secret_live(run, client):
@@ -2351,14 +2437,7 @@ class DesktopWorker:
                                 reason = self._redact(client, args["reason"], run).strip()[:500]
                                 if not reason:
                                     raise ValueError("handoff needs a reason")
-                                if checking := run.navigation is not None and run.navigation.held:
-                                    await self._settle_entry(run, client, run.navigation)
-                                    if not run.navigation.held:
-                                        raise SandboxError(SETTLED)
-                                    if run.navigation.owner_asked:
-                                        raise SandboxError("The owner already checked. Read the game page or finish with what is known.")
-                                    run.navigation.owner_asked = True
-                                    reason = await self._owner_check(run, client)
+                                reason, checking = await self._admit_handoff(run, client, reason)
                                 host = await self._browser_host(client)
                                 observed = self.app.dispatch.now()
                             elif name == "propose_skill":
@@ -2387,6 +2466,8 @@ class DesktopWorker:
                         except (SandboxError, ValueError, TypeError) as exc:
                             dispatch_error = "navigation_failed" if name in PAGE_TOOLS else "invalid"
                             result = f"Tool error: {exc}" if isinstance(exc, SandboxError) else "Tool error: invalid arguments"
+                            if name == "handoff" and self._handoffs_spent(run):
+                                why = "loop"
                         else:
                             if name == "handoff":
                                 result = await self._hand_over(run, client, steps, reason, host, observed, checking)
@@ -2480,7 +2561,7 @@ class DesktopWorker:
                 raise SandboxError("Work stopped before the queued change could be applied.")
             if run.navigation is not None:
                 await self._settle_entry(run, client, run.navigation)
-                if problem := run.navigation.pending_problem():
+                if problem := self._open_problem(run.navigation):
                     return progress.unverified(problem, run.navigation.submit_site)
             if why in MODEL_STOPS:
                 # Still close and verify a build. Never reissue a stalled request
@@ -2497,16 +2578,68 @@ class DesktopWorker:
             raise ModelCallSkipped
         raise LimitReached(why)
 
+    async def _admit_handoff(self, run: Run, client: SandboxClient, reason: str) -> tuple[str, bool]:
+        """The reason for the owner's card, and whether the card asks them to check a held submission. A log-in on another
+        page than the held one keeps its own reason: it can be the way to the record. Raises SandboxError when the owner
+        has nothing to do: a press that Dom held or refused is not a browser that froze."""
+        state = run.navigation
+        if state is None:
+            return reason, False
+        if was_held := state.held:
+            await self._settle_entry(run, client, state)
+        elif not state.unproven and not state.refusals:
+            return reason, False
+        if not (state.held and await self._on_submitted_page(client, state)):
+            if needed := await self._owner_step(run, client, reason):
+                return needed, False
+        if not state.held:
+            raise SandboxError(SETTLED if was_held else NOT_NEEDED)
+        if state.owner_asked:
+            raise SandboxError(OWNER_ASKED)
+        state.owner_asked = True
+        return await self._owner_check(run, client), True
+
+    async def _owner_step(self, run: Run, client: SandboxClient, reason: str) -> str:
+        """`reason` without any guess that the browser froze, if it names a step only the owner can take and the page
+        shows that step (or cannot be read); otherwise nothing. While a submission is held a payment is not such a step:
+        it may be the very one that was sent. A captcha counts as named, since its frame has no text to read."""
+        assert run.navigation is not None
+        reason = without_fault(reason)
+        if _CAPTCHA_STEP.search(_NO_CAPTCHA.sub("", reason)):
+            return reason
+        named = [step for step in ((_LOGIN_STEP,) if run.navigation.held else (_LOGIN_STEP, _PAYMENT_STEP)) if step.search(reason)]
+        if not named:
+            return ""
+        url = await self._browser_url(client) or ""
+        page = await self._navigation_text(run, client, url)
+        if any(step.search(page) for step in named) or not page and url_host(url):
+            return reason
+        if _LOGIN_STEP in named and getattr(client, "elements", None) is not None:  # a log-in in another language
+            fields = await self._read_same_document(client, "list_elements", {}, url)
+            if isinstance(fields, list) and any(isinstance(item, dict) and item.get("type") == "password" for item in fields):
+                return reason
+        return ""
+
+    @staticmethod
+    def _handoffs_spent(run: Run) -> bool:
+        """Count a refused handoff. Too many with no entry finished in between end the task: a scroll between two of them
+        is no progress."""
+        made = len(run.navigation.entries) if run.navigation is not None else 0
+        run.refused_handoffs.append(made)
+        return run.refused_handoffs.count(made) >= navigation.HELD_LIMIT
+
     async def _hand_over(self, run: Run, client: SandboxClient, steps: int, reason: str, host: str | None,
                          observed: datetime, checking: bool) -> str | None:
-        """Wait for the owner, then say what they did. `checking`: the wait is about a held submission, and None says
-        nobody answered, so the task ends on what is known about that submission and not on the wait."""
+        """Wait for the owner, then say what they did. `checking`: the wait is about a held submission. None says nobody
+        answered while one was held, so the task ends on what is known about that submission and not on the wait."""
+        state = run.navigation
+        held = state is not None and state.held
         clock = asyncio.get_running_loop().time
         before = clock()
         try:
             await self._wait_for_owner(run.task_id, run.chat_id, steps, reason, host, observed, checking)
         except HandoffTimedOut:
-            if not checking:
+            if not held:
                 raise
             run.deadline += clock() - before
             return None
@@ -2515,9 +2648,11 @@ class DesktopWorker:
         # Only a successful handoff clears the site where the owner left the browser.
         if landed := await self._browser_host(client):
             run.sites.add(normalize_site(landed) or landed)
-        state = run.navigation
         if state is not None:
-            state.owner_looked()
+            if held and not checking:  # they logged in somewhere else: that says nothing about the held submission
+                state.handoff_unread = True
+            else:
+                state.owner_looked()
         if not checking or state is None:
             return "Owner confirmed the handoff is done. Verify the page after sign-in."
         return navigation.OWNER_LOOKED + (navigation.LOOKED_ENTRY if state.turn_based else navigation.LOOKED_FORM)
@@ -2540,18 +2675,60 @@ class DesktopWorker:
             self.app.dispatch.now(), True,
         )
 
+    @staticmethod
+    def _open_problem(state: navigation.Navigation) -> navigation.Blocked | None:
+        """What a report has to say first. A held submission comes before anything else that is unfinished."""
+        problem = state.pending_problem()
+        if state.held and problem not in (navigation.Blocked.SUBMITTED_UNCONFIRMED, navigation.Blocked.SUBMIT_UNVERIFIED):
+            return state.submit_problem()
+        return problem
+
+    async def _report_text(self, run: Run, client: SandboxClient, args: dict, result: str) -> tuple[str, str]:
+        """What the owner hears from a finish, whatever outcome it claims, and that outcome or a lower one."""
+        state = run.navigation
+        if state is not None and state.unproven:
+            return await self._entry_result(run, client, args)
+        if state is not None and state.refusals:
+            result = without_fault(result, _BROWSER_FAULT) or HELD_BACK
+        return result, args["outcome"]
+
     async def _entry_result(self, run: Run, client: SandboxClient, args: dict) -> tuple[str, str]:
-        """A finish that says done after entries no record proves. It is done only when nothing was sent and the line
-        it quotes appeared on the page after the last entry; that line goes in the report. Otherwise it is partial."""
+        """The report after entries no record proves: only lines the page shows since the last one, never the worker's own
+        words. It is done only when it says so, nothing was sent and its evidence is a line that ends the game. Otherwise
+        a done is partial; partial and blocked stay what they are."""
         state = run.navigation
         assert state is not None
-        evidence = " ".join(args.get("evidence", "").split())
-        if state.unproven == navigation.Unproven.SHOWN and evidence:
-            url = await self._browser_url(client) or ""
-            if (url and state.entry_key and state.entry_key[0] == url and state.entry_before
-                    and state.shows_result(evidence, await self._navigation_text(run, client, url))):
-                return f'The page shows: "{self._redact(client, evidence, run)}"', "done"
-        return UNPROVEN_ENTRY, "partial"
+        outcome, evidence = args.get("outcome", "done"), args.get("evidence", "")
+        url = await self._browser_url(client) or ""
+        page = ""
+        if url and state.entry_key and state.entry_key[0] == url and state.entry_before:
+            page = await self._navigation_text(run, client, url)
+        found = page_lines(evidence, page, state.entry_before)
+        if (outcome == "done" and state.unproven == navigation.Unproven.SHOWN and state.shows_result(evidence, page)
+                and is_over(found, page)):
+            quote = " ".join(evidence.split())
+            if quote not in " ".join(found[0]) or not is_over([[quote]], page):  # the page's own words, and all of them
+                quote = " ".join(found[0])
+            return f"The page shows: {self._quoted(run, client, [quote])}", "done"
+        for sentence in _SENTENCES.split(args.get("result", ""))[:CHECKED_SENTENCES]:
+            found += page_lines(sentence, page, state.entry_before)
+        shown = list(dict.fromkeys(line for lines in found for line in lines))[:QUOTES]
+        text = UNPROVEN_QUOTE.format(shown=self._quoted(run, client, shown)) if shown else UNPROVEN_ENTRY
+        return text, "partial" if outcome == "done" else outcome
+
+    def _quoted(self, run: Run, client: SandboxClient, lines: list[str]) -> str:
+        return ", ".join(f'"{shorten(self._redact(client, line, run), QUOTE_CHARS)}"' for line in lines)
+
+    @staticmethod
+    def _stopped_note(run: Run, progress: Progress) -> None:
+        """A run that broke off has no report. Its last note is the worker's own claim, so it does not stand in for one
+        once something was entered, and a submission still held is said."""
+        if (state := run.navigation) is None or progress.wrapped:
+            return
+        if state.held:
+            progress.note = UNCONFIRMED
+        elif state.unproven or state.refusals:
+            progress.note = ""
 
     async def _fix_round(self, client: SandboxClient, run: Run, args: dict, steps: int) -> str | None:
         """Before a build may finish: Dom's checks on it as it stands (building.self_check). While one fails and a fix
@@ -2619,18 +2796,24 @@ class DesktopWorker:
         Its report is never taken as done."""
         schemas = [schema for schema in tools.schemas() if schema["function"]["name"] == "finish"]
         progress.final = True
+        ask = WRAP_UPS[why] + (UNPROVEN_ASK if run.navigation is not None and run.navigation.unproven else "")
         try:
             async with asyncio.timeout_at(run.deadline):
                 await check_model_allowed()
                 reply = await self.app.client.complete(
-                    [*messages, {"role": "user", "content": WRAP_UPS[why]}], schemas, once=True,
+                    [*messages, {"role": "user", "content": ask}], schemas, once=True,
                 )
             calls = reply.get("tool_calls")
             if calls and _well_formed(calls):
                 name, args = tools.arguments(calls[0]["function"])
                 if name == "finish" and (note := self._redact(client, args["result"], run).strip()[:tools.RESULT_LIMIT]):
-                    progress.note, progress.wrapped = note, True
-                    progress.outcome = "blocked" if why == "loop" or (why != "early" and args.get("outcome") == "blocked") else "partial"
+                    outcome = "blocked" if why == "loop" or (why != "early" and args.get("outcome") == "blocked") else "partial"
+                    try:
+                        async with asyncio.timeout_at(run.deadline):
+                            note, _ = await self._report_text(run, client, {**args, "outcome": outcome}, note)
+                    except (TimeoutError, SandboxError):
+                        note = UNPROVEN_ENTRY
+                    progress.note, progress.wrapped, progress.outcome = note, True, outcome
                     wrap_files = [] if run.guest or await self._secret_live(run, client) else args.get("files", [])
                     allow_non_shots = True
                     if wrap_files and not run.is_own:
