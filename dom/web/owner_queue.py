@@ -5,7 +5,7 @@ permission request or a secret request. A message waiting out its undo window is
 decision, so it is counted apart and never called an approval. `count` is the legacy total, units plus sends.
 
 This builds no rendered diffs and reads no settled history, and it reads no proposal bodies beyond one import-batch
-field and a send's target title. Expiry runs first (`close_stale` reads proposal rows to do it), so nothing counted
+field and a send's target title. Expiry runs first (`close_stale` reads memory edits only), so nothing counted
 could only fail. In a summary, `label` and `detail` are the old Home list's display text and `detail` can carry a
 secret's label or a permission's site; typed consumers use `title`, `units`, `mode` and `target`. Summaries are for
 the owner's dashboard only, never a group prompt.
@@ -47,29 +47,52 @@ async def read(app, kind: str = "", source: str = "", *, summaries: bool = False
 
     def select():
         conn = app.store._conn
-        rows = [dict(row) for row in conn.execute(
-            "SELECT id, public_id, kind, source, title, json_extract(body_json, '$.import_batch') AS batch "
-            "FROM proposals WHERE status = 'pending' ORDER BY id"
-        ) if (not kind or row["kind"] == kind) and (not source or row["source"] == source)]
-        chats = [dict(row) for row in conn.execute(
-            "SELECT c.chat_id, c.title, c.invited_by_handle FROM chats c "
-            "WHERE c.authorization_status = 'pending_approval' AND c.reachable = 1 AND c.hidden = 0 ORDER BY c.chat_id"
-        )] if (not kind or kind == "chat_approval") and not source else []
-        sends = [dict(row) for row in conn.execute(
-            "SELECT c.id, c.send_after, c.preview_msg_id, p.public_id, json_extract(p.body_json, '$.target_title') AS title "
-            "FROM cross_chat c LEFT JOIN proposals p ON p.id = c.proposal_id "
-            "WHERE c.status = 'queued' AND c.send_after IS NOT NULL ORDER BY c.send_after, c.id"
-        )] if (not kind or kind == "cross_chat") and source in ("", UNDO_SENT_SOURCE) else []
-        desktop = [dict(row) for row in conn.execute(
-            "SELECT action, site, detail FROM desktop_permission_history WHERE status = 'pending' ORDER BY id"
-        )] if everything else []
-        secrets = [dict(row) for row in conn.execute(
-            "SELECT label FROM secret_requests WHERE status = 'pending' AND expires_at > ? ORDER BY id", (now.isoformat(),)
-        )] if everything else []
-        return rows, chats, sends, desktop, secrets
+        decisions = 0
 
-    rows, chats, sends, desktop, secrets = await app.store._run(select)
-    decisions = len(rows) + len(chats) + len(desktop) + len(secrets)
+        # Keep one eligibility predicate per source. The shell needs only counts,
+        # Waiting also needs proposal IDs and Today needs the actual summaries.
+        def collect(columns: str, query: str, params: tuple = (), *, order: str = "id") -> list[dict]:
+            nonlocal decisions
+            if not columns:
+                decisions += conn.execute(f"SELECT count(*) {query}", params).fetchone()[0]
+                return []
+            items = [dict(row) for row in conn.execute(f"SELECT {columns} {query} ORDER BY {order}", params)]
+            decisions += len(items)
+            return items
+
+        proposals = "FROM proposals WHERE status = 'pending'"
+        if kind:
+            proposals += " AND kind = ?"
+        if source:
+            proposals += " AND source = ?"
+        columns = "id" if eligibility else ""
+        if summaries:
+            columns = ("id, public_id, kind, source, title, CASE WHEN kind = 'memory_fact' AND source GLOB 'import:*' "
+                       "THEN json_extract(body_json, '$.import_batch') END AS batch")
+        rows = collect(columns, proposals, tuple(value for value in (kind, source) if value))
+        chats = collect(
+            "chat_id, title, invited_by_handle" if summaries else "",
+            "FROM chats WHERE authorization_status = 'pending_approval' AND reachable = 1 AND hidden = 0",
+            order="chat_id",
+        ) if (not kind or kind == "chat_approval") and not source else []
+        desktop = collect("action, site, detail" if summaries else "",
+                          "FROM desktop_permission_history WHERE status = 'pending'") if everything else []
+        secrets = collect("label" if summaries else "", "FROM secret_requests WHERE status = 'pending' AND expires_at > ?",
+                          (now.isoformat(),)) if everything else []
+        sends = []
+        if (not kind or kind == "cross_chat") and source in ("", UNDO_SENT_SOURCE):
+            delivery = "SELECT c.send_after, c.preview_msg_id FROM cross_chat c "
+            if summaries:
+                delivery = (
+                    "SELECT c.id, c.send_after, c.preview_msg_id, p.public_id, json_extract(p.body_json, '$.target_title') AS title "
+                    "FROM cross_chat c LEFT JOIN proposals p ON p.id = c.proposal_id "
+                )
+            sends = [dict(row) for row in conn.execute(
+                delivery + "WHERE c.status = 'queued' AND c.send_after IS NOT NULL ORDER BY c.send_after, c.id"
+            )]
+        return decisions, rows, chats, sends, desktop, secrets
+
+    decisions, rows, chats, sends, desktop, secrets = await app.store._run(select)
     for send in sends:  # the undo window starts when the preview reaches the owner's DM; until then send_after is a placeholder
         send["seconds_left"] = max(0, int((datetime.fromisoformat(send["send_after"]) - now).total_seconds())) if send["preview_msg_id"] else None
     result = {

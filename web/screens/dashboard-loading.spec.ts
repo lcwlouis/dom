@@ -174,3 +174,33 @@ test("a running meaning index polls only progress and refreshes its estimate on 
   await expect(index.getByRole("button", { name: "Confirm reindex" })).toHaveCount(0);
   expect(estimates).toBe(initial + 1);
 });
+
+test("Today starts calendar and goals when the shell confirms an owner, even on a slow first load", async ({ page }) => {
+  const paths = reads(page);
+  let release!: () => void;
+  const held = new Promise<void>(done => { release = done; });
+  await page.route("**/api/home", async route => {
+    await held;
+    await route.continue();
+  });
+  try {
+    await page.goto("/app/today");
+    await expect.poll(() => paths.includes("/api/shell") && paths.includes("/api/home")).toBe(true);
+    await expect.poll(() => paths.includes("/api/home/calendar") && paths.includes("/api/goals")).toBe(true);
+    await expect(page.getByRole("heading", { name: "Today", level: 1 })).toBeVisible();
+    await expect(page.getByText("Coming up", { exact: true })).not.toBeVisible();
+  } finally { release(); }
+  await expect(page.getByText("Coming up", { exact: true })).toBeVisible();
+  await expect(page.locator("#goals-title")).toBeVisible();
+  for (const path of ["/api/home/calendar", "/api/goals"]) expect(paths.filter(p => p === path)).toHaveLength(1);
+});
+
+test("Today doesn't contact the owner services when the bot hasn't been claimed", async ({ page }) => {
+  const paths = reads(page);
+  await page.route("**/api/shell", route => route.fulfill({ json: { status: null, waiting: 0, version: "test" } }));
+  await page.route("**/api/home", route => route.fulfill({ json: { setup: true } }));
+  await page.goto("/app/today");
+  await expect(page.getByRole("heading", { name: "Claim Dom in Telegram" })).toBeVisible();
+  expect(paths).not.toContain("/api/home/calendar");
+  expect(paths).not.toContain("/api/goals");
+});

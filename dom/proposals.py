@@ -732,10 +732,11 @@ class Proposals:
         """Close the waiting note edits that could only fail now, or have nothing left to do (`memory_edit.overtaken`),
         and settle their Telegram cards. Answers the ids closed."""
         closed = []
+        pending = await self.app.store.pending_proposals("memory_edit")
+        if not pending:
+            return closed
         layered = await memory_service.ready(self.app)
-        for row in await self.app.store.pending_proposals():
-            if row["kind"] != "memory_edit":
-                continue
+        for row in pending:
             why = await self._overtaken(_body(row), layered)
             if why is not None and await self._close(row, why):
                 closed.append(row["id"])

@@ -43,24 +43,36 @@
   const local = $derived(items.find(item => item.id === "coming")?.rows ?? []);
   const other = $derived(items.filter(item => item.id !== "coming"));
   const reminderSurfaced = $derived(local.some(row => row.kind === "reminder"));
+  // The shell can confirm a claimed bot before the local summary finishes.
+  // Mount these readers only once and let them handle their own revocation and expiry.
+  const readPanels = $derived(!shell.expired && (data ? !data.setup : Boolean(shell.status)));
 
+  let pending: AbortController | undefined;
   async function load() {
+    pending?.abort();
+    const read = pending = new AbortController();
     try {
-      data = await getJSON<HomeData>("/api/home", undefined, { keep: true });
+      const answer = await getJSON<HomeData>("/api/home", AbortSignal.any([read.signal, AbortSignal.timeout(20_000)]), { keep: true });
+      if (read.signal.aborted) return;
+      data = answer;
       failed = "";
     } catch (error) {
+      if (read.signal.aborted) return;
       failed = error instanceof Error ? error.message : "Unknown error";
+    } finally {
+      if (pending === read) pending = undefined;
     }
   }
 
   onMount(() => {
     load();
-    const timer = setInterval(() => document.visibilityState === "visible" && load(), REFRESH_MS);
+    const timer = setInterval(() => !pending && document.visibilityState === "visible" && load(), REFRESH_MS);
     const onVisible = () => document.visibilityState === "visible" && load();
     document.addEventListener("visibilitychange", onVisible);
     // A decision made here (For you, Goals) or anywhere else changes what Today shows: read it again once it is over.
     const wrote = onWrite(load);
     return () => {
+      pending?.abort();
       wrote();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
@@ -108,7 +120,8 @@
   <StatusNote tone="error" title="Couldn't load Today" detail={`Dom's dashboard answered: ${failed}.`}>
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
-{:else if data === null}
+{:else}
+{#if data === null}
   <Skeleton shape="panels" count={4} label="Loading what Dom has been up to…" class="lg:grid-cols-[1.45fr_1fr] [&>div]:min-h-52" />
 {:else}
   {@const home = data}
@@ -134,7 +147,11 @@
     </StatusNote>
   {/if}
 
-  <div class="grid gap-4 lg:grid-cols-2">
+{/if}
+
+  <div class="grid gap-4 lg:grid-cols-2" style:display={!data ? "none" : undefined}>
+    {#if data}
+    {@const home = data}
     {#if overdue}
       <a class="flex items-center justify-between rounded-xl bg-look-attention-tint px-4 py-3 font-medium text-look-attention-ink max-lg:order-first lg:col-span-2" href="/app/work/reminders">
         {overdue} overdue <span>Review reminders →</span>
@@ -284,8 +301,14 @@
       </Card.Root>
     </div>
 
+    {/if}
+
     <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
-      <CalendarSection {local} now={Date.parse(home.now.iso)} />
+      {#if readPanels}
+        <CalendarSection {local} now={data ? Date.parse(data.now.iso) : 0} />
+      {/if}
+      {#if data}
+      {@const home = data}
       <Card.Root role="region" aria-labelledby="vibe-title">
         <Card.Content class="flex h-full flex-col">
           <div class="flex items-start justify-between gap-3">
@@ -334,9 +357,12 @@
       </Card.Root>
 
       {#if home.for_you}<ForYou data={home.for_you} onchange={load} />{/if}
-      <Goals />
+      {/if}
+      {#if readPanels}<Goals />{/if}
     </div>
 
+    {#if data}
+    {@const home = data}
     <Card.Root class="lg:col-span-2" aria-labelledby="recent-title">
       <Card.Header>
         <Card.Title id="recent-title" class="text-lg">Recent replies</Card.Title>
@@ -365,6 +391,7 @@
         {/if}
       </Card.Content>
     </Card.Root>
+    {/if}
   </div>
 {/if}
 {/if}

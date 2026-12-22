@@ -86,3 +86,32 @@ def test_the_queue_in_one_line_keeps_decisions_and_automatic_sends_apart():
     assert owner_queue.describe(1, 0) == '1 thing needs you'
     assert owner_queue.describe(6, 1) == '6 things need you, 1 message sending by itself'
     assert owner_queue.describe(0, 2) == '2 messages sending by itself'
+
+
+async def test_shell_count_skips_unrelated_revisions_and_idle_write_locks(make_app, monkeypatch):
+    app = make_app()
+    now = app.dispatch.now().isoformat()
+    await app.store.create_proposal("memory_fact", "A", {"text": "A", "import_batch": "fruit"}, "import:chatgpt", now)
+    await app.store.create_proposal("memory_fact", "B", {"text": "B", "import_batch": "fruit"}, "import:chatgpt", now)
+    await app.store.create_proposal("job", "Run", {"brief": "A" * 4096}, "owner", now)
+    reviews = []
+    review = app.store._reviewable
+
+    def track(row):
+        reviews.append(row["kind"])
+        return review(row)
+
+    monkeypatch.setattr(app.store, "_reviewable", track)
+    statements = []
+    app.store._conn.set_trace_callback(statements.append)
+    try:
+        badge = await owner_queue.read(app)
+    finally:
+        app.store._conn.set_trace_callback(None)
+    assert badge["count"] == 3 and not reviews
+    assert not any("BEGIN IMMEDIATE" in sql.upper() or "json_extract" in sql.lower() for sql in statements)
+    cards = await owner_queue.read(app, summaries=True)
+    assert not reviews and cards["count"] == badge["count"]
+    assert [i["units"] for i in cards["items"]] == [2, 1]
+    filtered = await owner_queue.read(app, "memory_fact", "import:chatgpt", eligibility=True)
+    assert filtered["count"] == len(filtered["proposal_ids"]) == 2
