@@ -55,7 +55,7 @@ def test_only_the_newest_snapshots_are_kept_and_never_the_one_just_taken(tmp_pat
         assert snapshot.execute("PRAGMA user_version").fetchone()[0] == 70
 
 
-def test_thread_lookup_upgrade_keeps_main_messages_and_pre_upgrade_snapshot(tmp_path):
+def test_active_lookups_upgrade_keeps_main_messages_and_pre_upgrade_snapshot(tmp_path):
     db = tmp_path / "state.db"
     at_version(db, 85)
     with closing(sqlite3.connect(db)) as conn, conn:
@@ -79,6 +79,9 @@ def test_thread_lookup_upgrade_keeps_main_messages_and_pre_upgrade_snapshot(tmp_
             assert ("idx_messages_thread" in [r[1] for r in conn.execute("PRAGMA index_list(messages)")]) == upgraded
             indexes = {r[1] for r in conn.execute("PRAGMA index_list(proposals)")}
             assert ("idx_proposals_pending_kind" in indexes) == upgraded
+            for table, name in [("reminders", "idx_reminders_active_due"), ("desktop_tasks", "idx_desktop_active_chat")]:
+                partial = {r[1] for r in conn.execute(f"PRAGMA index_list({table})") if r[4]}
+                assert (name in partial) == upgraded
             assert conn.execute("SELECT title FROM proposals ORDER BY id").fetchall() == [("old",), ("new",)]
             if upgraded:
                 assert conn.execute(

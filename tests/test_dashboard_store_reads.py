@@ -50,6 +50,38 @@ async def steps(store, call):
         store._conn.set_progress_handler(None, 0)
 
 
+@pytest.mark.parametrize("kind", ["reminders", "own", "desktop"])
+async def test_active_work_skips_completed_history(store, kind):
+    # A single outstanding task is older than years of work already completed.
+    if kind == "reminders":
+        target = "reminders(chat_id, text, due_at, importance, repeat, created_at, status)"
+        fields = "'111', 'tea', ?, 'normal', '', ?"
+        status = "active"
+        read = lambda: store.active_reminders(111)
+    elif kind == "own":
+        target = "self_tasks(goal, why, tools_json, sites_json, minutes, steps_budget, announced_at, not_before, status)"
+        fields = "'tea', 'learn', '[]', '[]', 1, 5, ?, ?"
+        status = "planned"
+        read = lambda: store.self_tasks("planned")
+    else:
+        target = "desktop_tasks(chat_id, brief, created_at, started_at, status)"
+        fields = "111, 'tea', ?, ?"
+        status = "running"
+        read = lambda: store.desktop_tasks(111, active=True, limit=-1)
+    sql = f"INSERT INTO {target} VALUES ({fields}, ?)"
+    store._conn.execute(sql, (AT, AT, status))
+    expected, base = await steps(store, read)
+    assert [row["id"] for row in expected] == [1]
+    with store._tx() as conn:
+        conn.executemany(sql, [(AT, AT, "done")] * 6000)
+    for analyzed in (False, True):
+        if analyzed:
+            store._conn.execute("ANALYZE")
+        result, work = await steps(store, read)
+        assert result == expected
+        assert work <= base + 3000, (base, work, analyzed)
+
+
 @pytest.mark.parametrize("history", ["timeline", "habits"])
 async def test_today_work_is_bounded_by_recent_history(store, history):
     now = datetime.fromisoformat(AT)

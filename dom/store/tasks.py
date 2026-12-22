@@ -432,8 +432,10 @@ class TasksMixin:
         ))
 
     async def self_tasks(self, status: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        condition = "WHERE status = ?" if status is not None else ""
+        params = (status, limit) if status is not None else (limit,)
         return await self._run(lambda: [dict(row) for row in self._conn.execute(
-            "SELECT * FROM self_tasks WHERE (? IS NULL OR status = ?) ORDER BY id DESC LIMIT ?", (status, status, limit),
+            f"SELECT * FROM self_tasks {condition} ORDER BY id DESC LIMIT ?", params,
         )])
 
     async def update_self_task(
