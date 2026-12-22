@@ -11,6 +11,7 @@
   import ChatSwitcher from "$lib/components/chat/ChatSwitcher.svelte";
   import ChatWorkspace from "$lib/components/chat/ChatWorkspace.svelte";
   import Conversation from "$lib/components/chat/Conversation.svelte";
+  import { ListReads } from "$lib/components/chat/list-reads";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import PinnedWorkspace from "$lib/components/kit/PinnedWorkspace.svelte";
@@ -121,20 +122,15 @@
 
   const abort = new AbortController();
   let listFailed = $state(false);
-  // A poll and a refresh after a turn can overlap. Only the latest read may update room visibility.
-  let listRequest = 0;
-  async function loadList() {
-    const request = ++listRequest;
-    try {
-      const next = await getJSON<ChatList>("/api/chats/list", abort.signal);
-      if (request !== listRequest || abort.signal.aborted) return;
+  const listReads = new ListReads<ChatList>(
+    (signal) => getJSON("/api/chats/list", signal),
+    (next) => {
       list = next;
       listFailed = false;
-    } catch {
-      // the switcher keeps the last list it had
-      if (request === listRequest && !abort.signal.aborted) listFailed = true;
-    }
-  }
+    },
+    () => (listFailed = true), // the switcher keeps the last list it had
+  );
+  const loadList = () => listReads.refresh();
   async function loadChats() {
     try {
       chats = await getJSON<ChatsData>("/api/chats", abort.signal);
@@ -143,15 +139,16 @@
     }
   }
   onMount(() => {
-    loadList();
+    listReads.poll();
     loadChats();
     const refresh = () => {
-      if (document.visibilityState === "visible") void loadList();
+      if (document.visibilityState === "visible") listReads.poll();
     };
     const timer = setInterval(refresh, PANEL_MS);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       abort.abort();
+      listReads.stop();
       document.removeEventListener("visibilitychange", refresh);
       clearInterval(timer);
     };
