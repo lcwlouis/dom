@@ -170,6 +170,27 @@ async def planned_tasks(app):
     ], now, now)
 
 
+async def test_task_history_omits_the_skill_scan_on_request(make_app, browser, monkeypatch):
+    from dom.web import api_work
+
+    app = make_app()
+    planned, _ = await planned_tasks(app)
+    scans = []
+
+    async def inventory(app):
+        scans.append(True)
+        return {"rows": [dict(name="A", description="", body="secret", hash="h", retired=False)]}
+
+    monkeypatch.setattr(api_work, "_skills", inventory)
+    async with browser(app) as client:
+        params = {"own": planned["public_id"]}
+        reduced = (await client.get("/api/work/own", params={**params, "skills": "false"})).json()
+        assert not scans and reduced["skills"] == []
+        full = (await client.get("/api/work/own", params=params)).json()
+        assert scans == [True] and full["skills"][0]["body"] == "secret"
+        assert reduced == {**full, "skills": []}
+
+
 async def test_own_work_lists_tasks_serves_screenshots_and_cancels(make_app, browser):
     app = make_app()
     planned, finished = await planned_tasks(app)
@@ -1113,9 +1134,16 @@ async def test_inspector_screen_only_after_verified_owner_capture(make_app, brow
                 shot = await screen()
                 assert shot and shot["host"] == "example.org" and "hidden" not in str(shot)
                 assert base64.b64decode(shot["png"]) == png
+                assert len(shot["key"]) == 32
+                with monkeypatch.context() as scoped:
+                    scoped.setattr(inspection, "_encode_png", lambda data: pytest.fail("already delivered"))
+                    same = await screen(screen_key=shot["key"])
+                    assert same == {**{k: v for k, v in shot.items() if k != "png"}, "unchanged": True}
+                assert await screen(screen_key="0" * 32) == shot
                 assert await screen(attempt=2) is None
                 assert await screen(screen="false") is None
                 await app.desktop_permissions.set_site_rule("example.org", "visit_site", "never")
+                assert await screen(screen_key=shot["key"]) is None
                 assert await screen() is None
                 # Re-enabling access cannot resurrect the discarded capture.
                 await app.desktop_permissions.set_site_rule("example.org", "visit_site", "allow")
@@ -1139,6 +1167,59 @@ async def test_inspector_screen_only_after_verified_owner_capture(make_app, brow
             await worker._owner_tool(run, sandbox, "save_screenshot", {})
             assert await screen()
         assert await screen() is None
+
+
+@pytest.mark.parametrize("action", ["replace", "block", "retry", "finish", "clear"])
+async def test_screen_revalidates_after_encoding(make_app, browser, monkeypatch, action):
+    import threading
+    from datetime import datetime, timezone
+    from dom.desktop import inspection
+
+    app = make_app()
+    await worker_for(app)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Test evidence")
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    row = await app.store.get_desktop_task(OWNER, task_id)
+    params = {"task": row["public_id"], "attempt": 1, "screen": "true"}
+    loop_thread = threading.current_thread()
+    encoding = threading.Event()
+    done = threading.Event()
+    encode = inspection._encode_png
+
+    def delayed(data):
+        assert threading.current_thread() is not loop_thread
+        encoding.set()
+        assert done.wait(5)
+        return encode(data)
+
+    monkeypatch.setattr(inspection, "_encode_png", delayed)
+    stamp = datetime.now(timezone.utc)
+    async with browser(app) as client:
+        with inspection.task(app.store, row) as current:
+            current.screen = inspection.Screen("example.org", "example.org", stamp, b"first")
+            original = current.screen
+            request = asyncio.create_task(client.get("/api/work/desk", params=params))
+            try:
+                assert await asyncio.to_thread(encoding.wait, 3)
+                if action == "replace":
+                    current.screen = inspection.Screen("example.org", "example.org", stamp, b"second")
+                elif action == "block":
+                    await app.desktop_permissions.set_site_rule("example.org", "visit_site", "never")
+                elif action == "retry":
+                    await current.retry("prepare", "recovered")
+                elif action == "finish":
+                    await app.store.update_desktop_task(task_id, OWNER, ("running",), "done")
+                else:
+                    inspection.clear_screen()
+            finally:
+                done.set()
+            response = await request
+            assert response.status_code == 200 and "screen" not in response.json()
+            if action == "replace":
+                next_shot = (await client.get("/api/work/desk", params={**params, "screen_key": original.key})).json()["screen"]
+                assert next_shot["key"] != original.key and "png" in next_shot
+            if action == "block":
+                assert current.screen is None
 
 
 async def test_inspector_drops_idle_capture_without_read_or_tool(make_app, monkeypatch):

@@ -53,8 +53,8 @@
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   const REFRESH_MS = 4000;
-  const desk = new WorkPage<InspectDesk>("/api/work/desk");
-  const own = new WorkPage<OwnData>("/api/work/own");
+  const desk = new WorkPage<InspectDesk>("/api/work/desk", 20_000);
+  const own = new WorkPage<OwnData>("/api/work/own", 20_000);
   const params = new URLSearchParams(location.search);
   // The container being looked at; "" is the default one. It rides along on every read and write. A handoff link names it.
   let container = $state(params.get("container") ?? "");
@@ -88,7 +88,10 @@
     const out = new URLSearchParams();
     if (container) out.set("container", container);
     if (inspectOpen && inspectTarget) {
-      if (wantsScreen()) out.set("screen", "true");
+      if (wantsScreen()) {
+        out.set("screen", "true");
+        if (screen?.key) out.set("screen_key", screen.key);
+      }
       out.set("task", inspectTarget.taskId);
       out.set("attempt", String(inspectTarget.attempt));
     } else if (linked?.startsWith("task-") && (resolvingLink || selected === linked)) {
@@ -98,12 +101,12 @@
     const text = out.toString();
     return text ? `?${text}` : "";
   }
-  const ownQuery = () => (linked?.startsWith("own-") ? `?own=${linked.slice(4)}` : "");
+  const ownQuery = () => (linked?.startsWith("own-") ? `?own=${linked.slice(4)}&skills=false` : "?skills=false");
   // Both lists refresh: an Own work task starts, finishes or appears while the page is open, too.
   const refresh = () => {
     if (shell.expired) return;
-    if (!desk.busy || starting) desk.load(query());
-    if (!own.busy) own.load(ownQuery());
+    if (!desk.busy || starting) desk.poll(query());
+    if (!own.busy) own.poll(ownQuery());
   };
 
   function openInspect(id: string, attempt: number, initialTab: InspectorTabId = "activity") {
@@ -157,6 +160,7 @@
     untrack(() => {
       const shot = incoming.screen;
       if (shot) delete incoming.screen;
+      const previous = screen;
       screen = undefined;
       const nextDesk = guardDeskData(guardedDesk, incoming);
       guardedDesk = nextDesk;
@@ -165,7 +169,7 @@
       if (!next) return;
       inspectSnapshot = next;
       if (shot && nextDesk === incoming && document.visibilityState === "visible" && inspectTab === "screen") {
-        screen = currentScreen({ ...incoming, screen: shot }, next);
+        screen = currentScreen({ ...incoming, screen: shot }, next, Date.now(), previous);
       }
     });
   });

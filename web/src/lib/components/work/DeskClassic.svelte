@@ -52,8 +52,8 @@
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
   const REFRESH_MS = 4000;
-  const desk = new WorkPage<DeskData>("/api/work/desk");
-  const own = new WorkPage<OwnData>("/api/work/own");
+  const desk = new WorkPage<DeskData>("/api/work/desk", 20_000);
+  const own = new WorkPage<OwnData>("/api/work/own", 20_000);
   const params = new URLSearchParams(location.search);
   // The container being looked at; "" is the default one. It rides along on every read and write. A handoff link names it.
   let container = $state(params.get("container") ?? "");
@@ -88,12 +88,12 @@
     const text = out.toString();
     return text ? `?${text}` : "";
   }
-  const ownQuery = () => (linked?.startsWith("own-") ? `?own=${linked.slice(4)}` : "");
+  const ownQuery = () => (linked?.startsWith("own-") ? `?own=${linked.slice(4)}&skills=false` : "?skills=false");
   // Both lists refresh: an Own work task starts, finishes or appears while the page is open, too.
   const refresh = () => {
     if (shell.expired) return;
-    if (!desk.busy || starting) desk.load(query());
-    if (!own.busy) own.load(ownQuery());
+    if (!desk.busy || starting) desk.poll(query());
+    if (!own.busy) own.poll(ownQuery());
   };
 
   function openInspect(id: string, attempt: number, initialTab: InspectorTabId = "activity") {

@@ -213,11 +213,11 @@ async def _desk(app, lane, focus: int | None = None, *, attempt: int | None = No
     history holds is added to it, so the page can open it; one that is gone, or still active, adds nothing."""
     state = await _context(app, lane)
     history = state["history"]["rows"]  # _context already read it
-    if focus is not None and all(row["id"] != focus for row in history):
+    active_row = state["task"]
+    if focus is not None and (not active_row or active_row["id"] != focus) and all(row["id"] != focus for row in history):
         row = await app.store.get_desktop_task(app.owner_id, focus) if app.owner_id is not None else None
         if row is not None and row["status"] not in DESKTOP_ACTIVE:
             history = [*history, {**row, "finished_local": ""}]
-    active_row = state["task"]
     active_inspect = await _inspect_payload(app, active_row) if active_row is not None else None
     focused_inspect = None
     if (
@@ -279,6 +279,7 @@ async def read_desk(
     task: PublicRef | None = None,
     attempt: int | None = Query(default=None, ge=1, lt=2**31),
     screen: bool = False,
+    screen_key: str | None = Query(default=None, pattern="^[0-9a-f]{32}$"),
 ) -> dict:
     app = owner_app(request)
     focus = await ref_key(app, "d", task)
@@ -294,12 +295,9 @@ async def read_desk(
     active = desk["task"]
     if (screen and focus is not None and app.owner_id is not None and active and active["status"] == "running"
             and active["attempt"] == attempt and not active["headless"]):
-        row = await app.store.get_desktop_task(app.owner_id, focus)
-        if (row and row["public_id"] == active["id"] and row["status"] == "running"
-                and row["attempt"] == attempt and row.get("guest_chat_id") is None):
-            shot = await inspection.read_screen(app, focus, attempt)
-            if shot:
-                desk["screen"] = {**shot, "taskId": active["id"], "attempt": attempt}
+        shot = await inspection.read_screen(app, focus, attempt, public_id=active["id"], seen=screen_key)
+        if shot:
+            desk["screen"] = {**shot, "taskId": active["id"], "attempt": attempt}
     return desk
 
 
@@ -350,7 +348,7 @@ async def desk_delete(request: Request) -> dict:
 # --- own work and skills ----------------------------------------------------------------------------------------
 
 
-async def _own(app, focus: int | None = None) -> dict:
+async def _own(app, focus: int | None = None, *, skills: bool = True) -> dict:
     state = await _own_work(app, focus=focus)
     settings = state["settings"]
     guard = state["guard"]
@@ -367,14 +365,15 @@ async def _own(app, focus: int | None = None) -> dict:
             "result": _short(row.get("result")), "error": _short(row.get("error")), "files": row["files"],
             "announced_at": row["announced_at"], "finished_at": row.get("finished_at"), "build": row["build"],
         } for row in state["rows"]],
-        "skills": [{key: skill[key] for key in ("name", "description", "body", "hash", "retired")} for skill in (await _skills(app))["rows"]],
+        "skills": [{key: skill[key] for key in ("name", "description", "body", "hash", "retired")}
+                   for skill in (await _skills(app))["rows"]] if skills else [],
     }
 
 
 @router.get(PREFIX + "/own")
-async def read_own(request: Request, own: PublicRef | None = None) -> dict:
+async def read_own(request: Request, own: PublicRef | None = None, skills: bool = True) -> dict:
     app = owner_app(request)
-    return await _own(app, await ref_key(app, "s", own))
+    return await _own(app, await ref_key(app, "s", own), skills=skills)
 
 
 @router.get(PREFIX + "/own/{ref}/files/{name}")
