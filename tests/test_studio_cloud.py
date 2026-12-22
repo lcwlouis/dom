@@ -347,6 +347,24 @@ async def test_seedream_requests_1k_square_and_sends_oversized_photo_as_jpeg(mak
     assert usage_rows(app)[-1][6] == 0.02
 
 
+@pytest.mark.parametrize("reason", ["low-memory", "worker-failed"])
+@pytest.mark.parametrize("special", ["true", "false"])
+async def test_local_video_refusal_keeps_local_voice_before_paid_speech(
+    make_app, cloud_server, studio_server, reason, special,
+):
+    app = make_app(contents=('{"video_note":{"text":"Happy birthday","special":' + special + '}}',))
+    await connect(app, studio_server)
+    configure(app, cloud_server, voice=(VOICE,))
+    studio_server[3]["/v1/video_note"] = {"error": reason}
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert [path for path, _ in studio_server[2] if path != "/v1/health"] == ["/v1/video_note", "/v1/voice"]
+    assert cloud_server[1] == []
+    assert app.bot.of("voice")
+    _, usage = await app.store.studio_usage(OWNER, app.dispatch.now())
+    assert [kind for kind, _ in usage] == ["voice"]
+
+
 async def test_failed_special_video_uses_cloud_voice(make_app, cloud_server, studio_server):
     if not shutil.which("ffmpeg"):
         pytest.skip("requires ffmpeg")

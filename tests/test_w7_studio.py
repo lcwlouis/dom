@@ -454,8 +454,21 @@ async def test_no_scene_given_the_still_is_made_from_what_he_says(make_app, stud
     assert posts(studio_server, "/v1/video_note")[0]["still"] == STILL
 
 
-async def test_if_the_still_cannot_be_made_the_note_uses_the_portrait(make_app, studio_server, raw_stills):
-    studio_server[3]["/v1/image"] = 503
+async def test_a_full_queue_buys_no_still_when_only_local_can_animate_it(
+    make_app, studio_server, cloud_server, raw_stills,
+):
+    studio_server[3]["/v1/image"] = {"error": "busy"}
+    app = await scene_app(make_app, studio_server)
+    configure(app, cloud_server, images=(IMAGE,))
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert posts(studio_server, "/v1/image")
+    assert not posts(studio_server, "/v1/video_note")
+    assert cloud_server[1] == []
+
+
+@pytest.mark.parametrize("refusal", [503, {"error": "low-memory"}, {"error": "worker-failed"}])
+async def test_if_the_still_cannot_be_made_the_note_uses_the_portrait(make_app, studio_server, raw_stills, refusal):
+    studio_server[3]["/v1/image"] = refusal
     app = await scene_app(make_app, studio_server)
     await deliver(app, tg(chat_id=OWNER, sender=OWNER))
     [video] = posts(studio_server, "/v1/video_note")

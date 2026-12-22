@@ -1006,10 +1006,12 @@ async def _deliver_studio(
             return None
         if client is not None:
             await client.probe_early()  # an away studio may be back: look now, rather than keep this request waiting out the backoff
-        local_ready = client is not None and client.ready
+        local_ready = client is not None and client.can(kind)
         cloud = app.cloud_studio
         cloud_ready = cloud is not None and studio_providers(app.config.studio, kind)
-        voice_backup = cloud is not None and studio_providers(app.config.studio, "voice")
+        voice_backup = (client is not None and client.can("voice")) or (
+            cloud is not None and studio_providers(app.config.studio, "voice")
+        )
         if not reuse_video_voice and not local_ready and not cloud_ready and not (
             kind in {"video_note", "special"} and voice_backup
         ):
@@ -1064,7 +1066,7 @@ async def _deliver_studio(
             async def make_video_voice() -> bytes | None:
                 nonlocal video_voice, video_voice_attempted
                 video_voice_attempted = True
-                if client is not None and client.ready:
+                if client is not None and client.can("voice"):
                     with provenance.part(provenance.VOICE):
                         video_voice = await client.voice(text)
                         if video_voice is not None:
@@ -1097,12 +1099,14 @@ async def _deliver_studio(
                     return None  # the daily total has no slot left (a retry counts too): the note animates the portrait
                 prompt = still_scene(prompt)  # every take, a retake after the look included, keeps a face to animate
                 made = None
-                if local_ready and client.takes_still:
+                if client is not None and client.can("photo") and client.takes_still:
                     made = await client.image(prompt, actions.outfit)
                     if made is not None:
                         await asyncio.shield(app.dispatch.usage.record(
                             "studio_image", client.model_for("image"), provenance.LOCAL_HOST, {}, chat_id,
                         ))
+                if made is None and not cloud_ready and not (client and client.can(kind)):
+                    return None  # no renderer left to use a paid still
                 if made is None and cloud is not None and studio_providers(app.config.studio, "photo"):
                     made = await cloud.generate(
                         app.config, "photo", prompt, actions.outfit, chat_id, cloud_allowed, await place_reference(),

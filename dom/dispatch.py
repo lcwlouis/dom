@@ -10,7 +10,7 @@ import sqlite3
 from collections import Counter, deque
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
-from functools import partial
+from functools import cache, partial
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 from collections.abc import AsyncIterator, Coroutine, Iterator, Sequence
@@ -4157,12 +4157,12 @@ class Dispatcher:
             if pointed.note:
                 note += f"\n{pointed.note}"
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
-        local_ready = app.studio is not None and app.studio.ready
         media_offered: set[str] = set()  # media kinds this turn's note offers
         if not final_bot_turn and not tool_free and (app.studio is not None or app.cloud_studio is not None):
             config = app.config
             running_keys = app.running_chat_keys()
 
+            @cache  # the same key can serve several backup kinds; only cache its presence for this turn
             def _has_media_secret(name: str) -> bool:
                 try:
                     return bool(config.media_secret(name, extra_chat_values=running_keys))
@@ -4172,28 +4172,22 @@ class Dispatcher:
 
             # Kinds switched on for this scope that something could serve: the local studio once set up, else a
             # backup whose key holds a value (the key lookup reads .env). With none, media never comes up.
-            usable = await asyncio.to_thread(lambda: {
-                kind for kind in get_args(StudioKind) if studio_enabled(config.studio, scope, kind) and (
-                    app.studio is not None
-                    or any(_has_media_secret(backup.api_key_env) for backup in studio_providers(config.studio, kind)))
-            })
+            switched_on = {kind for kind in get_args(StudioKind) if studio_enabled(config.studio, scope, kind)}
+            local_kinds = {kind for kind in switched_on if app.studio is not None and app.studio.can(kind)}
+            needs_backup = switched_on - local_kinds
+            keyed = await asyncio.to_thread(lambda: {
+                kind for kind in needs_backup
+                if any(_has_media_secret(b.api_key_env) for b in studio_providers(config.studio, kind))
+            }) if needs_backup and app.cloud_studio is not None else set()
+            usable = switched_on if app.studio is not None else keyed
             if usable:
                 media_allowed = allow_media and (not opener or config.studio.proactive)
                 remaining = {}
-                if media_allowed and (local_ready or app.cloud_studio is not None):
+                if media_allowed and (local_kinds or keyed):
                     remaining = await app.studio_quota.remaining(config.studio, scope, chat_id, self.now())
-                    if not local_ready:
-                        keyed = await asyncio.to_thread(lambda: {
-                            kind for kind in remaining
-                            if any(_has_media_secret(b.api_key_env) for b in studio_providers(config.studio, kind))
-                        })
-                        remaining = {kind: count for kind, count in remaining.items() if kind in keyed}
+                    remaining = {kind: count for kind, count in remaining.items() if kind in local_kinds or kind in keyed}
                 media_offered = set(remaining)
-                local_only = await asyncio.to_thread(lambda: {
-                    kind for kind in usable
-                    if not any(_has_media_secret(b.api_key_env) for b in studio_providers(config.studio, kind))
-                }) if media_allowed and app.studio is not None and not local_ready else set()
-                if local_only:
+                if media_allowed and app.studio is not None and not app.studio.ready and app.studio.away_since and usable - keyed:
                     # Away, so the kinds only the studio makes are not offered and nothing would ever ask for them,
                     # which is what reaches the executor's early probe. Look in the background instead, so the
                     # reply waits for nothing (the client probes at most once every EARLY_PROBE_GAP).

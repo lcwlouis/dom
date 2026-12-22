@@ -255,6 +255,19 @@ async def test_body_limits(studio):
         assert response.status_code == 413
 
 
+@pytest.mark.parametrize("kind", ["voice", "special"])
+async def test_missing_memory_reading_refuses_without_evicting_workers(studio, kind):
+    await studio.workers["image"].start()
+
+    async def unavailable(groups):
+        return None
+
+    studio.sample = unavailable
+    with pytest.raises(LowMemory):
+        await studio.admit(kind, {kind, "voice"})
+    assert studio.workers["image"].loaded
+
+
 async def test_admission_evicts_lru_and_keeps_voice(studio):
     await asyncio.gather(*(studio.workers[kind].start() for kind in ("voice", "video", "image")))
     studio.workers["video"].last_used = 1

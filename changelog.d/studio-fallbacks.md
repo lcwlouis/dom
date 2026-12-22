@@ -1,0 +1,1 @@
+- **Local voice after a video refusal.** Dom can still make a voice note locally if a video needs more memory than Studio has. A full render queue pauses all local media. A missing memory reading leaves warm workers loaded and blocks new renders until the readings return.

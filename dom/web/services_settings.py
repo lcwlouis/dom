@@ -175,6 +175,8 @@ def _studio(app: App, config: Config) -> ServiceView:
         state, detail = "ok", "Set up. Restart Dom to connect."
     elif app.studio.status.startswith("away since"):
         state, detail = "error", f"Not answering: {app.studio.status}."
+    elif app.studio.status == "busy":
+        state, detail = "ok", "Connected, busy. Dom will try again shortly."
     elif app.studio.ready:
         state, detail = "ok", "Connected and ready." if app.studio.status == "on" else f"Connected, {app.studio.status}."
     else:
@@ -182,7 +184,7 @@ def _studio(app: App, config: Config) -> ServiceView:
     return ServiceView(
         id="studio", label="Local studio", state=state, detail=detail, can_test=True,
         configured=bool(studio.base_url and token), permitted=studio.enabled,
-        connected=bool(app.studio and app.studio.ready),
+        connected=bool(app.studio and (app.studio.ready or app.studio.status == "busy")),
         working=False if state == "error" else True if app.studio and app.studio.ready else None,
         pending_restart=bool(studio.enabled and studio.base_url and token and app.studio is None),
         help="The media server that makes Dom's voice notes, round videos and photos: on this machine, or on a rented "

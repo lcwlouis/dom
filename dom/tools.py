@@ -1443,7 +1443,7 @@ def _turn_timing_summary(row: dict) -> dict:
 
 async def _self_inspect(args: dict, ctx: TurnCtx) -> str:
     from dom.capabilities import desktop_hosts, desktop_status
-    from dom.studio.profile import switch_states
+    from dom.studio.profile import local_switches, switch_states
     from dom.plugins.manifest import SCOPES
     from dom.traits import task_mode, vibe
 
@@ -1468,7 +1468,7 @@ async def _self_inspect(args: dict, ctx: TurnCtx) -> str:
         "studio": app.studio.status if app.studio and app.config.studio.enabled else "off (configure [studio])",
         # Each switch as it really stands, cloud backups included.
         "studio_features": await asyncio.to_thread(
-            switch_states, app.config, bool(app.studio is not None and app.studio.ready),
+            switch_states, app.config, local_switches(app),
         ),
         "desktop_hosts": desktop_hosts(app),
         "models": {kind: endpoint.model or endpoint.provider or "" for kind, endpoint in app.config.models.items()},

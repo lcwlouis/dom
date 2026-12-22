@@ -153,7 +153,7 @@ async def test_a_reply_turn_carries_the_levels_wording(make_app):
     await online(app, OWNER)
     app.config = app.config.model_copy(update={"studio": StudioConfig(
         enabled=True, base_url="https://studio.example.org", voice=True, spontaneity="often")})
-    app.studio = SimpleNamespace(ready=True)  # the local studio is set up: voice is on offer
+    app.studio = SimpleNamespace(ready=True, can=lambda kind: True)
     await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="hey"))
     await drain_dispatch(app.dispatch)
     [request] = turn_requests(app)

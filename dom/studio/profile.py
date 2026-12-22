@@ -121,7 +121,14 @@ def _has_key(config: Config, running: Iterable[str] = ()) -> Callable[[str], boo
     return has_key
 
 
-def switch_states(config: Config, ready: bool) -> dict[str, str]:
+def local_switches(app: App) -> set[str]:
+    client = app.studio
+    if client is None or not client.ready:
+        return set()
+    return {name for name, kinds in SWITCH_KINDS.items() if not kinds or any(client.can(kind) for kind in kinds)}
+
+
+def switch_states(config: Config, ready: set[str]) -> dict[str, str]:
     """Each studio switch: off, available, unavailable for now, or on with nothing set up to serve it. A backup counts
     once its key has a value. Reads .env, so run it off the event loop."""
     studio, has_key = config.studio, _has_key(config)
@@ -129,7 +136,7 @@ def switch_states(config: Config, ready: bool) -> dict[str, str]:
     for switch in SWITCH_NAMES:
         if not getattr(studio, switch):
             state = "off"
-        elif (ready and local(studio)) or any(
+        elif (switch in ready and local(studio)) or any(
                 has_key(backup.api_key_env) for kind in SWITCH_KINDS[switch] for backup in backups(studio, kind)):
             state = "available"
         elif local(studio):
@@ -140,7 +147,7 @@ def switch_states(config: Config, ready: bool) -> dict[str, str]:
     return states
 
 
-def availability(config: Config, ready: bool) -> list[str]:
+def availability(config: Config, ready: set[str]) -> list[str]:
     """One line per studio switch for the owner's status. Reads .env, so run it off the event loop."""
     return [f"{SWITCH_NAMES[switch]}: {state}" for switch, state in switch_states(config, ready).items()]
 
@@ -159,8 +166,7 @@ async def status_text(app: App) -> str:
     studio = app.config.studio
     if not any(getattr(studio, switch) for switch in SWITCH_NAMES) and not local(studio) and not studio.fallbacks:
         return "Media generation is off."
-    ready = app.studio is not None and app.studio.ready
-    lines = await asyncio.to_thread(availability, app.config, ready)
+    lines = await asyncio.to_thread(availability, app.config, local_switches(app))
     count, rows = await app.store.studio_usage(app.owner_id, app.dispatch.now())
     since = app.dispatch.now() - timedelta(days=1)
     owner = sum(stamp > since for _, stamp in rows)

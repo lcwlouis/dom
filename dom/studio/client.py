@@ -21,6 +21,30 @@ AWAY_MAX = 30 * 60
 EARLY_PROBE_GAP = 120  # a media request may probe an away studio early, this often at most
 LOST_AFTER = 30 * 60  # away this long and the owner is told
 MAX_MEDIA_BYTES = 25 * 1024 * 1024
+RENDER_PAUSE = 15
+
+
+async def _refusal(response: httpx.Response) -> str | None:
+    """Only a small, explicit renderer response can distinguish one failed worker from a full queue."""
+    if response.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        return None
+    if response.headers.get("content-encoding", "identity") != "identity":
+        return None
+    try:
+        async with asyncio.timeout(0.25):
+            body = bytearray()
+            async for chunk in response.aiter_bytes(chunk_size=513):
+                if len(body) + len(chunk) > 512:
+                    return None
+                body.extend(chunk)
+            data = json.loads(body)
+            if data in ({"error": "low-memory"}, {"error": "worker-failed"}):
+                return "worker"
+            if data == {"error": "busy"}:
+                return "busy"
+    except (ValueError, TimeoutError, httpx.HTTPError):
+        pass
+    return None
 
 
 class StudioClient:
@@ -40,6 +64,8 @@ class StudioClient:
         self._away_wait = AWAY_START  # how long the next away stretch lasts
         self._early_at = -EARLY_PROBE_GAP  # `clock()` of the last early probe
         self._busy_until = 0.0
+        self._queue_full_until = 0.0
+        self._paused_until: dict[str, float] = {}
 
     @property
     def health(self) -> dict | None:
@@ -49,6 +75,9 @@ class StudioClient:
     @property
     def ready(self) -> bool:
         return self.health is not None and self._clock() >= max(self._busy_until, self._away_until)
+
+    def can(self, kind: str) -> bool:
+        return self.ready and self._clock() >= self._paused_until.get(kind, 0.0)
 
     @property
     def away_since(self) -> datetime | None:
@@ -76,7 +105,14 @@ class StudioClient:
     async def _request(self, path: str, timeout: float, *, payload: dict | None = None,
                        mime: str = "application/json") -> bytes | None:
         name = path.split("/")[0]  # the request kind (a portrait's outfit is left out of the log)
+        kind = {"image": "photo", "voice": "voice", "video_note": "video_note"}.get(name)
+        if kind == "video_note" and payload and payload.get("special"):
+            kind = "special"
         if name != "health" and self._clock() < self._away_until:  # a health probe is `_probe`'s to schedule
+            return None
+        # A legacy untyped 503 pauses new jobs via ready. An admitted video may still use its portrait after a
+        # failed optional still. An explicit full queue stops even that continuation.
+        if kind and self._clock() < max(self._queue_full_until, self._paused_until.get(kind, 0.0)):
             return None
         try:
             async with asyncio.timeout(timeout):
@@ -84,9 +120,15 @@ class StudioClient:
                     "GET" if payload is None else "POST", self.config.base_url + "/v1/" + path,
                     json=payload, headers=self._headers, timeout=timeout, follow_redirects=False,
                 ) as response:
-                    if response.status_code == 503 and not path.startswith("portrait/"):
-                        # The renderer is busy or short of memory. A missing portrait is not: it pauses nothing.
-                        self._busy_until = self._clock() + 15
+                    if response.status_code == 503 and kind:
+                        # A voice note may still fit after a video refusal. A full queue affects every renderer.
+                        reason = await _refusal(response)
+                        if reason == "worker":
+                            self._paused_until[kind] = self._clock() + RENDER_PAUSE
+                        else:
+                            self._busy_until = self._clock() + RENDER_PAUSE
+                            if reason == "busy":
+                                self._queue_full_until = self._busy_until
                     response.raise_for_status()
                     if response.headers.get("content-type", "").split(";")[0].strip().lower() != mime:
                         raise ValueError("unexpected content type")
