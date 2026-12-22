@@ -4,6 +4,46 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.15.0] - 2026-12-22
+
+This release combines the memory and performance improvements planned for 0.14 with private drafts, version history and Graphite dark mode. You can upgrade directly from 0.13.0.
+
+**Before upgrading, back up your Dom home.** Schema 85 stores private drafts and their version history. To roll back, restore the matching pre-upgrade backup with the earlier release. Restoring the backup discards changes made since the snapshot.
+
+### Private drafts and Telegram
+
+- **Private artifacts.** Create private Markdown and code drafts in your DM. Open a saved version from chat or Library, compare edits, restore earlier versions and download the exact text. Deleting a draft removes all its saved versions and revokes its links. Existing messages, downloads and earlier backups remain.
+- **Editing long drafts.** Quote a unique passage to change it while keeping the rest intact. If Dom restarts after saving, he can check which version he saved and whether Telegram confirmed the card.
+- **Draft confirmations.** Dom checks for a saved version before reporting an edit and retries brief Telegram rate limits when sending the card. A side thread started from a card can create its own draft without changing the original.
+- **Shorter Telegram menu.** Seven everyday shortcuts appear first, followed by your approved plugin commands. Type `/help` for the full list grouped by topic. All commands still work by name.
+
+### Memory and recall
+
+- **Memory follows delivered replies.** Failed sends no longer make a fact seem more important during overnight upkeep. Each strong match counts once per delivered reply, even when it arrives in several bubbles. Before resuming an interrupted reply, Dom checks that the facts it used are still current and visible to the chat.
+- **Better recall in conversation.** With layered memory on, Dom can find more relevant facts when you use a plural, write in Chinese or Japanese, or follow a long message with a short question. He also looks past more matches that are archived, private to another chat or already in view.
+- **Clearer memory corrections.** Compare the new wording with the saved fact, see who can read it and check the correction history. Dom flags pending changes in your own chat, keeps your rules for moving disputed facts, and keeps a meeting’s date when you add a separate rehearsal.
+
+### Dashboard and chat
+
+- **Graphite dark mode.** New look uses charcoal backgrounds and neutral panels, with mint for actions and selections. Light mode and Classic keep their colours.
+- **Loading pages on demand.** Chat and Today do less work on refresh. The dashboard loads page code as you need it, opens Permissions while model checks finish, and waits for the right memory view before showing your notes.
+- **Smaller dashboard downloads.** Dom compresses the dashboard’s versioned scripts and styles for browsers that support gzip. Your browser can reuse those files on later visits. Personal content and dashboard data still load afresh.
+- **Permissions.** A jump to a settings section keeps its heading in view as fonts finish loading.
+- **Slow chat lists.** The dashboard can show a slow response even when the next refresh has started. An older response can no longer overwrite a newer list.
+- **Faster unread checks.** Dom uses the chat and topic read positions to spend less time checking long histories for new messages.
+
+### Desktop work and follow-ups
+
+- **CSV and TSV downloads.** Dom checks requested tables before sending them. A sign-in page, malformed row or missing data in a populated export stops delivery. You can still download a blank template with column headings.
+- **Incomplete builds.** A partial or blocked build receipt now suggests a next step based on what the checks established. It never starts another attempt on its own.
+- **Desktop build diagnostics.** Dom records a new stall if work gets stuck again after a passing check. He also detects three identical passes over the same seven files. Spending limits and extension approvals stay the same.
+- **Follow-ups.** Dom can check for due follow-ups while a daily job is still running.
+
+### Performance and testing
+
+- **Less work behind the scenes.** Dom looks up recent replies, media and side threads more efficiently. Context checks your installed plugins once across the three chat types. The Mac reader counts group members in batches and Studio checks its memory reserve without launching helper processes on every sample.
+- **Plugin page checks.** Local tests now measure page opens, confirmation clicks, plugin replies, quiet waits and cleanup separately. The checks still use the same wait times and verify what a second viewer sees.
+
 ## [0.13.0] - 2026-12-21
 
 ### Dashboard and phone

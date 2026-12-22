@@ -1,1 +1,0 @@
-- **CSV and TSV downloads.** Dom checks requested tables before sending them. A sign-in page, malformed row or missing data in a populated export stops delivery. You can still download a blank template with column headings.

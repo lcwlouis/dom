@@ -1,1 +1,0 @@
-- **Better recall in conversation.** With layered memory on, Dom can find more relevant facts when you use a plural, write in Chinese or Japanese, or follow a long message with a short question. He also looks past more matches that are archived, private to another chat or already in view.

@@ -1,1 +1,0 @@
-- **Faster dashboard pages.** Chat and Today do less work on refresh. The dashboard loads page code as you need it, opens Permissions while model checks finish, and waits for the right memory view before showing your notes.

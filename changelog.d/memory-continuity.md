@@ -1,1 +1,0 @@
-- **Clearer memory corrections.** Compare the new wording with the saved fact, see who can read it and check the correction history. Dom flags pending changes in your own chat, keeps your rules for moving disputed facts, and keeps a meeting’s date when you add a separate rehearsal.
