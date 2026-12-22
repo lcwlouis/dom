@@ -1,7 +1,9 @@
 """Dashboard query costs and equivalence on fictional histories."""
 
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -46,6 +48,69 @@ async def steps(store, call):
         return await call(), count
     finally:
         store._conn.set_progress_handler(None, 0)
+
+
+@pytest.mark.parametrize("history", ["timeline", "habits"])
+async def test_today_work_is_bounded_by_recent_history(store, history):
+    now = datetime.fromisoformat(AT)
+    for chat in (111, -11, -12):
+        await store.set_chat_auth_status(chat, "approved")
+        messages(store, chat, [(1, {}), (2, {"role": "user"})])
+
+    async def read():
+        if history == "timeline":
+            return await store.today_timeline(111, now - timedelta(hours=12), now)
+        return await store.hourly_message_counts(now=now)
+
+    expected, base = await steps(store, read)
+    messages(store, -11, (
+        (n, {"role": "user" if n % 2 else "assistant", "at": "2020-01-01T12:00:00+00:00"})
+        for n in range(3, 6003)
+    ))
+    result, work = await steps(store, read)
+    assert result == expected
+    assert work <= base + 3000, (base, work)
+    store._conn.execute("ANALYZE")
+    after_statistics, work = await steps(store, read)
+    assert after_statistics == expected
+    assert work <= base + 3000, (base, work)
+
+
+async def test_hours_preserve_mixed_offsets_naive_utc_and_fall_back_hour(store):
+    # The repeated hour counts once per person. A timezone offset can put the stored date outside the UTC range.
+    now = datetime(2026, 11, 1, 22, tzinfo=timezone.utc)
+    for chat in (111, -11, -12, -13):
+        await store.set_chat_auth_status(chat, "approved")
+    await store.set_chat_auth_status(-14, "pending_approval")
+    for chat, stamps in (
+        (111, ["2026-11-01T01:02:00-04:00", "2026-11-01T01:03:00-05:00"]),
+        (-11, ["2026-11-01 05:08:00", "2026-11-01T05:10:00Z"]),
+        (-12, ["2026-10-31T11:00:00-11:00", "2026-10-31T10:59:59-11:00"]),
+        (-13, ["2026-11-02T12:00:00+14:00", "2026-11-02T12:00:01+14:00"]),
+        (-14, [AT, "2026-11-01T14:00:00Z"]),
+    ):
+        messages(store, chat, [(i, {"role": "user", "at": at}) for i, at in enumerate(stamps)])
+    counts = await store.hourly_message_counts(days=1, tz=ZoneInfo("America/New_York"), now=now)
+    assert [(h, n) for h, n in enumerate(counts) if n] == [(1, 2), (17, 1), (18, 1)]
+
+
+async def test_day_reads_respect_local_midnight_room_visibility_and_owner_only_text(store):
+    start = datetime(2026, 12, 21, tzinfo=ZoneInfo("Asia/Singapore"))
+    now = datetime.fromisoformat(AT)
+    for chat in (111, -11, -12, -13, -14):
+        await store.set_chat_auth_status(chat, "approved")
+        messages(store, chat, [
+            (1, {"at": "2026-12-20T15:59:59.999999+00:00"}),
+            (2, {"at": "2026-12-20T16:00:00+00:00", "media": PHOTO}),
+            (3, {"pac": 2}), (4, {"deleted": True}), (5, {}), (6, {"at": "2026-12-21T12:00:00.000001+00:00"}),
+        ])
+    store._conn.execute("UPDATE chats SET hidden=1 WHERE chat_id='-12'")
+    store._conn.execute("UPDATE chats SET reachable=0 WHERE chat_id='-13'")
+    await store.set_chat_auth_status(-14, "pending_approval")
+    rows = await store.today_timeline(111, start, now)
+    assert sorted((r["chat_id"], r["msg_id"], r["text"], r["kept"]) for r in rows) == [
+        ("-11", 2, "", 0), ("-11", 5, "", 0), ("111", 2, "tea 2", 1), ("111", 5, "tea 5", 0),
+    ]
 
 
 async def test_home_seeks_last_sent_row_per_approved_chat(store):

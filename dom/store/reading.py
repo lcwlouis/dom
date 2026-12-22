@@ -261,12 +261,14 @@ class ReadingMixin:
         """Home's local day in one read. Only the owner's own DM can contribute message text or playable media."""
         bounds = {"owner": str(owner_id), "start": start.astimezone(timezone.utc).isoformat(),
                   "now": now.astimezone(timezone.utc).isoformat()}
+        # Start at each visible chat and seek its (chat_id, created_at) range, including on a fresh database
+        # where SQLite has no statistics and otherwise walks every message from every previous day.
         return await self._run(lambda: [dict(row) for row in self._conn.execute("""
             WITH sent AS (
                 SELECT m.id, m.created_at AS at, m.chat_id, m.msg_id,
                        CASE WHEN m.chat_id = :owner THEN m.text ELSE '' END AS text,
                        CASE WHEN json_valid(m.media_json) THEN m.media_json END AS media
-                FROM chats c JOIN messages m ON m.chat_id = c.chat_id
+                FROM chats c CROSS JOIN messages m ON m.chat_id = c.chat_id
                 WHERE c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0 AND m.role = 'assistant'
                   AND m.is_deleted = 0 AND m.pac_seen < 2 AND m.msg_id IS NOT NULL
                   AND m.created_at BETWEEN :start AND :now
@@ -672,13 +674,16 @@ class ReadingMixin:
         return await self._run(self._hourly_message_counts, start.isoformat(), end.isoformat(), tz)
 
     def _hourly_message_counts(self, start: str, end: str, tz: tzinfo) -> list[int]:
+        # Seek an inclusive range of calendar dates for each chat first. A legacy timestamp with an offset
+        # can be on an adjacent date. Keep the exact Julian bounds and the local-time grouping below.
         rows = self._conn.execute(
-            "SELECT m.created_at, COALESCE(m.sender_user_id, m.chat_id) FROM messages m "
-            "JOIN chats c ON c.chat_id = m.chat_id "
+            "SELECT m.created_at, COALESCE(m.sender_user_id, m.chat_id) FROM chats c "
+            "CROSS JOIN messages m ON m.chat_id = c.chat_id "
             "WHERE c.authorization_status = 'approved' AND m.role = 'user' "
             "AND m.is_bot = 0 AND m.is_deleted = 0 AND m.is_command = 0 "
-            "AND julianday(m.created_at) >= julianday(?) AND julianday(m.created_at) <= julianday(?)",
-            (start, end),
+            "AND m.created_at >= date(:start, '-1 day') AND m.created_at < coalesce(date(:end, '+2 days'), '9999-12-31Z') "
+            "AND julianday(m.created_at) >= julianday(:start) AND julianday(m.created_at) <= julianday(:end)",
+            {"start": start, "end": end},
         )
         buckets, senders = set(), set()
         for at, sender in rows:
