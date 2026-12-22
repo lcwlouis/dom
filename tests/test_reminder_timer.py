@@ -96,6 +96,38 @@ async def add(app, due, text="Check the kettle", importance="normal", repeat="")
     return await app.dispatch.reminders.create(at(due), text, importance, repeat)
 
 
+async def test_immediate_shutdown_does_not_leave_a_second_delivery_coroutine(make_app, monkeypatch):
+    app = make_app()
+    await add(app, START + timedelta(seconds=1), importance="critical")
+    line = Timeline(app)
+    line.clock.advance(seconds=2)
+    tasks = []
+    pending = []
+    reminders = app.dispatch.reminders
+    deliver = reminders._deliver
+
+    def track(*args):
+        pending.append(deliver(*args))
+        return pending[-1]
+
+    monkeypatch.setattr(reminders, "_deliver", track)
+
+    def stop_at_shutdown(coro):
+        task = app.dispatch._spawn(coro)
+        task.cancel()  # before the new task ever gets a turn
+        tasks.append(task)
+
+    await app.dispatch.reminders.tick(spawn=stop_at_shutdown)
+    assert len(tasks) == 1
+    await asyncio.gather(*tasks, return_exceptions=True)
+    assert not line.sent
+    for coroutine in pending:
+        coroutine.close()
+    assert not pending  # no inner coroutine should exist if the enclosing task never started
+    await app.dispatch.reminders.tick()
+    assert [text for _, text in line.sent] == ["Check the kettle"]
+
+
 @pytest.mark.parametrize("importance", ["critical", "normal", "casual"])
 @pytest.mark.parametrize("seconds", [1, 59, 61, 3601])
 async def test_a_reminder_goes_out_at_its_time_whatever_the_loops_phase(make_app, importance, seconds):

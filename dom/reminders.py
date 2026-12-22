@@ -843,20 +843,20 @@ class Reminders:
                 if row["importance"] != "critical" and asleep and (not missed or row["importance"] == "casual"):
                     continue
                 late = missed or now - due > timedelta(minutes=30)
-                pending.append(self._deliver(owner, row, late))
+                # Keep inputs only. A later store read may fail or shutdown may cancel a task before it starts.
+                pending.append((row, late))
             if spawn is None:
-                await asyncio.gather(*pending)
+                await asyncio.gather(*(self._deliver(owner, row, late) for row, late in pending))
             else:
-                for delivery_run in pending:
-                    spawn(self._logged(delivery_run))
+                for row, late in pending:
+                    spawn(self._logged(owner, row, late))
         return min(ahead, default=None)
 
-    @staticmethod
-    async def _logged(delivery_run: Coroutine[Any, Any, None]) -> None:
+    async def _logged(self, owner: int, row: dict, late: bool) -> None:
         """A delivery nobody waits for. One that failed before it claimed its reminder (a store error) is left to the
         next regular look."""
         try:
-            await delivery_run
+            await self._deliver(owner, row, late)
         except Exception:
             log.exception("could not check a due reminder")
 
