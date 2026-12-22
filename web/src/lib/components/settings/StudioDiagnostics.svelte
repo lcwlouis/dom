@@ -4,7 +4,7 @@
   import { ago } from "$lib/components/kit/status";
 
   // The studio's version and why it last refused a request. Every word here is ours: the server sends only
-  // allowlisted names and a plain X.Y.Z (dom/studio/client.py). `tested` is what a Test just heard from the studio:
+  // allowlisted names and a validated version (dom/studio/client.py). `tested` is what a Test just heard from the studio:
   // its version, null when the studio gave none, undefined when no Test has succeeded.
   let { diagnostics, tested }: { diagnostics: StudioDiagnostics; tested?: string | null } = $props();
 
