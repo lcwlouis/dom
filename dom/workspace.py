@@ -70,6 +70,10 @@ class WorkspaceError(ValueError):
     """A refusal with a sentence fit to show the owner or the model; it never carries a path outside the workspace."""
 
 
+class WriteUnconfirmed(WorkspaceError):
+    """The final link or rename failed without a definite answer. Keep the recovery checkpoint."""
+
+
 def workspace_dir(home: Path) -> Path:
     return Path(home) / WORKSPACE_DIR
 
@@ -410,7 +414,9 @@ class Tree:
                     os.unlink(temporary, dir_fd=parent)
                 if isinstance(error, WorkspaceError):
                     raise
-                raise WorkspaceError("Could not save that file.") from None
+                if create_only and isinstance(error, FileExistsError):
+                    raise WorkspaceError("That file exists. Read it before replacing it.") from None
+                raise WriteUnconfirmed("Could not confirm that save. Check the file before trying again.") from None
         return len(data)
 
     def save_new(self, folder: str, name: str | None, data: bytes) -> str:

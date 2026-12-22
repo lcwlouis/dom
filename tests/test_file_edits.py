@@ -633,3 +633,80 @@ async def test_hypothetical_or_quoted_changes_are_read_only(make_app, text):
     model = Model(do(READ), content_only(), reply(said("please clarify.")))
     await ask(app, model, text)
     assert on_disk(tree) == BEFORE and not offered(model.requests[1])
+
+
+@pytest.mark.parametrize("reason", ["exists", "new_collision", "withdrawn", "duplicate_name", "staged", "size", "quota"])
+async def test_refusal_after_recording_an_intent_never_becomes_a_saved_file(make_app, monkeypatch, reason):
+    """An interrupted turn with the same bytes on disk is no evidence that a refused write succeeded."""
+    from dom.turn_effects import outcome
+
+    app, tree = await started(make_app)
+    target = tree.root / "notes.md"
+    checkpoint, stage = app.store.checkpoint_effect, Tree._stage
+
+    async def record(tool, value):
+        await checkpoint(tool, value)
+        if not value or not value.get("pending"):
+            return
+        if reason == "withdrawn":
+            await app.store.record_message_edit(OWNER, 1, "Leave it alone.", dom_was_online_and_read=False)
+        if reason == "duplicate_name":
+            (tree.root / "other").mkdir()
+            (tree.root / "other" / "notes.md").write_text(BEFORE)
+
+    def staging(parent, data):
+        temporary = stage(parent, data)
+        if reason in ("staged", "new_collision"):
+            target.write_text(AFTER)  # the owner's own change during staging, even though the bytes agree
+        return temporary
+
+    monkeypatch.setattr(app.store, "checkpoint_effect", record)
+    monkeypatch.setattr(Tree, "_stage", staticmethod(staging))
+    if reason == "size":
+        monkeypatch.setattr(workspace, "MAX_WRITE_CHARS", 2)
+    elif reason == "quota":
+        monkeypatch.setattr(workspace, "MAX_TOTAL_BYTES", 2)
+    if reason in ("exists", "new_collision"):
+        if reason == "new_collision":
+            target.unlink()
+        text = "Create notes.md with the itinerary"
+        model = Model(content_only(BEFORE if reason == "exists" else AFTER, path="notes.md"), hold_at=2)
+    else:
+        text = ASK
+        model = Model(do(READ), content_only(), hold_at=3)
+    use(app, model)
+    await handlers.handle_message(app, owner_message(app, 1, text))
+    await asyncio.wait_for(model.reached.wait(), timeout=5)
+    [effect] = await app.store.turn_effects(OWNER)
+    await app.dispatch.close()
+    assert effect["result"].startswith("error:")
+    assert (await outcome(app, effect)).kind == "not_done"
+    assert (await outcome(app, {**effect, "result": None})).kind == "not_done"  # interrupted before finish_effect
+    assert not leftovers(tree)
+    assert target.read_text() == (AFTER if reason in ("staged", "new_collision") else BEFORE)
+
+
+@pytest.mark.parametrize("completed", [True, False])
+async def test_unexpected_rename_error_keeps_a_recoverable_checkpoint(make_app, monkeypatch, completed):
+    from dom.turn_effects import outcome
+
+    app, tree = await started(make_app)
+    rename = os.rename
+
+    def uncertain(source, target, **kwargs):
+        if target == "notes.md" and str(source).startswith(".incoming-"):
+            if completed:
+                rename(source, target, **kwargs)
+            raise OSError("no confirmation")
+        return rename(source, target, **kwargs)
+
+    monkeypatch.setattr(os, "rename", uncertain)
+    model = Model(do(READ), content_only(), hold_at=3)
+    use(app, model)
+    await handlers.handle_message(app, owner_message(app, 1, ASK))
+    await asyncio.wait_for(model.reached.wait(), timeout=5)
+    [effect] = await app.store.turn_effects(OWNER)
+    await app.dispatch.close()
+    assert effect["object"]["pending"] and effect["result"].startswith("error:")
+    assert (await outcome(app, effect)).kind == ("done" if completed else "unclear")
+    assert on_disk(tree) == (AFTER if completed else BEFORE)

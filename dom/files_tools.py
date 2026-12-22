@@ -100,6 +100,7 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
             # source, choose between two files or quietly retarget a read-only question to another path.
             if not isinstance(path, str) or not path or len(path) > 1000 or not _change_requested(words, path, creating=True):
                 return NOT_SELECTED
+    pending_write = False
     try:
         if action == "list":
             listing = await asyncio.to_thread(tree.list, path)
@@ -124,15 +125,19 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
         if TURN_EFFECT.get() is not None:
             checkpoint = await asyncio.to_thread(_file_checkpoint, tree, action, path, args)
             await app.store.checkpoint_effect("files", checkpoint)
+            pending_write = action == "write"
         if action == "write":
             if selected is not None and await asyncio.to_thread(_owner_named, tree, words) != path:
+                if pending_write:
+                    await app.store.checkpoint_effect("files", {"refused": True})
                 return NOT_SELECTED
             if (selected is not None or named_write) and not await ctx.owner_request_stands():
-                return "error: The owner's request changed. Nothing was saved. Ask what they want now."
+                raise WorkspaceError("The owner's request changed. Nothing was saved. Ask what they want now.")
             if named_write and selected is None:
                 size = await asyncio.to_thread(tree.write_text, path, args.get("content"), create_only=True)
             else:
                 size = await asyncio.to_thread(tree.write_text, path, args.get("content"), *([selected] if selected else []))
+            pending_write = False
             line = f"wrote {size} bytes to {path}"
         elif action == "move":
             await asyncio.to_thread(tree.move, path, args.get("to") or "")
@@ -143,6 +148,9 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
         await app.store.checkpoint_effect("files", {"line": f"ok: {line}"})
         return f"ok: {line}"
     except WorkspaceError as error:
+        if pending_write and not isinstance(error, workspace.WriteUnconfirmed):
+            # The same bytes might already be there. A known refusal must outlive a stop before finish_effect.
+            await app.store.checkpoint_effect("files", {"refused": True})
         return f"error: {error}"
     except OSError:
         log.warning("a files action failed", exc_info=True)
@@ -314,7 +322,7 @@ def _read_file_effect(tree: Tree, action: str, checkpoint: dict) -> turn_effects
     current = _entry_identity(tree, path)
     if action == "write":
         # Absence or a restored original cannot prove the dispatched write never ran.
-        if current is not None:
+        if current is not None and current != old:
             _, data = tree.read_bytes(path)
             if turn_effects.digest(data) == checkpoint["digest"]:
                 return turn_effects.Outcome("done", f'wrote "{path}".')
