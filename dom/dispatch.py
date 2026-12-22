@@ -3977,15 +3977,15 @@ class Dispatcher:
                 if intent.direct_chat_search(unread):
                     note += "\nUse search to check chat history locally. Only report what the results support."
         if in_owner_dm and answers_unread and newest and newest.authored and any(t.name == "artifact" for t in tools):
+            from dom.artifact_tool import SELECTED_EDIT
+
             if newest.origin == "dashboard-artifact":
-                note += ("\nThe owner selected a private draft in this message. For a change, use artifact read "
-                         "without an id, then revise that same version. Ask first if it has changed.")
+                note += "\nThe owner selected a private draft in this message. " + SELECTED_EDIT
             elif newest.reply_to_msg_id:
                 from dom import artifacts
 
                 if await artifacts.card_target(app.store, app.owner_id, newest.reply_to_msg_id):
-                    note += ("\nThe owner replied to an artifact card. For changes use artifact read without an id "
-                             "and revise that same version. Never assume the latest version is the selected one.")
+                    note += "\nThe owner replied to an artifact card. " + SELECTED_EDIT
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
         media_offered: set[str] = set()  # media kinds this turn's note offers

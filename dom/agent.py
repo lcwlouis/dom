@@ -1110,6 +1110,7 @@ async def run_turn(
                 called.update(invoked)
             statuses = []
             skipped = 0
+            artifact_format_refused = False
             for call in calls:
                 name = call["function"]["name"]
                 key = tool_invocation(call["function"])
@@ -1141,7 +1142,16 @@ async def run_turn(
                     # the retry set one): that answer is stale, so it is never sent in place of a later one.
                     required_first = None
                 if result.startswith("error:") and name in round_tools:
-                    key = (call["function"]["name"], result)
+                    if name == "artifact":
+                        from dom.artifact_tool import ARGUMENT_ERROR
+
+                        # Parallel guesses precede any feedback. Count this validation failure
+                        # once per response, preserving every call/result pair and all other limits.
+                        if result == ARGUMENT_ERROR:
+                            if artifact_format_refused:
+                                continue
+                            artifact_format_refused = True
+                    key = (name, result)
                     refusals[key] += 1
                     stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT
             if task_calls:

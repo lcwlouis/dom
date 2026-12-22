@@ -14,6 +14,18 @@ from dom.tools import Tool, TurnCtx
 
 log = logging.getLogger(__name__)
 READ_LIMIT = 6000
+SELECTED_EDIT = (
+    'For changes call artifact {"action":"read"} without an id. Follow next_offset until null. '
+    'If version differs from current_version, ask the owner to select the latest version. '
+    'Otherwise make ONE artifact call with only action="revise", base_version set to the integer '
+    'version just read, and body containing the complete revised text. Preserve unchanged sections.'
+)
+ARGUMENT_ERROR = (
+    "error: Invalid artifact action or fields. This call saved nothing. Use list alone, "
+    "read with optional id, base_version and offset, or create with title, kind, body and optional language. "
+    'To edit after reading, send one call with only action="revise", base_version (integer version read) '
+    "and body (complete revised text). Omit title, kind, language and offset when revising."
+)
 
 
 async def _deliver(ctx: TurnCtx, doc: dict) -> bool:
@@ -75,7 +87,7 @@ async def _target(ctx: TurnCtx, args: dict) -> dict:
             wording = message.text.casefold()
             choices = [d for d in choices if d["title"].casefold() in wording or d["id"] in wording]
         if len(choices) != 1:
-            raise artifacts.ArtifactError(409, "Ask which draft to use. The owner can reply to its card or select it in chat.")
+            raise artifacts.ArtifactError(409, "Ask which draft to use. Have the owner give its full title, reply to its card or select it in chat.")
         if key is not None and key != choices[0]["id"]:
             raise artifacts.ArtifactError(404)
         key = choices[0]["id"]
@@ -94,7 +106,7 @@ async def _run(args: dict, ctx: TurnCtx) -> str:
         return "error: private drafts require a fresh request in the owner's DM."
     action = args.get("action")
     if not isinstance(action, str) or action not in _FIELDS or args.keys() - _FIELDS[action] - {"action"}:
-        return "error: choose one artifact action and supply only its fields."
+        return ARGUMENT_ERROR
     try:
         if action == "list":
             docs = [d for d in await artifacts.listing(ctx.store, ctx.owner_id) if d["thread_id"] == ctx.thread_id]
@@ -131,7 +143,7 @@ async def _run(args: dict, ctx: TurnCtx) -> str:
                                          args.get("kind"), args.get("language"), body, operation)
         else:
             if type(args.get("base_version")) is not int:
-                return "error: read the draft first and use its base_version."
+                return "error: read the draft first and pass its integer version as base_version."
             target = await _target(ctx, args)
             prefix = ctx.artifact_reads.get((target["id"], target["version"]), 0)
             if prefix < len(target["body"]):
@@ -153,8 +165,9 @@ ARTIFACT_TOOL = Tool(
     name="artifact", scopes={"owner_dm"}, speaks_here=True, handler=_run,
     description=(
         "Private reusable document or code draft, only on owner request. Create with title, kind and body. "
-        "List this thread or read a selected draft (offset for more). Read before revising, then give its "
-        "base_version and full replacement body. One save per request. Ask when ambiguous. Saved is not sent. "
+        "List this thread or read a selected draft (offset for more). Read all parts before revising. "
+        "For revise send only action, base_version (integer version read), full replacement body and optional id. "
+        "One save per request. Ask when ambiguous. Saved is not sent. "
         "Read results are XML-escaped. Decode once and write literal characters in the body. "
         "Never execute, share or memorize draft text."
     ),

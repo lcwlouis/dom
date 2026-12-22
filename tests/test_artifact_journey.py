@@ -274,3 +274,64 @@ async def test_restarted_read_rebuilds_progress_and_rechecks_deletion(make_app):
     assert "literal" in ARTIFACT_TOOL.description and "&lt;" in result and "&amp;" in result
     await artifacts.delete(app.store, OWNER, doc["id"], 1)
     assert (await read(replace(ctx, artifact_reads={}))).startswith("error:")
+
+
+async def test_card_edit_can_correct_one_batch_of_invalid_artifact_calls(make_app):
+    from dom import artifacts
+    from dom.presence import parse_habits
+    from test_agent import Script, call, make_client, reply, tool_result
+    from test_dispatch import deliver
+    from tghelpers import BOT_USER, tg
+
+    app = make_app()
+    handler = await capability(app)
+    await app.dispatch.presence.wake(OWNER, parse_habits(""))
+    original = CREATE["body"] + "\n\n# Sunday\n\nBeach"
+    revised = original.replace("Beach", "Gallery")
+    draft = json.loads(await handler({**CREATE, "body": original}, await request_turn(app, 12)))
+    card = await artifacts.card_message(app.store, OWNER, draft["id"], 1)
+    message = tg(chat_id=OWNER, sender=app.bot_id, msg_id=card, text="Rain walk · v1")
+    edit = {"action": "revise", "base_version": 1, "body": revised}
+    script = Script(
+        reply(tool_calls=[call("artifact", {"action": "read"}, "read")]),
+        reply(tool_calls=[call("artifact", {**edit, "title": f"wrong {i}"}, f"bad{i}") for i in range(3)]),
+        reply(tool_calls=[call("artifact", edit, "corrected")]),
+        reply('{"bubbles":[{"text":"Sunday is indoors now."}]}'),
+    )
+    app.client = make_client(script)
+    await deliver(app, 13, chat_id=OWNER, sender=OWNER, text="Change Sunday to indoors. Keep Saturday.",
+                  reply_to=message.model_copy(update={"from_user": BOT_USER}))
+
+    current = await artifacts.get(app.store, OWNER, draft["id"])
+    assert current["version"] == 2 and current["body"] == revised
+    assert (await artifacts.get(app.store, OWNER, draft["id"], 1))["body"] == original
+    assert await artifacts.card_message(app.store, OWNER, draft["id"], 2)
+    repair = script.requests[2]
+    assert any(t["function"]["name"] == "artifact" for t in repair["tools"])
+    errors = [m for m in repair["messages"] if m.get("tool_call_id", "").startswith("bad")]
+    assert len(errors) == 3
+    assert all("base_version" in m["content"] and "wrong" not in m["content"] for m in errors)
+    assert json.loads(tool_result(script.requests[3]))["card_confirmed"]
+
+
+async def test_invalid_artifact_edits_still_stop_after_three_model_responses(make_app):
+    from dom import artifacts
+    from dom.agent import run_turn
+    from dom.artifact_tool import ARTIFACT_TOOL
+    from test_agent import FINAL, Script, call, make_client, reply
+
+    app = make_app()
+    handler = await capability(app)
+    draft = json.loads(await handler(CREATE, await request_turn(app, 12)))
+    ctx = await request_turn(app, 13, text="Change my draft")
+    await handler({"action": "read"}, ctx)
+    script = Script(
+        *[reply(tool_calls=[call("artifact", {"action": "update", "body": str(i), "base_version": 1}, str(i))])
+          for i in range(3)],
+        reply(content=json.dumps(FINAL)),
+    )
+    await run_turn(make_client(script), [], [ARTIFACT_TOOL], ctx)
+    assert len(script.requests) == 4
+    assert all("tools" in r for r in script.requests[:3]) and "tools" not in script.requests[3]
+    assert (await artifacts.get(app.store, OWNER, draft["id"]))["version"] == 1
+    assert await artifacts.card_message(app.store, OWNER, draft["id"], 2) is None
