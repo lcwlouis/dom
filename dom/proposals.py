@@ -1605,7 +1605,9 @@ class Proposals:
 
     async def expire(self) -> None:
         now = self.app.dispatch.now().astimezone(timezone.utc)
-        expired = await self.app.store.expire_proposals((now - timedelta(days=14)).isoformat(), now.isoformat())
+        expired = await self.app.store.expire_proposals(
+            (now - timedelta(days=14)).isoformat(), now.isoformat(), desktop_before=(now - CARD_LIFETIME).isoformat(),
+        )
         if any(row["kind"] == "plugin" for row in expired):
             waiting = {  # a newer card for the same plugin still offers its update: that one decides it
                 json.loads(row["body_json"]).get("name")

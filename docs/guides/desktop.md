@@ -103,10 +103,11 @@ containers: offline plugins need only Docker, but with no Docker at all, no plug
 In **Today → Tasks**, choose **Start computer** to get the local desktop ready ahead of time.
 For a direct request such as “Open example.org”, Dom can also prepare the default local
 computer while the owner reviews a start card. The browser starts with its usual profile,
-mounts, firewall checks and idle timeout. The task itself gets no time on the computer
-until approval. If the card expires or you decline it, Dom stops the unused computer.
-Opening the viewer or starting another task keeps it available under the usual idle
-timeout. Remote, guest and named computers and project builds skip this preparation.
+mounts and firewall checks. Dom waits for approval before starting the task.
+Declining the card stops an unused computer. The idle check also stops it when
+the usual timeout or the card's two-hour lifetime runs out, whichever comes first.
+Opening the viewer or starting another task switches it to the usual idle timeout.
+Remote, guest and named computers and project builds skip this preparation.
 
 To measure the cost of starting the services on a development host, run
 `python -m scripts.desktop_startup_eval` with the sandbox image already installed.
@@ -348,8 +349,9 @@ entry per sandbox. The first listed host runs `default`.
 **Resource checks.** Starts on a host are serialized. Before starting a container Dom
 checks, and refuses with a message that says why instead of starting:
 
-- the host already holds `max_containers` containers that are running, starting or
-  have a task queued (the refusal names them);
+- the host already holds `max_containers` containers. A computer reserves its slot
+  during approval processing, while queued or running and until Docker confirms
+  removal. The refusal names the computers holding slots.
 - free memory is below the container's 1600 MB limit plus `min_free_memory_mb`. A local
   host reads `MemAvailable` from `/proc/meminfo`. A remote host reads it through the
   sandbox's shell (`/proc/meminfo` inside the sandbox), which shows the machine's memory

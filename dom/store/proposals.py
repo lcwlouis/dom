@@ -999,12 +999,12 @@ class ProposalsMixin:
 
         return await self._run(decide)
 
-    async def expire_proposals(self, before: str, at: str) -> list[dict[str, Any]]:
-        """Expire every pending proposal made before `before` (a message for another chat has its own, shorter clock);
-        the `id`, `kind` and `body_json` of each one expired."""
+    async def expire_proposals(self, before: str, at: str, *, desktop_before: str) -> list[dict[str, Any]]:
+        """Expire waiting proposals. Desktop approvals have a shorter lifetime and cross-chat handles its own."""
         return await self._run(lambda: [dict(row) for row in self._conn.execute(
-            "UPDATE proposals SET status = 'expired', decided_at = ? WHERE status = 'pending' AND created_at < ? "
-            "AND kind != 'cross_chat' RETURNING id, kind, body_json", (at, before),
+            "UPDATE proposals SET status = 'expired', decided_at = ? WHERE status = 'pending' AND kind != 'cross_chat' "
+            "AND (created_at < ? OR (kind = 'desktop_task' AND created_at <= ?)) "
+            "RETURNING id, kind, body_json", (at, before, desktop_before),
         )])
 
     async def get_proposal(self, proposal_id: int) -> dict[str, Any] | None:

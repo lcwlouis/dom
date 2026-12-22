@@ -14,7 +14,7 @@ import time
 from collections.abc import Awaitable, Callable, Collection
 from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
 import httpx
 
@@ -23,7 +23,8 @@ from dom.config import Config, DesktopHost
 from dom.desktop import network, offline
 from dom.desktop.client import BROWSER_OPEN, GATEWAY_OPEN, SandboxClient, SandboxError
 
-Status = Literal["off", "stopped", "starting", "ready", "error"]
+Status = Literal["off", "stopped", "starting", "ready", "stopping", "error"]
+T = TypeVar("T")
 log = logging.getLogger(__name__)
 DEFAULT = "default"  # the name of the container that existed before there could be more than one
 CONTAINER = "dom-desktop"
@@ -182,6 +183,19 @@ def read_free_memory_mb(meminfo: str = "/proc/meminfo") -> int | None:
     return None
 
 
+async def _finish_before_cancel(operation: Awaitable[T]) -> T:
+    """Keep the caller's lock until a Docker mutation settles, even on repeated cancellation."""
+    call = asyncio.ensure_future(operation)
+    try:
+        return await asyncio.shield(call)
+    except asyncio.CancelledError:
+        drained = asyncio.gather(call, return_exceptions=True)
+        while not drained.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(drained)
+        raise
+
+
 class Host:
     """A machine that runs desktop containers, with the limits that protect it.
 
@@ -199,7 +213,8 @@ class Host:
 
     def running(self, besides: str, busy: Collection[str] = ()) -> list[str]:
         """Containers that hold a slot: started or starting, or with a task queued for them."""
-        names = {name for name, other in self.sandboxes.items() if other.status() in ("starting", "ready")}
+        names = {name for name, other in self.sandboxes.items()
+                 if other.status() in ("starting", "ready", "stopping") or getattr(other, "removal_failed", False)}
         return sorted((names | set(busy)) - {besides})
 
     async def refusal(self, sandbox: LocalSandbox | RemoteSandbox, *, busy: Collection[str] = (), memory: bool = True) -> str | None:
@@ -209,9 +224,8 @@ class Host:
             # Containers share the desktop bridge. A container that runs pages nobody vetted (Dom's own tasks, a task
             # for a chat) runs only while every other local container is stopped, and nothing starts beside it.
             if sandbox.name in (SELF_WORK, GUEST):
-                others = sorted(
-                    name for name, other in self.sandboxes.items() if name != sandbox.name and other.status() not in ("stopped", "off")
-                )
+                others = sorted(({name for name, other in self.sandboxes.items()
+                                  if other.status() not in ("stopped", "off")} | set(busy)) - {sandbox.name})
                 if others:
                     who = "Dom's own tasks" if sandbox.name == SELF_WORK else "Tasks for a chat"
                     return f"{who} run only while no other desktop container is running ({', '.join(others)})"
@@ -405,6 +419,8 @@ class LocalSandbox:
         self._projects_mounted = False
         self.start_admitted = False
         self._prepared_for: int | None = None
+        self._prepared_until: float | None = None
+        self.reserved: Callable[[], bool] = lambda: False  # worker admission, queued work and handoffs
         self.error: str | None = None
         # The last removal of this container failed (Docker could not stop it, remove it, or say it was gone): the
         # container may still be there, as a build left it. Cleared once it is gone.
@@ -437,6 +453,7 @@ class LocalSandbox:
     def touch(self) -> None:
         self._last_use = self._clock()
         self._prepared_for = None
+        self._prepared_until = None
 
     @contextmanager
     def in_use(self):
@@ -462,12 +479,7 @@ class LocalSandbox:
     async def _docker_to_completion(self, *args: str, env: dict[str, str] | None = None) -> tuple[int, bytes]:
         """A cancelled `docker run` leaves its CLI running, and it may still create the container.
         Wait for it so cleanup sees the container."""
-        call = asyncio.ensure_future(self._docker(*args, env=env))
-        try:
-            return await asyncio.shield(call)
-        except asyncio.CancelledError:
-            await asyncio.gather(call, return_exceptions=True)
-            raise
+        return await _finish_before_cancel(self._docker(*args, env=env))
 
     async def _exited(self) -> bool:
         """Whether the container exists and has stopped: its entrypoint gave up. Any doubt says no."""
@@ -484,7 +496,7 @@ class LocalSandbox:
             gone = True
             if await self._state() is not None:
                 for verb in ("stop", "rm"):
-                    if (await self._docker(verb, self.container))[0]:
+                    if (await self._docker_to_completion(verb, self.container))[0]:
                         log.warning("could not %s the desktop container", verb)
                         gone = False
         except SandboxError:
@@ -492,6 +504,19 @@ class LocalSandbox:
             gone = False
         self.removal_failed = not gone
         return gone
+
+    async def _finish_discard(self) -> None:
+        """Keep the slot until Docker confirms removal. An uncertain outcome is retryable."""
+        gone = False
+        try:
+            gone = await self._discard()
+        finally:
+            self.client = None
+            self.removal_failed = not gone
+            self._status = "stopped" if gone else "error"
+            self.error = None if gone else "could not remove the desktop container"
+            if gone and self.on_stop is not None:
+                self.on_stop()
 
     async def _state(self) -> bytes | None:
         """Whether this container runs (`b"true"` or `b"false"`), or None only when Docker says it has no such
@@ -507,10 +532,10 @@ class LocalSandbox:
         return None
 
     async def _remove_container(self, running: bool) -> None:
-        if running and (await self._docker("stop", self.container))[0]:
+        if running and (await self._docker_to_completion("stop", self.container))[0]:
             self.removal_failed = True
             raise SandboxError("could not stop the desktop container")
-        if (await self._docker("rm", self.container))[0]:
+        if (await self._docker_to_completion("rm", self.container))[0]:
             self.removal_failed = True
             raise SandboxError("could not remove the desktop container")
         self.removal_failed = False
@@ -528,7 +553,8 @@ class LocalSandbox:
                 return False
             return True
 
-    async def ensure_running(self, *, preparation: int | None = None) -> SandboxClient:
+    async def ensure_running(self, *, preparation: int | None = None, card_seconds: float | None = None) -> SandboxClient:
+        deadline = None if card_seconds is None else self._clock() + card_seconds
         async with self._lock:
             if self._status == "off":
                 raise SandboxError("desktop is off")
@@ -538,45 +564,56 @@ class LocalSandbox:
             self._startup = Startup(self._clock)
             self._status = "starting"
             self.error = None
+            start_lock = None
             try:
-                if self.host is None:
-                    await self._start()
-                else:
-                    async with self.host.start_lock:
-                        await self.host.admit(self)
-                        self.start_admitted = True
-                        await self._start()
+                if self.host is not None:
+                    # A queued start must see the result of cleanup, even when this start is cancelled.
+                    await self.host.start_lock.acquire()
+                    start_lock = self.host.start_lock
+                    await self.host.admit(self)
+                    if deadline is not None and self._clock() >= deadline:
+                        raise Refused("desktop approval expired")
+                    self.start_admitted = True
+                await self._start()
                 self._log_startup("ready")
             except Refused as exc:
                 self._status = "stopped"  # nothing is wrong with this container; the host is full
-                self.error = str(exc)
-                raise Refused(self.error) from None
+                self.error = None if preparation is not None else str(exc)
+                raise
             except (SandboxError, OSError) as exc:
                 self._status = "error"
-                self.error = str(exc) if isinstance(exc, SandboxError) else "could not prepare desktop profile"
+                error = self.error = str(exc) if isinstance(exc, SandboxError) else "could not prepare desktop profile"
                 if preparation is not None and not self.removal_failed and self.error != LAN_REACHABLE:
                     # A speculative failure must not take a future approval offline. Retry from scratch only
                     # when the container is verifiably absent. Every real start still checks the firewall.
+                    self.start_admitted = False
+                    self._status = "stopping"
+                    gone = False
                     try:
-                        if await self._state() is None:
-                            self._status = "stopped"
-                    except SandboxError:
-                        self.removal_failed = True
+                        with suppress(SandboxError):
+                            gone = await self._state() is None
+                    finally:
+                        self.removal_failed = not gone
+                        self._status = "stopped" if gone else "error"
+                        if gone:
+                            self.error = None
                 self._log_startup("failed")
-                raise SandboxError(self.error) from None
+                raise SandboxError(error) from None
             except asyncio.CancelledError:
-                self._status = "stopped"
+                self._status = "stopping"
+                self.start_admitted = False
                 self._log_startup("cancelled")
-                if not await asyncio.shield(self._discard()):
-                    self._status = "error"
-                    self.error = "could not remove the desktop container"
+                await _finish_before_cancel(self._finish_discard())
                 raise
             finally:
                 self.start_admitted = False
                 self._startup = None
+                if start_lock is not None:
+                    start_lock.release()
             self._status = "ready"
             self.touch()
             self._prepared_for = preparation
+            self._prepared_until = deadline
             if self._idle_task is None or self._idle_task.done():
                 self._idle_task = asyncio.create_task(self._watch_idle())
             assert self.client is not None
@@ -878,7 +915,7 @@ class LocalSandbox:
     async def stop_preparation(self, proposal_id: int) -> None:
         """Release a declined card's unused computer. A viewer touch or another start retires the claim."""
         async with self._lock:
-            if self._status == "ready" and not self._users and self._prepared_for == proposal_id:
+            if self._status == "ready" and not self._users and not self.reserved() and self._prepared_for == proposal_id:
                 await self._stop()
 
     async def reset_profile(self) -> None:
@@ -899,9 +936,15 @@ class LocalSandbox:
     async def _stop(self) -> None:
         if self._status == "off":
             return
+        self._status = "stopping"
         try:
             if (state := await self._state()) is not None:
                 await self._remove_container(state == b"true")
+        except asyncio.CancelledError:
+            self.removal_failed = True
+            self._status = "error"
+            self.error = "desktop removal interrupted"
+            raise
         except SandboxError as exc:
             # Any failure here (Docker unavailable included) may leave the container behind.
             self.removal_failed = True
@@ -915,11 +958,17 @@ class LocalSandbox:
         if self.on_stop is not None:
             self.on_stop()
 
-    async def stop_if_idle(self) -> None:
+    async def stop_if_idle(self, *, reclaim: bool = False) -> bool:
+        """A guest may reclaim an idle computer early. Recheck reservations under the sandbox lock."""
         async with self._lock:
             cutoff = self.config.desktop.idle_minutes * 60
-            if self._status == "ready" and not self._users and self._clock() - self._last_use >= cutoff:
+            now = self._clock()
+            expired = self._prepared_until is not None and now >= self._prepared_until
+            if (self._status == "ready" and not self._users and not self.reserved()
+                    and (reclaim or expired or now - self._last_use >= cutoff)):
                 await self._stop()
+                return True
+            return False
 
     async def _watch_idle(self) -> None:
         while self._status == "ready":
@@ -933,11 +982,9 @@ class LocalSandbox:
         if self._idle_task is not None:
             self._idle_task.cancel()
             await asyncio.gather(self._idle_task, return_exceptions=True)
-        if self._status in ("ready", "starting", "error"):
-            await asyncio.shield(self._discard())
-            self.client = None
-            self._status = "stopped"
-            if self.on_stop is not None:
-                self.on_stop()
+        async with self._lock:
+            if self._status in ("ready", "starting", "error"):
+                self._status = "stopping"
+                await _finish_before_cancel(self._finish_discard())
         if self._owns_http:
             await self._http.aclose()

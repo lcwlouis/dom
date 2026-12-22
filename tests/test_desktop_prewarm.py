@@ -274,7 +274,7 @@ async def test_expired_preparation_has_no_task_and_no_idle_container(local_fleet
     await fleet._warming
     [card] = await app.proposals.pending()
     assert docker.running
-    app.dispatch.now.advance(days=16)
+    app.dispatch.now.advance(hours=2)
     if expired_by == "tap":
         assert await app.proposals.decide(card["id"], True, revision=SERVER) == "Expired"
     else:
@@ -282,3 +282,317 @@ async def test_expired_preparation_has_no_task_and_no_idle_container(local_fleet
     assert not await active(app)
     assert not docker.running
     assert (await app.store.get_proposal(card["id"]))["status"] == "expired"
+
+
+async def test_preparation_is_skipped_if_the_card_expired_during_admission(local_fleet, monkeypatch):
+    app, fleet, docker = local_fleet
+    admission = fleet._refusal
+
+    async def slow(lane):
+        reason = await admission(lane)
+        app.dispatch.now.advance(hours=2)
+        return reason
+
+    monkeypatch.setattr(fleet, "_refusal", slow)
+    assert await propose(app, fleet) == HELD_TASK_RESULT
+    await fleet._warming
+    assert not docker.started()
+
+
+@pytest.mark.parametrize("in_use", [False, True])
+async def test_long_idle_setting_cannot_keep_an_untouched_preparation_past_expiry(local_fleet, monkeypatch, in_use):
+    app, fleet, docker = local_fleet
+    sandbox = fleet.lane().sandbox
+    desktop = sandbox.config.desktop.model_copy(update={"idle_minutes": 360})
+    monkeypatch.setattr(sandbox, "config", sandbox.config.model_copy(update={"desktop": desktop}))
+    now = app.dispatch.now
+    monkeypatch.setattr(sandbox, "_clock", lambda: now().timestamp())
+    assert await propose(app, fleet) == HELD_TASK_RESULT
+    await fleet._warming
+    now.advance(hours=2, seconds=-1)
+    await app.proposals.expire()
+    assert not await sandbox.stop_if_idle()
+    assert docker.running and len(await app.proposals.pending()) == 1
+    if in_use:
+        sandbox.touch()
+    now.advance(seconds=1)
+    await sandbox.stop_if_idle()
+    assert bool(docker.running) is in_use
+
+
+async def test_cancelled_preparation_keeps_host_port_and_isolation_until_docker_removes_it(local_fleet, monkeypatch):
+    app, fleet, docker = local_fleet
+    lane = fleet.lane()
+    sandbox = lane.sandbox
+    started, removing, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    start, discard = sandbox._start, sandbox._discard
+
+    async def boot():
+        await start()
+        started.set()
+        await asyncio.Event().wait()
+
+    async def cleanup():
+        removing.set()
+        await finish.wait()
+        return await discard()
+
+    monkeypatch.setattr(sandbox, "_start", boot)
+    monkeypatch.setattr(sandbox, "_discard", cleanup)
+    assert await propose(app, fleet) == HELD_TASK_RESULT
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        await fleet.release_preparation(fleet._warming_for)
+        await asyncio.wait_for(removing.wait(), 5)
+        assert docker.running
+        assert lane.host.start_lock.locked()
+        assert lane.host.running("shop") == [lane.name]
+        assert lane.host.claim_port("shop", sandbox.port) != sandbox.port
+        assert await lane.host.refusal(fleet.guest_lane().sandbox)
+        assert await fleet._refusal(lane)
+        # A second cancellation cannot orphan the removal and admit a replacement.
+        fleet._warming.cancel()
+        await next_turn()
+        assert sandbox._lock.locked()
+    finally:
+        finish.set()
+        await asyncio.gather(fleet._warming, return_exceptions=True)
+    assert not docker.running and sandbox.status() == "stopped"
+    assert not lane.host.start_lock.locked()
+    assert not lane.host.running("shop")
+
+
+async def test_declining_a_card_revokes_admission_before_the_start_unwinds(local_fleet, monkeypatch):
+    from dom import workspace
+
+    app, fleet, _ = local_fleet
+    lane = fleet.lane()
+    started = asyncio.Event()
+
+    async def boot():
+        started.set()
+        await asyncio.Event().wait()
+
+    async def cap(*args, **kwargs):
+        return False  # no suspension between cancellation and the next admission check
+
+    monkeypatch.setattr(lane.sandbox, "_start", boot)
+    monkeypatch.setattr(workspace, "check_cap", cap)
+    assert await propose(app, fleet) == HELD_TASK_RESULT
+    await asyncio.wait_for(started.wait(), 5)
+    assert lane.sandbox.start_admitted
+    await fleet.release_preparation(fleet._warming_for)
+    assert await fleet._refusal(lane)
+    await asyncio.gather(fleet._warming, return_exceptions=True)
+
+
+async def test_failed_removal_keeps_an_isolated_guest_registered_until_retry(local_fleet, monkeypatch):
+    _, fleet, docker = local_fleet
+    guest = fleet.guest_lane()
+    sandbox = guest.sandbox
+    await sandbox.ensure_running()
+    run = sandbox._docker
+
+    async def fail(*args, **kwargs):
+        if args[0] in ("stop", "rm"):
+            return 1, b""
+        return await run(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sandbox, "_docker", fail)
+        with pytest.raises(SandboxError):
+            await sandbox.stop()
+        assert sandbox.removal_failed and docker.running
+        await fleet.drop_idle()
+        assert fleet.guest_lane() is guest and guest.host.sandboxes[guest.name] is sandbox
+        assert await fleet._refusal(fleet.lane())
+        assert guest.host.claim_port("shop", sandbox.port) != sandbox.port
+    assert await sandbox.retry_removal()
+    assert not docker.running
+    await fleet.drop_idle()
+    assert guest.name not in guest.host.sandboxes
+
+
+async def test_close_does_not_report_an_unremoved_container_as_stopped(local_fleet, monkeypatch):
+    _, fleet, _ = local_fleet
+    lane = fleet.lane()
+    await lane.sandbox.ensure_running()
+
+    async def failed():
+        lane.sandbox.removal_failed = True
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lane.sandbox, "_discard", failed)
+        await lane.sandbox.close()
+    assert lane.status() == "error" and lane.sandbox.removal_failed
+    assert lane.name in lane.host.running("shop")
+    assert await lane.sandbox.retry_removal()
+
+
+async def test_idle_collection_keeps_a_named_lane_during_admission(local_fleet):
+    _, fleet, _ = local_fleet
+    named = fleet.lane("shop")
+    async with named.worker.control:
+        await fleet.drop_idle()
+        assert fleet.lane("shop") is named
+    await fleet.drop_idle()
+    assert "shop" not in fleet.lanes
+
+
+@pytest.mark.parametrize("reclaim", ["idle", "guest"])
+async def test_pending_owner_claim_keeps_warm_computer(local_fleet, reclaim):
+    app, fleet, docker = local_fleet
+    lane = fleet.lane()
+    assert await propose(app, fleet) == HELD_TASK_RESULT
+    await fleet._warming
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def claim():
+        entered.set()
+        await finish.wait()
+        return "Card changed"
+
+    claiming = asyncio.create_task(fleet.enqueue(OWNER, TASK["brief"], claim=claim))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        if reclaim == "idle":
+            lane.sandbox._last_use -= app.config.desktop.idle_minutes * 60 + 5
+            await lane.sandbox.stop_if_idle()
+        else:
+            assert await fleet._guest_refusal(fleet.guest_lane())
+        assert lane.status() == "ready" and docker.running
+    finally:
+        finish.set()
+        with pytest.raises(ValueError, match="Card changed"):
+            await claiming
+
+
+async def test_decline_during_worker_check_still_releases_without_holding_control_over_docker(local_fleet, monkeypatch):
+    app, fleet, docker = local_fleet
+    lane = fleet.lane()
+    assert await propose(app, fleet) == HELD_TASK_RESULT
+    await fleet._warming
+    release, entered = asyncio.Event(), asyncio.Event()
+    held = []
+    remove = lane.sandbox._remove_container
+
+    async def removing(running):
+        held.append(lane.worker.control.locked())
+        entered.set()
+        await release.wait()
+        return await remove(running)
+
+    monkeypatch.setattr(lane.sandbox, "_remove_container", removing)
+    async with lane.worker.control:
+        pending = asyncio.create_task(fleet.release_preparation(fleet._warming_for))
+        await next_turn()
+    try:
+        assert not pending.done()
+        await asyncio.wait_for(entered.wait(), 5)
+        assert held == [False] and await fleet._refusal(lane)
+    finally:
+        release.set()
+        await pending
+    assert not docker.running
+
+
+async def test_boot_failure_after_creation_keeps_removal_recoverable(local_fleet, monkeypatch):
+    app, fleet, docker = local_fleet
+    lane = fleet.lane()
+    start = lane.sandbox._start
+
+    async def failed():
+        await start()
+        raise SandboxError("health probe lost its connection")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lane.sandbox, "_start", failed)
+        assert await propose(app, fleet) == HELD_TASK_RESULT
+        await fleet._warming
+    assert lane.worker.available()
+    await lane.worker._unblock()
+    assert lane.status() == "stopped" and not docker.running
+
+
+async def next_turn():
+    """Run callbacks already queued (including cancellation) before the next assertion."""
+    reached = asyncio.Event()
+    asyncio.get_running_loop().call_soon(reached.set)
+    await reached.wait()
+
+
+@pytest.mark.parametrize("verb", ["run", "rm"])
+async def test_repeated_cancellation_waits_for_docker_to_finish(local_fleet, monkeypatch, verb):
+    _, fleet, _ = local_fleet
+    sandbox = fleet.lane().sandbox
+    started, finish, completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def docker(*args, **kwargs):
+        assert args[0] == verb
+        started.set()
+        await finish.wait()
+        completed.set()
+        return 0, b""
+
+    monkeypatch.setattr(sandbox, "_docker", docker)
+    operation = sandbox._docker_to_completion("run") if verb == "run" else sandbox._remove_container(False)
+    call = asyncio.create_task(operation)
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        for _ in range(2):
+            call.cancel()
+            await next_turn()
+        assert not call.done()
+    finally:
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    assert completed.is_set()
+
+
+async def test_cancelled_close_finishes_cleanup_under_the_lock(local_fleet, monkeypatch):
+    _, fleet, docker = local_fleet
+    sandbox = fleet.lane().sandbox
+    await sandbox.ensure_running()
+    started, finish = asyncio.Event(), asyncio.Event()
+    discard = sandbox._discard
+
+    async def cleanup():
+        started.set()
+        await finish.wait()
+        return await discard()
+
+    monkeypatch.setattr(sandbox, "_discard", cleanup)
+    call = asyncio.create_task(sandbox.close())
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        call.cancel()
+        await next_turn()
+        assert sandbox._lock.locked()
+    finally:
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    assert sandbox.status() == "stopped" and not docker.running
+
+
+async def test_cold_owner_admission_reserves_the_bridge_for_the_owner(local_fleet):
+    _, fleet, _ = local_fleet
+    lane = fleet.lane()
+    async with lane.worker.control:
+        assert lane.status() == "stopped"
+        assert await fleet._guest_refusal(fleet.guest_lane())
+
+
+async def test_guest_rechecks_an_owner_claim_after_waiting_for_the_lock(local_fleet):
+    _, fleet, docker = local_fleet
+    lane = fleet.lane()
+    await lane.sandbox.ensure_running()
+    async with lane.sandbox._lock:
+        waiting = asyncio.create_task(fleet._guest_refusal(fleet.guest_lane()))
+        await next_turn()
+        assert not waiting.done()
+    async with lane.worker.control:
+        assert await waiting
+        assert lane.status() == "ready" and docker.running
