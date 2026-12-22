@@ -434,6 +434,71 @@ def other_clip():
     return {"kind": "video", "file_id": "w1", "file_size": 5, "mime": "video/mp4", "duration": 6}
 
 
+async def test_an_old_prefetch_cannot_supply_a_replacement_photo(away):
+    app, _ = await away()
+    await unread(app, 1)
+    native = app.dispatch.native
+    old = stored(app)
+    new = {**old, "file_id": "p2"}
+    await app.store.record_message_edit(GROUP, 1, "", media=new)
+    native.forget(GROUP, 1)
+    await native.prefetch(GROUP, 1, old)  # the old download finished after the edit
+    _, data = await native._incoming_bytes(GROUP, 1, new)
+    assert data == b"p2"
+
+
+async def test_a_description_does_not_cross_from_a_replacement_to_an_older_turn(away):
+    app, _ = await away()
+    await unread(app, 1)
+    old = stored(app)
+    await app.store.record_message_edit(GROUP, 1, "", media={**old, "file_id": "p2"})
+    await app.store.set_media_description(GROUP, 1, "Replacement photo")
+    assert await app.dispatch.native._describe_now(GROUP, 1, old) is None
+    assert await app.dispatch.native._describe_one(GROUP, 1, old) is None
+
+
+async def test_cached_strips_belong_only_to_the_clip_that_supplied_them(make_app, monkeypatch):
+    app = await unread_clip(make_app, monkeypatch, Scribe())
+    native = app.dispatch.native
+    fake_watch(monkeypatch, audio=None)
+    first = await native.watch(GROUP, 1, stored(app))
+    assert await native._strip_images(GROUP, 1, first)
+    assert await native._strip_images(GROUP, 1, other_clip()) == []
+    native.forget_chat(GROUP)
+    assert not native._strips
+
+
+async def test_an_old_save_cannot_overwrite_a_replacement_clips_strips(make_app, monkeypatch):
+    app = await unread_clip(make_app, monkeypatch, Scribe())
+    files, native = app.media_files, app.dispatch.native
+    fake_watch(monkeypatch, audio=None)
+    old, new = stored(app), other_clip()
+    paused, resume = asyncio.Event(), asyncio.Event()
+    keep = files.keep_strips
+
+    async def delayed(chat_id, msg_id, images, at):
+        if not paused.is_set():
+            paused.set()
+            await resume.wait()
+            images = [b"old"]
+        else:
+            images = [b"new"]
+        return await keep(chat_id, msg_id, images, at)
+
+    monkeypatch.setattr(files, "keep_strips", delayed)
+    slow = asyncio.create_task(native.watch(GROUP, 1, old))
+    await asyncio.wait_for(paused.wait(), 3)
+    try:
+        await app.store.record_message_edit(GROUP, 1, "", media=new)
+        await native.watch(GROUP, 1, new)
+    finally:
+        resume.set()
+        await slow
+    native._strips.clear()
+    assert await native._strip_images(GROUP, 1, stored(app)) == [b"new"]
+    assert len(list(app.home.root.glob("media/**/*.jpg"))) == 1
+
+
 async def test_a_clip_summarised_after_the_wait_keeps_what_was_paid_for(make_app, monkeypatch):
     scribe = Scribe(strip_reply="A man waves.", hold=asyncio.Event())
     app = await unread_clip(make_app, monkeypatch, scribe)

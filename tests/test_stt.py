@@ -185,7 +185,7 @@ async def test_stt_only_video_summary_preserves_transcript_without_media_client(
     app = make_app()
     await app.store.set_chat_auth_status(-1001, "approved")
     app.media_describer = MediaDescriber(None, FakeDownload())
-    app.dispatch.native._strips[(-1001, 42)] = [b"fake-strip-jpeg"]
+    app.dispatch.native._strips[(-1001, 42, None)] = [b"fake-strip-jpeg"]
     media = {
         "kind": "video_note",
         "watched": {

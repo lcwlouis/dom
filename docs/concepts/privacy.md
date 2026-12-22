@@ -179,7 +179,9 @@ are combined into fewer images, their times intact; a clip with no slot left is
 described by the media model instead (the turn waits for that description no longer than the catch-up wait, else it
 gets the transcript and a note that the frames did not fit, and the job goes on for later turns), and the Turn log says so. A kept strip is a
 JPEG in the same private `media/` folder as the photos Dom sends (`<message
-id>-strip<N>.jpg`), counted in `studio.keep_cap_mb` and removed with the oldest
+id>-<batch>-strip<N>.jpg`). A new batch keeps an edit's frames separate from the
+previous clip. Older names without a batch still work. These files count toward
+`studio.keep_cap_mb` and are removed with the oldest
 files; once Dom has answered, the media model describes the strips from those
 files (one call per strip, each told what came before, joined with the
 transcript) so a later turn remembers the clip. If the strips are gone by then,

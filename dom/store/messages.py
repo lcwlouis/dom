@@ -379,20 +379,22 @@ class MessagesMixin:
 
     async def update_media(
         self, chat_id: int | str, msg_id: int, updates: dict[str, Any], *, remove: tuple[str, ...] = (),
-        media: dict[str, Any] | None = None,
+        media: dict[str, Any] | None = None, expected: dict[str, Any] | None = None,
     ) -> bool:
         """Merge `updates` into a message's media_json and drop the keys in `remove`. False when it has no media, or
-        when `media` (the attachment the updates were made from) is not the one it holds any more."""
-        return await self._run(self._update_media, str(chat_id), msg_id, updates, remove, media)
+        when `media` (the attachment the updates were made from) has changed, or a field in `expected` no longer matches."""
+        return await self._run(self._update_media, str(chat_id), msg_id, updates, remove, media, expected)
 
     def _update_media(
         self, chat_id: str, msg_id: int, updates: dict[str, Any], remove: tuple[str, ...],
-        made_from: dict[str, Any] | None = None,
+        made_from: dict[str, Any] | None = None, expected: dict[str, Any] | None = None,
     ) -> bool:
         with self._tx() as conn:
             row = self._get_message(chat_id, msg_id)
             media = _read_media_json(row["media_json"]) if row is not None else {}
             if not media or (made_from is not None and not self._still_holds(chat_id, media, made_from)):
+                return False
+            if expected and any(media.get(key) != value for key, value in expected.items()):
                 return False
             for key in remove:
                 media.pop(key, None)
