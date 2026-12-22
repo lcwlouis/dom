@@ -4,6 +4,48 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.16.0] - 2026-12-23
+
+Dom can act on the reminder you replied to, the memory you quoted or the document you linked. When several items match, he asks you to choose. On the desktop, you can see what’s starting up and check a submission before Dom tries anything else.
+
+**Before upgrading, back up your Dom home.** Schema 86 adds lookup indexes. To roll back, restore the matching backup with the previous release. This discards changes made since the backup. If you run Studio separately, update it too for the memory and media changes.
+
+### Reminders, corrections and edits
+
+- **Move a reminder by replying.** Reply “Make it 6pm tomorrow” to a reminder and Dom keeps its wording, repeat, importance and goal. Moving a goal date also moves eligible one-off reminders. Dom checks for a single match and for changes since your request.
+- **Less waiting for reminders.** Dom wakes for the next due time or retry. A slow delivery no longer holds up the next alarm. Quiet hours still apply.
+- **Correct a memory by quoting it.** With memory edits on, tell Dom in your DM that “walnut” should be “oak”. A unique match gets one approval card. The rest of the line and its audience stay the same. Dom checks the request and the original again before applying it.
+- **Edit a named file.** Ask Dom to change one workspace text file. Once he has read the whole file, he can save the new text without copying its path. A new version, a replacement or a second matching name stops the save.
+- **Calendar and Drive edits.** Identify an event on a calendar Dom manages or link one Doc or Sheet. Dom checks the item he read and your permissions again before writing. Your existing approvals still apply.
+- **Pause or resume a job by name.** Use its exact title or ID in your DM. Asking about a job leaves it running. If two titles match, use the ID.
+
+### Desktop and builds
+
+- **Earlier desktop startup.** For direct browsing requests, Dom can prepare his default local computer while you review the card. The task waits for approval. Declining releases an unused computer. Tasks shows the current startup stage and elapsed time.
+- **Task cancellation.** A short reply such as “huh?” on a sign-in card leaves the task alone. To cancel, name the task or reply “cancel it” to its card. If the request is unclear, Dom offers Cancel buttons.
+- **Check an uncertain submission.** When Dom can't confirm what happened after a press, he can ask you to check the page. He keeps forms and payments on hold without a receipt. In a local word game he can continue with a different guess once the page has responded.
+- **Desktop checks and attachments.** Every isolation check must return a result before startup. Dom checks permission again for each upload and skips files that changed. Other chats can continue while he reads and clears attachments.
+- **Build progress and checks.** Dom checks short completion claims against the build record and flags edits he couldn't queue. A model timeout can still leave saved work for local checks. Built-in forms skip idle waits for local clicks, and each build keeps the same image for its checks.
+
+### Chat, news and media
+
+- **Fewer repeated model requests.** Dom can keep a verified answer if the stream stalls after the answer and usage arrive. Empty updates can't keep a call open indefinitely. Retries on one provider share its deadline. If an earlier local server is slow to connect and fails, Dom can briefly reuse a working local fallback for the same reply.
+- **Evening headlines.** Dom keeps more headlines with a source name at the end. He skips prose-only providers for news. The setup check explains when ordinary search works but the news needs another provider.
+- **Voice and pictures.** A slow transcription no longer blocks other chats' pictures. If Dom stops waiting for a photo description, he can use it later. A replacement photo or clip gets its own description and frames.
+- **Studio and media limits.** Studio can still make a local voice note when a video needs too much memory. Missing memory readings block new renders without unloading warm workers. Concurrent requests share the daily image and video limits, including scene images.
+
+### Dashboard, memory and search
+
+- **Faster dashboard refreshes.** Chats, Today, Between chats and Jobs do less work on long histories. A busy preview log no longer hides the last scheduled result. Schema 86 adds indexes for side threads, pending decisions, reminders and active tasks.
+- **Drafts and Inspect.** Dashboard search finds your private drafts by title. Back returns to the draft list you came from. Jump to the latest messages from an older conversation. Refreshing keeps save warnings visible and avoids downloading unchanged drafts and screenshots while still checking access.
+- **Settings.** A jump to Permissions stays in place as panels load. The Studio card shows the service version and why it last refused a request.
+- **Search by meaning.** Indexing processes new text in batches and keeps unchanged entries. Changes to a fact's date or pin reach search. Dashboard API clients should send the estimate's `revision` when confirming or cancelling a model change.
+- **Private notes and plugins.** Dom can read private notes without blocking other chats. Plugin commands recheck access, and Dom holds an online tool call if its input or private context has changed since review.
+
+### Updating Dom
+
+- **Smaller updates.** Dom fetches just the chosen release and leaves dashboard test screenshots out of the installed files. Existing caches and rollback folders still work.
+
 ## [0.15.0] - 2026-12-22
 
 This release combines the memory and performance improvements planned for 0.14 with private drafts, version history and Graphite dark mode. You can upgrade directly from 0.13.0.
