@@ -663,6 +663,29 @@ def test_probe_script_passes_only_a_timeout_and_requires_the_control(tmp_path):
     assert codes == {name: expected for name, (_, _, expected) in cases.items()}
 
 
+def test_every_isolation_worker_must_report_a_timeout(tmp_path):
+    """A worker that exits before returning its result must never count as a successful block."""
+    import os
+    import subprocess
+
+    cases = """
+    case $1 in
+        control) return 0 ;;
+        blocked) return 1 ;;
+        missing) exit 9 ;;
+        early) exit 0 ;;
+        *) return 2 ;;
+    esac
+    """
+    # No network calls. Keep the real parallel launch and result collection around synthetic workers.
+    script = PROBE.replace('try() {', 'try() {' + cases)
+    assert script != PROBE
+    for targets in (["blocked", "missing"], ["missing", "blocked"], ["blocked", "early"], []):
+        result = subprocess.run(["sh", "-c", script, "probe", "3", "control", *targets],
+                                env={**os.environ, "TMPDIR": str(tmp_path)}, capture_output=True)
+        assert result.returncode == 9
+
+
 async def test_cancel_during_docker_run_waits_for_the_cli_before_cleanup(tmp_path):
     docker = FakeDocker()
     docker.run_gate = asyncio.Event()

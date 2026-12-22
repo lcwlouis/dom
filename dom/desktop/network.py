@@ -160,6 +160,8 @@ def setup(config: Config, run=subprocess.run) -> None:
 # Arguments: SECONDS CONTROL TARGET... Exit status 0: every target timed out and the control connected.
 # 7: a target connected or failed fast (reachable). 8: the control did not connect, so a timeout proves nothing.
 # Each target is judged on its own. `timeout` stops an nc that ignores -w.
+# Wait for an explicit timeout result (42) from every worker. Missing output or an interrupted worker is
+# inconclusive (9). Keep the probes parallel without writing or globbing per-target temporary files.
 PROBE_SECONDS = 3
 PROBE_REACHABLE = 7
 PROBE_NO_CONTROL = 8
@@ -173,16 +175,23 @@ try() {
   return 2
 }
 try "$control" || exit 8
-dir=$(mktemp -d)
-n=0
+[ "$#" -gt 0 ] || exit 9
+pids=
 for target in "$@"; do
-  n=$((n + 1))
-  ( try "$target"; echo $? > "$dir/$n" ) &
+  ( try "$target"; [ "$?" = 1 ] && exit 42; exit 7 ) &
+  [ -n "$!" ] || exit 9
+  pids="$pids $!"
 done
-wait
-for result in "$dir"/*; do
-  [ "$(cat "$result")" = 1 ] || exit 7
+result=0
+for pid in $pids; do
+  wait "$pid"
+  case $? in
+    42) ;;
+    7) result=7 ;;
+    *) [ "$result" = 7 ] || result=9 ;;
+  esac
 done
+exit "$result"
 """
 
 
