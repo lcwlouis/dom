@@ -415,7 +415,9 @@ container and a remote desktop host never do. The browser profile stays outside 
 - **Changing a file you name.** When your message asks for a change to one named text file and Dom has read all of it for that
   message, he can save the change by sending only the new text. Code sets the path and the version he read, and refuses
   the save if the file was changed, replaced, linked or removed since. A name that several files have, a second file
-  name in the message, or a name found only in a file's text selects nothing. When a file is selected, the same
+  name in the message, or a name found only in a file's text selects nothing. For example, “Update notes.md using
+  report.pdf” won't replace either file. Ask Dom to read the report first, then send “Update notes.md with that
+  summary” as a separate message. When a file is selected, the same
   check applies even if the model repeats the path. To make a separate copy, name both the source and a new
   destination, including its folder. Dom leaves an existing destination alone, even if someone created it
   while he was preparing the copy.

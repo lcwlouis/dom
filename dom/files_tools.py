@@ -41,8 +41,9 @@ EDIT_READY = (
     "The path and version are already set."
 )
 NOT_SELECTED = (
-    "error: Name a file: a write needs its path. Only action and content are enough just after reading all of the one "
-    "file the owner's message names. Nothing was saved."
+    "error: Nothing was saved. To edit an existing file, the owner must name just that file in their request. "
+    "Read it all first, then send action and content. If the request names two files, ask which one to change. "
+    "To create a new file, include its path."
 )
 _EDIT_FIELDS = {"action", "content"}
 _VERSION = "selected_version"  # set by `bind_edit` only: a call that brings its own never matches the selection
@@ -232,6 +233,10 @@ async def edit_offer(ctx: TurnCtx, results: Iterable[tuple[dict, str]]) -> str |
     words = "\n".join(ctx.owner_texts or ())
     if not _FILE_NAME.search(words) or (reads.request is not None and reads.request != ctx.request_key()):
         return None
+    # A read of a different file cannot select the one named. Only a possible match needs the full walk to
+    # rule out duplicate names. The write still makes its own fresh check, even after this one succeeds.
+    if _only_named(reads.shown, words) is None:
+        return None
     try:
         tree = workspace.workspace(ctx.app.home.root)
         named = await asyncio.to_thread(_owner_named, tree, words)
@@ -282,16 +287,23 @@ def _change_requested(words: str, path: str, *, creating: bool = False) -> bool:
 
 def _owner_named(tree: Tree, words: str) -> str | None:
     """The one file these words name, or None when they name none, several, or one name that several files have."""
+    return _only_named(tree.text_paths(), words)
+
+
+def _only_named(paths: Iterable[str], words: str) -> str | None:
     words = unicodedata.normalize("NFC", words)
     folded = words.casefold()
-    named = []
-    for path in tree.text_paths():
+    named = None
+    for path in paths:
         spelled = unicodedata.normalize("NFC", path)
-        if PurePosixPath(spelled).name.casefold() in folded and _mention(spelled).search(words):
-            named.append((path, spelled))
-    if len(named) != 1 or _FILE_NAME.search(_mention(named[0][1]).sub(" ", words)):
-        return None
-    return named[0][0]
+        if PurePosixPath(spelled).name.casefold() not in folded:
+            continue
+        remaining, count = _mention(spelled).subn(" ", words)
+        if count:
+            if named is not None or _FILE_NAME.search(remaining):
+                return None
+            named = path
+    return named
 
 
 def _entry_identity(tree: Tree, path: str) -> list[int] | None:

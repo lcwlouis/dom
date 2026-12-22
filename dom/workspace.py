@@ -63,6 +63,7 @@ TEXT_SUFFIXES = frozenset({
     ".html", ".htm", ".rst", ".tex", ".py", ".js", ".ts", ".sh", ".sql", ".ics",
 })
 PDF_SUFFIX = ".pdf"
+READABLE_SUFFIXES = TEXT_SUFFIXES | {PDF_SUFFIX}
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 
 
@@ -337,7 +338,7 @@ class Tree:
             below = Path(folder).relative_to(self.root)
             found.extend(
                 (below / name).as_posix() for name in names
-                if not name.startswith(".") and PurePosixPath(name).suffix.lower() in {*TEXT_SUFFIXES, PDF_SUFFIX}
+                if not name.startswith(".") and os.path.splitext(name)[1].lower() in READABLE_SUFFIXES
             )
         return found
 

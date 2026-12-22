@@ -563,6 +563,37 @@ async def test_a_path_cannot_resolve_an_ambiguous_request_after_reading(make_app
     assert tool_result(model.requests[2]).startswith("error:")
 
 
+@pytest.mark.parametrize("words", [
+    "Update notes.md using data from source.csv", "Save data from source.csv into notes.md",
+])
+async def test_two_files_never_let_the_model_overwrite_either(make_app, words):
+    app, tree = await started(make_app, **{"source.csv": "numbers"})
+    model = Model(do(READ, {**READ, "path": "source.csv"}), content_only(path="notes.md"),
+                  content_only(path="source.csv"), reply(said("which file should i change?")))
+    await ask(app, model, words)
+    assert not any(map(offered, model.requests))
+    assert (on_disk(tree), on_disk(tree, "source.csv")) == (BEFORE, "numbers")
+    assert all(tool_result(model.requests[i]).startswith("error:") for i in (2, 3))
+
+
+async def test_only_a_possible_edit_requires_a_workspace_walk(make_app, monkeypatch):
+    app, tree = await started(make_app, **{"unrelated.md": "neighbour"})
+    walks = []
+    paths = Tree.text_paths
+
+    def counted(self):
+        walks.append(self.root)
+        return paths(self)
+
+    monkeypatch.setattr(Tree, "text_paths", counted)
+    # The unrelated read cannot establish a selection. Once the right file is read, check uniqueness both at
+    # selection and again at write time in case another file has taken the same name.
+    model = Model(do({**READ, "path": "unrelated.md"}), do(READ), content_only(), reply(said(SAVED)))
+    await ask(app, model)
+    assert on_disk(tree) == AFTER
+    assert walks == [tree.root, tree.root]
+
+
 async def test_withdrawal_while_recording_file_checkpoint_prevents_write(make_app, monkeypatch):
     app, tree = await started(make_app)
     original = app.store.checkpoint_effect
