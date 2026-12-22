@@ -668,6 +668,7 @@ _MEMORY_COMPLETION = re.compile(
 )
 _NOTE_OBJECT = re.compile(r"\b(?:notes?|memory)\b", re.I)
 _BARE_DONE = re.compile(r"^\s*(?:all\s+)?(?:done|sorted|all set)[.! ,]*$", re.I)
+_CALLED_OFF = re.compile(r"\b(?:cancell?ed|stopped|killed|scrapped|ended|called (?:it|that) off)\b", re.I)
 _NO_DESKTOP = re.compile(r"\b(?:nothing(?:'s| is)? running|no (?:active|running) (?:desktop )?tasks)\b", re.I)
 _NO_RESULT = re.compile(r"\b(?:came back (?:with nothing|empty)|(?:task|desktop) returned nothing)\b", re.I)
 _READ_REMINDERS = re.compile(r"\b(?:active|pending|upcoming|set|scheduled|left|still running)\b", re.I)
@@ -1554,15 +1555,21 @@ def _verdict(
         if move_requested and _BARE_DONE.search(clean):
             return bool(ledger.match("remind", "update")), "reminder"
 
+    # A cancel the owner's words didn't ask for is refused (dom.desktop.cancel_intent), whatever their message was about:
+    # with nothing else changed this turn, "cancelled it" can only mean that task.
+    refused_cancel = ledger.match("desktop_task_control", "cancel", outcome="refused") and not any(
+        item.mutation and item.outcome == "done" for item in ledger.entries
+    )
     desktop_context = bool(
         _DESKTOP.search(clean) or _DESKTOP.search(owner_text) or _TASK_REQUEST.search(owner_text)
+        or (refused_cancel and _CALLED_OFF.search(clean))
         or (_BARE_DONE.search(clean) and ledger.match("start_desktop_task", "run", outcome="pending"))
     )
     if desktop_context or _NO_RESULT.search(clean):
         if _claimed(_CANCEL, clean):
             cancelled = ledger.match("desktop_task_control", "cancel")
             if not cancelled or (set(map(str.lower, _ID.findall(clean))) - {r.facts.get("id") for r in cancelled}):
-                return False, "desktop"
+                return False, "desktop status" if refused_cancel else "desktop"
             if _NO_DESKTOP.search(clean) and _active(ctx, ledger, "desktop"):
                 return False, "desktop status"
             return (True if re.fullmatch(r"(?:i )?(?:stopped|cancelled|canceled)(?: it| the task)?[.! ]*", clean, re.I)

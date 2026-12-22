@@ -38,7 +38,7 @@ from dom.pass_on import PassOn
 from dom.mind import Mind, message_chat, ping_lessons
 from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, parse_actions, run_turn, tool_invocation
-from dom.desktop import revisions
+from dom.desktop import cancel_intent, revisions
 from dom.desktop.receipts import describe_task
 from dom.desktop.receipts import report_footer  # noqa: F401  read from here by dom.desktop.reports, likewise
 from dom.desktop.reports import DesktopReports
@@ -300,7 +300,8 @@ class TurnAttempt:
                 result=repeat, offered=True, error=repeat.startswith("error:"), duration_ms=0,
             )
             return repeat
-        if key in self.tool_results:
+        # A refused cancel changed nothing, and this composition may answer the message that asks for it.
+        if key in self.tool_results and not cancel_intent.refused(*invocation, self.tool_results[key]):
             return self.tool_results[key]
         try:
             effect = await self._note_effect(function, offered, ctx)
@@ -3796,6 +3797,12 @@ class Dispatcher:
         summary, = await self._build_summaries([(task, receipt)])
         return {"state": "finished", "build": summary}
 
+    async def _owner_words_now(self, chat_id: int, thread_id: int | None, unread: bool) -> list[UnreadText]:
+        """The owner's own messages this turn answers, with any he sent, edited or deleted since it began."""
+        if not unread:
+            return []
+        return [item for item in await self.app.store.unread_human_turn(chat_id, 2**62, thread_id) if item.authored]
+
     async def _work_now(self, chat_id: int) -> tuple[tuple[dict, ...], tuple[dict, ...]]:
         """The owner's desktop tasks and builds as they stand now, read again just before a reply goes out: a build
         that ended, or a card approved, while Dom was composing changes what he may say (turn_ledger.verify)."""
@@ -4100,7 +4107,8 @@ class Dispatcher:
             answers_unread = bool(unread)
             if not unread:
                 kind = _media_kind(newest.media_json)
-                unread = [UnreadText(newest.text or "", newest.authored, newest.msg_id, newest.sender_user_id, kind)]
+                unread = [UnreadText(newest.text or "", newest.authored, newest.msg_id, newest.sender_user_id, kind,
+                                     newest.reply_to_msg_id, newest.created_at)]
             answered = "\n".join(item.text for item in unread)
             # A mixed progress/edit request which fell through revision routing (e.g. no Jev)
             # can use the current task snapshot. It cannot authorize a cancel and replacement.
@@ -4288,6 +4296,10 @@ class Dispatcher:
             reply_turn=attempt is not None, may_speak_here=may_speak_here,
             owner_texts=tuple(item.text for item in unread if item.authored),
             owner_texts_unread=answers_unread and attempt is not None,
+            owner_words_now=partial(
+                self._owner_words_now, chat_id, newest.thread_id if newest is not None else None,
+                answers_unread and attempt is not None,
+            ) if in_owner_dm else None,
             artifact_request=newest if in_owner_dm and answers_unread and attempt is not None else None,
             thread_id=newest.thread_id if newest is not None else None,
             task_mode_active=task is not None,

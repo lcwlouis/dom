@@ -144,14 +144,14 @@ class ReadingMixin:
             # The media's kind; 'unknown' for media whose kind can't be read, so it counts as outside (dom.desktop.tools).
             "CASE WHEN m.media_json IS NULL THEN NULL WHEN NOT json_valid(m.media_json) THEN 'unknown' "
             "ELSE COALESCE(NULLIF(json_extract(m.media_json, '$.kind'), ''), "
-            "NULLIF(json_extract(m.media_json, '$.type'), ''), 'unknown') END "
+            "NULLIF(json_extract(m.media_json, '$.type'), ''), 'unknown') END, m.reply_to_msg_id "
             f"FROM messages m WHERE {_UNREAD_ROW} AND m.is_bot = 0 AND m.msg_id <= :through{unread}{hide} "
             "ORDER BY m.msg_id DESC LIMIT :most",
             {"chat": chat_id, "through": through_msg_id, "most": ANSWERED_MOST, **args},
         ).fetchall()
         run: list[UnreadText] = []
         sender, later = None, None
-        for text, who, at, authored, msg_id, media_kind in rows:
+        for text, who, at, authored, msg_id, media_kind, reply_to in rows:
             try:
                 when = datetime.fromisoformat(at)
             except (TypeError, ValueError):
@@ -162,7 +162,7 @@ class ReadingMixin:
                 break
             sender, later = who, when
             if text:
-                run.append(UnreadText(text, bool(authored), msg_id, who, media_kind))
+                run.append(UnreadText(text, bool(authored), msg_id, who, media_kind, reply_to, at))
         run.reverse()
         return run
 

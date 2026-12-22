@@ -373,6 +373,12 @@ Dom's own (the id is the task's public id; a link from before v0.9.2 names it by
 and the Open Desktop button in a handoff message carry the name. Handoff and report messages, `/tasks` and `/status` name
 a non-default container, and screenshot files are prefixed with it.
 
+**Cancelling in chat.** Dom cancels a task only when your new message asks for it and names one task: "cancel the
+parcel task", "stop the task" when you have only one, `cancel #<id>`, or "cancel it" as a reply to that task's card.
+Code checks your words, so his own status lookup never counts as a request. If your message could mean a cancel but
+doesn't settle which task (a question, a quote, two tasks that fit, a voice note, or a language other than English), he
+cancels nothing and sends a card with a Cancel button for each active task.
+
 ## Documents
 
 Send a document to the owner DM with the caption `/desktop` (or `/desktop@<botname>`)

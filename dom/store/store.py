@@ -833,13 +833,15 @@ def style_lines(
 
 class UnreadText(NamedTuple):
     """One unread human message in a turn's burst: its text, whether it is the sender's own words, its msg_id, who sent
-    it and the kind of media it carries, if any."""
+    it, the kind of media it carries, if any, the message it replies to and when it was written."""
 
     text: str
     authored: bool
     msg_id: int | None = None
     sender_id: int | None = None
     media_kind: str | None = None
+    reply_to: int | None = None
+    at: str | None = None
 
 
 ACTIVE_BUILD = "('queued', 'running', 'waiting_owner')"  # a build in these holds its project
