@@ -4127,7 +4127,7 @@ class Dispatcher:
             elif newest.reply_to_msg_id:
                 from dom import artifacts
 
-                if await artifacts.card_target(app.store, app.owner_id, newest.reply_to_msg_id):
+                if await artifacts.card_in_thread(app.store, app.owner_id, newest.reply_to_msg_id, newest.thread_id):
                     note += "\nThe owner replied to an artifact card. " + SELECTED_EDIT
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready

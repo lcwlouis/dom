@@ -459,3 +459,14 @@ async def test_a_repeated_change_is_recognised_by_what_it_makes(make_app):
         assert await seen(**other) is None
     await artifacts.revise(app.store, OWNER, key, 2, "# Monday", "web-later", "owner")
     assert await seen(body=longer) is None  # a return to the earlier text is a change of its own
+
+
+async def test_refused_pinned_revision_cannot_claim_a_draft_update(make_app):
+    app, key, card = await draft_with_card(make_app)
+    bad = reply(tool_calls=[call("revise_artifact", {"text": REVISED}, "bad")])
+    use(app, Model(READ, bad, reply(said("Updated the draft. Sunday is indoors now."))))
+    await handlers.handle_message(app, message(app, 500, ASK, card))
+    await drain_dispatch(app.dispatch)
+    assert await versions(app, key) == [ORIGINAL]
+    assert len(cards(app)) == 1
+    assert len(replies(app)) == 1 and "couldn't confirm" in replies(app)[0]

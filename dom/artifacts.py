@@ -326,5 +326,19 @@ async def card_target(store: Store, owner_id: int, message_id: int) -> tuple[str
     return await store.pac_read(_target, store, owner_id, message_id, "artifact_cards")
 
 
+async def card_in_thread(store: Store, owner_id: int, message_id: int, thread_id: int | None) -> bool:
+    """A side thread can start on a card without selecting that other thread's document."""
+    def read(conn):
+        if not _owner(store, owner_id) or not _integer(message_id) or message_id <= 0:
+            return False
+        return conn.execute(
+            "SELECT 1 FROM artifact_cards JOIN artifacts USING (owner_id,id) "
+            "WHERE owner_id=? AND artifact_cards.message_id=? AND thread_id IS ?",
+            (owner_id, message_id, thread_id),
+        ).fetchone() is not None
+
+    return await store.pac_read(read)
+
+
 async def selected(store: Store, owner_id: int, message_id: int) -> tuple[str, int] | None:
     return await store.pac_read(_target, store, owner_id, message_id, "artifact_selections")

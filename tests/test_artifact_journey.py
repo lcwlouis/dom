@@ -584,3 +584,65 @@ async def test_traces_drop_draft_calls_that_never_reached_the_tool():
         made.received(response)
         trace.add_event("model_call", {"call": made, "request": {"tools": [{"name": "artifact"}]}})
         assert ("Museum" in saved(trace)) is not private
+
+
+async def test_draft_claims_without_a_save(make_app):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = await request_turn(make_app(), 1)
+    ledger = TurnLedger()
+
+    async def checked(text):
+        result = await verify(Actions(bubbles=[Bubble(text=text)]), ledger, (), ctx, True)
+        return " ".join(b.text for b in result.bubbles)
+
+    assert await checked("I changed Sunday to the gallery.") == "I changed Sunday to the gallery."
+    ledger.record({"name": "artifact", "arguments": '{"action":"read"}'}, "draft", ("artifact", "read", 0))
+    for text in ("Saved v2.", "Saved as v2 in the Library.", "I changed Sunday to the gallery.",
+                 "Your artifact is updated.", "The private draft is saved.", "Updated the draft. Want to see it?"):
+        assert "couldn't confirm" in await checked(text), text
+    for text in ("Should I update the draft?", "I couldn't save the draft.", "The draft is about rain."):
+        assert await checked(text) == text
+    assert await checked("I saved that artifact yesterday.") == "check Library → Artifacts for the saved versions."
+    mixed = Actions(bubbles=[Bubble(text="Updated the draft. Sunday is indoors now."), Bubble(text="Tokyo is UTC+9.")])
+    result = await verify(mixed, ledger, (), ctx, True)
+    assert "couldn't confirm" in result.bubbles[0].text and "indoors" not in result.bubbles[0].text
+    assert result.bubbles[1].text == "Tokyo is UTC+9."
+
+
+async def test_card_in_another_thread_never_selects_or_blocks_a_new_draft(make_app):
+    from dom import artifacts
+
+    app = make_app()
+    call = await capability(app)
+    original = json.loads(await call(CREATE, await request_turn(app, 10)))
+    card = await artifacts.card_message(app.store, OWNER, original["id"], 1)
+    ctx = await request_turn(app, 11, thread=-2, reply=card)
+    assert "original chat" in await call({"action": "read"}, ctx)
+    new = json.loads(await call(CREATE, ctx))
+    assert new["id"] != original["id"]
+    assert (await artifacts.get(app.store, OWNER, new["id"]))["thread_id"] == -2
+    assert (await call(CREATE, await request_turn(app, 12, reply=card))).startswith("error:")
+
+
+async def test_card_rate_limit_retries_only_the_refused_send(make_app, monkeypatch):
+    from aiogram.exceptions import TelegramRetryAfter
+    from aiogram.methods import SendMessage
+
+    app = make_app()
+    call = await capability(app)
+    ctx = await request_turn(app, 20)
+    send, attempts = app.bot.send_message, []
+
+    async def limited(chat_id, text, **kwargs):
+        attempts.append(text)
+        if len(attempts) == 1:
+            raise TelegramRetryAfter(method=SendMessage(chat_id=chat_id, text=text), message="flood", retry_after=1)
+        return await send(chat_id, text, **kwargs)
+
+    monkeypatch.setattr(app.bot, "send_message", limited)
+    first = json.loads(await call(CREATE, ctx))
+    assert first["card_confirmed"]
+    assert json.loads(await call(CREATE, ctx)) == first
+    assert len(attempts) == 2 and len(app.bot.of("send", OWNER)) == 1

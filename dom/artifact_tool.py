@@ -91,6 +91,8 @@ def _replaced(text: str, read: ArtifactRead, old: object, new: object) -> str:
 
 
 async def _deliver(ctx: TurnCtx, doc: dict) -> bool:
+    from dom.telegram.executor import FloodBudget, retry_telegram
+
     app, owner, request = ctx.app, ctx.owner_id, ctx.artifact_request
     key, version = doc["id"], doc["version"]
     if not await artifacts.claim_card(ctx.store, owner, key, version):
@@ -109,7 +111,9 @@ async def _deliver(ctx: TurnCtx, doc: dict) -> bool:
         options["reply_parameters"] = ReplyParameters(message_id=request.msg_id, allow_sending_without_reply=True)
     # A network timeout doesn't tell us whether Telegram accepted the message. Don't send another copy.
     try:
-        sent = await app.bot.send_message(owner, label, **options)
+        sent = await retry_telegram(
+            lambda: app.bot.send_message(owner, label, **options), sleep=app.sleep, budget=FloodBudget(),
+        )
         await artifacts.mark_card(ctx.store, owner, key, version, sent.message_id)
         await ctx.store.record_new_message(StoredMessage(
             chat_id=str(owner), msg_id=sent.message_id, reply_to_msg_id=request.msg_id, thread_id=ctx.thread_id,
@@ -162,7 +166,7 @@ async def _target(ctx: TurnCtx, args: dict) -> dict:
         key = choices[0]["id"]
     doc = await artifacts.get(store, owner, key, version)
     if doc["thread_id"] != ctx.thread_id:
-        raise artifacts.ArtifactError(404)
+        raise artifacts.ArtifactError(404, "Reply to this draft in its original chat or thread to edit it.")
     return doc
 
 
@@ -329,7 +333,9 @@ async def _run(args: dict, ctx: TurnCtx) -> str:
         operation = f"chat-{message.id}"
         if action == "create":
             if message.origin == "dashboard-artifact" or (
-                message.reply_to_msg_id and await artifacts.card_target(ctx.store, ctx.owner_id, message.reply_to_msg_id)
+                message.reply_to_msg_id and await artifacts.card_in_thread(
+                    ctx.store, ctx.owner_id, message.reply_to_msg_id, ctx.thread_id,
+                )
             ):
                 return "error: the owner selected an existing draft. Read it before revising."
             doc = await artifacts.create(ctx.store, ctx.owner_id, ctx.thread_id, message.id, args.get("title"),
