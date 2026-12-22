@@ -36,6 +36,16 @@ REMINDER_KEY_PREFIX = "reminder_create:"  # + a client's key: the kv row that ma
 REMINDER_KEY_LIFE = timedelta(days=7)
 
 
+def correction_card(conn: sqlite3.Connection, message: int, key: str) -> tuple[int, str] | None:
+    """The one card for this version of a message, including one already decided."""
+    row = conn.execute(
+        "SELECT id, status FROM proposals WHERE kind = 'memory_edit' AND json_valid(body_json) "
+        "AND json_extract(body_json, '$.request.message') = ? AND json_extract(body_json, '$.request.key') = ? "
+        "ORDER BY id LIMIT 1", (message, key),
+    ).fetchone()
+    return (int(row[0]), str(row[1])) if row else None
+
+
 def _approved_cross_chat_payload(row: sqlite3.Row, text: str | None) -> bool:
     try:
         body = json.loads(row["approved_body"] or "{}")
@@ -847,12 +857,17 @@ class ProposalsMixin:
         await self._run(prune)
 
     async def create_proposal(
-        self, kind: str, title: str, body: dict, source: str, at: str, *, since: str | None = None, once: str | None = None,
+        self, kind: str, title: str, body: dict, source: str, at: str, *, since: str | None = None,
+        before_insert: Callable[[sqlite3.Connection], None] | None = None,
     ) -> int | None:
-        """Save a proposal. None when one of this kind and source is newer than `since`, or when one of this kind was
-        ever filed for the same request (`once`, the `request.key` its body carries: dom.memory_correction)."""
+        """Save a proposal. Serialize request checks and insertion with other writers, including after a restart."""
         def insert() -> int | None:
             with self._tx() as conn:
+                if kind == "memory_edit" and (request := body.get("request")) is not None:
+                    if correction_card(conn, request["message"], request["key"]) is not None:
+                        return None
+                if before_insert is not None:
+                    before_insert(conn)
                 revision = kind == "desktop_task" and "revision" in body
                 if revision:
                     self._revise_desktop(conn, body, reserve=True)
@@ -861,11 +876,9 @@ class ProposalsMixin:
                     body_for_card = body
                 row = conn.execute(
                     "INSERT INTO proposals (kind, title, body_json, source, created_at) "
-                    "SELECT ?, ?, ?, ?, ? WHERE (? IS NULL OR NOT EXISTS "
-                    "(SELECT 1 FROM proposals WHERE kind = ? AND source = ? AND created_at > ?)) "
-                    "AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM proposals WHERE kind = ? AND json_valid(body_json) "
-                    "AND json_extract(body_json, '$.request.key') = ?)) RETURNING id",
-                    (kind, title, json.dumps(body_for_card), source, at, since, kind, source, since, once, kind, once),
+                    "SELECT ?, ?, ?, ?, ? WHERE ? IS NULL OR NOT EXISTS "
+                    "(SELECT 1 FROM proposals WHERE kind = ? AND source = ? AND created_at > ?) RETURNING id",
+                    (kind, title, json.dumps(body_for_card), source, at, since, kind, source, since),
                 ).fetchone()
                 if revision and row:
                     bind_effect(conn, "desktop_revision", row["id"], {"card": True, "ref": body["revision"]["ref"]})

@@ -645,7 +645,9 @@ class Proposals:
                 await self._notify(proposal_id, kind, title, body, event=event)
             return proposal_id
         proposal_id = await self.app.store.create_proposal(
-            kind, title, body, source, at, once=request["key"] if request is not None else None)
+            kind, title, body, source, at,
+            before_insert=(lambda conn: memory_correction.recheck(conn, self.app, body)) if request is not None else None,
+        )
         if proposal_id is None:
             raise ValueError("that message already had its card")
         closed = [row for row in older if await self._close(row, "superseded")]

@@ -17,7 +17,7 @@ an earlier read, or text inside a fact or a longer quotation never does. Whateve
 things picked, a removal, a "don't change") binds nothing, and the turn goes on exactly as it did before.
 
 The change is a `memory_edit` card like any other, so its diff, privacy checks, receipts and Undo are the usual ones.
-One message makes one card at most, even after a restart (`Store.create_proposal`, `once`). Nothing is written before
+One message makes one card at most, even after a restart (`Store.create_proposal`). Nothing is written before
 the owner approves: the memory pass that later reads the same message leaves this change alone (`Asked`). Approve checks
 the owner, the message and the observed state again, inside the decision's own transaction (`recheck`). A card that no
 longer fits is closed with nothing written.
@@ -37,6 +37,7 @@ from dom import contextual, notes
 from dom.memory import db, edits as fact_edits, service as memory_service
 from dom.memory_edit import CHAT_SOURCE, NoteUnreadable, PROPOSE_MEMORY_EDIT_TOOL, read_regular_note, resolve_note_path
 from dom.models import StoredMessage
+from dom.store.proposals import correction_card
 from dom.style import scrub_dashes
 from dom.tools import Tool, TurnCtx
 
@@ -349,7 +350,8 @@ class Correction:
         versions = self.stamp.versions
         return {
             "key": self.key, "owner": self.stamp.owner, "thread": self.stamp.thread, "message": versions[self.index][1],
-            "versions": versions, "last": versions[-1][1], "state": self.target.state, "line": self.target.text, "becomes": line,
+            "versions": list(map(list, versions)), "last": versions[-1][1], "state": self.target.state,
+            "line": self.target.text, "becomes": line,
         }
 
     async def _run(self, args: dict, ctx: TurnCtx) -> str:
@@ -393,20 +395,12 @@ class Correction:
 
     async def _receipt(self, app: App) -> str | None:
         """This message's one card, if it was filed: in this call, an earlier one, or before a restart."""
-        row = await app.store.pac_read(_filed, self.key)
+        row = await app.store.pac_read(correction_card, self.stamp.versions[self.index][1], self.key)
         if row is None:
             return None
         if row[1] != "pending":
             return SETTLED
         return json.dumps({"id": await app.store.public_id("p", row[0]), "status": WAITING})
-
-
-def _filed(conn: sqlite3.Connection, key: str) -> tuple[int, str] | None:
-    row = conn.execute(
-        "SELECT id, status FROM proposals WHERE kind = 'memory_edit' AND json_valid(body_json) "
-        "AND json_extract(body_json, '$.request.key') = ? ORDER BY id LIMIT 1", (key,),
-    ).fetchone()
-    return (int(row[0]), str(row[1])) if row is not None else None
 
 
 async def offer(

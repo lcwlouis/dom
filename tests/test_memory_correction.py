@@ -385,6 +385,20 @@ async def test_a_retraction_that_arrives_during_composition_keeps_the_card_from_
     assert not cards(app) and not sent_cards(app)
 
 
+async def test_the_request_is_checked_at_the_final_insert(make_app, monkeypatch):
+    app = await make(make_app)
+    tool, _, ctx = await picks(app)
+    original = app.store.create_proposal
+
+    async def changed(*args, **kwargs):
+        await deleted(app)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "create_proposal", changed)
+    assert (await tool.handler({"correction": "oak"}, ctx)).startswith("error:")
+    assert not cards(app) and not sent_cards(app)
+
+
 @pytest.mark.parametrize("change", [
     {"scope": "friend_dm", "chat_id": FRIEND}, {"scope": "group", "chat_id": GROUP}, {"chat_id": FRIEND},
     {"thread_id": 75}, {"reply_turn": False}, {"owner_texts_unread": False}, {"scheduled_job": True}, {"owner_id": FRIEND},
@@ -463,8 +477,8 @@ async def test_the_database_itself_refuses_a_second_card(make_app):
     tool, _, ctx = await picks(app)
     await tool.handler({"correction": "oak"}, ctx)
     body = cards(app)[0]["body"]
-    assert await app.store.create_proposal("memory_edit", "t", body, "chat", "2026-12-01", once=body["request"]["key"]) is None
-    assert await app.store.create_proposal("memory_edit", "t", {}, "chat", "2026-12-01", once="other") is not None
+    assert await app.store.create_proposal("memory_edit", "t", body, "chat", "2026-12-01") is None
+    assert await app.store.create_proposal("memory_edit", "t", {}, "chat", "2026-12-01") is not None
 
 
 async def test_a_new_message_replaces_the_waiting_card_on_the_line(make_app):
