@@ -124,10 +124,11 @@ async def no_sleep(seconds):
     return None
 
 
-async def timing_out(work, reached):
+async def timing_out(work, reached, *, seconds=3600):
     """Run `work` and, once `reached()` says it is waiting on the slow part, move the event loop's clock an hour on, so
     every `asyncio.timeout` and `asyncio.sleep` it holds expires. A timeout then fires when the test says the work is
-    stuck, not when a slow machine happens to be late. Give `work` a timeout far longer than the test takes."""
+    stuck, not when a slow machine happens to be late. Give `work` a timeout far longer than the test takes. Fewer
+    `seconds` expire only the timeouts that short, and leave a longer one inside the slow part running."""
     loop = asyncio.get_running_loop()
     task = asyncio.ensure_future(work)
     try:
@@ -135,7 +136,7 @@ async def timing_out(work, reached):
             await asyncio.wait({task}, timeout=0.005)
         if not task.done():
             real = loop.time
-            loop.time = lambda: real() + 3600
+            loop.time = lambda: real() + seconds
     except BaseException:
         task.cancel()
         raise

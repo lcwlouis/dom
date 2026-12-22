@@ -682,15 +682,15 @@ async def test_a_clip_with_no_slot_keeps_its_note_when_the_description_is_late_a
     hold = asyncio.Event()
     scribe = Scribe("hi", strip_reply="A man waves.", hold=hold)
     callers = []
-    from dom.native_media import NativeMedia
+    from dom.dispatch import Dispatcher
 
-    real_summarise = NativeMedia.summarise
+    real_describe = Dispatcher._describe
 
     async def counting(self, *args, **kwargs):
-        callers.append(1)  # joins the running summary (or starts it) before the first await, so this counts askers
-        return await real_summarise(self, *args, **kwargs)
+        callers.append(1)  # it joins the running description, or starts it: this counts askers
+        return await real_describe(self, *args, **kwargs)
 
-    monkeypatch.setattr(NativeMedia, "summarise", counting)
+    monkeypatch.setattr(Dispatcher, "_describe", counting)
 
     async def answer_once_the_aged_media_pass_has_asked_too():
         # Two askers want this clip: the one at arrival, and the pass that describes media after Dom has answered. The

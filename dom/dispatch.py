@@ -16,7 +16,7 @@ from time import monotonic
 from collections.abc import AsyncIterator, Coroutine, Iterator, Sequence
 from types import SimpleNamespace
 from xml.sax.saxutils import escape, quoteattr
-from typing import TYPE_CHECKING, Any, AsyncContextManager, Awaitable, Callable, Literal, get_args
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, get_args
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -1029,7 +1029,7 @@ class Dispatcher:
                 allow_bot = self.app.config.dispatch.bot_media
                 if row.role == "user" and (not row.is_bot or allow_bot) and row.msg_id is not None and isinstance(media, dict) \
                         and media.get("kind") and media.get("description") is None:
-                    await self._describe(chat_id, row.msg_id, media, self._media_request(chat_id, background=True))
+                    await self._describe(chat_id, row.msg_id, media, background=True)
         except Exception:
             log.exception("could not describe media for the memory pass in chat %s", chat_id)
 
@@ -1156,7 +1156,7 @@ class Dispatcher:
                 elif await self.native.arrive(msg.chat_id, msg.msg_id, msg.media):  # a clip: frame strips and a transcript
                     pass
                 elif not known:
-                    await self._describe(msg.chat_id, msg.msg_id, msg.media, self._media_request(msg.chat_id))
+                    await self._describe(msg.chat_id, msg.msg_id, msg.media)
         except Exception:
             log.exception("could not check presence before describing media in chat %s", msg.chat_id)
         finally:
@@ -1192,25 +1192,69 @@ class Dispatcher:
             await check_model_allowed()
             yield
 
-    async def _describe(
-        self, chat_id: int, msg_id: int, media: dict, request: AsyncContextManager[None],
-    ) -> bool:
-        """Describe one file. False only when the chat's description budget was used up and nothing was tried, so a
-        caller that can wait may try again once the window resets."""
-        describer = self.app.media_describer
-        if describer is None:
+    async def _describe(self, chat_id: int, msg_id: int, media: dict, *, background: bool = False) -> bool:
+        """Describe one file, or wait for the job already describing it: whoever wants it (arrival, triage, a catch-up,
+        the memory pass) shares one paid call. A caller that stops waiting leaves the job running, never cancelled and
+        never followed by another. False only when the chat's description budget was used up and nothing was tried, so
+        a caller that can wait may try again once the window resets."""
+        if self.app.media_describer is None:
             return True
-        if not self._media_budget(chat_id):
-            return False
+        while await self.app.store.holds_media(chat_id, msg_id, media, undescribed=True):
+            if (running := self.native.describing(chat_id, msg_id, media)) is None:
+                if self._closing:
+                    return True
+                if not self._media_budget(chat_id):
+                    return False
+                await asyncio.wait({self._start_describing(chat_id, msg_id, media, background)})
+                return True
+            job, in_background = running
+            await asyncio.wait({job})
+            if background or not in_background:
+                return True
+            # Its background limits may have refused it. They don't hold for this caller, who tries if nothing came of it.
+        return True
+
+    def _start_describing(self, chat_id: int, msg_id: int, media: dict, background: bool) -> asyncio.Task:
+        """The job can outlive the turn that wanted it, so it is traced on its own and handed over when it is done: to
+        that turn while it still runs, which then counts the call and its cost, else as a part after it."""
+        turn, own = turn_log.current(), None
+        if turn is not None:
+            scope = self.app.store.scope_for(chat_id, "group" if chat_id < 0 else "private")
+            own = turn_log.TurnTrace(label="media description", chat_id=chat_id, scope=scope)
+
+        def hand_over(_: asyncio.Task) -> None:
+            into = turn
+            while into.replaced_by is not None:  # an arrival its turn took in, or an attempt a newer message restarted
+                into = into.replaced_by
+            if into.sealed:
+                own.kind, own.parent = "after", into
+                turn_log.submit(own)
+                return
+            into.model_calls.extend(own.model_calls)
+            into.calls += own.calls
+            into.steps.extend(own.steps)
+            into.timings.extend(own.timings)
+            into.absorb(own)
+
+        with turn_log.track(own) if own is not None else nullcontext():
+            job = self.native.start_describing(
+                chat_id, msg_id, media, self._describe_file(chat_id, msg_id, media, background), background=background,
+            )
+        if own is not None:
+            job.add_done_callback(hand_over)
+        return job
+
+    async def _describe_file(self, chat_id: int, msg_id: int, media: dict, background: bool) -> None:
         try:
             # a clip shown as frame strips is described from them, else the media model describes the file whole
-            description = await self.native.describe(chat_id, msg_id, media, request)
+            description = await self.native.describe(
+                chat_id, msg_id, media, self._media_request(chat_id, background=background),
+            )
             if description:  # a key shown in a screenshot or read out in a voice note is masked as a pasted one is
                 description, _ = await secret_guard.masked(self.app, description)
-            await self.app.store.set_media_description(chat_id, msg_id, description)
+            await self.app.store.set_media_description(chat_id, msg_id, description, media=media)
         except Exception:
             log.exception("could not record media description in chat %s", chat_id)
-        return True
 
     async def _note_failure(
         self, chat_id: int, category: str, text: str, *, thread_id: int | None = None,
@@ -1241,12 +1285,13 @@ class Dispatcher:
             if row is None or json.loads(row.media_json or "{}").get("description") is not None:
                 return
             with turn_log.track(arrival.trace):
-                await self._describe(msg.chat_id, msg.msg_id, msg.media, self._media_request(msg.chat_id))
+                await self._describe(msg.chat_id, msg.msg_id, msg.media)
         except Exception:
             log.exception("could not describe media for triage in chat %s", msg.chat_id)
 
     async def _describe_unread_media(self, chat_id: int) -> None:
-        """Describe what arrived while Dom was away, within the same media wait budget."""
+        """Describe what arrived while Dom was away, one file at a time, within the same media wait budget. When it
+        runs out the file being described is left to finish for later turns, and no other is started."""
         active = self._active.get(chat_id)
 
         async def describe_all() -> None:
@@ -1260,7 +1305,7 @@ class Dispatcher:
             if pending:
                 with turn_log.timed("media_wait"):
                     for msg_id, media in pending:
-                        await self._describe(chat_id, msg_id, media, self._media_request(chat_id))
+                        await self._describe(chat_id, msg_id, media)
 
         try:
             await asyncio.wait_for(describe_all(), MEDIA_WAIT_SECONDS)
@@ -1586,6 +1631,7 @@ class Dispatcher:
                 arrival.task.cancel()
         for task in self._media_tasks.pop(old_chat_id, ()):
             task.cancel()
+        self.native.forget_chat(old_chat_id)
         self._discard_interrupted(old_chat_id, notice_chat_id=new_chat_id)
         for state in (self._first_notify, self._latest, self._followups, self._trim_seq, self._stay_marks,
                       self._stay_pending, self._polls, self._media_times, self._arrival_media,

@@ -326,14 +326,46 @@ class MessagesMixin:
             (chat_id, msg_id),
         ).fetchone() is not None
 
-    async def set_media_description(self, chat_id: int | str, msg_id: int, description: str | None) -> None:
-        await self._run(self._set_media_description, str(chat_id), msg_id, description)
+    async def holds_media(
+        self, chat_id: int | str, msg_id: int, media: dict[str, Any], *, undescribed: bool = False,
+    ) -> bool:
+        """Whether a message still holds this very attachment (and, with `undescribed`, no description of it yet), so
+        work on it is worth starting: see `_still_holds`."""
+        def read() -> bool:
+            row = self._get_message(str(chat_id), msg_id)
+            current = _read_media_json(row["media_json"]) if row is not None else {}
+            return self._still_holds(str(chat_id), current, media) and not (
+                undescribed and current.get("description") is not None
+            )
 
-    def _set_media_description(self, chat_id: str, msg_id: int, description: str | None) -> None:
+        return await self._run(read)
+
+    def _still_holds(self, chat_id: str, current: dict[str, Any], media: dict[str, Any]) -> bool:
+        """Whether `current`, a live message's stored media, is the file `media` names. Not once an edit replaced it
+        (another file_id), the message was deleted (nothing is stored) or its group became a supergroup, whose old
+        messages are history nothing changes any more."""
+        return bool(current) and current.get("file_id") == media.get("file_id") and self._conn.execute(
+            "SELECT 1 FROM chat_migrations WHERE old_chat_id = ?", (chat_id,),
+        ).fetchone() is None
+
+    async def set_media_description(
+        self, chat_id: int | str, msg_id: int, description: str | None, *, media: dict[str, Any] | None = None,
+    ) -> None:
+        """Record what a message's attachment shows. `media` is the attachment it was made from: a description can
+        take a while, and one for a file the message no longer holds, or that has been described since, is dropped."""
+        await self._run(self._set_media_description, str(chat_id), msg_id, description, media)
+
+    def _set_media_description(
+        self, chat_id: str, msg_id: int, description: str | None, made_from: dict[str, Any] | None = None,
+    ) -> None:
         with self._tx() as conn:
             row = self._get_message(chat_id, msg_id)
             media = _read_media_json(row["media_json"]) if row is not None else {}
             if not media or ("description" in media and media["description"] == description):
+                return
+            if made_from is not None and (
+                media.get("description") is not None or not self._still_holds(chat_id, media, made_from)
+            ):
                 return
             media["description"] = description
             conn.execute(
@@ -347,15 +379,20 @@ class MessagesMixin:
 
     async def update_media(
         self, chat_id: int | str, msg_id: int, updates: dict[str, Any], *, remove: tuple[str, ...] = (),
+        media: dict[str, Any] | None = None,
     ) -> bool:
-        """Merge `updates` into a message's media_json and drop the keys in `remove`. False when it has no media."""
-        return await self._run(self._update_media, str(chat_id), msg_id, updates, remove)
+        """Merge `updates` into a message's media_json and drop the keys in `remove`. False when it has no media, or
+        when `media` (the attachment the updates were made from) is not the one it holds any more."""
+        return await self._run(self._update_media, str(chat_id), msg_id, updates, remove, media)
 
-    def _update_media(self, chat_id: str, msg_id: int, updates: dict[str, Any], remove: tuple[str, ...]) -> bool:
+    def _update_media(
+        self, chat_id: str, msg_id: int, updates: dict[str, Any], remove: tuple[str, ...],
+        made_from: dict[str, Any] | None = None,
+    ) -> bool:
         with self._tx() as conn:
             row = self._get_message(chat_id, msg_id)
             media = _read_media_json(row["media_json"]) if row is not None else {}
-            if not media:
+            if not media or (made_from is not None and not self._still_holds(chat_id, media, made_from)):
                 return False
             for key in remove:
                 media.pop(key, None)
