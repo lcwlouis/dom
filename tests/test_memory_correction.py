@@ -180,6 +180,12 @@ async def test_a_number_settles_words_found_in_two_facts(make_app):
     assert cards(app)[0]["body"]["new"] == "Drinks jasmine coffee on Sundays"
 
 
+@pytest.mark.parametrize("request_text", ['change "tea" to "coffee"', 'fix "tea" and "desk"'])
+async def test_ambiguous_spans_cannot_select_a_whole_fact(make_app, request_text):
+    app = await make(make_app, layered=True, user="# Me\n- Keeps tea on the desk and tea in the kitchen\n")
+    assert await unbound(app, await say(app, request_text))
+
+
 async def test_a_plan_keeps_the_words_around_the_pick(make_app):
     app = await make(make_app, user="- Meets the landlord on 5 May \u2014 about the lease (until 2027-05-05) {any}\n")
     tool, _, ctx = await picks(app, "\u201cabout the lease\u201d is wrong, it\u2019s \u201cabout the boiler\u201d")
@@ -333,6 +339,50 @@ async def test_two_messages_that_each_pick_bind_nothing_and_a_follow_up_is_fine(
     tools, _, ctx = await turn(app, first, await say(app, "it's oak", 3))
     assert json.loads(await tools["correct_memory"].handler({"correction": "oak"}, ctx))["id"]
     assert cards(app)[0]["body"]["request"]["message"] == first.id
+
+
+@pytest.mark.parametrize("last", ["Actually, never mind", "don't change it", "wait, leave it alone", "cancel that"])
+async def test_a_withdrawn_correction_is_not_offered(make_app, last):
+    app = await make(make_app)
+    tools, note, _ = await turn(app, await say(app, ASK), await say(app, last, 2))
+    assert not {"correct_memory", "propose_memory_edit"} & tools.keys() and DESK not in note
+
+
+@pytest.mark.parametrize("stage", ["offered", "pending"])
+@pytest.mark.parametrize("layered", [False, True])
+async def test_the_message_giving_the_replacement_must_still_stand(make_app, stage, layered):
+    app = await make(make_app, layered=layered)
+    first, last = await say(app, '"walnut" is wrong'), await say(app, "it's oak", 2)
+    tools, _, ctx = await turn(app, first, last)
+    correct = tools["correct_memory"].handler
+    if stage == "pending":
+        await correct({"correction": "oak"}, ctx)
+        assert cards(app)[0]["status"] == "pending"
+    app.store._conn.execute("UPDATE messages SET text = 'leave it alone' WHERE id = ?", (last.id,))
+    if stage == "offered":
+        assert await correct({"correction": "oak"}, ctx) == MOVED_ON and not cards(app)
+    else:
+        assert await decide(app) != "Approved"
+    assert DESK in (facts(app) if layered else user_md(app))
+
+
+async def test_a_new_request_in_the_same_thread_cannot_use_an_old_selection(make_app):
+    app = await make(make_app)
+    tool, _, _ = await picks(app)
+    _, _, later = await turn(app, await say(app, "what's on tomorrow?", 2))
+    assert await tool.handler({"correction": "oak"}, later) == NOT_HERE and not cards(app)
+
+
+async def test_a_retraction_that_arrives_during_composition_keeps_the_card_from_being_sent(make_app):
+    app = await make(make_app)
+    tool, _, ctx = await picks(app)
+    await say(app, "actually, never mind", 2)
+
+    async def current():
+        return await app.dispatch._owner_words_now(OWNER, None, True)
+
+    assert await tool.handler({"correction": "oak"}, replace(ctx, owner_words_now=current)) == MOVED_ON
+    assert not cards(app) and not sent_cards(app)
 
 
 @pytest.mark.parametrize("change", [

@@ -26,7 +26,6 @@ longer fits is closed with nothing written.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -34,7 +33,7 @@ import sqlite3
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Iterable, Sequence
 
-from dom import notes
+from dom import contextual, notes
 from dom.memory import db, edits as fact_edits, service as memory_service
 from dom.memory_edit import CHAT_SOURCE, NoteUnreadable, PROPOSE_MEMORY_EDIT_TOOL, read_regular_note, resolve_note_path
 from dom.models import StoredMessage
@@ -114,6 +113,10 @@ _NOT_WANTED = re.compile(
     r"|\b(?:leave|keep)\b[^.!?\n]*\b(?:alone|as (?:it )?is|as they are|unchanged)\b"
     r"|\u522b\u6539|\u4e0d\u8981\u6539|\u4e0d\u7528\u6539", re.IGNORECASE,
 )
+_WITHDRAWN = re.compile(
+    r"\b(?:never\s*mind|scratch (?:it|that)|cancel (?:that|it|the (?:edit|change))|forget (?:it|that)|"
+    r"hold off|not yet|on second thought don't)\b|^(?:wait|stop|don'?t|no)[.!\s]*$", re.I,
+)
 _REMOVAL = re.compile(  # taking a line out is no correction: it stays with the memory pass and propose_memory_edit
     r"\b(?:forget|remov|delet|eras|scrap)\w*|\b(?:drop|get rid|no longer|(?:not|isn't|doesn't|don't)\b[^.!?\n]*\bany ?more)\b"
     r"|\u5220|\u53bb\u6389|\u79fb\u9664|\u5fd8|\u4e0d\u518d", re.IGNORECASE,
@@ -192,7 +195,7 @@ class Target:
 
 def _state(conn: sqlite3.Connection, owner: int, fact_id: int) -> str | None:
     """How a fact stands now: what it says, its state, and who may see it. None when Dom doesn't use it any more."""
-    rows = db.facts(conn, ids=[fact_id], layers=fact_edits.USED, statuses=fact_edits.LIVE)
+    rows = db.facts(conn, ids=[fact_id], layers=fact_edits.USED, statuses=fact_edits.LIVE, include_heard_at=False)
     return _fact_state(rows[0], owner) if rows else None
 
 
@@ -200,9 +203,10 @@ def _fact_state(fact: dict[str, Any], owner: int) -> str:
     return db.content_hash(json.dumps([db.revision(fact), db.audience(fact, str(owner))]))
 
 
-def _facts(conn: sqlite3.Connection, owner: int) -> list[Target]:
+def _facts(conn: sqlite3.Connection, owner: int, number: int | None) -> list[Target]:
+    ids = [number] if number is not None else None
     return [Target(row["text"], 0, len(row["text"]), fact=row["id"], state=_fact_state(row, owner))
-            for row in db.facts(conn, layers=fact_edits.USED, statuses=fact_edits.LIVE)]
+            for row in db.facts(conn, ids=ids, layers=fact_edits.USED, statuses=fact_edits.LIVE, include_heard_at=False)]
 
 
 def _note_lines(app: App, layered: bool) -> list[Target]:
@@ -236,60 +240,54 @@ def _matches(targets: Sequence[Target], words: str) -> list[tuple[int, list[tupl
 
 async def _target(app: App, text: str) -> Target | None:
     """The one thing in memory `text` picks, read from memory as it is now. None unless every pick is in that one fact
-    or note line and nowhere else. A note line needs one pick in one place. A fact picked in more than one place, or by
-    its number alone, is picked whole."""
+    or note line and nowhere else. Only a fact picked by its number alone is picked whole."""
     if (picks := _picks(text)) is None:
         return None
     words, number = picks
+    if len(words) > 1:
+        return None
     layered = await memory_service.ready(app)
-    targets = await app.store.pac_read(_facts, int(app.config.owner_id)) if layered else []  # type: ignore[arg-type]
+    targets = await app.store.pac_read(_facts, int(app.config.owner_id), number) if layered else []  # type: ignore[arg-type]
     if number is not None:
-        targets = [target for target in targets if target.fact == number]
         if not targets:
             return None
     else:
         targets += await asyncio.to_thread(_note_lines, app, layered)
-    places = [_matches(targets, each) for each in words]
-    if any(len(found) != 1 for found in places) or len({found[0][0] for found in places}) > 1:
+    if not words:  # a fact number by itself
+        return targets[0]
+    matches = await asyncio.to_thread(_matches, targets, words[0])
+    if len(matches) != 1 or len(matches[0][1]) != 1:
         return None
-    target = targets[places[0][0][0]] if places else targets[0]
-    spans = {span for found in places for span in found[0][1]}
-    if len(spans) == 1:
-        start, end = spans.pop()
-        return replace(target, start=start, end=end)
-    return target if target.fact is not None else None
+    index, [(start, end)] = matches[0]
+    return replace(targets[index], start=start, end=end)
 
 
 # ---- the binding --------------------------------------------------------------------------------------------
 
 
-def _asked(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _owners_own(message: StoredMessage | None, owner: int, thread: int | None) -> bool:
-    """Whether a stored message is the owner's own live words in this thread of their DM."""
-    return bool(message and message.id and message.msg_id and message.chat_id == str(owner) and message.thread_id == thread
-                and message.sender_user_id == owner and message.role == "user" and message.authored
-                and not message.forwarded and not message.is_bot and not message.is_deleted)
+def _withdrawn(words: Sequence[UnreadText]) -> bool:
+    """A follow-up can retract an earlier instruction. Quoted text is data, including the requested replacement."""
+    for item in words:
+        if item.authored:
+            outside = _PICK.sub(" ", item.text.translate(_SAME)).strip()
+            if _WITHDRAWN.search(outside) or _NOT_WANTED.search(outside):
+                return True
+    return False
 
 
 @dataclass(frozen=True)
 class Correction:
-    """The owner's request and the one thing it may change. Built only by `select`."""
+    """The owner's request and the one thing it may change. Built only by `offer`."""
 
-    owner: int  # their DM is the chat of the same id
-    thread: int | None
-    message: int  # messages.id
-    msg_id: int
-    asked: str  # the message's text, hashed: an edited request is another request
-    last: int  # messages.id of the newest message this turn answers
+    stamp: contextual.RequestStamp
+    index: int  # which message picked the target (the replacement might be in a later message)
     target: Target
 
     @property
     def key(self) -> str:
         """What one card at most is made for: this message as it read."""
-        return f"{self.message}:{self.asked}"
+        _, row, _, _, digest = self.stamp.versions[self.index]
+        return f"{row}:{digest}"
 
     @property
     def note(self) -> str:
@@ -348,33 +346,38 @@ class Correction:
 
     def _request(self, line: str) -> dict:
         """What the card keeps of the request, for `recheck` and `Asked`. No words of the message itself."""
+        versions = self.stamp.versions
         return {
-            "key": self.key, "owner": self.owner, "thread": self.thread, "message": self.message, "msg_id": self.msg_id,
-            "asked": self.asked, "last": self.last, "state": self.target.state, "line": self.target.text, "becomes": line,
+            "key": self.key, "owner": self.stamp.owner, "thread": self.stamp.thread, "message": versions[self.index][1],
+            "versions": versions, "last": versions[-1][1], "state": self.target.state, "line": self.target.text, "becomes": line,
         }
 
     async def _run(self, args: dict, ctx: TurnCtx) -> str:
         app = ctx.app
         if args.keys() != {_FIELD} or not isinstance(args[_FIELD], str):
             return ARGUMENT_ERROR
-        if (app is None or not ctx.is_owner_dm() or not ctx.reply_turn or not ctx.owner_texts_unread or ctx.scheduled_job
-                or ctx.owner_id != self.owner or ctx.chat_id != self.owner or ctx.thread_id != self.thread):
+        versions = self.stamp.versions
+        if (app is None or not ctx.answers_owner_request() or ctx.owner_id != self.stamp.owner
+                or app.config.owner_id != self.stamp.owner or ctx.thread_id != self.stamp.thread
+                or (ctx.artifact_request.msg_id, ctx.artifact_request.id) != versions[-1][:2]
+                or tuple(map(self.stamp.digest, ctx.owner_texts or ())) != tuple(v[-1] for v in versions)):
             return NOT_HERE
         if not app.config.memory_self_edit:
             return "error: memory self-edit is turned off"
         if (receipt := await self._receipt(app)) is not None:  # before the target: an approved card has changed it
             return receipt
-        message = await app.store.get_message(self.owner, self.msg_id)
-        if (not _owners_own(message, self.owner, self.thread) or message.id != self.message  # type: ignore[union-attr]
-                or _asked(message.text) != self.asked):  # type: ignore[union-attr]
+        if not await app.store.pac_read(self.stamp.stands):
             return MOVED_ON
         try:
-            if await _target(app, message.text) != self.target:  # type: ignore[union-attr]
+            if await _target(app, ctx.owner_texts[self.index]) != self.target:
                 return MOVED_ON
             line = self._line(args[_FIELD])
+            body = await self._body(app, line)
+            if ctx.owner_words_now is not None and await ctx.owner_request_stamp() != self.stamp:
+                return MOVED_ON
             replaced: list[dict] = []
             await app.proposals.create(
-                "memory_edit", "", await self._body(app, line), CHAT_SOURCE, replaced=replaced, request=self._request(line),
+                "memory_edit", "", body, CHAT_SOURCE, replaced=replaced, request=self._request(line),
             )
         except (OSError, ValueError) as error:
             # Another call for the same message may have filed its card meanwhile: that one is the answer.
@@ -406,49 +409,34 @@ def _filed(conn: sqlite3.Connection, key: str) -> tuple[int, str] | None:
     return (int(row[0]), str(row[1])) if row is not None else None
 
 
-async def select(app: App, unread: Sequence[UnreadText], newest: StoredMessage) -> Correction | None:
-    """The correction one of the owner's unread messages in their DM asks for, bound to it. None when none does, more
-    than one does, or what it picks isn't one thing in memory. The caller has checked this is a reply to the owner."""
-    owner = app.owner_id
-    if owner is None or owner != app.config.owner_id or newest.id is None:
-        return None
-    asking = [item for item in unread if item.authored and item.sender_id == owner and item.msg_id
-              and _picks(item.text) is not None]
-    if len(asking) != 1:
-        return None
-    message = await app.store.get_message(owner, asking[0].msg_id)  # type: ignore[arg-type]
-    if not _owners_own(message, owner, newest.thread_id):
-        return None
-    assert message is not None and message.id is not None and message.msg_id is not None
-    if (target := await _target(app, message.text)) is None:
-        return None
-    return Correction(owner, newest.thread_id, message.id, message.msg_id, _asked(message.text),
-                      max(newest.id, message.id), target)
-
-
 async def offer(
     app: App, tools: list[Tool], unread: Sequence[UnreadText], newest: StoredMessage,
 ) -> tuple[list[Tool], str]:
     """The turn's tools and what its note adds: with something picked, `correct_memory` in place of
     `propose_memory_edit`. Otherwise, or if memory can't be read just now, both are as they were."""
-    if not any(tool.name == PROPOSE_MEMORY_EDIT_TOOL.name for tool in tools):
+    owner = app.owner_id
+    if (owner is None or owner != app.config.owner_id or newest.id is None
+            or not any(tool.name == PROPOSE_MEMORY_EDIT_TOOL.name for tool in tools)):
         return tools, ""  # memory self-edit is off, or this turn runs no tools
     try:
-        if (bound := await select(app, unread, newest)) is not None:
-            return bound.tools(tools), f"\n{bound.note}"
-        if await _spent(app, unread):
-            return [tool for tool in tools if tool.name != PROPOSE_MEMORY_EDIT_TOOL.name], ""
+        words = [item for item in unread if item.authored]
+        picks = [i for i, item in enumerate(words) if item.sender_id == owner and item.msg_id and _picks(item.text)]
+        if not picks:
+            return tools, ""
+        without_edit = [tool for tool in tools if tool.name != PROPOSE_MEMORY_EDIT_TOOL.name]
+        if _withdrawn(words):
+            return without_edit, ""
+        stamp = await app.store.pac_read(contextual.stamp, owner, newest, words)
+        if stamp is not None:
+            if len(picks) == 1 and (target := await _target(app, words[picks[0]].text)) is not None:
+                bound = Correction(stamp, picks[0], target)
+                return bound.tools(tools), f"\n{bound.note}"
+            # A retry after approval no longer finds the original words. Don't offer a second, unrestricted edit.
+            if await app.store.pac_read(asked, [stamp.versions[i][1] for i in picks]):
+                return without_edit, ""
     except Exception as error:
         log.warning("could not look up what the owner picked to correct (%s)", type(error).__name__)
     return tools, ""
-
-
-async def _spent(app: App, unread: Sequence[UnreadText]) -> bool:
-    """Whether a message this turn answers already had its card. A turn composed again after that card was approved
-    finds nothing to pick any more, and must not file a second edit for the same request."""
-    messages = [await app.store.get_message(app.config.owner_id, item.msg_id) for item in unread  # type: ignore[arg-type]
-                if item.msg_id and _picks(item.text) is not None]
-    return bool(messages and await app.store.pac_read(asked, [message.id for message in messages if message]))
 
 
 # ---- approval -----------------------------------------------------------------------------------------------
@@ -463,13 +451,11 @@ def recheck(conn: sqlite3.Connection, app: App, body: dict) -> None:
     request, owner = body["request"], app.config.owner_id
     if not isinstance(request, dict) or owner is None or request.get("owner") != owner or app.owner_id != owner:
         raise fact_edits.Stale("This card was made for another owner.")
-    row = conn.execute(
-        "SELECT chat_id, msg_id, thread_id, sender_user_id, role, authored, forwarded, is_bot, is_deleted, text "
-        "FROM messages WHERE id = ?", (request.get("message"),),
-    ).fetchone()
-    if (row is None or tuple(row)[:9] != (
-            str(owner), request.get("msg_id"), request.get("thread"), owner, "user", 1, 0, 0, 0)
-            or _asked(row[9] or "") != request.get("asked")):
+    versions = request.get("versions")
+    if (not isinstance(versions, list) or not versions
+            or not all(isinstance(v, list) and len(v) == 5 and type(v[0]) is int for v in versions)
+            or not any(v[1] == request.get("message") and f"{v[1]}:{v[-1]}" == request.get("key") for v in versions)
+            or not contextual.RequestStamp(owner, request.get("thread"), tuple(map(tuple, versions))).stands(conn)):
         raise fact_edits.Stale("The message that asked for this changed or is gone.")
     if fact_edits.is_fact_edit(body):
         state = request.get("state")

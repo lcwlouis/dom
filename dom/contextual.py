@@ -13,6 +13,7 @@ between two targets, change another field, or skip the transaction's checks."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -227,15 +228,21 @@ class RequestStamp:
 
     owner: int
     thread: int | None
-    versions: tuple[tuple[int, int, int | None, str | None], ...]  # Telegram id, local id, reply, last update
+    # A message can be edited twice during the same timestamp. Keep a digest, never the private words.
+    versions: tuple[tuple[int, int, int | None, str | None, str], ...]  # Telegram id, local id, reply, updated, digest
+
+    @staticmethod
+    def digest(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     def stands(self, conn: sqlite3.Connection) -> bool:
-        for msg_id, local_id, reply, updated in self.versions:
+        for msg_id, local_id, reply, updated, digest in self.versions:
             row = _message(conn, self.owner, msg_id)
             if (row is None or not _own(row, self.owner) or row["thread_id"] != self.thread
-                    or row["id"] != local_id or row["reply_to_msg_id"] != reply or row["updated_at"] != updated):
+                    or row["id"] != local_id or row["reply_to_msg_id"] != reply or row["updated_at"] != updated
+                    or self.digest(row["text"] or "") != digest):
                 return False
-        return True
+        return bool(self.versions)
 
 
 def stamp(conn: sqlite3.Connection, owner: int, request: StoredMessage, words: list[UnreadText]) -> RequestStamp | None:
@@ -246,7 +253,7 @@ def stamp(conn: sqlite3.Connection, owner: int, request: StoredMessage, words: l
         if (row is None or not _own(row, owner) or row["thread_id"] != request.thread_id
                 or row["text"] != item.text or row["reply_to_msg_id"] != item.reply_to):
             return None
-        versions.append((item.msg_id, row["id"], item.reply_to, row["updated_at"]))
+        versions.append((item.msg_id, row["id"], item.reply_to, row["updated_at"], RequestStamp.digest(item.text)))
     if not versions or versions[-1][:3] != (request.msg_id, request.id, request.reply_to_msg_id) or words[-1].text != request.text:
         return None
     return RequestStamp(owner, request.thread_id, tuple(versions))
