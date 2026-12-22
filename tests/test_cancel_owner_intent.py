@@ -429,3 +429,37 @@ def test_a_reply_is_about_the_card_it_answers():
     assert intent("cancel the parcel task", replied=OTHER) == PARCEL
     assert intent("yes", replied=PARCEL) == "unclear" and intent("huh", replied=PARCEL) == "none"
     assert intent("don't cancel it", replied=PARCEL) == "kept"
+
+
+def actions_offered(app):
+    return [schema["function"]["parameters"]["properties"]["action"]["enum"]
+            for _, tools, *_ in app.client.requests for schema in tools or ()
+            if schema["function"]["name"] == "desktop_task_control"]
+
+
+@pytest.mark.parametrize("text", ["huh", "How is my task going?", "Don't cancel the task.", "Did you cancel the task?"])
+async def test_status_and_conversation_offer_no_cancel(make_app, text):
+    app = make_app()
+    worker, before, _ = await waiting(app)
+    try:
+        await say(app, text, status(), said("It's waiting for you to log in."))
+        offered = actions_offered(app)
+        assert offered and all(actions == ["status"] for actions in offered)
+        assert await task_row(app, before["id"]) == before
+    finally:
+        await worker.close()
+
+
+@pytest.mark.parametrize("replying", [False, True])
+async def test_the_model_can_cancel_without_picking_an_id(make_app, replying):
+    app = make_app()
+    worker, before, card = await waiting(app)
+    try:
+        await say(app, "cancel it" if replying else "cancel the parcel task",
+                  call("desktop_task_control", action="cancel"), said("Cancelled it."), said("report"),
+                  reply_to=card if replying else None)
+        assert (await task_row(app, before["id"]))["status"] == "cancelled"
+        offers = actions_offered(app)
+        assert offers[0] == ["status", "cancel"] and offers[1] == ["status"]
+    finally:
+        await worker.close()

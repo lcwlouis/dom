@@ -164,6 +164,7 @@ class TurnCtx:
     taint: Taint = field(default_factory=Taint)
     page_preflight: PagePreflight = field(default_factory=PagePreflight)
     job_selection: JobSelection = field(default_factory=JobSelection)
+    task_cancel: cancel_intent.Selection = field(default_factory=cancel_intent.Selection)
     thread_id: int | None = None
     artifact_request: StoredMessage | None = None
     artifact_reads: dict[tuple[str, int], ArtifactRead] = field(default_factory=dict)  # by draft ID and version, this turn
@@ -1078,6 +1079,14 @@ async def _desktop_task_control(args: dict, ctx: TurnCtx) -> str:
         return json.dumps({"action": action, "tasks": [
             _task_status(row, ctx) for row in [*desktop, *own_work]
         ]}, ensure_ascii=False)
+    if action == "cancel":
+        if args.keys() - {"action", "id"} or ("id" in args and not isinstance(ref, str)):
+            return cancel_intent.NOT_ASKED
+        await ctx.task_cancel.select(ctx)
+        if "id" not in args:
+            ref = ctx.task_cancel.selected(ctx)
+            if ref is None:
+                return await cancel_intent.refusal("", ctx) or cancel_intent.NOT_ASKED
     if action not in ("status", "cancel") or not isinstance(ref, str):
         return "error: use status to find the task id, then pass it to status or cancel"
     ref = ref.lower()  # public ids are lowercase; the cancel's guard compares it exactly
@@ -1092,9 +1101,9 @@ async def _desktop_task_control(args: dict, ctx: TurnCtx) -> str:
     if action == "status":
         return json.dumps({"action": action, **_task_status(row, ctx)}, ensure_ascii=False)
     # Only the owner's words this turn may cancel an active task: this call and its id come from the model.
-    if row["status"] in ("queued", "running", "waiting_owner", "planned") and (
-        refused := await cancel_intent.refusal(ref, ctx)
-    ) is not None:
+    if row["status"] not in ("queued", "running", "waiting_owner", "planned"):
+        return f"error: task #{ref} was not cancelled; its current status is {shown_status(row)}"
+    if (refused := await cancel_intent.refusal(ref, ctx)) is not None:
         return refused
     if own_work:
         changed = await ctx.app.self_work.cancel(task_id, expected_ref=ref)

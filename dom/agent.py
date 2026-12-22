@@ -26,7 +26,7 @@ from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
 from dom import style as tone
-from dom.tools import JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, FileView, Taint, Tool, TurnCtx
+from dom.tools import DESKTOP_TASK_CONTROL, JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, FileView, Taint, Tool, TurnCtx
 from dom.turn_ledger import (
     UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, memory_request, reminder_management_requested, verify,
 )
@@ -461,6 +461,8 @@ def _existing_results(messages: list[dict], offered: dict[str, Tool]):
 def _turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
     """Only change what the model reads. Execution always uses the original scoped tools."""
     overrides = {}
+    if offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
+        overrides["desktop_task_control"] = ctx.task_cancel.schema(ctx, DESKTOP_TASK_CONTROL)
     if offered.get("jobs") is JOBS_TOOL:
         overrides["jobs"] = ctx.job_selection.schema(ctx, JOBS_TOOL)
     if "draft_plugin" in offered and "page_capabilities" in offered:
@@ -627,6 +629,8 @@ async def run_turn(
                                              for e in prior_tasks))
     if offered.get("jobs") is JOBS_TOOL:
         await ctx.job_selection.select(ctx)
+    if offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
+        await ctx.task_cancel.select(ctx)
     schemas = _turn_schemas(offered, ctx)
     fingerprint = prompt_fingerprint(messages, schemas)
     log.info("prompt chat=%s %s", ctx.chat_id, fingerprint)
@@ -1179,7 +1183,7 @@ async def run_turn(
                     key = (name, result)
                     refusals[key] += 1
                     stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT
-            if task_calls or (offered.get("jobs") is JOBS_TOOL and ctx.job_selection.ref):
+            if task_calls or "desktop_task_control" in batch_names or (offered.get("jobs") is JOBS_TOOL and ctx.job_selection.ref):
                 schemas = _turn_schemas(offered, ctx)
             # After tool results the model tends to answer in prose, so say the format again here.
             format_note = "Tool outcomes in order: " + " / ".join(statuses) + ". " + TOOLS_DONE
