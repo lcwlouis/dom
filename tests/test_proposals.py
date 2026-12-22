@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -48,6 +49,18 @@ async def test_approve_applies_once_even_with_two_taps(make_app):
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Prefers tea"
     assert {call[2] for call in app.bot.of("answer")} == {"Approved", "already handled"}
     assert any("Approved" in event["text"] for event in await events(app))
+
+
+@pytest.mark.parametrize(("zone", "day"), [("Asia/Singapore", "2031-01-01"), ("America/New_York", "2030-12-31")])
+async def test_approved_fact_is_dated_on_the_owners_local_day_of_the_tap(make_app, zone, day):
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": zone})
+    proposal_id = await app.proposals.create(
+        "memory_fact", "Prefers tea", {"file": "USER.md", "text": "Prefers tea"}, "example",
+    )
+    app.dispatch.now = lambda: datetime(2030, 12, 31, 17, 1, tzinfo=timezone.utc)
+    await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}:{rev(app, proposal_id)}")
+    assert app.home.dates.first_seen("private/USER.md", "- Prefers tea").isoformat() == day
 
 
 async def test_reject_leaves_files_unchanged_and_non_owner_tap_is_ignored(make_app):
