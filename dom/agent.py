@@ -1090,6 +1090,9 @@ async def run_turn(
         revision = await revision_target(ctx, max_steps)
     if "files" in offered:
         from dom.files_tools import bind_edit, edit_offer
+    pick = None  # the one Google event or file the owner's message names, once this turn has read it
+    if google := offered.keys() & {"calendar", "drive"}:
+        from dom import google_pick
     for rounds_left in reversed(range(max_steps)):
         round_tools = offered
         if required_tool and required_tool[0] == "search" and "web_search" in offered:
@@ -1101,6 +1104,8 @@ async def run_turn(
         round_schemas = schemas if round_tools is offered else [s for s in schemas if s["function"]["name"] in round_tools]
         if revision is not None:
             round_schemas = revision.schemas(round_schemas)
+        if pick is not None and pick.tool in round_tools:
+            round_schemas = [*round_schemas, pick.schema()]
         try:
             with response_metadata() as metadata:
                 reply = await complete(messages, round_schemas, repair=repairing)
@@ -1123,6 +1128,10 @@ async def run_turn(
                 calls = [bind_edit(call, ctx) for call in calls]
             for item in ctx.contextual:
                 calls = [item.pinned(call) for call in calls]
+            picked = set()  # which of these calls are changes to the picked item, as it was before any of them runs
+            if pick is not None and pick.tool in round_tools:
+                picked = {at for at, call in enumerate(calls) if call["function"]["name"] == pick.name}
+                calls = [pick.pinned(call) if at in picked else call for at, call in enumerate(calls)]
             if any(c["function"]["name"] == "web_search" for c in calls):
                 # The model may call the web before the parallel history verdict has arrived.
                 await resolve()
@@ -1156,7 +1165,7 @@ async def run_turn(
             # Calls in one model response were written together. An edit can rely only on the
             # passages returned before this batch, even when a read happens to run first.
             before_reads = ctx.artifact_reads.copy() if len(calls) > 1 and "artifact" in batch_names else None
-            for call in calls:
+            for at, call in enumerate(calls):
                 name = call["function"]["name"]
                 key = tool_invocation(call["function"])
                 if name not in round_tools:
@@ -1179,6 +1188,8 @@ async def run_turn(
                     call_ctx = ctx
                     if before_reads is not None and name == "artifact" and json.loads(key[1]).get("action") == "revise":
                         call_ctx = replace(ctx, artifact_reads=before_reads)
+                    if at in picked:
+                        call_ctx = replace(ctx, google_pick=pick)
                     result = await run_tool(call, round_tools, call_ctx)
                 entry = record(call["function"], result)
                 if not incomplete and name in round_tools:
@@ -1223,6 +1234,10 @@ async def run_turn(
                 note = await edit_offer(ctx, zip((call["function"] for call in calls), results, strict=True))
                 if note is not None and rounds_left and not stuck:
                     format_note += f" {note}"
+            if google & batch_names & round_tools.keys():
+                pick = await google_pick.picked(ctx)
+                if pick is not None and rounds_left and not stuck:
+                    format_note += f" {pick.note}"
             if stuck:
                 format_note += f" {REPEATED_REFUSAL}"
             messages.append({"role": "user", "content": format_note})

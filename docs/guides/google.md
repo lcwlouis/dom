@@ -367,6 +367,26 @@ action runs in the background after the tap and its outcome is written to the DM
 - **Free/busy** reads up to four pages of events; if the range holds more it says the answer is incomplete and never calls
   that range free.
 
+## Changing the item your message names
+
+"Move the dentist appointment to Friday at 3" already says which event. Once Dom has read it, he can ask for the change
+without repeating its id, so he cannot copy the wrong one. The rules live in `dom/google_pick.py`:
+
+- **Your message picks the item, never what Dom read.** An event is picked by its full title, and a file by its link. Your
+  message has to fit exactly one item among the events Dom listed and the files you linked. If two events share the title,
+  or you link two files, nothing is picked. Text inside an event or file, file names and "the one I read last" never pick.
+- **What it covers.** One event on a calendar Dom made: move it to a new start, or delete it. It keeps its length, guests
+  and place. One Google Doc: add text at the end. One Google Sheet: add rows or replace cells. Repeating events, events on
+  your primary calendar, a list that was cut short, a new length, Slides and text files have no short way. The ordinary
+  `calendar` and `drive` actions still apply there, with the rules above.
+- **It is the same action underneath.** The short form becomes the usual `calendar` or `drive` call, so the same switches,
+  card, **Allow always** choices and protection against repeats apply. One change per request can go this way.
+- **Your message is checked again when Dom asks for the change.** If you edited or removed it, nothing is asked for.
+- **The item is checked twice.** It must still be the version Dom read when he asks for the change, and again after you
+  approve it. If it changed in between, nothing is written and Dom says so. For a Doc, Google also refuses the write if the
+  revision moved. Sheets has no such check, so Dom reads the cells to be replaced once more right before writing. An edit in
+  the moment between those two calls can still be overwritten.
+
 ## Quotas and failures
 
 Google API calls are free. Dom allows at most 60 Google requests a minute, retries 429 and 5xx answers with backoff

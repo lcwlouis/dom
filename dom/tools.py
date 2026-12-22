@@ -28,6 +28,7 @@ from dom.briefs import LIMITS as BRIEF_LIMITS, write_brief
 from dom.cross_chat import MAX_REASON, MAX_TEXT, NAMELESS_GROUP, chat_name
 from dom.desktop import cancel_intent
 from dom.desktop.receipts import describe_task, shown_status
+from dom.google_pick import GoogleReads, Pick
 from dom.guard import check_local_private_text, check_url_private_text
 
 from dom.home import Home
@@ -169,6 +170,8 @@ class TurnCtx:
     artifact_request: StoredMessage | None = None
     artifact_reads: dict[tuple[str, int], ArtifactRead] = field(default_factory=dict)  # by draft ID and version, this turn
     file_reads: FileReads = field(default_factory=FileReads)
+    google_reads: GoogleReads = field(default_factory=GoogleReads)  # the events and the linked file read this turn
+    google_pick: Pick | None = None  # on one call only: the item its change is bound to (dom.google_pick)
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
     # What the owner's message points at, each with its own tool (`dom.contextual`), found by code when the turn is composed.
     contextual: tuple[contextual.Action, ...] = ()

@@ -35,6 +35,7 @@ from dom.google import (
     CALENDAR_API, FOREGROUND_SECONDS, GMAIL_API, MAX_CALENDARS, GoogleError, GoogleIntegration, GoogleNotFound, GoogleSlow, GoogleUncertain, Ticket,
     allows,
 )
+from dom.google_pick import Pick, SeenEvent, problem
 from dom.models import Scope
 from dom.notice import shorten
 from dom.store.store import OWNER_EVENT_EFFECT, TURN_EFFECT
@@ -162,7 +163,8 @@ def _reduce(event: dict, zone: ZoneInfo, now: datetime) -> dict[str, Any] | None
         "start": start, "end": end, "all_day": all_day, "location": shorten(event.get("location") or "", 80),
         "attendees": [str(a) for a in attendees], "attendee_count": len(attendees),
         "busy": event.get("transparency") != "transparent" and event.get("status") != "cancelled",
-        "cancelled": event.get("status") == "cancelled",
+        "cancelled": event.get("status") == "cancelled", "etag": event.get("etag"),
+        "repeats": bool(event.get("recurringEventId") or event.get("recurrence")),
         "declined": any(a.get("self") and a.get("responseStatus") == "declined" for a in guests),
     }
 
@@ -184,7 +186,7 @@ def _events_url(calendar_id: str) -> str:
     return f"{CALENDAR_API}/calendars/{quote(calendar_id, safe='')}/events"
 
 
-EVENT_FIELDS = "id,summary,start,end,location,attendees(email,self),status,transparency"
+EVENT_FIELDS = "id,etag,summary,start,end,location,attendees(email,self),status,transparency,recurringEventId"
 TIMES_ONLY = "start,end,status,transparency"  # no title, place or person is even asked for
 
 
@@ -540,7 +542,9 @@ async def _calendar(args: dict, ctx: TurnCtx) -> str:
     app, action = ctx.app, args.get("action")
     if app is None or not ctx.is_owner_dm():
         return "error: the calendar is available only in the owner's DM"
-    g, zone = app.google, _zone(app)
+    g, zone, pick = app.google, _zone(app), ctx.google_pick
+    if pick is not None and (refused := await problem(ctx, action)) is not None:
+        return refused
     if action == "calendars":
         ok = await g.available("calendar_read") or await g.available("calendar_write")
     elif action in ("list", "freebusy"):
@@ -559,7 +563,7 @@ async def _calendar(args: dict, ctx: TurnCtx) -> str:
                     ". Name one (or its id) as calendar to list, add, move or delete there."
                 )
             if action in ("list", "freebusy"):
-                return await _read_calendar(g, args, zone, action)
+                return await _read_calendar(g, args, zone, action, ctx)
             if action == "create_calendar":
                 return await _create_calendar(g, args, zone)
             if action == "add":
@@ -569,15 +573,51 @@ async def _calendar(args: dict, ctx: TurnCtx) -> str:
             item = _reduce(current, zone, datetime.now(zone)) if isinstance(current, dict) else None
             if item is None:
                 return "error: that event could not be read"
-            item["etag"] = current.get("etag")
+            if pick is not None:
+                _check_picked(args, item, pick, zone)
             if action == "delete":
-                return await _delete_event(g, calendar, event_id, item, outside=ctx.tainted)
-            return await _move_event(g, args, calendar, event_id, item, zone, outside=ctx.tainted)
+                result = await _delete_event(g, calendar, event_id, item, outside=ctx.tainted)
+            else:
+                result = await _move_event(g, args, calendar, event_id, item, zone, outside=ctx.tainted)
+            return ctx.google_reads.settle(result)
     except (ValueError, TypeError, GoogleError) as exc:
         return f"error: {exc}"
 
 
-async def _read_calendar(g: GoogleIntegration, args: dict, zone: ZoneInfo, action: str) -> str:
+# What an event the owner named can be changed to without naming it again. A new end or length takes the full call, so
+# a guessed one can never stretch or cut the event.
+EVENT_CHANGES = {
+    "move": ({"start": {"type": "string"}}, {"nudge_minutes": {"type": "integer", "minimum": 0, "maximum": MAX_NUDGE}}),
+    "delete": ({}, {}),
+}
+
+
+def _saw_events(ctx: TurnCtx, calendar_id: str, items: list[dict], more: bool) -> None:
+    """Note the events a list showed, for the one the owner's message may name. Only a single event on one of Dom's own
+    calendars, from a list that left nothing out, can be changed that way: a repeating one is a whole series by name."""
+    for item in items:
+        event_id, etag, pick = item["id"], item["etag"], None
+        if (calendar_id != "primary" and not more and not item["repeats"] and not item["cancelled"]
+                and isinstance(event_id, str) and _ID.fullmatch(event_id) and isinstance(etag, str) and etag.strip() not in ("", "*")):
+            pick = Pick("calendar", {"calendar": calendar_id, "event_id": event_id}, etag, EVENT_CHANGES, (
+                f"Change the one event the owner's message names, [id {event_id}], as you just read it. The event and its "
+                "calendar are already set. move takes start, its new time (owner-local ISO 8601, a date alone only if it is "
+                "all day), and keeps its length, guests and place. nudge_minutes only if asked. delete takes nothing else. "
+                "Needs approval as usual. One change per request. For any other event or a new length use calendar."
+            ))
+        ctx.google_reads.events[calendar_id, str(event_id)] = SeenEvent(item["title"], pick)
+
+
+def _check_picked(args: dict, item: dict, pick: Pick, zone: ZoneInfo) -> None:
+    """A picked event must still be the version that was read, and stay timed or all day as it is."""
+    if item["etag"] != pick.version:
+        raise ValueError("that event changed after you read it, so nothing was changed. List it again first.")
+    if args["action"] == "move" and isinstance(parse_when(args["start"], zone, field="start"), datetime) == item["all_day"]:
+        raise ValueError("start must be a date alone: this event is all day." if item["all_day"] else
+                         "start needs its time as well as its date: this event is not all day.")
+
+
+async def _read_calendar(g: GoogleIntegration, args: dict, zone: ZoneInfo, action: str, ctx: TurnCtx) -> str:
     start, end = _range(args, zone)
     calendar_id, found = "primary", {"name": "primary"}  # the owner's own calendar, unless one of Dom's is named
     if str(args.get("calendar") or "").strip() and str(args["calendar"]).strip().casefold() != "primary":
@@ -587,6 +627,7 @@ async def _read_calendar(g: GoogleIntegration, args: dict, zone: ZoneInfo, actio
         calendar_id = found["id"]
     if action == "list":
         items, more = await _events(g, start, end, min(max(int(args.get("limit") or 10), 1), MAX_EVENTS), calendar_id=calendar_id)
+        _saw_events(ctx, calendar_id, items, more)
         if not items:
             if more:
                 return "Incomplete calendar list. More events exist beyond what was read: narrow the range."
@@ -781,7 +822,6 @@ async def _same_approved_event(g: GoogleIntegration, url: str, ticket: Ticket, i
     current = await g.call("GET", url, ticket=ticket)
     if not isinstance(current, dict) or (latest := _reduce(current, zone, datetime.now(zone))) is None:
         return False
-    latest["etag"] = current.get("etag")
     # This display label varies with the clock even when the resource is unchanged.
     latest["when"] = item["when"]
     return latest == item

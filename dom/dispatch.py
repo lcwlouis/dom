@@ -203,6 +203,10 @@ class Arrival:
             self.beat.cancel()
 
 
+# Reads a change to a selected draft, event or file rests on: a restarted turn runs them again, never from its cache.
+_READ_AGAIN = {"artifact": {"read", "list"}, "calendar": {"list"}, "drive": {"read"}}
+
+
 @dataclass
 class TurnAttempt:
     task: asyncio.Task
@@ -282,12 +286,12 @@ class TurnAttempt:
         key = (*invocation, self.tool_calls[invocation])
         # A new turn context must recheck the selected version and rebuild its
         # contiguous read offset. Keep the usual replay protection for writes.
-        if invocation[0] == "artifact":
+        if (fresh := _READ_AGAIN.get(invocation[0])) is not None:
             with suppress(ValueError, RecursionError):
                 args = json.loads(invocation[1])
-                if isinstance(args, dict) and args.get("action") in ("read", "list"):
+                if isinstance(args, dict) and args.get("action") in fresh:
                     result = await execute_tool_call(call, offered, ctx)
-                    if any(item.msg_id == self.msg_id for item in self.saved_drafts):
+                    if invocation[0] == "artifact" and any(item.msg_id == self.msg_id for item in self.saved_drafts):
                         ctx.artifact_reads.clear()  # this message has used its one save: reading opens no revision
                     return result
         saving = artifact_receipts.write_action(*invocation)
