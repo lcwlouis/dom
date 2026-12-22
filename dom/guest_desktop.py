@@ -248,7 +248,7 @@ class GuestDesktop:
         if not self.available() or await app.desktop_permissions.resolve("guest_desktop") == "never":
             return "error: desktop tasks for this chat are off right now"
         try:
-            text = self.clean_brief(brief)
+            text = await asyncio.to_thread(self.clean_brief, brief)
         except ValueError as exc:
             return f"error: {exc}"
         if reason := await self._refuse(ctx.chat_id):
@@ -291,6 +291,9 @@ class GuestDesktop:
             if redact_secrets(text, app.config) != text:
                 raise ValueError("a credential")
             guard.check_local_private_text(app.config, app.home, [text])
+        except (OSError, UnicodeError):
+            log.warning("a guest desktop brief was refused because the privacy check was unavailable")
+            raise ValueError("the privacy check is unavailable, so the brief can't be sent right now") from None
         except ValueError:
             log.info("a guest desktop brief was refused: it matched private text")
             raise ValueError("the brief repeats something private; write it again from what was said in the chat only") from None
@@ -308,7 +311,7 @@ class GuestDesktop:
         if not self.available() or await app.desktop_permissions.resolve("guest_desktop") == "never":
             return "error: desktop tasks for chats are off right now"
         try:
-            text = self.clean_brief(brief)
+            text = await asyncio.to_thread(self.clean_brief, brief)
         except ValueError as exc:
             return f"error: {exc}"
         if target in self._pending:
@@ -556,9 +559,11 @@ class GuestDesktop:
             except Exception as exc:
                 log.warning("could not write a guest desktop reply (%s)", type(exc).__name__)
             if filtered:
-                texts = self._clean(texts) or [fallback]
+                texts = await asyncio.to_thread(self._clean, texts) or [fallback]
             if closing:
                 texts = [*texts, closing]
+            if not await dispatch._approved(chat_id):
+                return []
             await executor.perform(
                 app.bot, app.store, chat_id, None, Actions(bubbles=[Bubble(text=text) for text in texts]),
                 sleep=app.sleep, link_previews=False,
@@ -588,7 +593,7 @@ class GuestDesktop:
         joined = "\n".join(cleaned)[:MAX_ANSWER]
         try:
             guard.check_local_private_text(self.app.config, self.app.home, [joined])
-        except ValueError:
-            log.warning("a guest desktop answer matched private text, so the chat got the plain fallback")
+        except (OSError, ValueError):
+            log.warning("a guest desktop answer did not pass the privacy check, using the plain fallback")
             return []
         return [joined] if joined else []

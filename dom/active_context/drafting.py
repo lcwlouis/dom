@@ -5,6 +5,7 @@ picker put it, and only a confirmed duplicate or a V5 refusal (which says less) 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -64,7 +65,7 @@ class Drafts:
         from dom import guard
 
         try:
-            private = guard.private_term_set(self.app.home)
+            private = await asyncio.to_thread(guard.private_term_set, self.app.home)
         except Exception:
             private = (frozenset(), False)
         entries = await self.app.store.pac_read(_entries)

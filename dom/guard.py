@@ -565,7 +565,9 @@ def _private_lines(home: Home) -> list[str]:
 
 def check_local_private_text(config: Config, home: Home, texts: list[str]) -> None:
     """Keep known credentials and verbatim private notes out of public artifacts and plugin inputs."""
-    secrets = [config.secret(name) for name in config.secret_names()]
+    # One current snapshot per check. Never reuse it across calls or silently
+    # omit the file's keys when it becomes unreadable.
+    secrets = configured_secrets(config, strict=True)
     if any(secret and len(secret) >= 8 and secret in text for secret in secrets for text in texts):
         raise ValueError("This content includes an instance credential.")
     # A fact needs a few words: a lone date or a two-word line ("Watches costs.") matches ordinary text.

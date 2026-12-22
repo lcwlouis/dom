@@ -676,3 +676,33 @@ async def test_an_own_work_topic_with_one_part_unanswered_is_refused(make_app):
     assert await app.self_work.topic_refusal(["how tide tables are made"]) == (
         "It could not be checked against all the private notes."
     )
+
+
+def test_private_text_takes_one_current_credential_snapshot(make_app, monkeypatch):
+    from dom import config, guard, secrets
+
+    app = make_app()
+    reads = []
+
+    def env(path):
+        reads.append(path)
+        return {"TELEGRAM_BOT_TOKEN": "fixture-current-token"} if len(reads) == 1 else {}
+
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "fixture-other-value")
+    monkeypatch.setattr(config, "_read_dotenv", env)
+    monkeypatch.setattr(secrets, "_read_dotenv", env)
+    with pytest.raises(ValueError, match="credential"):
+        guard.check_local_private_text(app.config, app.home, ["fixture-current-token"])
+    assert reads == [app.home.root / ".env"]
+    guard.check_local_private_text(app.config, app.home, ["fixture-current-token"])
+    with pytest.raises(ValueError, match="credential"):
+        guard.check_local_private_text(app.config, app.home, ["fixture-other-value"])
+    assert len(reads) == 3
+
+    def denied(path):
+        raise PermissionError("fixture")
+
+    monkeypatch.setattr(config, "_read_dotenv", denied)
+    monkeypatch.setattr(secrets, "_read_dotenv", denied)
+    with pytest.raises(PermissionError):
+        guard.check_local_private_text(app.config, app.home, ["plain"])

@@ -557,7 +557,7 @@ class Proposals:
             name, brief = body.get("name"), body.get("brief")
             if not isinstance(name, str) or not isinstance(brief, str) or not brief.strip() or len(brief) > BODY_LIMIT:
                 raise ValueError(f"A draft needs a name and a brief of up to {BODY_LIMIT} characters.")
-            check_local_private_text(self.app.config, self.app.home, [name, brief])
+            await asyncio.to_thread(check_local_private_text, self.app.config, self.app.home, [name, brief])
             body = await self._write_draft(kind, {"name": name, "brief": brief})
         if kind == "plugin":
             body = await self._draft_plugin(body)
@@ -572,13 +572,13 @@ class Proposals:
                 raise ValueError(problem)
         elif kind == "skill":
             skill = Skill(body.get("name"), body.get("description"), body.get("body"))
-            check_local_private_text(self.app.config, self.app.home, [skill.name, skill.description, skill.body])
+            await asyncio.to_thread(check_local_private_text, self.app.config, self.app.home, [skill.name, skill.description, skill.body])
             if draft and self.app.draft_client is not None and not from_brief:
                 drafted = await self._write_draft("skill", {
                     "name": skill.name, "description": skill.description, "body": skill.body,
                 })
                 skill = Skill(drafted.get("name"), drafted.get("description"), drafted.get("body"))
-                check_local_private_text(self.app.config, self.app.home, [skill.name, skill.description, skill.body])
+                await asyncio.to_thread(check_local_private_text, self.app.config, self.app.home, [skill.name, skill.description, skill.body])
             body = {
                 "name": skill.name, "description": skill.description, "body": skill.body,
                 "old": skill_text(self.app.home, skill.name), "new": skill.render(),
@@ -989,7 +989,7 @@ class Proposals:
     async def _draft_plugin(self, body: dict) -> dict:
         """Stage the plugin's files and make its card's body. From a build, the files must be the very bytes its
         plugin check passed (the receipt's hash), and that check's trial is this hash's test run."""
-        plugin = self._plugin_from_draft(body)
+        plugin = await asyncio.to_thread(self._plugin_from_draft, body)
         build = body.get("build")
         if build is None:
             made = _plugin_body(plugin, await self.app.plugins.draft(plugin))

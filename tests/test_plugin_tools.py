@@ -675,3 +675,69 @@ async def test_why_plugins_are_unavailable_reaches_only_the_owner(make_app, brow
     answer = await tool.handler({}, ctx(app, "group", GROUP))
     assert "192.0.2.10" not in answer and "plugins are unavailable right now" in answer
     assert detail in caplog.text  # the log keeps it
+
+
+@pytest.mark.parametrize("network", [False, True])
+async def test_tool_privacy_reads_never_wait_on_the_event_loop(make_app, browser, monkeypatch, network):
+    import threading
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"leak_check": True})
+    manifest = MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true') if network else MANIFEST
+    tool = await approved_tool(app, browser, monkeypatch, manifest)
+    app.jev = FakeJev(0)
+    loop = threading.current_thread()
+    reads = []
+
+    class Facts:
+        def private(self, *args):
+            reads.append(threading.current_thread())
+            return ["other harmless fixture data"]
+
+    monkeypatch.setattr(app.home.layered, "facts", Facts())
+    monkeypatch.setattr(app.plugin_runner, "run", lambda *a, **kw: "done")
+    assert "done" in await tool.handler({"q": "weather"}, ctx(app))
+    assert reads and loop not in reads
+    assert bool(app.jev.scored) == network
+
+
+@pytest.mark.parametrize("change", ["note", "unreadable", "credential", "semantic", "args"])
+async def test_plugin_rechecks_the_reviewed_input_before_handoff(make_app, browser, monkeypatch, change):
+    app = make_app()
+    app.config = app.config.model_copy(update={"leak_check": True})
+    network = MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true')
+    tool = await approved_tool(app, browser, monkeypatch, network)
+    ran = []
+    args = {"nested": [{"q": "fictional weekly lunch appointment"}]}
+    monkeypatch.setattr(app.plugin_runner, "run", lambda _path, _name, args, *a, **kw: ran.append(args) or "done")
+    facts = []
+
+    class Facts:
+        def private(self, *args):
+            if facts == ["unreadable"]:
+                raise OSError("do not show this")
+            return list(facts)
+
+    class DuringReview(FakeJev):
+        async def decide(self, state, questions):
+            result = await super().decide(state, questions)
+            if change == "note":
+                facts.append("fictional weekly lunch appointment")
+            elif change == "semantic":
+                facts.append("That appointment is my private calendar entry")
+            elif change == "unreadable":
+                facts.append("unreadable")
+            elif change == "credential":
+                monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "weekly lunch")
+            else:
+                args["nested"][0]["q"] = "another private value"
+            return result
+
+    monkeypatch.setattr(app.home.layered, "facts", Facts())
+    app.jev = DuringReview(0)
+    result = await tool.handler(args, ctx(app))
+    assert len(app.jev.scored) == 1
+    if change == "args":
+        assert ran == [{"nested": [{"q": "fictional weekly lunch appointment"}]}]
+    else:
+        assert not ran and result.startswith("error:") and "do not show" not in result

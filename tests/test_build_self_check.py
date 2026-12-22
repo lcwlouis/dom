@@ -507,23 +507,14 @@ async def test_live_calls_and_acceptance_split_storage_by_one_rule(monkeypatch, 
     async def approved_folder(plugin):
         return tmp_path
 
-    async def options(*args, **kwargs):
-        return {}
-
-    async def not_held(*args):
-        return None
-
     def run(folder, tool, args, manifest, *, approved_hash, chat, **options):
         chats.append(chat)
         return "ok"
 
     monkeypatch.setattr(live, "check_local_private_text", lambda *args: None)
-    monkeypatch.setattr(live, "_held_by_leak_check", not_held)
-    monkeypatch.setattr(live.plugin_secrets, "refusal", lambda *args, **kwargs: None)
-    monkeypatch.setattr(live.plugin_secrets, "options", options)
     app = SimpleNamespace(config=None, home=None, plugins=SimpleNamespace(approved_folder=approved_folder),
                           plugin_runner=SimpleNamespace(active=lambda name: nullcontext(), run=run))
-    plugin = SimpleNamespace(manifest=SimpleNamespace(name="tally"), hash="h")
+    plugin = SimpleNamespace(manifest=SimpleNamespace(name="tally", network=False, secrets=()), hash="h")
     tool = SimpleNamespace(name="tally", scopes={"group", "friend_dm", "owner_dm"})
     for scope, chat in (("group", -101), ("friend_dm", 201), ("owner_dm", 301)):
         ctx = SimpleNamespace(scope=scope, chat_id=chat, tainted=False, is_owner_dm=lambda scope=scope: scope == "owner_dm")

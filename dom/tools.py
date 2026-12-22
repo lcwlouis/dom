@@ -1259,7 +1259,9 @@ async def _write_brief(args: dict, ctx: TurnCtx) -> str:
         return "error: briefs can only be written in the owner's DM"
     fields = {field: args.get(field) for field in BRIEF_LIMITS}
     try:
-        check_local_private_text(app.config, app.home, [text for text in fields.values() if isinstance(text, str)])
+        await asyncio.to_thread(check_local_private_text, app.config, app.home, [text for text in fields.values() if isinstance(text, str)])
+        if not ctx.is_owner_dm():
+            return "error: briefs can only be written in the owner's DM"
         day = app.dispatch.now().astimezone(app.dispatch.presence.tz).date()
         brief = write_brief(app.home, day, **fields)
     except ValueError as error:

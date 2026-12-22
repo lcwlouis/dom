@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from dom.desktop.revisions import effective_brief
@@ -252,8 +253,11 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
                 labels.extend(choice["options"])
             for case in [records["create"], records["edit"], records["other"], *records["reject"]]:
                 labels.extend([*case["values"], *case.get("input", []), case.get("row") or case["message"]])
-        check_local_private_text(app.config, app.home, [name, brief, why or "", *labels])
-        check_url_private_text(app.config, app.home, urls)
+        await asyncio.to_thread(check_local_private_text, app.config, app.home, [name, brief, why or "", *labels])
+        if urls:
+            await asyncio.to_thread(check_url_private_text, app.config, app.home, urls)
+    except OSError:
+        return "error: Not started: the privacy check is unavailable. Try again later."
     except (ValueError, projects.ProjectError) as error:
         page_requested = args.get("page") not in (None, False, projects.NO_PAGE)
         retry = " Before retrying this page, call page_capabilities again." if page_requested else ""
@@ -667,7 +671,24 @@ HELD = "arguments held back because they looked like private information"
 CHECK_UNAVAILABLE = "the privacy check is unavailable right now, so the call was not made; try again later"
 
 
-async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict) -> str | None:
+@dataclass(repr=False)
+class _LeakReview:
+    """Local to one call. Never reuse the verdict if the notes change before dispatch."""
+
+    private: str | None = None
+    score: float | None = None
+
+    def current(self, config, home, texts: list[str], network: bool) -> bool:
+        check_local_private_text(config, home, texts)
+        cutoff = config.leak_cutoff if network else None
+        if cutoff is None:
+            return True
+        return self.score is not None and self.score < cutoff and self.private == guard.private_note_lines(home)
+
+
+async def _held_by_leak_check(
+    app: App, ctx: TurnCtx, plugin: Plugin, args: dict, *, review: _LeakReview | None = None,
+) -> str | None:
     """Arguments to an online plugin leave the machine, so they get the check outgoing messages get: why the call is
     held, or None when it may run. With no answer from Jev it is held too (owner decision, 11 Dec 2026), with an
     error saying to try again later; an install with no Jev endpoint is held the same way."""
@@ -682,10 +703,10 @@ async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict
         return ctx.model_allowed is None or await ctx.model_allowed()
 
     with model_request("guard", ctx.chat_id, allowed):
-        await check_model_allowed()
         # No chat hears these: nothing is public to an online service, so only the private notes go with them.
         try:
-            private = guard.private_note_lines(app.home)
+            private = await asyncio.to_thread(guard.private_note_lines, app.home)
+            await check_model_allowed()
             score = await guard.leak_score(app.jev, private, text, to_service=True)
         except guard.PrivateUnreadable:  # unreadable, or only partly checked (CheckIncomplete): never run on part
             log.warning("leak check unchecked for plugin %s: the private notes couldn't all be checked; held", plugin.manifest.name)
@@ -696,6 +717,8 @@ async def _held_by_leak_check(app: App, ctx: TurnCtx, plugin: Plugin, args: dict
         return CHECK_UNAVAILABLE
     cutoff = app.config.leak_cutoff
     if cutoff is None or score < cutoff:
+        if review is not None:
+            review.private, review.score = private, score
         return None
     await guard.notify_held(
         app, f"Held back a call to plugin {plugin.manifest.name} that looked like it leaked private info\n\n{text}",
@@ -712,19 +735,25 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
     if not isinstance(args, dict):
         return "dom", "plugin arguments must be a JSON object"
     try:
-        encoded = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        encoded = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        if len(encoded) > MAX_ARGUMENT_BYTES:
+            return "dom", "plugin arguments are limited to 4 KB"
+        # Bind review and execution to the same bounded JSON, even if the caller
+        # changes a nested value while the privacy model is answering.
+        args = json.loads(encoded)
+        texts = _argument_texts(args)
     except (TypeError, ValueError, RecursionError):
         return "dom", "plugin arguments must be JSON"
-    if len(encoded.encode("utf-8")) > MAX_ARGUMENT_BYTES:
-        return "dom", "plugin arguments are limited to 4 KB"
     # Before the leak check's model call; plugin_secrets.options checks again at the hand-over. The manifest allows
     # owner_dm only, and an allowance is never used by a reply outside content may steer.
     if (refused := plugin_secrets.refusal(plugin, owner=ctx.is_owner_dm(), outside=ctx.tainted)) is not None:
         return "dom", str(refused)
     try:
-        check_local_private_text(app.config, app.home, _argument_texts(args))
+        review = _LeakReview()
+        if plugin.manifest.network or plugin.manifest.secrets:
+            await asyncio.to_thread(check_local_private_text, app.config, app.home, texts)
         try:
-            if why := await _held_by_leak_check(app, ctx, plugin, args):
+            if why := await _held_by_leak_check(app, ctx, plugin, args, review=review):
                 return "dom", why
         except ModelCallSkipped:  # the spend rules kept the check from Jev: held, as when Jev is down
             log.warning("leak check skipped by the spend rules for plugin %s; held, to try again later", plugin.manifest.name)
@@ -736,10 +765,15 @@ async def run_tool(app: App, plugin: Plugin, tool: ToolManifest, args: dict, ctx
             if folder is None:
                 return "dom", "plugin changed or is no longer approved"
             partition = storage_partition(ctx.scope, ctx.chat_id)
+            config, home = app.config, app.home
+            if not await asyncio.to_thread(review.current, config, home, texts, plugin.manifest.network):
+                return "dom", CHECK_UNAVAILABLE
+            options = await plugin_secrets.options(app, plugin, owner=ctx.is_owner_dm(), outside=ctx.tainted)
+            if config is not app.config or home is not app.home:
+                return "dom", CHECK_UNAVAILABLE
             result = await asyncio.to_thread(
                 app.plugin_runner.run, folder, tool.name, args, plugin.manifest, approved_hash=plugin.hash,
-                chat=partition,
-                **await plugin_secrets.options(app, plugin, owner=ctx.is_owner_dm(), outside=ctx.tainted),
+                chat=partition, **options,
             )
     except plugin_secrets.Refused as error:
         return "dom", str(error)

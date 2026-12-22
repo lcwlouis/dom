@@ -36,7 +36,8 @@ USED = ("hot", "warm")
 
 
 def _facts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    return db.facts(conn, layers=USED, statuses=LIVE)
+    # Audience and text only. Recency belongs to recall, not the privacy gate.
+    return db.facts(conn, layers=USED, statuses=LIVE, include_heard_at=False)
 
 
 def _is_shared(fact: dict[str, Any], owner_chat: str) -> bool:
@@ -89,13 +90,13 @@ def place_known_to(conn: sqlite3.Connection, owner_id: int, slug: str, chat_id: 
     page = db.find_entity(conn, "place", slug)
     if page is None:
         return None
-    facts = db.facts(conn, entity_ids=[page["id"]], layers=USED, statuses=LIVE)
+    facts = db.facts(conn, entity_ids=[page["id"]], layers=USED, statuses=LIVE, include_heard_at=False)
     return bool(db.visible_facts(facts, _where(conn, str(chat_id), ()), str(owner_id)))
 
 
 def known_texts(conn: sqlite3.Connection, owner_id: int) -> list[str]:
     """Every fact's words, whatever its layer or status (an import must not repeat what was filed and set aside)."""
-    return [fact["text"] for fact in db.facts(conn, layers=db.LAYERS, statuses=db.STATUSES)]
+    return [fact["text"] for fact in db.facts(conn, layers=db.LAYERS, statuses=db.STATUSES, include_heard_at=False)]
 
 
 def as_notes(lines: list[str]) -> str:
