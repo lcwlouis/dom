@@ -474,6 +474,11 @@ with its own tools and a receipt that Dom's code writes from checks it ran itsel
 start only from the owner's DM, run only in a local container and never in Dom's own `self-work` container. Turn them
 off with `[desktop.builds] enabled = false`.
 
+**Changing a running build.** For progress, ask “How is the build going?” Send a change separately, with the task
+ID from **Tasks** and the exact instruction, such as “Put unread books first.” When Dom recognises a status
+question and an edit together, he can report progress and ask you to separate the edit. Check **Tasks → Inspect**
+to see whether a change was queued or added to the brief. A change to the brief still needs to pass the build checks.
+
 **Projects.** `<home>/projects/` has `owner/` (things the owner asked for) and `own/` (kept for Dom's own projects,
 which this release does not build). Each project is a folder and a git repository, with a `dom-project.toml`:
 
