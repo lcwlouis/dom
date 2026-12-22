@@ -35,7 +35,7 @@ from dom.google import (
     CALENDAR_API, FOREGROUND_SECONDS, GMAIL_API, MAX_CALENDARS, GoogleError, GoogleIntegration, GoogleNotFound, GoogleSlow, GoogleUncertain, Ticket,
     allows,
 )
-from dom.google_pick import Pick, SeenEvent, problem
+from dom.google_pick import Pick, SeenEvent, resolve
 from dom.models import Scope
 from dom.notice import shorten
 from dom.store.store import OWNER_EVENT_EFFECT, TURN_EFFECT
@@ -542,8 +542,9 @@ async def _calendar(args: dict, ctx: TurnCtx) -> str:
     app, action = ctx.app, args.get("action")
     if app is None or not ctx.is_owner_dm():
         return "error: the calendar is available only in the owner's DM"
-    g, zone, pick = app.google, _zone(app), ctx.google_pick
-    if pick is not None and (refused := await problem(ctx, action)) is not None:
+    g, zone = app.google, _zone(app)
+    pick, refused = await resolve(ctx, "calendar", args)
+    if refused:
         return refused
     if action == "calendars":
         ok = await g.available("calendar_read") or await g.available("calendar_write")
@@ -569,6 +570,8 @@ async def _calendar(args: dict, ctx: TurnCtx) -> str:
             if action == "add":
                 return await _add_event(g, args, zone, await _target(g, args), outside=ctx.tainted)
             calendar, event_id = await _target(g, args), _need_id(args)
+            if pick is not None and (pick.ids["event_id"] != event_id or pick.ids["calendar"] != calendar["id"]):
+                return "error: that is not the event the owner named. Nothing was changed."
             current = await g.call("GET", f"{_events_url(calendar['id'])}/{event_id}")
             item = _reduce(current, zone, datetime.now(zone)) if isinstance(current, dict) else None
             if item is None:
@@ -595,6 +598,9 @@ EVENT_CHANGES = {
 def _saw_events(ctx: TurnCtx, calendar_id: str, items: list[dict], more: bool) -> None:
     """Note the events a list showed, for the one the owner's message may name. Only a single event on one of Dom's own
     calendars, from a list that left nothing out, can be changed that way: a repeating one is a whole series by name."""
+    if not ctx.answers_owner_request():
+        return
+    ctx.google_reads.observe(ctx)
     for item in items:
         event_id, etag, pick = item["id"], item["etag"], None
         if (calendar_id != "primary" and not more and not item["repeats"] and not item["cancelled"]
@@ -603,14 +609,14 @@ def _saw_events(ctx: TurnCtx, calendar_id: str, items: list[dict], more: bool) -
                 f"Change the one event the owner's message names, [id {event_id}], as you just read it. The event and its "
                 "calendar are already set. move takes start, its new time (owner-local ISO 8601, a date alone only if it is "
                 "all day), and keeps its length, guests and place. nudge_minutes only if asked. delete takes nothing else. "
-                "Needs approval as usual. One change per request. For any other event or a new length use calendar."
+                "Needs approval as usual. One change per request. Use calendar for an explicitly requested new length."
             ))
         ctx.google_reads.events[calendar_id, str(event_id)] = SeenEvent(item["title"], pick)
 
 
 def _check_picked(args: dict, item: dict, pick: Pick, zone: ZoneInfo) -> None:
     """A picked event must still be the version that was read, and stay timed or all day as it is."""
-    if item["etag"] != pick.version:
+    if item["id"] != pick.ids["event_id"] or item["etag"] != pick.version:
         raise ValueError("that event changed after you read it, so nothing was changed. List it again first.")
     if args["action"] == "move" and isinstance(parse_when(args["start"], zone, field="start"), datetime) == item["all_day"]:
         raise ValueError("start must be a date alone: this event is all day." if item["all_day"] else

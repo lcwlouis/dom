@@ -306,6 +306,9 @@ class TurnAttempt:
             return repeat
         # A refused cancel changed nothing, and this composition may answer the message that asks for it.
         if key in self.tool_results and not cancel_intent.refused(*invocation, self.tool_results[key]):
+            if ctx.google_pick is not None:
+                # A repeated approval request settles the new composition's choice as well.
+                ctx.google_reads.settle(self.tool_results[key])
             return self.tool_results[key]
         try:
             effect = await self._note_effect(function, offered, ctx)

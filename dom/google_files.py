@@ -27,7 +27,7 @@ from dom.desktop.tools import untrusted
 from dom.google import (
     DOCS_API, DRIVE_API, FOREGROUND_SECONDS, SHEETS_API, SWITCHES, GoogleError, GoogleIntegration, GoogleNotFound, Ticket, allows,
 )
-from dom.google_pick import Pick, linked_file, problem
+from dom.google_pick import Pick, linked_file, resolve
 from dom.google_tools import DATA_NOTE, Card, _govern, _outcome, _plain, lookup_hint
 from dom.models import Scope
 from dom.notice import shorten
@@ -155,6 +155,8 @@ async def _meta(g: GoogleIntegration, file_id: str, ticket: Ticket | None = None
         ) from None
     if not isinstance(meta, dict) or not isinstance(meta.get("id"), str) or meta.get("trashed") is True:
         raise GoogleError("Dom cannot see that file: it is in the bin.")
+    if meta["id"] != file_id:
+        raise GoogleError("Drive returned a different file. Read the file again first.")
     meta["name"] = _clean(meta.get("name"), 255) or "(untitled)"
     return meta
 
@@ -207,7 +209,7 @@ async def _version(g: GoogleIntegration, meta: dict[str, Any], ticket: Ticket | 
 async def _version_to_read(g: GoogleIntegration, meta: dict[str, Any]) -> str:
     """The version about to be read, or "" for a file that can't be changed. Taken before the contents, so a change made
     in between leaves the version behind and is refused. Reading never fails over it."""
-    if meta.get("mimeType") not in FILE_CHANGES or (meta.get("capabilities") or {}).get("canEdit") is False:
+    if meta.get("mimeType") not in FILE_CHANGES or (meta.get("capabilities") or {}).get("canEdit") is not True:
         return ""
     try:
         return await _version(g, meta)
@@ -224,12 +226,13 @@ def _saw_file(ctx: TurnCtx, meta: dict[str, Any], version: str, offset: int) -> 
     kind = meta["mimeType"]
     ctx.google_reads.file = Pick("drive", {"file": meta["id"]}, version, FILE_CHANGES[kind], (
         f"Change the one {KINDS[kind]} the owner's message links, [file id {meta['id']}], as you just read it. The file is "
-        f"already set. {_HOW[kind]} Needs approval as usual. One change per request. For any other file use drive."
+        f"already set. {_HOW[kind]} Needs approval as usual. One change per request."
     ))
 
 
 async def _check_picked(g: GoogleIntegration, meta: dict[str, Any], pick: Pick | None) -> None:
-    if pick is not None and await _version(g, meta) != pick.version:
+    if pick is not None and ((meta.get("capabilities") or {}).get("canEdit") is not True
+                             or await _version(g, meta) != pick.version):
         raise GoogleError(f"'{meta['name']}' changed after you read it, so nothing was changed. Read it again first.")
 
 
@@ -239,7 +242,7 @@ async def _check_approved(g: GoogleIntegration, shown: dict[str, Any], pick: Pic
     if pick is None:
         return
     meta = await _meta(g, shown["id"], ticket)
-    if (any(meta.get(key) != shown.get(key) for key in ("name", "mimeType")) or (meta.get("capabilities") or {}).get("canEdit") is False
+    if (any(meta.get(key) != shown.get(key) for key in ("name", "mimeType")) or (meta.get("capabilities") or {}).get("canEdit") is not True
             or await _version(g, meta, ticket) != pick.version):
         raise GoogleError(_moved_on(shown["name"]))
 
@@ -252,6 +255,8 @@ async def _read(g: GoogleIntegration, args: dict, ctx: TurnCtx) -> str:
     file_id = _file_id(args.get("file"))
     offset = min(max(int(args.get("offset") or 0), 0), MAX_OFFSET)
     meta = await _meta(g, file_id)
+    if ctx.answers_owner_request():
+        ctx.google_reads.observe(ctx)
     linked = linked_file(ctx) == file_id  # only this file can then be changed without naming it again
     version = await _version_to_read(g, meta) if linked else ""
     mime, window, clamped = str(meta.get("mimeType")), offset + READ_CAP, ""
@@ -618,8 +623,9 @@ async def _drive(args: dict, ctx: TurnCtx) -> str:
     app, action = ctx.app, args.get("action")
     if app is None or not ctx.is_owner_dm():
         return "error: Drive is available only in the owner's DM"
-    g, pick = app.google, ctx.google_pick
-    if pick is not None and (refused := await problem(ctx, action)) is not None:
+    g = app.google
+    pick, refused = await resolve(ctx, "drive", args)
+    if refused:
         return refused
     if action not in ACTIONS or not await g.available("drive_files"):
         return await unavailable(g, "drive_files", "Drive")
@@ -631,6 +637,8 @@ async def _drive(args: dict, ctx: TurnCtx) -> str:
                 return await _read(g, args, ctx)
             if action == "create":
                 return await _create(g, args)
+            if pick is not None and _file_id(args.get("file")) != pick.ids["file"]:
+                return "error: that is not the file the owner linked. Nothing was changed."
             change = _append if action == "append" else _update
             return ctx.google_reads.settle(await change(g, args, outside=ctx.tainted, pick=pick))
     except (ValueError, TypeError, GoogleError) as exc:

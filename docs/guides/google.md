@@ -378,7 +378,9 @@ without repeating its id, so he cannot copy the wrong one. The rules live in `do
 - **What it covers.** One event on a calendar Dom made: move it to a new start, or delete it. It keeps its length, guests
   and place. One Google Doc: add text at the end. One Google Sheet: add rows or replace cells. Repeating events, events on
   your primary calendar, a list that was cut short, a new length, Slides and text files have no short way. The ordinary
-  `calendar` and `drive` actions still apply there, with the rules above.
+  `calendar` and `drive` actions still handle requests outside that flow. Once your request identifies an item,
+  using the full command cannot select a different item or skip its version check. Ask explicitly to change the duration.
+  If the selection is ambiguous or the list is incomplete, clarify the item or ask Dom to read a narrower range first.
 - **It is the same action underneath.** The short form becomes the usual `calendar` or `drive` call, so the same switches,
   card, **Allow always** choices and protection against repeats apply. One change per request can go this way.
 - **Your message is checked again when Dom asks for the change.** If you edited or removed it, nothing is asked for.
