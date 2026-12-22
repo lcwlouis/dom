@@ -137,6 +137,12 @@ Dom waits up to `[desktop] start_timeout_seconds` (default `180`) after the
 container starts for the API to respond and then for Chromium’s tab list to
 be available. A timeout reports `API not healthy` or `browser did not start`.
 
+While a local container starts, the Tasks page shows the stage it is on and the seconds since the start was asked for;
+it estimates nothing. When the start ends, one log line gives the time each stage took:
+`desktop cold start (default) ready after 88.2s: queue 0.0s, image 0.3s, …`. A failed or cancelled start names the stage
+it ended in. The line holds stage names and times only, never an address, a key or a container name you chose. A reused
+container, a refused start and a remote host log nothing.
+
 On a Raspberry Pi running Debian 13 (aarch64) with Docker’s iptables backend
 and `ghcr.io/agent-infra/sandbox:latest`, the 2026-11-19 bring-up measured
 about 22–67 seconds for the API with Jupyter disabled and about 4–5 minutes per

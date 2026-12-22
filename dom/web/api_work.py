@@ -238,6 +238,7 @@ async def _desk(app, lane, focus: int | None = None, *, attempt: int | None = No
         "focused_inspect": focused_inspect,
         "enabled": state["enabled"],
         "status": state["status"],
+        "startup": state["startup"],
         "container": state["container"],
         "on_this_machine": state["local"],
         "error": state["error"],

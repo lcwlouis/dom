@@ -802,11 +802,15 @@ export type DeskHistory = {
   created_at: string;
   finished_at: string | null;
 } & StepBudget & GuestOrigin;
+/** A computer's cold start under way: the stage it is on and the whole seconds since the start was asked for. */
+export type DeskStartup = { stage: string; label: string; elapsed_seconds: number };
 export type DeskData = {
   linked?: string | null;
   focused_inspect?: TaskInspect | null;
   enabled: boolean;
   status: string;
+  /** Null unless `status` is "starting" and Dom starts the computer himself (never for a remote one). */
+  startup?: DeskStartup | null;
   container: string | null;
   on_this_machine: boolean;
   error: string | null;

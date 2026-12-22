@@ -83,6 +83,49 @@ REMOTE_UNCONFIRMED = (
 )
 
 
+# The stages of a local cold start, in order, in words for the dashboard. Only code names and these fixed words leave the
+# sandbox: never a host, address, folder or key.
+STAGES = {
+    "queue": "Waiting for its turn on this machine",
+    "image": "Checking the desktop image",
+    "network": "Checking the desktop network",
+    "lan": "Finding devices to test the firewall with",
+    "firewall": "Testing that the desktop can't reach your LAN",
+    "previous": "Clearing the last container",
+    "folders": "Checking the shared folders",
+    "container": "Creating the container",
+    "services": "Waiting for the desktop's services",
+    "gateway": "Checking that its services ask for the key",
+    "browser": "Waiting for the browser",
+    "loopback": "Checking what the browser can reach",
+    "cleanup": "Removing the container after a failed start",
+}
+
+
+class Startup:
+    """One cold start's stages, each with the moment it began. Read without a lock, so it answers during the start."""
+
+    def __init__(self, clock: Callable[[], float]):
+        self._clock = clock
+        self.began: list[tuple[str, float]] = []
+        self.enter("queue")
+
+    def enter(self, stage: str) -> None:
+        self.began.append((stage, self._clock()))
+
+    def progress(self) -> dict:
+        stage = self.began[-1][0]
+        return {"stage": stage, "label": STAGES[stage], "elapsed_seconds": int(self._clock() - self.began[0][1])}
+
+    def summary(self, outcome: str) -> str:
+        """How it ended and what each stage took, for the log."""
+        now = self._clock()
+        ends = [at for _, at in self.began[1:]] + [now]
+        stages = ", ".join(f"{stage} {end - at:.1f}s" for (stage, at), end in zip(self.began, ends, strict=True))
+        during = "" if outcome == "ready" else f" during {[stage for stage, _ in self.began if stage != 'cleanup'][-1]}"
+        return f"{outcome}{during} after {now - self.began[0][1]:.1f}s: {stages}"
+
+
 def valid_remote_url(value: str) -> bool:
     try:
         url = httpx.URL(value)
@@ -372,9 +415,24 @@ class LocalSandbox:
         self._alerted = False
         # Called whenever this container stops (explicit stop, idle stop, reset or close).
         self.on_stop: Callable[[], None] | None = None
+        self._startup: Startup | None = None  # the cold start under way
 
     def status(self) -> Status:
         return self._status
+
+    def startup(self) -> dict | None:
+        """The cold start under way: its `stage`, that stage's `label` and the whole `elapsed_seconds`; else None."""
+        return self._startup.progress() if self._startup is not None and self._status == "starting" else None
+
+    def _stage(self, stage: str) -> None:
+        if self._startup is not None:
+            self._startup.enter(stage)
+
+    def _log_startup(self, outcome: str) -> None:
+        # The owner can name a container, so the log says only which kind it is.
+        kind = self.name if self.name in (DEFAULT, SELF_WORK, GUEST) else "named"
+        if self._startup is not None:
+            log.info("desktop cold start (%s) %s", kind, self._startup.summary(outcome))
 
     def touch(self) -> None:
         self._last_use = self._clock()
@@ -477,6 +535,7 @@ class LocalSandbox:
             if self._status == "ready" and self.client is not None:
                 self.touch()
                 return self.client
+            self._startup = Startup(self._clock)
             self._status = "starting"
             self.error = None
             try:
@@ -487,6 +546,7 @@ class LocalSandbox:
                         await self.host.admit(self)
                         self.start_admitted = True
                         await self._start()
+                self._log_startup("ready")
             except Refused as exc:
                 self._status = "stopped"  # nothing is wrong with this container; the host is full
                 self.error = str(exc)
@@ -502,15 +562,18 @@ class LocalSandbox:
                             self._status = "stopped"
                     except SandboxError:
                         self.removal_failed = True
+                self._log_startup("failed")
                 raise SandboxError(self.error) from None
             except asyncio.CancelledError:
                 self._status = "stopped"
+                self._log_startup("cancelled")
                 if not await asyncio.shield(self._discard()):
                     self._status = "error"
                     self.error = "could not remove the desktop container"
                 raise
             finally:
                 self.start_admitted = False
+                self._startup = None
             self._status = "ready"
             self.touch()
             self._prepared_for = preparation
@@ -618,6 +681,7 @@ class LocalSandbox:
         settings = self.config.desktop
         if not settings.lan_probes:
             raise SandboxError("set [desktop] lan_probes to LAN ipv4:port addresses so Dom can verify the firewall")
+        self._stage("network")
         code, output = await self._docker("network", "inspect", settings.network)
         try:
             if code:
@@ -629,6 +693,7 @@ class LocalSandbox:
             raise SandboxError("desktop network missing or not the configured IPv4 bridge; run dom desktop-setup") from None
         if (await self._docker("image", "inspect", settings.probe_image))[0]:
             raise SandboxError(f"probe image not present: docker pull {settings.probe_image}")
+        self._stage("lan")
         try:
             probes = await asyncio.to_thread(network.lan_targets, settings.lan_probes)
         except ValueError as exc:
@@ -641,6 +706,7 @@ class LocalSandbox:
                 "could not verify the desktop firewall: no lan_probes target answers from this host, so a timeout would prove nothing",
             )
         targets = [*(probe for probe in probes if probe in live), f"{gateway}:{self.config.web.port}", f"{gateway}:22"]
+        self._stage("firewall")
         code, _ = await self._docker(*network.probe_command(self.config, *targets)[1:])
         if code == network.PROBE_REACHABLE:
             if self.alert is not None and not self._alerted:
@@ -658,9 +724,11 @@ class LocalSandbox:
 
     async def _start(self) -> None:
         settings = self.config.desktop
+        self._stage("image")
         if (await self._docker("image", "inspect", settings.image))[0]:
             raise SandboxError("image not present")
         await self._verify_firewall()
+        self._stage("previous")
         if (state := await self._state()) is not None:
             # A previous Dom process may have exited with its key still in memory.
             await self._remove_container(state == b"true")
@@ -673,6 +741,7 @@ class LocalSandbox:
             self._projects_mounted = False
             profile_mount: tuple[str, ...] = ()
         else:
+            self._stage("folders")
             profile = desktop_profile_path(self.config, self.name)
             profile.mkdir(mode=0o700, parents=True, exist_ok=True)
             # No container uses the profile now. A lock left by an unclean stop names the old
@@ -685,6 +754,7 @@ class LocalSandbox:
         key = secrets.token_urlsafe(32)
         if self.host is not None:
             self.port = self.host.claim_port(self.name, settings.port)
+        self._stage("container")
         code, _ = await self._docker_to_completion(
             "run", "-d", "--name", self.container, "--pull=never", "--network", settings.network,
             "-p", f"127.0.0.1:{self.port}:8080", "--shm-size", "1g",
@@ -701,16 +771,20 @@ class LocalSandbox:
             raise SandboxError("could not start the desktop container")
         client = SandboxClient(f"http://127.0.0.1:{self.port}", key, self._http)
         failure: str | None = "API not healthy"
+        self._stage("services")
         try:
             async with asyncio.timeout(settings.start_timeout_seconds):
                 await self._wait_until_ready(client.health)
                 failure = "API gateway check did not finish"
+                self._stage("gateway")
                 if (what := await client.gateway_open()) is not None:
                     failure = GATEWAY_OPEN.format(what=what)
                 else:
                     failure = "browser did not start"
+                    self._stage("browser")
                     await self._wait_until_ready(client.browser_tabs)
                     failure = "browser loopback check did not finish"
+                    self._stage("loopback")
                     # Nothing uses the container yet, so the check's tab cannot get in a task's way.
                     what = await client.browser_open()
                     if what is not None and not what.startswith("a web page"):
@@ -721,6 +795,7 @@ class LocalSandbox:
                 failure = ("the desktop container stopped while starting; if the sandbox image was updated, it may not "
                            "accept Dom's API gateway files (docs/guides/desktop.md#api-key-gateway)")
         if failure is not None:
+            self._stage("cleanup")
             if not await self._discard():
                 failure += " (could not remove the desktop container)"
             raise SandboxError(failure)

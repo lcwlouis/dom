@@ -79,6 +79,13 @@ def _lane(app, name: str | None):
     return lane
 
 
+def _startup(lane, status: str) -> dict | None:
+    """The cold start under way in this container (LocalSandbox.startup), or None: Dom starts no remote one himself. It
+    takes no lock, so a page read answers while the computer starts."""
+    read = getattr(lane.sandbox, "startup", None)
+    return read() if status == "starting" and read is not None else None
+
+
 async def desktop_history_context(app, message: str = "") -> dict:
     tz = ZoneInfo(app.config.timezone)
 
@@ -101,7 +108,7 @@ async def _context(app, lane, message: str = "") -> dict:
     if lane is None:
         return {
             "enabled": False,
-            "status": "off", "task": None, "handoff_host": None, "local": False, "message": message, "error": None,
+            "status": "off", "startup": None, "task": None, "handoff_host": None, "local": False, "message": message, "error": None,
             "container": None, "q": "", "containers": [], "hosts": [], "history": history,
         }
     fleet = app.desktop_worker
@@ -146,6 +153,7 @@ async def _context(app, lane, message: str = "") -> dict:
     return {
         "enabled": True,
         "status": status,
+        "startup": _startup(lane, status),
         "task": tasks.get(lane.name),
         "handoff_host": lane.worker.handoff_host,
         "local": isinstance(sandbox, LocalSandbox),
@@ -255,6 +263,7 @@ async def _viewer_status_payload(lane) -> dict:
         return {
             "enabled": False,
             "status": "off",
+            "startup": None,
             "container": "",
             "resolution": DEFAULT_RESOLUTION,
             "phone_mode": False,
@@ -281,6 +290,7 @@ async def _viewer_status_payload(lane) -> dict:
     return {
         "enabled": True,
         "status": status,
+        "startup": _startup(lane, status),
         "container": lane.name,
         "resolution": resolution,
         "phone_mode": resolution == PHONE_RESOLUTION,

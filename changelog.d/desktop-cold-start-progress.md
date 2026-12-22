@@ -1,0 +1,1 @@
+- **Desktop start progress.** While Dom's computer starts, the Tasks page shows the stage it is on and how long the start has taken, on phone and desktop. The log records how long each stage took.
