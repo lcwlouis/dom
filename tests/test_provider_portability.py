@@ -275,7 +275,7 @@ async def test_escalation_does_not_retry_local_model_on_truncated_tool_calls():
             await turn.complete(local, [{"role": "user", "content": "hi"}], [])
 
     assert calls == 1
-    assert turn.permanent is True
+    assert turn.skip_recovery is True
 
 
 @pytest.mark.parametrize("finish_reason", ["length", "content_filter"])
