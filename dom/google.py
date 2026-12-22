@@ -30,7 +30,7 @@ import secrets
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from functools import partial
 from time import monotonic
@@ -43,6 +43,7 @@ from dom import allowances
 from dom.notice import dashboard_url, send_notice
 
 if TYPE_CHECKING:
+    from dom.contextual import RequestStamp
     from dom.telegram.handlers import App
 
 log = logging.getLogger(__name__)
@@ -147,6 +148,7 @@ class Ticket:
     connection: str | None
     switch_epoch: int
     link_epoch: int
+    request: RequestStamp | None = field(default=None, repr=False)
 
 
 class _InvalidGrant(Exception):
@@ -579,14 +581,21 @@ class GoogleIntegration:
         tokens = await self._tokens()
         return str(tokens.get("connection") or "") if tokens else None
 
-    async def ticket(self, switch: str) -> Ticket:
+    async def ticket(self, switch: str, *, request: RequestStamp | None = None) -> Ticket:
         """What an approval asked now is bound to. The epochs are read first, with nothing awaited, so a change that
         lands while the connection id is read can only make the ticket stale, never wrongly fresh."""
         switch_epoch, link_epoch = self._switch_epoch[switch], self._link_epoch
-        return Ticket(switch, await self.connection_id(), switch_epoch, link_epoch)
+        return Ticket(switch, await self.connection_id(), switch_epoch, link_epoch, request)
 
     def stale(self, ticket: Ticket) -> bool:
         return ticket.switch_epoch != self._switch_epoch[ticket.switch] or ticket.link_epoch != self._link_epoch
+
+    async def _request_changed(self, ticket: Ticket) -> bool:
+        request = ticket.request
+        return request is not None and (
+            self.app.owner_id != request.owner or self.app.store.owner_id != request.owner
+            or not await self.app.store.pac_read(request.stands)
+        )
 
     async def permits(self, ticket: Ticket) -> str | None:
         """Why an action may not run now, or None: nothing about its switch or connection moved since it was asked,
@@ -596,6 +605,8 @@ class GoogleIntegration:
             return "error: " + STALE
         if ticket.connection is None or await self.connection_id() != ticket.connection:
             return "error: " + STALE
+        if await self._request_changed(ticket):
+            return "error: the original request changed or was removed. Nothing was changed."
         return None
 
     @contextlib.contextmanager
@@ -741,6 +752,8 @@ class GoogleIntegration:
                     headers = {"Authorization": f"Bearer {await self.access_token(connection=connection)}"} if authorized else {}
                     if if_match is not None:
                         headers["If-Match"] = if_match
+                    if ticket is not None and method != "GET" and await self._request_changed(ticket):
+                        raise GoogleError("The original request changed or was removed. Nothing was changed.")
                     if ticket is not None and self.stale(ticket):  # the last look, with nothing awaited before the write
                         raise GoogleError(STALE)
                     if read_connection is not None and link_epoch != self._link_epoch:

@@ -381,9 +381,13 @@ without repeating its id, so he cannot copy the wrong one. The rules live in `do
   `calendar` and `drive` actions still handle requests outside that flow. Once your request identifies an item,
   using the full command cannot select a different item or skip its version check. Ask explicitly to change the duration.
   If the selection is ambiguous or the list is incomplete, clarify the item or ask Dom to read a narrower range first.
+  With calendar read access, Dom lists the event before editing it. With write access alone, Dom checks the requested
+  action and full title against the individual event. For a Drive file you named without a link, the full command
+  needs the exact name in a complete search with one match, followed by a read of that file.
 - **It is the same action underneath.** The short form becomes the usual `calendar` or `drive` call, so the same switches,
   card, **Allow always** choices and protection against repeats apply. One change per request can go this way.
-- **Your message is checked again when Dom asks for the change.** If you edited or removed it, nothing is asked for.
+- **Dom checks the request before showing a card and again before writing.** Editing or removing a message in the
+  request invalidates a waiting card. Retrying the same request with the short or full command shares one result.
 - **The item is checked twice.** It must still be the version Dom read when he asks for the change, and again after you
   approve it. If it changed in between, nothing is written and Dom says so. For a Doc, Google also refuses the write if the
   revision moved. Sheets has no such check, so Dom reads the cells to be replaced once more right before writing. An edit in

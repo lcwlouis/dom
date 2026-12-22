@@ -212,10 +212,9 @@ class TurnCtx:
                     and message.sender_user_id == self.owner_id and message.role == "user"
                     and message.chat_id == str(self.owner_id) and message.thread_id == self.thread_id)
 
-    async def owner_request_stands(self) -> bool:
-        """Before acting on a selection, check the message again and include corrections since composition."""
+    async def _current_words(self) -> list[UnreadText]:
         if not self.answers_owner_request() or self.store.owner_id != self.owner_id:
-            return False
+            return []
         key, request = self.request_key(), self.artifact_request
         if self.owner_words_now is not None:
             current = await self.owner_words_now()
@@ -223,7 +222,24 @@ class TurnCtx:
             unread = await self.store.unread_human_turn(self.owner_id, request.msg_id, request.thread_id)
             current = [item for item in unread if item.authored]
         if (not current or current[-1].msg_id != request.msg_id
-                or tuple(item.text for item in current) != self.owner_texts):
+                or tuple(item.text for item in current) != self.owner_texts or key != self.request_key()):
+            return []
+        return current
+
+    async def owner_request_stamp(self) -> contextual.RequestStamp | None:
+        """Check the current request, retaining only the message versions for approval after this turn."""
+        key, request = self.request_key(), self.artifact_request
+        if not (words := await self._current_words()):
+            return None
+        stamp = await self.store.pac_read(lambda conn: contextual.stamp(conn, self.owner_id, request, words))
+        if key == self.request_key() and self.answers_owner_request() and self.store.owner_id == self.owner_id:
+            return stamp
+        return None
+
+    async def owner_request_stands(self) -> bool:
+        """Before acting on a selection, check the message again and include corrections since composition."""
+        key, request = self.request_key(), self.artifact_request
+        if not await self._current_words():
             return False
         present = await self.store.pac_read(lambda conn: contextual.current_request(conn, self.owner_id, request) is not None)
         return (present and key == self.request_key() and self.answers_owner_request()

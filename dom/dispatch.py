@@ -25,7 +25,7 @@ from aiogram.exceptions import (
 )
 
 from dom import (
-    answers, artifact_receipts, asked_send, contextual, first_beat, guard, intent, news, notice, preferred_name, projects,
+    answers, artifact_receipts, asked_send, contextual, first_beat, google_pick, guard, intent, news, notice, preferred_name, projects,
     room_style, salvage, secret_guard, selftest, side_threads, turn_effects, turn_ledger, turn_log, workspace,
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
@@ -282,8 +282,10 @@ class TurnAttempt:
     async def run_tool(self, call: dict, offered: dict[str, Tool], ctx: TurnCtx) -> str:
         function = call["function"]
         invocation = tool_invocation(function)
-        self.tool_calls[invocation] += 1
-        key = (*invocation, self.tool_calls[invocation])
+        edit = await google_pick.replay_key(ctx, invocation) if invocation[0] in google_pick.NAMES and invocation[0] in offered else None
+        identity = edit or invocation
+        self.tool_calls[identity] += 1
+        key = (*identity, self.tool_calls[identity])
         # A new turn context must recheck the selected version and rebuild its
         # contiguous read offset. Keep the usual replay protection for writes.
         if (fresh := _READ_AGAIN.get(invocation[0])) is not None:
@@ -306,10 +308,16 @@ class TurnAttempt:
             return repeat
         # A refused cancel changed nothing, and this composition may answer the message that asks for it.
         if key in self.tool_results and not cancel_intent.refused(*invocation, self.tool_results[key]):
-            if ctx.google_pick is not None:
+            if edit is not None:
                 # A repeated approval request settles the new composition's choice as well.
                 ctx.google_reads.settle(self.tool_results[key])
             return self.tool_results[key]
+        if edit is not None and any(
+            name == edit[0] and not result.startswith("error") for (name, _, _), result in self.tool_results.items()
+        ):
+            # Recomposition can also change the requested time or contents. The first change already has a receipt.
+            ctx.google_reads.changed = True
+            return "error: a Google change was already requested for this message. No second change was made."
         try:
             effect = await self._note_effect(function, offered, ctx)
         except Exception:

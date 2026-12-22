@@ -297,28 +297,42 @@ async def test_a_list_in_the_same_response_cannot_carry_a_change_to_a_newer_vers
     assert not await app.desktop_permissions.pending_requests()
 
 
-async def test_a_restarted_turn_reads_again_and_files_no_second_card(setup):
-    app, fake, _ = await ready(setup, "calendar_read", "calendar_write")
-    fake.events = [dentist()]
-    ctx = await request_turn(app, 1, text="Move Dentist to 3pm")
+@pytest.mark.parametrize("first,second", [("short", "short"), ("short", "full"), ("full", "short"), ("full", "full")])
+@pytest.mark.parametrize("tool", ["calendar", "drive"])
+async def test_a_restarted_turn_reads_again_and_files_no_second_card(setup, first, second, tool):
+    if tool == "calendar":
+        app, fake, _ = await ready(setup, "calendar_read", "calendar_write")
+        fake.events = [dentist()]
+        ctx = await request_turn(app, 1, text="Move Dentist to 3pm")
+        read, short, full = WEEK, MOVE, {**MOVE, "event_id": "e9"}
+    else:
+        app, fake, _ = await files_ready(setup)
+        add(fake, DOC_ID, "Trip", DOC, "Pack light.")
+        ctx = await request_turn(app, 1, text=f"Append a line to {LINK}")
+        read, short = {"action": "read", "file": LINK}, {"text": "Bring a torch."}
+        full = {"action": "append", "file": LINK, **short}
     offered = {tool.name: tool for tool in await tools_of(app)}
     cache = {}
 
-    async def compose():
+    async def compose(form):
         """One composition: its own reads, the turn's shared results."""
         turn = replace(ctx, google_reads=google_pick.GoogleReads())
         attempt = TurnAttempt(asyncio.current_task(), 1, turn_log.TurnTrace(), app.dispatch.now(), tool_results=cache)
         assert await picked(turn) is None
-        await attempt.run_tool(call("calendar", WEEK), offered, turn)
+        await attempt.run_tool(call(tool, read), offered, turn)
         pick = await picked(turn)
-        result = await attempt.run_tool(pick.pinned(call("change_event", MOVE)), offered, replace(turn, google_pick=pick))
+        assert pick is not None
+        if form == "short":
+            result = await attempt.run_tool(pick.pinned(call(pick.name, short)), offered, replace(turn, google_pick=pick))
+        else:
+            result = await attempt.run_tool(call(tool, full), offered, turn)
         assert await picked(turn) is None
         return result
 
-    assert "Asked the owner" in await compose()
-    lists = len(fake.sent("GET", "/events"))
-    assert "Asked the owner" in await compose()
-    assert len(fake.sent("GET", "/events")) == lists + 1
+    assert "Asked the owner" in await compose(first)
+    reads = len(fake.requests)
+    assert "Asked the owner" in await compose(second)
+    assert len(fake.requests) > reads
     assert len(await app.desktop_permissions.pending_requests()) == 1
 
 
@@ -581,3 +595,217 @@ async def test_explicit_new_event_duration_still_needs_a_fresh_read_and_approval
     await tap(app, "once")
     [patch] = fake.sent("PATCH", "/e9")
     assert json.loads(fake.bodies[fake.requests.index(patch)])["end"]["dateTime"] == "2099-03-04T17:00:00+00:00"
+
+
+@pytest.mark.parametrize("text,event_id", [
+    ("Move Dentist to 3pm", "e8"), ("When is Dentist?", "e9"), ("Move Dentist to 3pm", "e9"),
+])
+async def test_full_calendar_call_cannot_skip_the_list_and_guess_an_event(setup, text, event_id):
+    app, fake, _ = await ready(setup, "calendar_read", "calendar_write")
+    fake.events = [dentist(), dentist("e8", "Lunch")]
+    ctx = await request_turn(app, 1, text=text)
+    assert (await _calendar({**MOVE, "event_id": event_id}, ctx)).startswith("error:")
+    assert not await app.desktop_permissions.pending_requests()
+    assert not fake.sent("PATCH", f"/{event_id}")
+
+
+@pytest.mark.parametrize("text,event_id", [
+    ("Move Dentist to 3pm", "e8"), ("When is Dentist?", "e9"), ("Delete Dentist", "e9"),
+])
+async def test_calendar_write_alone_still_checks_the_verb_and_target(setup, text, event_id):
+    app, fake, _ = await ready(setup, "calendar_write")
+    fake.events = [dentist(), dentist("e8", "Lunch")]
+    ctx = await request_turn(app, 1, text=text)
+    assert (await _calendar({**MOVE, "event_id": event_id}, ctx)).startswith("error:")
+    assert not await app.desktop_permissions.pending_requests()
+
+
+@pytest.mark.parametrize("text,file_id", [
+    (f"Add a line to {LINK}", OTHER_ID), (f"Summarize {LINK}", DOC_ID), (f"Append a line to {LINK}", DOC_ID),
+])
+async def test_full_drive_call_cannot_skip_the_read_and_guess_a_file(setup, text, file_id):
+    app, fake, _ = await files_ready(setup)
+    add(fake, DOC_ID, "Trip", DOC, "Pack light.")
+    add(fake, OTHER_ID, "Other", DOC, "Leave alone.")
+    ctx = await request_turn(app, 1, text=text)
+    assert (await _drive({"action": "append", "file": file_id, "text": "oops"}, ctx)).startswith("error:")
+    assert not await app.desktop_permissions.pending_requests()
+    assert not fake.writes
+
+
+@pytest.mark.parametrize("action", ["move", "delete", "append", "update"])
+async def test_editing_the_original_request_expires_a_waiting_google_approval(setup, action):
+    if action in ("move", "delete"):
+        app, fake, ctx = await calendar_turn(setup, f"{action} Dentist", dentist())
+        result = await change(ctx, MOVE if action == "move" else {"action": action}, _calendar)
+    elif action == "append":
+        app, fake, ctx = await file_turn(setup, f"Append a line to {LINK}")
+        result = await change(ctx, {"text": "Bring a torch."}, _drive)
+    else:
+        app, fake, ctx = await file_turn(setup, f"Update tea in {SHEET_LINK}", SHEET, SHEET_ID, "Budget", grid=[["Tea", 3]])
+        result = await change(ctx, SHEET_CELLS, _drive)
+    assert "Asked the owner" in result
+    assert await app.store.record_message_edit(OWNER, 1, "Leave it alone.", dom_was_online_and_read=False)
+    await tap(app, "once")
+    if action in ("move", "delete"):
+        assert not fake.sent("PATCH", "/e9") and not fake.sent("DELETE", "/e9")
+    else:
+        assert not fake.writes
+
+
+async def test_message_edit_during_the_approved_event_reread_prevents_the_write(setup, monkeypatch):
+    app, fake, ctx = await calendar_turn(setup, "Move Dentist to 3pm", dentist())
+    assert "Asked the owner" in await change(ctx, MOVE, _calendar)
+    original = app.google.call
+    edited = False
+
+    async def withdraw(method, url, **kwargs):
+        nonlocal edited
+        result = await original(method, url, **kwargs)
+        if method == "GET" and url.endswith("/e9"):
+            edited = await app.store.record_message_edit(OWNER, 1, "Leave it alone.", dom_was_online_and_read=False)
+        return result
+
+    monkeypatch.setattr(app.google, "call", withdraw)
+    await tap(app, "once")
+    assert edited and not fake.sent("PATCH", "/e9")
+
+
+@pytest.mark.parametrize("text", [
+    "Check my calendar and move Dentist to 3pm", "List my events, then move Dentist to 3pm",
+])
+async def test_explicit_change_after_read_instruction_is_actionable(setup, text):
+    app, fake, ctx = await calendar_turn(setup, text, dentist())
+    assert "Asked the owner" in await change(ctx, MOVE, _calendar)
+    assert not fake.sent("PATCH", "/e9")
+
+
+async def test_explicit_append_after_read_instruction_is_actionable(setup):
+    app, fake, ctx = await file_turn(setup, f"Read {LINK} and add a packing list")
+    assert "Asked the owner" in await change(ctx, {"text": "Bring a torch."}, _drive)
+    assert not fake.writes
+
+
+@pytest.mark.parametrize("text,extra", [
+    ("Keep it 45 minutes, just move Dentist to 3pm", {}),
+    ("Move Dentist to 3pm and don't forget to remind me 15 minutes before", {"nudge_minutes": 15}),
+    ("Move Dentist to 3pm, ping me 10 min before", {"nudge_minutes": 10}),
+    ("Move Dentist to 3pm with a 15 min heads-up", {"nudge_minutes": 15}),
+    ("Move Dentist to 3-5pm", {"end": "2099-03-04T17:00"}),
+    ("Move Dentist to 3pm to 5pm", {"end": "2099-03-04T17:00"}),
+    ("Move Dentist to 3pm, make it 2 hours", {"end": "2099-03-04T17:00"}),
+])
+async def test_calendar_full_form_understands_explicit_ranges_and_reminders(setup, text, extra):
+    app, fake, ctx = await calendar_turn(setup, text, dentist())
+    assert "Asked the owner" in await _calendar({**MOVE, "event_id": "e9", **extra}, ctx)
+    assert not fake.sent("PATCH", "/e9")
+
+
+@pytest.mark.parametrize("text", [
+    "Check if I should move Dentist", "Read 'check my calendar and move Dentist' aloud",
+    "Check my calendar and don't move Dentist", "Move Dentist to 3pm? Actually, leave it alone.",
+    "Did you move Dentist?", "Don't forget: never move Dentist", "Keep it as it is, don't move Dentist",
+    "Can you check my calendar and tell me when to move Dentist?", "Don't move Dentist, just check it",
+])
+async def test_calendar_question_quote_or_negation_does_not_grant_a_move(setup, text):
+    app, fake, ctx = await calendar_turn(setup, text, dentist())
+    assert await picked(ctx) is None
+    assert (await _calendar({**MOVE, "event_id": "e9"}, ctx)).startswith("error:")
+    assert not await app.desktop_permissions.pending_requests()
+
+
+async def test_editing_the_target_in_the_first_message_of_a_burst_expires_the_pending_change(setup):
+    app, fake, _ = await ready(setup, "calendar_read", "calendar_write")
+    fake.events = [dentist()]
+    await request_turn(app, 1, text="Move Dentist")
+    ctx = await request_turn(app, 2, text="to Wednesday at 3pm")
+    ctx = replace(ctx, owner_texts=("Move Dentist", "to Wednesday at 3pm"))
+    await _calendar(WEEK, ctx)
+    assert "Asked the owner" in await change(ctx, MOVE, _calendar)
+    assert await app.store.record_message_edit(OWNER, 1, "Move Yoga", dom_was_online_and_read=False)
+    await tap(app, "once")
+    assert not fake.sent("PATCH", "/e9")
+
+
+async def test_retry_with_different_start_cannot_file_a_second_card_for_the_same_request(setup):
+    app, fake, ctx = await calendar_turn(setup, "Move Dentist to 3pm", dentist())
+    offered = {tool.name: tool for tool in await tools_of(app)}
+    cache = {}
+    for hour in (15, 16):
+        turn = replace(ctx, google_reads=google_pick.GoogleReads())
+        attempt = TurnAttempt(asyncio.current_task(), 1, turn_log.TurnTrace(), app.dispatch.now(), tool_results=cache)
+        await attempt.run_tool(call("calendar", WEEK), offered, turn)
+        args = {"action": "move", "event_id": "e9", "start": f"2099-03-04T{hour}:00"}
+        result = await attempt.run_tool(call("calendar", args), offered, turn)
+        if hour == 16:
+            assert result.startswith("error:")
+        else:
+            assert "Asked the owner" in result
+    assert len(await app.desktop_permissions.pending_requests()) == 1
+    assert not fake.sent("PATCH", "/e9")
+
+
+@pytest.mark.parametrize("case", ["unique", "duplicate", "wrong", "injected", "stale"])
+async def test_full_drive_edit_by_name_requires_a_unique_listed_and_read_file_and_an_explicit_instruction(setup, case):
+    app, fake, _ = await files_ready(setup)
+    add(fake, DOC_ID, "Trip notes", DOC, "Pack light.", version=1)
+    add(fake, OTHER_ID, "Trip notes" if case == "duplicate" else "Other", DOC, "Leave alone.")
+    ctx = await request_turn(app, 1, text="Summarise Trip notes" if case == "injected" else "Append a line to Trip notes")
+    await _drive({"action": "list", "query": "Trip notes"}, ctx)
+    await _drive({"action": "read", "file": DOC_ID}, ctx)
+    assert await picked(ctx) is None  # a name alone never supplies an ID for a shortened call
+    if case == "stale":
+        fake.files[DOC_ID]["version"] = 2
+    out = await _drive({"action": "append", "file": OTHER_ID if case == "wrong" else DOC_ID, "text": "Bring a torch."}, ctx)
+    if case == "unique":
+        assert "Asked the owner" in out
+        assert not fake.writes
+        await tap(app, "once")
+        assert [write[1] for write in fake.writes] == [DOC_ID]
+    else:
+        assert out.startswith("error:")
+        assert not await app.desktop_permissions.pending_requests() and not fake.writes
+
+
+async def test_edit_during_the_initial_google_get_prevents_a_stale_card(setup, monkeypatch):
+    app, fake, ctx = await calendar_turn(setup, "Move Dentist to 3pm", dentist())
+    original = app.google.call
+
+    async def withdraw(method, url, **kwargs):
+        result = await original(method, url, **kwargs)
+        if method == "GET" and url.endswith("/e9"):
+            await app.store.record_message_edit(OWNER, 1, "Leave it alone.", dom_was_online_and_read=False)
+        return result
+
+    monkeypatch.setattr(app.google, "call", withdraw)
+    assert (await change(ctx, MOVE, _calendar)).startswith("error:")
+    assert not await app.desktop_permissions.pending_requests()
+    assert not fake.sent("PATCH", "/e9")
+
+
+async def test_duration_in_an_event_title_is_not_a_request_to_extend_it(setup):
+    title = "Dentist for 2 hours"
+    app, fake, ctx = await calendar_turn(setup, f"Move {title} to 3pm", dentist(title=title))
+    args = {**MOVE, "event_id": "e9", "end": "2099-03-04T21:00"}
+    assert (await _calendar(args, ctx)).startswith("error:")
+    assert not await app.desktop_permissions.pending_requests()
+
+
+async def test_explicit_name_incomplete_search_does_not_allow_full_drive_edit(setup, monkeypatch):
+    app, fake, _ = await files_ready(setup)
+    add(fake, DOC_ID, "Trip notes", DOC, "Pack light.")
+    ctx = await request_turn(app, 1, text="Append a line to Trip notes")
+    original = app.google.call
+
+    async def truncated(method, url, **kwargs):
+        result = await original(method, url, **kwargs)
+        if url.endswith("/files"):
+            result["nextPageToken"] = "more"
+        return result
+
+    monkeypatch.setattr(app.google, "call", truncated)
+    await _drive({"action": "list", "query": "Trip notes"}, ctx)
+    await _drive({"action": "read", "file": DOC_ID}, ctx)
+    out = await _drive({"action": "append", "file": DOC_ID, "text": "Bring a torch."}, ctx)
+    assert out.startswith("error:")
+    assert not await app.desktop_permissions.pending_requests() and not fake.writes

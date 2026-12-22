@@ -30,6 +30,7 @@ from dom.owner_time import day_label
 
 if TYPE_CHECKING:
     from dom.store import Store
+    from dom.store.store import UnreadText
     from dom.tools import TurnCtx
     from dom.turn_ledger import TurnLedger
 
@@ -179,7 +180,7 @@ def marks_reply(
 
 def _message(conn: sqlite3.Connection, owner: int, msg_id: int | None) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT id, reply_to_msg_id, thread_id, text, role, is_bot, sender_user_id, authored, forwarded, is_command, origin "
+        "SELECT id, reply_to_msg_id, thread_id, text, role, is_bot, sender_user_id, authored, forwarded, is_command, origin, updated_at "
         "FROM messages WHERE chat_id = ? AND msg_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", (str(owner), msg_id),
     ).fetchone()
 
@@ -196,6 +197,37 @@ def current_request(conn: sqlite3.Connection, owner: int, request: StoredMessage
             and all(row[key] == getattr(request, key) for key in ("text", "reply_to_msg_id", "thread_id"))):
         return row
     return None
+
+
+@dataclass(frozen=True)
+class RequestStamp:
+    """Versions of the owner's messages behind a pending approval. They can be marked read in the meantime."""
+
+    owner: int
+    thread: int | None
+    versions: tuple[tuple[int, int, int | None, str | None], ...]  # Telegram id, local id, reply, last update
+
+    def stands(self, conn: sqlite3.Connection) -> bool:
+        for msg_id, local_id, reply, updated in self.versions:
+            row = _message(conn, self.owner, msg_id)
+            if (row is None or not _own(row, self.owner) or row["thread_id"] != self.thread
+                    or row["id"] != local_id or row["reply_to_msg_id"] != reply or row["updated_at"] != updated):
+                return False
+        return True
+
+
+def stamp(conn: sqlite3.Connection, owner: int, request: StoredMessage, words: list[UnreadText]) -> RequestStamp | None:
+    """Capture the entire burst, including a target named before the final instruction. Keep no message text."""
+    versions = []
+    for item in words:
+        row = _message(conn, owner, item.msg_id)
+        if (row is None or not _own(row, owner) or row["thread_id"] != request.thread_id
+                or row["text"] != item.text or row["reply_to_msg_id"] != item.reply_to):
+            return None
+        versions.append((item.msg_id, row["id"], item.reply_to, row["updated_at"]))
+    if not versions or versions[-1][:3] != (request.msg_id, request.id, request.reply_to_msg_id) or words[-1].text != request.text:
+        return None
+    return RequestStamp(owner, request.thread_id, tuple(versions))
 
 
 def _plain(text: str) -> str:
