@@ -27,6 +27,12 @@ applies at once, with no restart. On, Dom keeps your day in view, in your DM onl
 Settings shows both times and, for each message, when it was last sent or why not. When assistant mode is off, the morning plan and evening wrap-up stop.
 Nothing from assistant mode reaches groups or friends' DMs. Booking is separate: see [Booking within your windows](../guides/google.md#booking-within-your-windows).
 
+## When a reminder arrives
+
+Dom sets a timer for the next reminder or retry. Creating, approving or moving a reminder updates the timer.
+If two reminders are close together and the first takes longer to phrase or Telegram delays it, the second
+can arrive first. Quiet hours still apply. Dom checks again within a minute when quiet hours end.
+
 ## Changing a time or a goal date
 
 Reply to Dom's message about one reminder, such as a repeating reminder when it goes off or his "moved it to 6pm", and
