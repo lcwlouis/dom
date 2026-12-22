@@ -14,40 +14,51 @@ if TYPE_CHECKING:
     from dom.tools import Tool, TurnCtx
 
 
+_GREETING = re.compile(r"(?:hey|hi|hello|ok(?:ay)?|thanks)(?:,? dom)?[.!, ]*", re.I)
 _REQUEST = re.compile(
-    r"(?:(?:can|could|would) you )?(?:please )?(pause|resume|unpause) (.+?)(?: please)?[.!?]*",
+    r"(?:(?:ok(?:ay)?|hey dom|dom)[,!. ]+)?((?:can|could|would|will) you )?(?:please )?(pause|resume|unpause) (.+)",
     re.I,
 )
 _REF = re.compile(r"#?(j[0-9a-f]{15})", re.ASCII)
+_TITLED_REF = re.compile(r"(.+) \(#?(j[0-9a-f]{15})\)", re.ASCII)
 
 
 def _target(ctx: TurnCtx) -> tuple[str, str] | None:
     msg = ctx.artifact_request
-    if (not ctx.answers_owner_request() or ctx.sender_id != ctx.owner_id or not msg or msg.forwarded
-            or ctx.owner_texts != (msg.text,)):
+    words = ctx.owner_texts or ()
+    if (not ctx.answers_owner_request() or ctx.sender_id != ctx.owner_id or not msg or msg.forwarded or msg.is_command
+            or not words or words[-1] != msg.text or any(not _GREETING.fullmatch(text.strip()) for text in words[:-1])):
         return None
-    match = _REQUEST.fullmatch(msg.text.strip())
+    match = _REQUEST.fullmatch(" ".join(msg.text.split()))
     if not match:
         return None
-    verb, target = match.groups()
-    target = " ".join(target.casefold().split())
+    ask, verb, target = match.groups()
+    if "?" in target and (not ask or "?" in target.rstrip("?!.")):
+        return None  # "Pause Morning digest?" might be a question about whether to do it.
+    target = target.rstrip(".!?").strip().casefold()
     # No relative targets, conditional language, bundled requests or a model's own choice of row.
-    if re.search(r"\b(if|unless|later|instead|then|except|after|tomorrow|until|don't|never|not)\b", target):
+    if re.search(r"\b(if|unless|instead|then|except|tomorrow|until|don['’]t|never|not|pause|unpause|resume)\b", target):
         return None
     return ("pause" if verb.casefold() == "pause" else "resume"), target
 
 
 def _matches(rows: list[dict], target: str) -> list[dict]:
-    name = target.removeprefix("the ")
+    # Account for both readings of "my" and "now" when either word could belong to a title.
+    literal = target
+    target = re.sub(r"(?:,? (?:please|now)){1,2}$", "", target)
+    if titled := _TITLED_REF.fullmatch(target):
+        target = titled[1]
+    name = re.sub(r"^(?:the|my) ", "", target)
     bare = name.removeprefix("scheduled job ").removeprefix("job ")
-    if ref := _REF.fullmatch(bare):
+    if not titled and (ref := _REF.fullmatch(bare)):
         return [row for row in rows if row["public_id"] == ref[1]]
-    if "#" in name or re.search(r"\bj[0-9a-f]{15}\b", name):
+    if "#" in name or re.search(r"\bj[0-9a-f]{15}\b", name) or re.search(r" after\b|\blater$", bare):
         return []
-    choices = {target, name, bare, name.removesuffix(" job"), name.removesuffix(" scheduled job")}
+    choices = {literal, target, name, bare, name.removesuffix(" job"), name.removesuffix(" scheduled job")}
     if choices & {"it", "this", "that", "this one", "that one", "one", "all", "job", "jobs", "them"}:
         return []
-    return [row for row in rows if " ".join(row["title"].casefold().split()) in choices]
+    return [row for row in rows if (not titled or row["public_id"] == titled[2])
+            and " ".join(row["title"].casefold().split()) in choices]
 
 
 @dataclass
@@ -115,13 +126,18 @@ class JobSelection:
         # Consume before yielding. Check the title and authorization inside the same transaction as the
         # version check and the write. A second matching job need not change the first job's timestamp.
         self.action = None
-        if ctx.owner_words_now is not None and not await ctx.owner_request_stands():
+        burst = len(ctx.owner_texts or ()) > 1
+        stamp = await ctx.owner_request_stamp() if burst else None
+        if burst and stamp is None:
+            return stale
+        if not burst and ctx.owner_words_now is not None and not await ctx.owner_request_stands():
             return stale
 
         def still_selected(conn: sqlite3.Connection) -> bool:
             if (self.request != ctx.request_key() or _target(ctx) != target or ctx.store.owner_id != ctx.owner_id
                     or not ctx.app.config.jobs.enabled or monotonic() >= self.expires or (ctx.tainted and action == "resume")
-                    or current_request(conn, ctx.owner_id, ctx.artifact_request) is None):
+                    or current_request(conn, ctx.owner_id, ctx.artifact_request) is None
+                    or (stamp is not None and not stamp.stands(conn))):
                 return False
             rows = [dict(row) for row in conn.execute("SELECT public_id, title, status FROM jobs")]
             found = _matches(rows, target[1])

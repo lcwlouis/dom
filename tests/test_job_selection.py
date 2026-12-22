@@ -159,3 +159,67 @@ async def test_job_rechecks_request_and_matching_titles_at_commit(make_app, monk
     result = await JOBS_TOOL.handler({"action": "pause"}, ctx)
     assert all(row["status"] == "active" for row in await app.store.list_jobs())
     assert result.startswith("error:")
+
+
+@pytest.mark.parametrize("text", ["Pause Morning digest?", "Pause Morning digest?!", "Please pause Morning digest?",
+                                  "Pause Morning digest now?", "Pause Morning digest, please?"])
+async def test_bare_question_does_not_pause_a_job(make_app, text):
+    app = jobs_app(make_app)
+    job = await create(app)
+    turn = await request_turn(app, 1, text=text)
+    result = await JOBS_TOOL.handler({"action": "pause", "job_id": job["public_id"]}, turn)
+    assert result.startswith("error:")
+    assert (await app.store.get_job(job["id"]))["status"] == "active"
+
+
+@pytest.mark.parametrize("title,text", [
+    ("Morning digest", "OK, pause Morning digest"),
+    ("Morning digest", "Pause Morning digest, please."),
+    ("Morning digest", "Pause my Morning digest"),
+    ("Morning digest", "Can you pause my Morning digest job now?"),
+    ("Morning digest", "Pause Morning digest (#{ref})"),
+    ("After hours summary", "Pause After hours summary"),
+    ("Read later digest", "Pause Read later digest"),
+])
+async def test_clear_job_requests_can_be_polite_or_use_an_exact_title(make_app, title, text):
+    app = jobs_app(make_app)
+    job = await create(app, title)
+    ctx = await request_turn(app, 1, text=text.format(ref=job["public_id"]))
+    assert json.loads(await JOBS_TOOL.handler({"action": "pause"}, ctx))["id"] == job["public_id"]
+    assert (await app.store.get_job(job["id"]))["status"] == "paused"
+
+
+@pytest.mark.parametrize("text", [
+    "Pause Morning digest (#{other})", "Pause my Morning digest", "Pause Morning digest now",
+    "Pause Morning digest later", "Pause Morning digest after lunch", "Pause Morning digest, then pause Archive",
+])
+async def test_politeness_or_an_id_cannot_break_a_tie_or_redirect_a_change(make_app, text):
+    app = jobs_app(make_app)
+    await create(app)
+    await create(app, "My Morning digest")
+    await create(app, "Morning digest now")
+    other = await create(app, "Archive")
+    turn = await request_turn(app, 1, text=text.format(other=other["public_id"]))
+    assert (await JOBS_TOOL.handler({"action": "pause"}, turn)).startswith("error:")
+    assert all(row["status"] == "active" for row in await app.store.list_jobs())
+
+
+@pytest.mark.parametrize("before,edit,ok", [("hey", False, True), ("hello Dom!", False, True),
+                                            ("hey", True, False), ("Don't change it.", False, False)])
+async def test_job_change_can_follow_only_a_still_harmless_greeting(make_app, monkeypatch, before, edit, ok):
+    app = jobs_app(make_app)
+    job = await create(app)
+    await request_turn(app, 1, text=before)
+    turn = await request_turn(app, 2, text="Pause Morning digest")
+    turn = replace(turn, owner_texts=(before, turn.artifact_request.text))
+    if edit:
+        original = app.store.set_job_status
+
+        async def withdraw(*args, **kwargs):
+            await app.store.record_message_edit(OWNER, 1, "Don't change it.", dom_was_online_and_read=False)
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(app.store, "set_job_status", withdraw)
+    result = await JOBS_TOOL.handler({"action": "pause"}, turn)
+    assert result.startswith("error:") != ok
+    assert (await app.store.get_job(job["id"]))["status"] == ("paused" if ok else "active")
