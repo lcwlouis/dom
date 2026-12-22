@@ -12,7 +12,6 @@ Scope = Literal["owner_dm", "friend_dm", "group"]
 
 # Values for messages.visibility_scope. Per-chat rows use f"chat:{chat_id}".
 VISIBILITY_OWNER_PRIVATE = "owner_private"
-VISIBILITY_PUBLIC = "global_public"
 
 GENERATED_MEDIA = ("photo", "voice", "video_note", "special")  # what Dom makes himself (the studio, the media models)
 

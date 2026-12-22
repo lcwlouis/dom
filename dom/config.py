@@ -53,12 +53,11 @@ LEAK_LEVEL_TOLERANCE = 0.1  # a legacy `leak_threshold` this close to a level's 
 # The service a saved provider talks to: any OpenAI-compatible endpoint, OpenRouter, Google Gemini (direct, for media)
 # or a search service.
 ProviderKind = Literal["openai", "openrouter", "anthropic", "gemini", "searxng", "deepseek", "tavily", "firecrawl"]
-PROVIDER_KINDS = get_args(ProviderKind)
+
 # What a saved provider is for (owner decision E70): chat completions (the model roles), studio media (the cloud
 # backups), OpenRouter's Decisions API (triage) or web search. One service can be saved once per type, each with
 # its own key variable.
 ProviderType = Literal["chat", "media", "decisions", "search"]
-PROVIDER_TYPES = get_args(ProviderType)
 SEARCH_KINDS = ("searxng", "deepseek", "tavily", "firecrawl")
 TYPE_KINDS: dict[str, tuple[str, ...]] = {
     "chat": ("openai", "openrouter", "anthropic"),
@@ -100,7 +99,6 @@ class TruncatedToolCallsError(httpx.RemoteProtocolError, ValueError):
 # apply on top: "ZDR endpoints only" there still refuses every non-ZDR endpoint. Only media backups take a policy:
 # routes that carry chat content through OpenRouter always send zdr.
 DataPolicy = Literal["zdr", "no_training", "any"]
-DATA_POLICIES = get_args(DataPolicy)
 DATA_POLICY_FIELD = (
     "OpenRouter data policy for this media backup: zdr (zero data retention, the default), no_training (providers that "
     "may keep but never train on the data) or any. Ignored by direct Gemini."

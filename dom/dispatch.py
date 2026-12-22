@@ -115,8 +115,6 @@ URGENT_WAKE_MINUTES = 15
 MEDIA_CAP = 10  # descriptions per chat within MEDIA_CAP_WINDOW
 MEDIA_CAP_WINDOW = timedelta(minutes=10)
 CATCH_UP_MEDIA = 5  # unread messages checked for undescribed media when Dom comes online
-BOT_DEPTH_LIMIT = 3
-BOT_REPLY_INTERVAL = timedelta(seconds=10)
 BOT_DEDUP_WINDOW = timedelta(seconds=60)
 # What a leak check made of a reply's text: held back (the owner is told), scored under the cutoff by Jev, let
 # through by the local backup check alone (Jev gave no answer or none is set up), or not checked (the check is off).

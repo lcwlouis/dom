@@ -62,15 +62,6 @@ class CredentialsMixin:
 
         return await self._run(delete)
 
-    async def list_encrypted_secrets(self, namespace: str) -> list[dict[str, Any]]:
-        return await self._run(lambda: [
-            dict(row) for row in self._conn.execute(
-                "SELECT namespace, key, key_id, created_at, updated_at "
-                "FROM encrypted_secrets WHERE namespace = ? ORDER BY key",
-                (namespace,),
-            )
-        ])
-
     async def all_encrypted_secrets(self) -> list[dict[str, Any]]:
         return await self._run(lambda: [
             dict(row) for row in self._conn.execute(

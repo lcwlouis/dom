@@ -38,7 +38,6 @@ MIN_TURN_SAMPLES = 6  # on each side, for the speed rule
 VOICE_MIN_PAIRS = 20
 VOICE_MIN_RATE = 0.40
 WILSON_Z = 1.6449  # a 90% interval
-COMPONENTS = ("judge", "nav", "sim")  # mandatory for a full GO
 CALL_CHECK_IDS = frozenset(check.id for check in CALL_CHECKS)  # kept on an unattributed sample: they need no answer
 
 

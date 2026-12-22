@@ -47,7 +47,6 @@ JSON_POSTS = {SAVE_PATH, TEST_PATH}
 TEST_TIMEOUT = 8
 KLIPY = "KLIPY_API_KEY"
 State = Literal["ok", "missing", "error", "off"]
-FieldValue = str | int | bool | None
 
 
 class FieldView(BaseModel):

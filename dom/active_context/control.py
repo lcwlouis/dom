@@ -15,8 +15,6 @@ from datetime import datetime
 
 from dom.active_context import db
 
-LOOSENING_ORIGINS = ("setup", "correction", "tap", "card", "dashboard")
-
 
 @dataclass
 class Result:
