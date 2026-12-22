@@ -405,7 +405,7 @@ async def test_a_superseded_turn_cancelling_mid_stream_closes_the_connection():
     assert closed.is_set()
 
 
-@pytest.mark.parametrize("failure", ["stall", "malformed"])
+@pytest.mark.parametrize("failure", ["unfinished", "malformed", "error"])
 async def test_usage_is_recorded_when_a_stream_fails_after_its_usage_chunk(quick, failure):
     recorded = []
 
@@ -417,11 +417,112 @@ async def test_usage_is_recorded_when_a_stream_fails_after_its_usage_chunk(quick
         events = sse(chunk({"content": "hi"}), chunk(finish="stop"), {"choices": [], "usage": USAGE}, done=False)
         if failure == "malformed":
             return streaming([*events, "data: {not json\n\n"])
-        return streaming([*events, "data: [DONE]\n\n"], {len(events): 5})
+        if failure == "error":
+            return streaming([*events, *sse({"error": {"message": "worker stopped"}})])
+        return streaming(sse(chunk({"content": "hi"}), {"usage": USAGE}), {2: 5})
 
     with pytest.raises(httpx.TransportError):
         await client(handler, usage=Recorder()).complete([], [])
     assert recorded == [USAGE]
+
+
+@pytest.mark.parametrize("failure", ["deadline", "transport"])
+async def test_complete_stream_without_done_keeps_primary_and_accounts_once(quick, failure):
+    recorded, attempts = [], []
+
+    class Recorder:
+        async def record_response(self, response, *args, **kwargs):
+            recorded.append(response.json())
+
+    class Tail(Stream):
+        async def __aiter__(self):
+            async for piece in super().__aiter__():
+                yield piece
+            if failure == "transport":
+                raise httpx.ReadTimeout("idle after usage")
+            await asyncio.Event().wait()
+
+    def handler(request):
+        attempts.append(request.url.host)
+        if request.url.host != "home":
+            return httpx.Response(200, json=OK)
+        events = sse(chunk({"content": "finished locally"}), chunk(finish="stop"),
+                     {"choices": [], "usage": USAGE}, done=False)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Tail(events))
+
+    route = FallbackClient(client(handler, usage=Recorder()), client(handler, "cloud"))
+    reply, trace = await traced(lambda: route.complete([], []))
+    assert attempts == ["home"]
+    assert reply["content"] == "finished locally"
+    [response] = recorded
+    assert response["usage"] == USAGE and response["choices"][0]["message"] == reply
+    [call] = trace.model_calls
+    assert call.deadline is None and call.input_tokens == 900 and call.output_tokens == 3
+
+
+async def test_no_truncated_tool_calls_accepted_at_a_stalled_trailer(quick):
+    from dom.config import TruncatedToolCallsError
+
+    events = sse(chunk({"tool_calls": [{"index": 0, "id": "a", "function": {"name": "x", "arguments": "{"}}]}),
+                 chunk(finish="length"), {"usage": USAGE})
+    with pytest.raises(TruncatedToolCallsError):
+        await client(lambda _: streaming(events, {3: 5})).complete([], [])
+
+
+@pytest.mark.parametrize("empty", [chunk({}), {"choices": []}, chunk({"role": "assistant"}), {"usage": {}}])
+async def test_json_keepalives_cannot_renew_a_stalled_stream(monkeypatch, empty):
+    clock = [0.0]
+    monkeypatch.setattr(llm, "monotonic", lambda: clock[0])
+
+    class Timed(Stream):
+        async def __aiter__(self):
+            async for piece in super().__aiter__():
+                clock[0] += 8
+                yield piece
+
+    events = sse(chunk({"content": "partial"}), empty, empty, empty, chunk(finish="stop"))
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Timed(events))
+
+    with pytest.raises(httpx.ReadTimeout, match="between chunks"):
+        await client(handler).complete([], [])
+
+
+@pytest.mark.parametrize("tail", [
+    [chunk(finish="stop")],
+    [{"usage": USAGE}, chunk(finish="stop")],
+    [chunk(finish="stop"), {"usage": {}}],
+    [{"choices": [{"index": 1, "finish_reason": "stop"}]}, {"usage": USAGE}],
+])
+async def test_a_trailer_stall_needs_the_primary_finish_and_final_usage(quick, tail):
+    events = sse(chunk({"content": "partial"}), *tail)
+    with pytest.raises(httpx.ReadTimeout):
+        await client(lambda _: streaming(events, {len(events) - 1: 5})).complete([], [])
+
+
+async def test_cancel_after_usage_still_closes_the_stream_without_delivering():
+    waiting, closed = asyncio.Event(), asyncio.Event()
+
+    class Tail(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for item in sse(chunk({"content": "local"}), chunk(finish="stop", usage=USAGE), done=False):
+                yield item.encode()
+            waiting.set()
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            closed.set()
+
+    def serve(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Tail())
+
+    task = asyncio.create_task(client(serve).complete([], []))
+    await asyncio.wait_for(waiting.wait(), 3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert closed.is_set()
 
 
 def test_streamed_money_example_is_a_complete_page_with_one_shared_row_schema():

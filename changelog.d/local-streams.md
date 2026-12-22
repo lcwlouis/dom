@@ -1,0 +1,1 @@
+- **Fewer repeated model calls.** If a local model has finished and sent usage but stalls before closing the stream, Dom keeps the validated reply. Empty updates no longer keep a stalled response alive.

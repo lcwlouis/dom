@@ -20,7 +20,7 @@ import httpx
 from dom import modalities, turn_log
 from dom.acp import AcpError, acp_clients
 from dom.adapters import ListedModel, WireRequest, adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
-from dom.config import ACP_ROLES, AUTO_EFFORT, Config, ModelRole, ProviderEndpoint
+from dom.config import ACP_ROLES, AUTO_EFFORT, Config, ModelRole, ProviderEndpoint, TruncatedToolCallsError
 from dom.plugins import draft_stream
 from dom.usage import (
     Kind, UsageRecorder, check_model_allowed, count_attempt, is_local_url, provider_address, request_kind,
@@ -38,6 +38,7 @@ FIRST_BYTE_BASE_SECONDS = 15
 FIRST_BYTE_SECONDS_PER_TOKEN = 0.0015
 FIRST_BYTE_RANGE = (20, 60)
 CHUNK_GAP_SECONDS = 20
+STREAM_TRAILER_SECONDS = 1  # after an explicit finish and usage, wait briefly for [DONE] or an error
 BYTES_PER_TOKEN = 4  # a rough estimate of the prompt size from the request body
 
 log = logging.getLogger("dom.llm")
@@ -427,7 +428,9 @@ class ChatClient:
         first_byte = min(first_byte_deadline(len(request.content) // BYTES_PER_TOKEN), timeout)
         started = monotonic()
         first_token_at: float | None = None
-        last_event_at = started  # the gap clock runs from the last event, so comments and blank lines don't renew it
+        last_event_at = started  # only reply progress renews the gap, including the first finish marker
+        finished = False
+        trailer_at: float | None = None
         events: list[dict] = []
         phase = "headers"
 
@@ -458,15 +461,21 @@ class ChatClient:
                     limit, deadline = CHUNK_GAP_SECONDS - (monotonic() - last_event_at), "between_chunks"
                 if timeout - elapsed <= limit:
                     limit, deadline = timeout - elapsed, "overall"
+                if trailer_at is not None:
+                    limit = min(limit, STREAM_TRAILER_SECONDS - (monotonic() - trailer_at))
             try:
                 if limit <= 0:
                     getattr(awaitable, "close", lambda: None)()  # never awaited
                     raise TimeoutError
                 return await asyncio.wait_for(awaitable, limit)
             except httpx.ReadTimeout:
+                if trailer_at is not None:
+                    return None  # same as EOF, including all the adapter's validation and truncation checks
                 record_stall("transport", timeout)
                 raise
             except TimeoutError:
+                if trailer_at is not None:
+                    return None
                 if call is not None:
                     call.deadline = deadline
                 record_stall(deadline, {"overall": timeout, "first_byte": first_byte, "between_chunks": CHUNK_GAP_SECONDS}[deadline])
@@ -493,19 +502,28 @@ class ChatClient:
                     events.append(event := json.loads(data))
                 except ValueError:
                     raise httpx.RemoteProtocolError("malformed stream event", request=request) from None
-                last_event_at = monotonic()
                 if isinstance(event, dict) and isinstance(event.get("usage"), dict):
                     usage.update(event["usage"])
                 try:
-                    carries_tokens = first_token_at is None and self.adapter.carries_tokens(event)
+                    carries_tokens = self.adapter.carries_tokens(event)
+                    ending = not finished and self.adapter.finishes_reply(event)
                 except (ValueError, KeyError, TypeError, AttributeError) as exc:
                     raise httpx.RemoteProtocolError(f"malformed stream event: {exc}", request=request) from None
-                if carries_tokens:
+                if carries_tokens or ending:
+                    last_event_at = monotonic()
+                if carries_tokens and first_token_at is None:
                     first_token_at = last_event_at
                     if call is not None:
                         call.first_byte_ms = round((first_token_at - started) * 1000)
+                finished = finished or ending
+                # A usage-only chunk cannot finish a reply. Some servers include partial usage on earlier deltas.
+                if (finished and trailer_at is None and isinstance(event, dict)
+                        and isinstance(event.get("usage"), dict) and event["usage"]):
+                    trailer_at = monotonic()
             try:
                 payload = self.adapter.assemble(events)
+            except TruncatedToolCallsError as exc:
+                raise TruncatedToolCallsError(str(exc), request=request) from None
             except (ValueError, KeyError, TypeError) as exc:
                 raise httpx.RemoteProtocolError(f"incomplete stream: {exc}", request=request) from None
             return httpx.Response(200, json=payload, request=request)
