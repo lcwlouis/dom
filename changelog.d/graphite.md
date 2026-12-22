@@ -1,2 +1,0 @@
-- **Graphite dark mode.** New look uses charcoal backgrounds and neutral panels, with mint for actions and selections. Light mode and Classic keep their colours.
-- **Permissions.** A jump to a settings section keeps its heading in view as fonts finish loading.

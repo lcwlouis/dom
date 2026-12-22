@@ -1,1 +1,0 @@
-- **Memory follows delivered replies.** Failed sends no longer make a fact seem more important during overnight upkeep. Each strong match counts once per delivered reply, even when it arrives in several bubbles. Before resuming an interrupted reply, Dom checks that the facts it used are still current and visible to the chat.
