@@ -45,9 +45,9 @@ def reported_version(health: object) -> str | None:
     """Allow only plain release numbers. Never echo a four-part address from the service."""
     version = health.get("version") if isinstance(health, dict) else None
     # The first local transcription build used the only four-part VERSION in Studio's history.
-    if version == "0.8.6.1":
-        return "0.8.6.1"
-    return version if isinstance(version, str) and re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){2}", version) else None
+    if isinstance(version, str) and re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){2}|0\.8\.6\.1", version):
+        return version
+    return None
 
 
 async def _refusal(response: httpx.Response) -> RefusalReason | None:

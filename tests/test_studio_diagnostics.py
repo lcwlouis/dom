@@ -121,7 +121,7 @@ async def test_naming_the_reason_leaves_the_pauses_as_they_were(reason):
 
 @pytest.mark.parametrize("version", [
     None, 15, ["0.15.0"], {"v": "0.15.0"}, "", "0.15", "192.0.2.7", "0.15.0\n", " 0.15.0", "0.15.0-" + STUDIO_TOKEN, LEAKY,
-    "1234567.0.0", "٠.١٥.٠", "9" * 5000, "0.8.6.2", "0.8.6.1\n",
+    "1234567.0.0", "٠.١٥.٠", "9" * 5000,
 ])
 async def test_only_a_plain_release_number_is_shown_as_the_version(version):
     studio = FakeStudio({"version": version})
@@ -129,10 +129,13 @@ async def test_only_a_plain_release_number_is_shown_as_the_version(version):
     assert studio.client.version is None and studio.client.version_state == "unreported"
 
 
-async def test_the_legacy_transcription_build_has_a_four_part_version():
-    studio = FakeStudio({"version": "0.8.6.1"})
+@pytest.mark.parametrize("revision", ["1", "2", "1\n", "01", "10"])
+async def test_only_the_first_transcription_build_has_a_four_part_version(revision):
+    version = f"0.8.6.{revision}"
+    studio = FakeStudio({"version": version})
     await studio.client.refresh()
-    assert (studio.client.version, studio.client.version_state) == ("0.8.6.1", "reported")
+    expected = (version, "reported") if revision == "1" else (None, "unreported")
+    assert (studio.client.version, studio.client.version_state) == expected
 
 
 async def test_the_version_follows_the_health_dom_holds():
