@@ -9,7 +9,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import monotonic
 from typing import TYPE_CHECKING
 
@@ -1056,13 +1056,13 @@ async def run_turn(
     stuck = False
     duplicate_rounds = 0
     repairing = False
-    revision = None  # the draft version revise_artifact would replace, once this turn has read all of it
+    revision = None  # the draft version revise_artifact would change, once this turn has read enough of it
     draft_saved = False
     if "artifact" in offered:
-        from dom.artifact_tool import ARGUMENT_ERROR, REVISION_READY, revision_target
+        from dom.artifact_tool import ARGUMENT_ERROR, NO_SAVE_LEFT, pinned, revision_target
 
-        revision = await revision_target(ctx)
-    for _ in range(max_steps):
+        revision = await revision_target(ctx, max_steps)
+    for rounds_left in reversed(range(max_steps)):
         round_tools = offered
         if required_tool and required_tool[0] == "search" and "web_search" in offered:
             round_tools = {key: tool for key, tool in offered.items() if key != "web_search"}
@@ -1089,8 +1089,8 @@ async def run_turn(
             return await settle(actions, reply, restyle=False)
         calls = reply.get("tool_calls")
         if calls and _well_formed(calls):
-            if revision is not None and "artifact" in round_tools:
-                calls = [revision.pinned(call) for call in calls]  # the history keeps the call as the model made it
+            if "artifact" in round_tools and not draft_saved:
+                calls = [pinned(call, revision) for call in calls]  # the history keeps the call as the model made it
             if any(c["function"]["name"] == "web_search" for c in calls):
                 # The model may call the web before the parallel history verdict has arrived.
                 await resolve()
@@ -1121,6 +1121,9 @@ async def run_turn(
             statuses = []
             skipped = 0
             artifact_format_refused = False
+            # Calls in one model response were written together. An edit can rely only on the
+            # passages returned before this batch, even when a read happens to run first.
+            before_reads = ctx.artifact_reads.copy() if len(calls) > 1 and "artifact" in batch_names else None
             for call in calls:
                 name = call["function"]["name"]
                 key = tool_invocation(call["function"])
@@ -1141,7 +1144,10 @@ async def run_turn(
                     turn_log.step("duplicate tool call skipped")
                     continue
                 else:
-                    result = await run_tool(call, round_tools, ctx)
+                    call_ctx = ctx
+                    if before_reads is not None and name == "artifact" and json.loads(key[1]).get("action") == "revise":
+                        call_ctx = replace(ctx, artifact_reads=before_reads)
+                    result = await run_tool(call, round_tools, call_ctx)
                 entry = record(call["function"], result)
                 if not incomplete and name in round_tools:
                     guard.observe(key, entry)
@@ -1177,9 +1183,9 @@ async def run_turn(
                 format_note += f" {NUDGE_WITHDRAWN}"
             if "artifact" in batch_names & round_tools.keys():
                 # One save per request. Until then a read, a failed save or a newer version can change what is pinned.
-                revision = None if draft_saved else await revision_target(ctx)
-                if revision is not None and not stuck:
-                    format_note += f" {REVISION_READY}"
+                revision = None if draft_saved else await revision_target(ctx, rounds_left)
+                if revision is not None:
+                    format_note += f" {NO_SAVE_LEFT if stuck or not rounds_left else revision.note}"
             if stuck:
                 format_note += f" {REPEATED_REFUSAL}"
             messages.append({"role": "user", "content": format_note})

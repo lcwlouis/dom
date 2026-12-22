@@ -71,6 +71,26 @@ class PagePreflight:
 
 
 @dataclass(frozen=True)
+class ArtifactRead:
+    """What this turn has read of one version of a private draft, as character positions."""
+
+    prefix: int = 0  # read in turn from the start: a full replacement needs all of the draft
+    ranges: tuple[tuple[int, int], ...] = ()  # every part read, joined where they meet in any order: a passage's place
+
+    def extended(self, start: int, end: int) -> ArtifactRead:
+        joined: list[tuple[int, int]] = []
+        for low, high in sorted([*self.ranges, (start, end)]):
+            if joined and low <= joined[-1][1]:
+                joined[-1] = (joined[-1][0], max(joined[-1][1], high))
+            else:
+                joined.append((low, high))
+        return ArtifactRead(max(self.prefix, end) if start <= self.prefix else self.prefix, tuple(joined))
+
+    def covers(self, start: int, end: int) -> bool:
+        return any(low <= start and end <= high for low, high in self.ranges)
+
+
+@dataclass(frozen=True)
 class TurnCtx:
     scope: Scope
     chat_id: int
@@ -108,7 +128,7 @@ class TurnCtx:
     page_preflight: PagePreflight = field(default_factory=PagePreflight)
     thread_id: int | None = None
     artifact_request: StoredMessage | None = None
-    artifact_reads: dict[tuple[str, int], int] = field(default_factory=dict)  # contiguous characters read this turn
+    artifact_reads: dict[tuple[str, int], ArtifactRead] = field(default_factory=dict)  # by draft ID and version, this turn
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
 
     @property
