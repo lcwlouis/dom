@@ -60,6 +60,11 @@ def test_thread_lookup_upgrade_keeps_main_messages_and_pre_upgrade_snapshot(tmp_
     at_version(db, 85)
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.executemany(
+            "INSERT INTO proposals(kind,title,body_json,status,created_at,source) "
+            "VALUES ('plugin',?,'{}',?,'2026-01-01','test')",
+            [("old", "expired"), ("new", "pending")],
+        )
+        conn.executemany(
             "INSERT INTO messages (chat_id,role,visibility_scope,text,created_at,thread_id) "
             "VALUES ('1','user','chat:1',?,'2026-12-01T00:00:00+00:00',?)",
             [("main", None), ("thread", -1), ("topic", 5)],
@@ -72,7 +77,14 @@ def test_thread_lookup_upgrade_keeps_main_messages_and_pre_upgrade_snapshot(tmp_
             assert conn.execute("PRAGMA user_version").fetchone()[0] == (TARGET_VERSION if upgraded else 85)
             assert conn.execute("SELECT text FROM messages ORDER BY id").fetchall() == [("main",), ("thread",), ("topic",)]
             assert ("idx_messages_thread" in [r[1] for r in conn.execute("PRAGMA index_list(messages)")]) == upgraded
+            indexes = {r[1] for r in conn.execute("PRAGMA index_list(proposals)")}
+            assert ("idx_proposals_pending_kind" in indexes) == upgraded
+            assert conn.execute("SELECT title FROM proposals ORDER BY id").fetchall() == [("old",), ("new",)]
             if upgraded:
+                assert conn.execute(
+                    "SELECT title FROM proposals INDEXED BY idx_proposals_pending_kind "
+                    "WHERE kind = 'plugin' AND status = 'pending'"
+                ).fetchall() == [("new",)]
                 assert conn.execute(
                     "SELECT text FROM messages INDEXED BY idx_messages_thread WHERE thread_id IS NOT NULL ORDER BY id",
                 ).fetchall() == [("thread",), ("topic",)]

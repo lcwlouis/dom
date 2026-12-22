@@ -66,7 +66,7 @@ class PluginRegistry:
         self.runner = runner or PluginRunner(home=home.root, store=store)
         # Limit snapshots to this registry and the actual requesting task.
         # Background work started by that task must never inherit a stale listing.
-        self._inventories: dict[asyncio.Task, list[Plugin] | None] = {}
+        self._inventories: dict[asyncio.Task, tuple[dict[str, Plugin], list[dict]] | None] = {}
         self._trial_lock = asyncio.Lock()
         self._trials: dict[tuple[str, str], asyncio.Task[dict | None]] = {}
         self.on_change = on_change  # called after the owner approves, rejects, disables or deletes a plugin
@@ -360,10 +360,9 @@ class PluginRegistry:
     async def _scan_rows(self) -> tuple[dict[str, Plugin], list[dict]]:
         """One directory scan and the resulting registry rows, used together under the registry lock."""
         found = await asyncio.to_thread(self._read_all)
-        await self.store.stage_plugins([
+        rows = await self.store.stage_plugins([
             (name, plugin.hash, json.dumps(asdict(plugin.manifest))) for name, plugin in found.items()
         ])
-        rows = await self.store.list_plugins()
         for row in rows:
             plugin = found.get(row["name"])
             if plugin and row["status"] != "disabled" and row["test_run_json"] is None and plugin.hash == row["hash"]:
@@ -416,23 +415,26 @@ class PluginRegistry:
     async def _approved(self) -> list[Plugin]:
         return self._matching_approved(*await self._scan_rows())
 
-    async def build_versions(self) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
-        """Read live and pending versions from the same fresh scan for a build status check."""
-        async with self.lock:
-            found, rows = await self._scan_rows()
-            live = {(p.manifest.name, p.hash) for p in self._matching_approved(found, rows)}
-            pending = {(row["name"], row["hash"]) for row in rows if row["status"] == "pending"}
-            return live, pending
-
-    async def approved(self) -> list[Plugin]:
+    async def _view(self) -> tuple[dict[str, Plugin], list[dict]]:
+        """Only for describing tools and receipts. Approval and execution always call the fresh scan."""
         task = asyncio.current_task()
         if task is not None and (held := self._inventories.get(task)) is not None:
-            return list(held)
+            return held
         async with self.lock:
-            found = await self._approved()
+            view = await self._scan_rows()
         if task is not None and task in self._inventories:
-            self._inventories[task] = found
-        return list(found)
+            self._inventories[task] = view
+        return view
+
+    async def build_versions(self) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+        """Read live and pending versions from the same fresh scan for a build status check."""
+        found, rows = await self._view()
+        live = {(p.manifest.name, p.hash) for p in self._matching_approved(found, rows)}
+        pending = {(row["name"], row["hash"]) for row in rows if row["status"] == "pending"}
+        return live, pending
+
+    async def approved(self) -> list[Plugin]:
+        return self._matching_approved(*await self._view())
 
     @asynccontextmanager
     async def inventory(self) -> AsyncIterator[None]:

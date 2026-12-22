@@ -8,7 +8,7 @@ import logging
 import re
 import sqlite3
 from collections import Counter, deque
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta, timezone
@@ -3986,7 +3986,13 @@ class Dispatcher:
         title = live.chat_title if live else ""
         where = f'chat "{title}"' if title else ("a group" if scope == "group" else "a direct message")
         scheduled_job = tool_free and request_kind("chat") == "job"
-        offered_tools = await enabled_tools(app, scope)
+        # Tool descriptions and recent build receipts describe the same plugin versions.
+        # Drop the snapshot before any model call, tool execution or final claim check.
+        read_builds = scope == "owner_dm" and chat_id == app.owner_id and newest is not None and not tool_free
+        inventory = getattr(getattr(app, "plugins", None), "inventory", None)
+        async with inventory() if read_builds and inventory is not None else nullcontext():
+            offered_tools = await enabled_tools(app, scope)
+            recent_builds = await self._recent_builds(chat_id) if read_builds else []
         tools = [] if tool_free else offered_tools
         if not scheduled_job:
             await self.native.accepted()  # so the capability sheet knows what his chat model takes as it is
@@ -4053,14 +4059,13 @@ class Dispatcher:
         if away_count:
             note += "\nyou just came online"
         briefing: list[str] = []  # the owner's own facts in the note (reminders, goals, agenda, files, tasks)
-        active_reminders, active_desktop_tasks, recent_builds = [], [], []
+        active_reminders, active_desktop_tasks = [], []
         if scope == "owner_dm" and chat_id == app.owner_id:
             if newest is not None and not tool_free:
                 active_reminders = [self.reminders.describe(row) for row in await self.reminders.active()]
                 for reminder in active_reminders:
                     reminder["text"] = shorten(reminder["text"], 140)
                 active_desktop_tasks = await self._active_tasks(chat_id)
-                recent_builds = await self._recent_builds(chat_id)
                 note += f"\n{self._active_work_note(active_reminders, active_desktop_tasks)}"
                 if newest.thread_id is None and (offer := self.escalation.recent_note(chat_id)):
                     note += f"\n{escape(offer)}"
