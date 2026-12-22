@@ -42,7 +42,12 @@ class DailyJobs:
     ) -> None:
         self._jobs[name] = due, run
 
-    async def tick(self) -> None:
+    async def tick(self, then: Callable[[], Awaitable[None]] | None = None) -> None:
+        """Run what is due, one job at a time in the order registered, then `then`: work that must never run beside a
+        daily job. The scheduler calls this every minute and doesn't wait for it, so a call made while a pass is still
+        going leaves at once: nothing queues up behind a slow job, and the first call after it does what is due then."""
+        if self._lock.locked():
+            return
         async with self._lock:
             store = self.app.store
             for name, (due, run) in self._jobs.items():
@@ -72,3 +77,5 @@ class DailyJobs:
                     log.info("daily job %s not done yet: %s", name, unfinished)
                 except Exception:
                     log.exception("daily job %s failed", name)
+            if then is not None:
+                await then()

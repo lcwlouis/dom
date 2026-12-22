@@ -1384,7 +1384,18 @@ class Dispatcher:
         self._spawn(self.app.chat_titles.refresh())  # a few Telegram asks, likewise on their own
         self._spawn(news.tick(self.app))  # the overnight news: searches and a call, so also on its own
         self._spawn(self.app.scheduled.tick(self.now()))
-        await self.jobs.tick()
+
+        async def own_work() -> None:
+            if self._closing:
+                return
+            try:
+                await self.app.self_work.tick()
+            except Exception:
+                log.exception("could not check self-directed work")
+
+        # On their own as well: one can take many minutes, and the steps below are due every minute. Dom's own work stays
+        # behind them: it starts while he sleeps, as the nightly self-test does, which has to stop once a task runs.
+        self._spawn(self.jobs.tick(then=own_work))
         try:
             await self.app.active_context.tick()
         except Exception:
@@ -1405,12 +1416,6 @@ class Dispatcher:
             log.exception("could not look at news to pass on")
         await self.openers.maybe(self.now())
         await self.app.assistant.tick(self.now())
-        if self._closing:
-            return
-        try:
-            await self.app.self_work.tick()
-        except Exception:
-            log.exception("could not check self-directed work")
 
     async def _poll_chats(self) -> list[asyncio.Task]:
         if self.app.owner_id is None:

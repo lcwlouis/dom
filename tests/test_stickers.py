@@ -258,7 +258,8 @@ async def test_a_failing_sticker_refresh_does_not_stop_jobs_or_openers_in_the_sa
     app.dispatch.jobs.register("probe", lambda local, habits: True, job)
     monkeypatch.setattr(app.dispatch.openers, "maybe", maybe)
     await app.dispatch._background_jobs()
-    assert ran == ["job", "opener"]
+    await drain_dispatch(app.dispatch)  # the daily jobs run on their own
+    assert sorted(ran) == ["job", "opener"]
 
 
 def texts(cached):
