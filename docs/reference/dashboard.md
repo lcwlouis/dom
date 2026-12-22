@@ -71,8 +71,9 @@ model. See the [configuration reference](configuration.md#models).
 
 Three pages sit outside the menu:
 
-- **Search** (`/app/search`): the search box's results over chats, memory, briefs, reminders, tasks, skills and
-  plugins, with `mode=meaning` for meaning instead of keywords.
+- **Search** (`/app/search`): the search box's results over chats, memory, briefs, artifacts, reminders, tasks,
+  skills and plugins, with `mode=meaning` for meaning instead of keywords. Artifacts match by the words in their title in
+  both modes, and a result opens the current version.
 - **Waiting for you** (`/app/waiting`): everything Dom won't do until you say so, secret requests included.
 - **Enter secret** (`/app/secret`): the secure entry form a secret card links to. Its one-time token travels in the
   link's `#` part, so it never reaches a server log, and the page removes it from the address bar at once. If

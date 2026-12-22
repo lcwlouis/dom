@@ -254,11 +254,17 @@ The dashboard's search box covers chats (FTS5), memory files, briefs, reminders,
 owner-only. Messages from the owner DM show in full; a message from any other chat comes back as a one-line preview, and
 the API sends no more than that.
 
-Dom's `search` tool follows the scope. In the owner DM it covers the same items as the dashboard. In a friend's DM or a
-group it searches that chat's own history and the note lines of the knowledge index that chat may see: `MEMORY.md`
-lines, that chat's own note (whatever its lines are tagged), the notes of people present, and place, project and goal
-lines tagged for that chat or `{any}` (an untagged line in those notes is for the owner DM only). `private/` and other
-chats' lines cannot surface, whatever the model asks for. The code checks the scope on every call.
+The dashboard's search also finds the owner's private artifacts by title. It returns the title and whether it is a
+document or code, never any of the text, and it leaves out older versions and deleted artifacts. Titles are matched by
+words only and stay out of the meaning index. The card Dom sent for an artifact is a message in the owner DM, so its line
+(the title and version) still shows under Chats, after a deletion too.
+
+Dom's `search` tool follows the scope. In the owner DM it covers the same items as the dashboard except artifacts, which
+he opens only through his `artifact` tool, in the chat or thread they came from. In a friend's DM or a group it searches
+that chat's own history and the note lines of the knowledge index that chat may see: `MEMORY.md` lines, that chat's own
+note (whatever its lines are tagged), the notes of people present, and place, project and goal lines tagged for that chat
+or `{any}` (an untagged line in those notes is for the owner DM only). `private/` and other chats' lines cannot surface,
+whatever the model asks for. The code checks the scope on every call.
 
 The memory export is a zip of `SOUL.md`, `memory/`, `private/`, skills and presets, built off the event loop with a size
 cap. It never holds `.env`, `state.db`, transcripts or backups; use `dom backup` for a full copy. Only the owner can get it,

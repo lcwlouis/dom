@@ -3,6 +3,9 @@ and plugins. The dashboard's search box and Dom's `search` tool (owner DM only) 
 
 Privacy: the owner's DM shows in full. A message from any other chat is cut to a one-line preview here, so no caller
 can pass more than the page shows. Dom's per-chat `search_history` never comes through this module.
+
+The owner's private drafts (dom/artifacts.py) are the dashboard's alone, by title: `search_artifacts`, apart from
+`search_all`, which Dom's tool calls too.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from pathlib import Path
 
 from datetime import date, datetime, timezone
 
-from dom import briefs, notes, skills
+from dom import artifacts, briefs, notes, skills
 from dom.home import Home, _split_journal
 from dom.knowledge import LAYERED_FILE, KnowledgeIndex
 from dom.memory import migrate
@@ -282,7 +285,27 @@ async def search_all(
     return {kind: hits[:PER_KIND] for kind, hits in result.items()}
 
 
+async def search_artifacts(store: Store, owner_id: int, query: str) -> list[Hit]:
+    """The owner's private drafts whose title holds every word, last saved first, at most PER_KIND. For the dashboard
+    only: Dom opens a draft through his `artifact` tool, which keeps to the draft's own chat or thread and needs a
+    fresh request, so his search doesn't list them. Reads the Library's own list, which holds no bodies."""
+    tokens = _tokens(" ".join(query.split())[:MAX_QUERY])
+    if not tokens:
+        return []
+    return [
+        Hit("artifact", row["title"], _draft_kind(row), row["id"], row["created_at"])
+        for row in await artifacts.listing(store, owner_id) if _matches(tokens, row["title"])
+    ][:PER_KIND]
+
+
+def _draft_kind(row: dict) -> str:
+    if row["kind"] == "markdown":
+        return "Markdown document"
+    return f"Code draft · {row['language']}" if row["language"] else "Code draft"
+
+
+# Every kind the dashboard shows, in its order.
 LABELS = {
-    "chat": "Chats", "memory": "Memory", "brief": "Briefs", "reminder": "Reminders", "task": "Desktop tasks",
-    "skill": "Skills", "plugin": "Plugins",
+    "chat": "Chats", "memory": "Memory", "brief": "Briefs", "artifact": "Artifacts", "reminder": "Reminders",
+    "task": "Desktop tasks", "skill": "Skills", "plugin": "Plugins",
 }

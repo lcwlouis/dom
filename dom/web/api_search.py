@@ -1,5 +1,6 @@
-"""JSON API for the dashboard's search box: one query over chats, memory files, briefs, reminders, desktop tasks,
-skills and plugins (dom/global_search.py). Another chat's messages arrive as one-line previews only."""
+"""JSON API for the dashboard's search box: one query over chats, memory files, briefs, private drafts (by title),
+reminders, desktop tasks, skills and plugins (dom/global_search.py). Another chat's messages arrive as one-line previews
+only."""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ GUARDED_GETS = {"/api/search"}  # same-site browsers only
 
 PAGES = {
     "chat": "/app", "memory": "/app/memory", "brief": "/app/work/briefs", "reminder": "/app/work/reminders",
-    "task": "/app/work", "skill": "/app/work/own-work", "plugin": "/app/system/plugins",
+    "task": "/app/work", "skill": "/app/work/own-work", "plugin": "/app/system/plugins", "artifact": "/app/work/artifacts",
 }
 
 
@@ -28,6 +29,8 @@ def _href(hit: global_search.Hit) -> str:
         return f"{PAGES['memory']}?file={quote(hit.ref, safe='')}"
     if hit.kind == "task":  # the Work page opens the task's details
         return f"{PAGES['task']}?task={quote(hit.ref, safe='')}"
+    if hit.kind == "artifact":  # no version: the reader opens whichever one is current by then
+        return f"{PAGES['artifact']}?id={quote(hit.ref, safe='')}"
     if hit.kind == "reminder":
         return f"{PAGES['reminder']}?id={quote(hit.ref, safe='')}"
     if hit.kind == "chat":  # the conversation itself, opened on that chat in Chat
@@ -52,6 +55,7 @@ async def search(
     found = await global_search.search_all(
         app.store, app.home, q, titles, mode=mode, knowledge=app.knowledge, layered=layered,
     )
+    found["artifact"] = await global_search.search_artifacts(app.store, app.owner_id, q)
     groups = {
         kind: [
             {
@@ -71,7 +75,8 @@ async def search(
         "mode": mode,  # the mode the search ran in
         "meaning_off": meaning_off,  # a meaning search was asked for, but no meaning index is set up
         "groups": [
-            {"kind": kind, "label": global_search.LABELS[kind], "hits": hits} for kind, hits in groups.items() if hits
+            {"kind": kind, "label": label, "hits": groups[kind]}
+            for kind, label in global_search.LABELS.items() if groups[kind]
         ],
     }
 
