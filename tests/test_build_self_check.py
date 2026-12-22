@@ -491,6 +491,26 @@ async def test_try_again_carries_the_page_spec(make_app, records):
     assert started[0]["page"] == projects.check_page_spec(page)
 
 
+async def test_page_and_acceptance_pin_the_same_check_image_even_if_the_tag_moves(make_app, monkeypatch):
+    checker = checks.Docker(make_app().config)
+    images = iter(["invalid", "sha256:" + "a" * 64, "sha256:" + "b" * 64])
+    inspected = []
+
+    async def inspect(*args):
+        assert args[:2] == ("image", "inspect")
+        inspected.append(next(images))
+        await asyncio.sleep(0)
+        return 0, inspected[-1].encode()
+
+    monkeypatch.setattr(checker, "_docker", inspect)
+    with pytest.raises(checks.CheckError):
+        await checker.prepare()
+    assert checker.image is None
+    await asyncio.gather(checker.prepare(), checker.prepare())
+    assert checker.image == "sha256:" + "a" * 64
+    assert len(inspected) == 2  # one failed inspection, one successful pin
+
+
 async def test_live_calls_and_acceptance_split_storage_by_one_rule(monkeypatch, tmp_path):
     """A live call of a plugin's tool stores by the same rule acceptance uses (runner.storage_partition): a group or
     a friend's DM its own blob, the owner's DM the plugin's one."""

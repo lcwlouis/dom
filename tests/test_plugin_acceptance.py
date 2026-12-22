@@ -223,6 +223,9 @@ def measured_accept(plugin, spec, *, opens, presses, confirms):
     assert len(timings["confirm"]) == len(timings["confirm_reply"]) == confirms
     assert len(timings["storage_reply"]) > 1
     assert len(timings["settle"]) == len(timings["quiet"]) == opens + presses + confirms
+    # All presses in the built-in form are local Edit or Save actions. Opening a
+    # page, confirming, and every click in a plugin-supplied frame still wait.
+    assert timings["quiet"].count(0) == (presses if plugin.manifest.page.uploads else 0)
     assert all(idle <= elapsed for idle, elapsed in zip(timings["quiet"], timings["settle"]))
     assert 0 < sum(timings["quiet"]) < timings["total"][0]
     print(plugin.manifest.name, "seconds")
@@ -232,6 +235,40 @@ def measured_accept(plugin, spec, *, opens, presses, confirms):
             later = f" later median {median(values[1:]):.4f}" if len(values) > 1 else ""
             print(f"{phase} x{len(values)} sum {sum(values):.4f} first {values[0]:.4f}{later}")
     return found
+
+
+def test_template_click_drains_browser_events_and_keeps_the_wait_if_a_call_arrives(monkeypatch):
+    from dom.desktop import check_helper as helper
+
+    now = 0.0
+    monkeypatch.setattr(helper, "time", SimpleNamespace(monotonic=lambda: now))
+    for began_call in (False, True):
+        calls = helper.Calls(timings={"quiet": [], "settle": []})
+        seen = []
+        start = now
+
+        def next_event(timeout):
+            nonlocal now
+            if not seen:
+                now += 0.01
+                if began_call:
+                    calls.last = now
+                return "browser event"
+            # A blocking check may wait for the quiet period, a drain may not.
+            if began_call:
+                assert timeout > 0
+            else:
+                assert timeout == 0
+            now += timeout
+            raise helper.queue.Empty
+
+        watcher = SimpleNamespace(event=lambda cdp, event: seen.append(event))
+        helper.settle(SimpleNamespace(events=SimpleNamespace(get=next_event)), [watcher], calls, local_since=start)
+        assert seen == ["browser event"]
+        if began_call:
+            assert calls.timings["quiet"][0] >= helper.PAGE_SETTLE_SECONDS
+        else:
+            assert calls.timings["quiet"] == [0]
 
 
 def test_late_reply_restarts_the_full_quiet_wait(monkeypatch):

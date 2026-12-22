@@ -179,6 +179,42 @@ def test_a_silent_docker_daemon_is_named_and_the_cli_gets_a_minimal_environment(
     assert set(docker.envs[0]) <= set(container_runner.DOCKER_ENV)
 
 
+@pytest.mark.parametrize("exit_code", [0, 1, None])
+def test_only_a_clean_completed_exchange_uses_docker_auto_removal(tmp_path, monkeypatch, exit_code):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from dom.plugins.manifest import read_plugin
+    from test_plugins import write_plugin
+
+    instance = runner(tmp_path)
+    calls = []
+    snapshot = read_plugin(write_plugin(tmp_path))
+
+    def start(argv, **kwargs):
+        assert "--rm" in argv
+        calls.append(("run", option(argv, "--name")))
+        return SimpleNamespace(returncode=exit_code, stderr=BytesIO())
+
+    def answer(*args, **kwargs):
+        if exit_code != 0:
+            raise plugin_runner.PluginError("unfinished")
+        return "ok"
+
+    monkeypatch.setattr(instance, "_sweep", lambda: calls.append(("sweep", None)))
+    monkeypatch.setattr(instance, "remove", lambda name: calls.append(("remove", name)))
+    monkeypatch.setattr(instance, "_image_lost", lambda: None)
+    monkeypatch.setattr(container_runner.subprocess, "Popen", start)
+    monkeypatch.setattr(container_runner, "exchange", answer)
+    if exit_code == 0:
+        assert instance._container(snapshot, b"{}\n", False) == "ok"
+    else:
+        with pytest.raises(plugin_runner.PluginError, match="unfinished"):
+            instance._container(snapshot, b"{}\n", False)
+    assert [verb for verb, _ in calls[:2]] == ["sweep", "run"]
+    assert calls[2:] == ([] if exit_code == 0 else [("remove", calls[1][1])])
+
+
 def test_the_container_is_removed_even_when_removal_hangs(tmp_path):
     calls = []
 

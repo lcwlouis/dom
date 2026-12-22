@@ -709,16 +709,23 @@ def close_target(cdp, target):
         pass
 
 
-def settle(cdp, watchers, calls, waiting=None):
+def settle(cdp, watchers, calls, waiting=None, *, local_since=None):
     """Hand the browser's events to every tab's `Width` until the tab `waiting` on (if any) has loaded and the page's
     calls have been quiet a while, or the limits pass."""
     started = time.monotonic()
     end = started + PAGE_LOAD_SECONDS
     since = None if waiting is not None else time.monotonic()
     while time.monotonic() < end:
+        # A synchronous button in Dom's own form has already finished by
+        # Runtime.evaluate. Drain its browser events, including any errors.
+        # If a call overlapped, fall back to the ordinary full quiet period.
+        local = local_since is not None and waiting is None and not calls.busy and calls.last <= local_since
         try:
-            message = cdp.events.get(timeout=0.1)
+            message = cdp.events.get(timeout=0 if local else 0.1)
         except queue.Empty:
+            if local and not calls.busy and calls.last <= local_since:
+                since = None  # no idle tail to record for a synchronous action
+                break
             message = None
         if message is not None:
             for found in watchers:
@@ -1057,7 +1064,12 @@ def accept(req):
             elif do == "press":
                 _, session, found = tabs[tab]
                 pressed = in_frame(cdp, session, found, PRESS % json.dumps(step))
-                settle(cdp, [item[2] for item in tabs.values()], calls)
+                # Only a validated upload template has an empty frame. Edit
+                # fills fields and Save opens a sheet. The confirmation below
+                # writes, and needs the full wait just like every custom frame.
+                local = (spec["frame"] == "" and step.get("names") and pressed == "pressed"
+                         and step.get("label") in ("Edit", "Save"))
+                settle(cdp, [item[2] for item in tabs.values()], calls, local_since=started if local else None)
                 if timings is not None:
                     timings["press"].append(time.monotonic() - started)
                 if step.get("label") == "Save" and step.get("names"):

@@ -115,6 +115,7 @@ class Docker:
         self.config = config
         self._run = run
         self.image: str | None = None
+        self._pin = asyncio.Lock()
 
     async def _docker(self, *args: str) -> tuple[int, bytes]:
         """One docker CLI call, given DOCKER_SECONDS: a daemon that hangs can't hold the checks (or a cleanup) forever."""
@@ -133,11 +134,14 @@ class Docker:
 
     async def prepare(self) -> None:
         """Pin the image by its id once per build, so every container of the checks comes from the same one."""
-        code, output = await self._docker("image", "inspect", "--format", "{{.Id}}", self.config.desktop.image)
-        image = output.decode(errors="replace").strip()
-        if code or not IMAGE_ID.fullmatch(image):
-            raise CheckError("runner")
-        self.image = image
+        async with self._pin:
+            if self.image is not None:
+                return
+            code, output = await self._docker("image", "inspect", "--format", "{{.Id}}", self.config.desktop.image)
+            image = output.decode(errors="replace").strip()
+            if code or not IMAGE_ID.fullmatch(image):
+                raise CheckError("runner")
+            self.image = image
 
     def argv(self, action: str, request: dict, *, name: str, user: tuple[int, int], src: Path | None,
              network: str, limit: int) -> list[str]:
