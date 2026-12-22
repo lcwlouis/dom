@@ -34,6 +34,7 @@ class HeldRoute:
     def __init__(self):
         self.asked, self.cancelled, self._gates, self._open = [], [], {}, False
         self.says = "A picture of {}."
+        self.unavailable = False
 
     def let_go(self, *files):
         self._open = self._open or not files
@@ -52,6 +53,8 @@ class HeldRoute:
         except asyncio.CancelledError:
             self.cancelled.append(name)
             raise
+        if self.unavailable:
+            return httpx.Response(503)
         return httpx.Response(200, json={
             "choices": [{"message": {"content": self.says.format(name)}}],
             "usage": {"prompt_tokens": 20, "completion_tokens": 4, "cost": 0.001},
@@ -195,7 +198,25 @@ async def test_the_photo_being_described_when_the_wait_ends_is_kept_and_no_other
     assert route.asked == ["p1", "p2"]  # the third is not started by anything left behind
 
 
-async def test_a_turn_cancelled_while_it_waits_leaves_only_the_photo_already_sent(away):
+def joining_description(monkeypatch, app, count=1):
+    """Wait until the other callers actually share the pending job."""
+    joined = asyncio.Event()
+    describing = app.dispatch.native.describing
+
+    def observe(*args):
+        nonlocal count
+        job = describing(*args)
+        if job is not None:
+            count -= 1
+            if not count:
+                joined.set()
+        return job
+
+    monkeypatch.setattr(app.dispatch.native, "describing", observe)
+    return joined
+
+
+async def test_a_turn_cancelled_while_it_waits_leaves_only_the_photo_already_sent(away, monkeypatch):
     app, route = await away()
     await unread(app, 1, 2)
     turn = asyncio.create_task(app.dispatch._describe_unread_media(GROUP))
@@ -203,8 +224,9 @@ async def test_a_turn_cancelled_while_it_waits_leaves_only_the_photo_already_sen
     turn.cancel()  # a newer message, or /sleep
     with pytest.raises(asyncio.CancelledError):
         await turn
+    joined = joining_description(monkeypatch, app)
     restarted = asyncio.create_task(app.dispatch._describe_unread_media(GROUP))  # joins it, then goes on in its own wait
-    await asyncio.sleep(0.02)
+    await asyncio.wait_for(joined.wait(), 3)
     assert route.asked == ["p1"] and not route.cancelled
     route.let_go()
     await restarted
@@ -224,7 +246,7 @@ async def test_stopping_dom_ends_a_description_left_running(away):
 
 # --- one call per photo --------------------------------------------------------------------------------------------------
 
-async def test_everyone_who_wants_a_photo_shares_the_one_call(away):
+async def test_everyone_who_wants_a_photo_shares_the_one_call(away, monkeypatch):
     app, route = await away()
     dispatch = app.dispatch
     await dispatch.presence.go_online(GROUP, parse_habits(""))
@@ -232,12 +254,13 @@ async def test_everyone_who_wants_a_photo_shares_the_one_call(away):
     msg = SimpleNamespace(chat_id=GROUP, msg_id=1, is_bot=False, media=stored(app))
     dispatch.describe_media(msg)  # it arrives...
     await until(lambda: route.asked)
+    joined = joining_description(monkeypatch, app, count=4)
     others = [asyncio.create_task(work) for work in (
         dispatch._describe_for_triage(SimpleNamespace(trace=turn_log.TurnTrace()), msg),
         dispatch._describe_unread_media(GROUP), dispatch._describe_memory_media(GROUP),
         dispatch.native._describe_now(GROUP, 1, msg.media),
     )]
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(joined.wait(), 3)
     assert not any(task.done() for task in others)
     route.let_go()
     await asyncio.gather(*others)
@@ -246,13 +269,14 @@ async def test_everyone_who_wants_a_photo_shares_the_one_call(away):
     assert len(dispatch._media_times[GROUP]) == 1  # and one of the chat's descriptions was used, not five
 
 
-async def test_the_pass_after_the_reply_does_not_pay_again_for_what_the_catch_up_left_running(away):
+async def test_the_pass_after_the_reply_does_not_pay_again_for_what_the_catch_up_left_running(away, monkeypatch):
     app, route = await away(sees=("text", "image"))
     await unread(app, 1, 2, 3)  # two fit the prompt as they are; the oldest needs words
     await catch_up_too_slow(app, route, "p1")
     window = await app.store.get_recent_chat_window(GROUP)
+    joined = joining_description(monkeypatch, app)
     app.dispatch.native.describe_aged(GROUP, window)
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(joined.wait(), 3)
     route.let_go()
     await drain_dispatch(app.dispatch)
     assert route.asked == ["p1", "p2", "p3"]
@@ -262,7 +286,30 @@ async def test_the_pass_after_the_reply_does_not_pay_again_for_what_the_catch_up
     assert route.asked == ["p1", "p2", "p3"]
 
 
-async def test_a_caller_the_cap_spares_is_not_held_to_a_background_jobs_refusal(away):
+@pytest.mark.parametrize("unavailable", [False, True], ids=["empty-answer", "retry-refused"])
+async def test_joining_a_failed_background_call_does_not_send_twice(away, monkeypatch, unavailable):
+    app, route = await away(chat=OWNER)
+    await unread(app, 1, chat=OWNER)
+    route.says = ""
+    if unavailable:
+        route.unavailable = True
+        # The cap closes after the first provider request, before its own retry.
+        app.dispatch.background_allowed = lambda chat_id: asyncio.sleep(0, not route.asked)
+    memory = asyncio.create_task(app.dispatch._describe_memory_media(OWNER))
+    await until(lambda: route.asked)
+    joined = joining_description(monkeypatch, app)
+    catch_up = asyncio.create_task(app.dispatch._describe_unread_media(OWNER))
+    try:
+        await asyncio.wait_for(joined.wait(), 3)
+    finally:
+        route.let_go()
+        await asyncio.gather(memory, catch_up)
+    assert route.asked == ["p1"]
+    assert len(app.dispatch._media_times[OWNER]) == 1
+    assert stored(app, chat=OWNER)["description"] is None
+
+
+async def test_a_caller_the_cap_spares_is_not_held_to_a_background_jobs_refusal(away, monkeypatch):
     app, route = await away(chat=OWNER)
     await unread(app, 1, chat=OWNER)
     route.let_go()
@@ -279,8 +326,9 @@ async def test_a_caller_the_cap_spares_is_not_held_to_a_background_jobs_refusal(
     app.bot.download, app.dispatch.background_allowed = slow, over_the_monthly_cap
     memory = asyncio.create_task(app.dispatch._describe_memory_media(OWNER))
     await until(lambda: fetching)
+    joined = joining_description(monkeypatch, app)
     catch_up = asyncio.create_task(app.dispatch._describe_unread_media(OWNER))
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(joined.wait(), 3)
     assert fetching == ["p1"]  # joined, not doubled
     ready.set()
     await asyncio.gather(memory, catch_up)

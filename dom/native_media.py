@@ -21,6 +21,7 @@ import json
 import logging
 from collections import OrderedDict
 from collections.abc import Coroutine
+from enum import Enum, auto
 from functools import partial
 from typing import TYPE_CHECKING, Any, AsyncContextManager
 
@@ -105,6 +106,12 @@ def cut_line(watched: dict) -> str:
     )
 
 
+class DescriptionResult(Enum):
+    FINISHED = auto()  # including a failed provider call, which the waiting turn must not repeat
+    CHAT_LIMIT = auto()
+    BACKGROUND_REFUSED = auto()
+
+
 class NativeMedia:
     def __init__(self, dispatcher: Dispatcher):
         self.d = dispatcher
@@ -119,7 +126,7 @@ class NativeMedia:
         # Jobs running now, by the file they are for (`_key`), each shared by whoever needs it.
         self._watches: dict[MediaKey, asyncio.Task] = {}  # clips being watched
         self._summaries: dict[MediaKey, asyncio.Task] = {}  # clips being described from their strips
-        self._descriptions: dict[MediaKey, tuple[asyncio.Task, bool]] = {}  # files being described, and if in the background
+        self._descriptions: dict[MediaKey, asyncio.Task[DescriptionResult]] = {}
 
     # --- what the chat route takes ---
 
@@ -303,7 +310,7 @@ class NativeMedia:
         for cache in (self._bytes, self._strips, self._aged):
             for key in [key for key in cache if key[0] == chat_id]:
                 del cache[key]
-        jobs = [*self._watches.items(), *self._summaries.items(), *((key, job) for key, (job, _) in self._descriptions.items())]
+        jobs = [*self._watches.items(), *self._summaries.items(), *self._descriptions.items()]
         for key, job in jobs:
             if key[0] == chat_id:
                 job.cancel()
@@ -523,19 +530,19 @@ class NativeMedia:
                 return await self.summarise(chat_id, msg_id, current, request)
         return await describer.describe(media, request=request)
 
-    def describing(self, chat_id: int, msg_id: int, media: dict) -> tuple[asyncio.Task, bool] | None:
-        """The job describing this file now, if one is, and whether it is held to the background's spend limits."""
+    def describing(self, chat_id: int, msg_id: int, media: dict) -> asyncio.Task[DescriptionResult] | None:
+        """The job describing this file now, if one is."""
         return self._descriptions.get(self._key(chat_id, msg_id, media))
 
     def start_describing(
-        self, chat_id: int, msg_id: int, media: dict, work: Coroutine[Any, Any, bool], *, background: bool,
-    ) -> asyncio.Task:
+        self, chat_id: int, msg_id: int, media: dict, work: Coroutine[Any, Any, DescriptionResult],
+    ) -> asyncio.Task[DescriptionResult]:
         """Run `work` as the one job describing this file. It belongs to no caller, so one that stops waiting (the
         catch-up wait is over, a newer message restarted the turn) leaves it to store what is already being paid for;
         it ends early only with Dom, or with its chat (`forget_chat`)."""
         key = self._key(chat_id, msg_id, media)
         task = self.d._spawn(work)
-        self._descriptions[key] = task, background
+        self._descriptions[key] = task
         task.add_done_callback(lambda _: self._descriptions.pop(key, None))
         return task
 

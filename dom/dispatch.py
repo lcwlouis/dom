@@ -58,7 +58,7 @@ from dom.memory_pass import BATCH_SIZE as MEMORY_BATCH_SIZE
 from dom.memory_pass import MemoryPass
 from dom.notice import shorten
 from dom.models import IncomingMessage, Scope, StoredMessage
-from dom.native_media import NativeMedia
+from dom.native_media import DescriptionResult, NativeMedia
 from dom.openers import Openers
 from dom.think_more import NOW_NOTE as THINK_NOW_NOTE, ThinkMore
 from dom.provider_budget import ProviderBudgetNotices
@@ -1186,6 +1186,7 @@ class Dispatcher:
     @asynccontextmanager
     async def _media_request(
         self, chat_id: int, *, background: bool = False, source: tuple[int, dict] | None = None,
+        on_background_refusal: Callable[[], None] | None = None,
     ) -> AsyncIterator[None]:
         """A media model call for a chat. Work Dom does on his own (aged media, the memory pass, the look before a send)
         passes `background`, so the monthly cap and area limits apply to it even in the owner DM; the daily cap does not."""
@@ -1194,10 +1195,16 @@ class Dispatcher:
             # Check the file again at the point of use, including a provider retry.
             if source is not None and not await self.app.store.holds_media(chat_id, *source):
                 return False
-            return await (self.background_allowed if background else self.model_allowed)(chat_id)
+            permitted = await (self.background_allowed if background else self.model_allowed)(chat_id)
+            if background and not permitted and on_background_refusal is not None:
+                on_background_refusal()
+            return permitted
 
         with model_request("media", chat_id, allowed):
             await check_model_allowed()
+            # Only a refusal before entering the request can safely be retried.
+            # A later check (e.g. at a fallback provider) may follow a paid call.
+            on_background_refusal = None
             yield
 
     async def _describe(self, chat_id: int, msg_id: int, media: dict, *, background: bool = False) -> bool:
@@ -1210,19 +1217,18 @@ class Dispatcher:
         while not self._closing:
             # Reserve the job before even the first store read. A caller resuming from an
             # earlier read could otherwise miss a job that has already written its result.
-            running = self.native.describing(chat_id, msg_id, media)
-            if running is None:
-                job, in_background = self._start_describing(chat_id, msg_id, dict(media), background), background
-            else:
-                job, in_background = running
+            job = self.native.describing(chat_id, msg_id, media)
+            if job is None:
+                job = self._start_describing(chat_id, msg_id, dict(media), background)
             await asyncio.wait({job})
             if job.cancelled():
                 return True
-            if not job.result():
+            result = job.result()
+            if result is DescriptionResult.CHAT_LIMIT:
                 return False
-            if background or not in_background:
+            if background or result is not DescriptionResult.BACKGROUND_REFUSED:
                 return True
-            # Its background limits may have refused it. They don't hold for this caller, who tries if nothing came of it.
+            # A foreground caller has its own spend check. Join any other caller already retrying.
         return True
 
     def _start_describing(self, chat_id: int, msg_id: int, media: dict, background: bool) -> asyncio.Task:
@@ -1249,28 +1255,35 @@ class Dispatcher:
 
         with turn_log.track(own) if own is not None else nullcontext():
             job = self.native.start_describing(
-                chat_id, msg_id, media, self._describe_file(chat_id, msg_id, media, background), background=background,
+                chat_id, msg_id, media, self._describe_file(chat_id, msg_id, media, background),
             )
         if own is not None:
             job.add_done_callback(hand_over)
         return job
 
-    async def _describe_file(self, chat_id: int, msg_id: int, media: dict, background: bool) -> bool:
+    async def _describe_file(self, chat_id: int, msg_id: int, media: dict, background: bool) -> DescriptionResult:
+        result = DescriptionResult.FINISHED
+
+        def refused() -> None:
+            nonlocal result
+            result = DescriptionResult.BACKGROUND_REFUSED
+
         try:
             if not await self.app.store.holds_media(chat_id, msg_id, media, undescribed=True):
-                return True
+                return DescriptionResult.FINISHED
             if not self._media_budget(chat_id):
-                return False
+                return DescriptionResult.CHAT_LIMIT
             # a clip shown as frame strips is described from them, else the media model describes the file whole
-            description = await self.native.describe(
-                chat_id, msg_id, media, self._media_request(chat_id, background=background, source=(msg_id, media)),
+            request = self._media_request(
+                chat_id, background=background, source=(msg_id, media), on_background_refusal=refused,
             )
+            description = await self.native.describe(chat_id, msg_id, media, request)
             if description:  # a key shown in a screenshot or read out in a voice note is masked as a pasted one is
                 description, _ = await secret_guard.masked(self.app, description)
             await self.app.store.set_media_description(chat_id, msg_id, description, media=media)
         except Exception:
             log.exception("could not record media description in chat %s", chat_id)
-        return True
+        return result
 
     async def _note_failure(
         self, chat_id: int, category: str, text: str, *, thread_id: int | None = None,
