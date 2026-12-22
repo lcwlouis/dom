@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import tempfile
 from types import SimpleNamespace
 
 import pytest
 
+import desktop_nav_harness as harness
 from desktop_nav_harness import ChromiumSandbox, ScriptedNavigationModel, require_working_browser, run_navigation_scenario
 from dom.desktop import check_helper as helper
 from dom.desktop import navigation
@@ -81,6 +83,111 @@ async def play(make_app, cdp, tmp_path, variant, *steps, **options):
 
 def rows(trace):
     return trace.metadata["final_oracle"]["rows"]
+
+
+@pytest.fixture
+def game_pages(tmp_path, monkeypatch):
+    # Variations on the same local fixture, with a real browser and a counting HTTP server.
+    root = tmp_path / "variations"
+    shutil.copytree(harness.FIXTURES_DIR / "word_game", root / "word_game")
+    monkeypatch.setattr(harness, "FIXTURES_DIR", root)
+    return root / "word_game"
+
+
+async def test_a_game_event_registration_is_not_a_guess(make_app, cdp_browser, tmp_path, game_pages, monkeypatch):
+    page = game_pages / "server.html"
+    page.write_text(page.read_text().replace("Submit guess", "Join trivia night"))
+    monkeypatch.setitem(harness.SCENARIO_SPECS["word_game"], "brief_template",
+                        "Open {url} and sign me up for Thursday's trivia night with team Crane.")
+    cards = []
+    trace = await play(make_app, cdp_browser, tmp_path, "server", *guess("CRANE"), FROZE, ("read_page", {}),
+                       *guess("PLUMB"), finish("partial"), on_handoff=owner_taps_done(cards))
+    assert len(cards) == 1
+    assert [json.loads(post)["guess"] for post in trace.metadata["final_oracle"]["guess_posts"]] == ["CRANE"]
+
+
+@pytest.mark.parametrize("input_type", ["button", "text"])
+async def test_ordinary_interactions_do_not_disguise_a_repeat(make_app, cdp_browser, tmp_path, game_pages, input_type):
+    page = game_pages / "captured_write.html"
+    if input_type == "button":
+        page.write_text(page.read_text().replace("<h1>", '<button id="close" type="button">×</button><h1>'))
+        start = ("click", {"selector_or_index": "#close"})
+    else:
+        page.write_text(page.read_text().replace('<label for="guess">', '<input id="player"><label for="guess">'))
+        start = ("fill", {"selector": "#player", "text": "Rin"})
+    trace = await play(make_app, cdp_browser, tmp_path, "captured_write", start, *guess("CRANE"), *guess("CRANE"),
+                       finish("partial"))
+    assert len(rows(trace)) == 1
+    assert [json.loads(post)["guess"] for post in trace.metadata["final_oracle"]["guess_posts"]] == ["CRANE"]
+
+
+@pytest.mark.parametrize("variant", ["local", "server"])
+async def test_default_button_and_enter_are_one_control(make_app, cdp_browser, tmp_path, variant):
+    cards = []
+    first = (*guess("CRANE"), FROZE, ("read_page", {})) if variant == "server" else guess("CRANE")
+    trace = await play(make_app, cdp_browser, tmp_path, variant, *first, *guess("PLATE", ("press", {"key": "Enter"})),
+                       *guess("PLUMB"), finish("partial"), on_handoff=owner_taps_done(cards))
+    assert len(cards) == (1 if variant == "server" else 0)
+    assert [row.split(" - ")[0] for row in rows(trace)] == ["Guess 1: CRANE", "Guess 2: PLATE", "Guess 3: PLUMB"]
+
+
+async def test_keyboard_game_without_submit_in_the_text(make_app, cdp_browser, tmp_path, game_pages):
+    page = game_pages / "keys.html"
+    page.write_text(page.read_text().replace("to submit it", "to try it"))
+
+    def keys(word):
+        return *(("press", {"key": letter}) for letter in word), ("press", {"key": "Enter"}), ("read_page", {})
+
+    trace = await play(make_app, cdp_browser, tmp_path, "keys", *keys("crane"), *keys("crane"), finish("partial"))
+    assert len(rows(trace)) == 1
+    assert any("entry you already made" in step.observation for step in trace.steps)
+
+
+async def test_form_probe_distinguishes_local_quiz_questions_and_excludes_secrets(cdp_browser, tmp_path):
+    with harness.FixtureServer(tmp_path) as server:
+        browser = ChromiumSandbox(cdp_browser, server)
+        url = server.url_for("word_game", "local")
+
+        async def probe(selector="#send"):
+            return await browser.navigation_probe(selector, [], expected_url=url, baseline=True)
+
+        try:
+            await browser.navigate(url)
+            browser._eval("""document.body.innerHTML = `
+                <h2>Question 1 of 3</h2><form>
+                <input type="radio" name="tf" checked value="True">
+                <input type="radio" name="tf" value="False">
+                <button id="send">Submit answer</button></form>`""")
+            first = await probe()
+            assert first["entered"] == ["True"] and first["question"] == 1
+            state = Navigation()
+            state.begin_submit(url, None, "#send", brief="Play the quiz", snapshot=first)
+            assert state.turn_based
+            state.release_entry(Unproven.SHOWN)
+            assert state.repeats_entry(url, first, submits=True)
+            browser._eval("document.querySelector('h2').innerText = 'Question 2 of 3'")
+            second = await probe()
+            assert not state.repeats_entry(url, second, submits=True)
+            state.unproven = Unproven.SENT
+            assert state.repeats_entry(url, second, submits=True)
+            browser._eval("""document.querySelector('form').innerHTML = `
+                <input id="guess" value="crane">
+                <button id="send" formmethod="post">Submit guess</button>`""")
+            post = await probe("#guess")
+            assert post["target"]["method"] == "post"
+            state.begin_submit(url, None, "#guess", brief="Play the word game", snapshot=post)
+            assert not state.turn_based
+            browser._eval("document.querySelector('button').removeAttribute('formmethod')")
+            for hint in ('type="password"', 'autocomplete="one-time-code"', 'aria-label="Secret"', 'id="token"'):
+                browser._eval(f"""document.querySelector('form').insertAdjacentHTML('beforeend',
+                    '<input {hint} value="private-test-value">')""")
+                unsafe = await probe()
+                assert "private-test-value" not in json.dumps(unsafe) and unsafe["entered"] is None
+                state.begin_submit(url, None, "#send", brief="Play the word game", snapshot=unsafe)
+                assert not state.turn_based
+                browser._eval("document.querySelector('form').lastElementChild.remove()")
+        finally:
+            browser.close()
 
 
 # ---- a game whose turns stay on the page ---------------------------------------------------------------------------------
@@ -571,6 +678,37 @@ def test_forms_payments_and_records_are_never_treated_as_a_turn(changes, turn):
     assert state.held is not turn
 
 
+@pytest.mark.parametrize("brief,button", [
+    ("Sign me up for trivia night", "Join trivia night"), ("RSVP to the quiz night", "Submit answer"),
+    ("Enter the crossword contest", "Send answer"), ("Enter the prize quiz", "Submit answer"),
+    ("Leave a five star review for the game", "Rate the game"), ("Play the word game", "Enter the prize game"),
+    ("Play the quiz", "Join quiz"), ("Play the game", "Submit game rating"),
+    ("Look up the rules for the word game", "Submit guess"), ("Play the game", "Submit a game review"),
+])
+def test_an_event_or_record_cannot_be_released_as_a_turn(brief, button):
+    state = held(brief, target={"text": button})
+    state.owner_looked()
+    state.page_read("https://example.org/")
+    assert state.held and not state.turn_based
+
+
+def test_multifield_entries_keep_dom_order_and_repeated_values():
+    state = held(values=("1", "2", "1", "3"))
+    state.release_entry(Unproven.SHOWN)
+    for code in ("3211", "1123", "1213", "1223"):
+        snap = {"prefilled": list(code), "prefilled_complete": True}
+        assert state.repeats_entry("https://example.org/", snap, submits=True) == (code == "1213")
+
+
+def test_a_numeric_key_can_extend_a_previous_guess():
+    state = held(values=("1",))
+    state.release_entry(Unproven.SHOWN)
+    state.note_key("1")
+    assert not state.repeats_entry("https://example.org/", {}, submits=False)
+    state.note_key("2")
+    assert not state.repeats_entry("https://example.org/", {}, submits=True)
+
+
 @pytest.mark.parametrize("url", ["", "https://other.example/", "https://example.org/orders",
                                  "https://example.org/?other", "https://example.org/#other"])
 def test_owner_check_does_not_transfer_to_another_page(url):
@@ -645,8 +783,22 @@ async def test_the_observer_leaves_the_page_as_it_was(cdp_browser, tmp_path):
             sandbox._eval("window.setTimeout = (cb, ms) => { window.expire = {cb, ms}; return 1; }")
             await sandbox.navigation_probe(None, [], expected_url=url, watch=("entry:third", True))
             assert sandbox._eval("expire.ms > 5000 && expire.ms <= 30000")
-            sandbox._eval("expire.cb()")
+            # A slow model can spend longer thinking than the hooks live. Finish observing before the next click.
+            sandbox._eval("""const later = performance.now() + 31000; performance.now = () => later;
+                             document.body.append('Turn over'); expire.cb()""")
             assert sandbox._eval(natives) is True
+            late = (await sandbox.navigation_probe(None, [], expected_url=url, watch=("entry:third", False)))["entry"]
+            assert late and late["changed"] and late["intact"] and late["elapsed"] >= 30 and not late["writes"]
+            assert (await sandbox.navigation_probe(None, [], expected_url=url, watch=("entry:third", False)))["entry"] is None
+            for token in ("entry:waiting", "entry:leaving"):
+                await sandbox.navigation_probe(None, [], expected_url=url, watch=(token, True))
+                sandbox._eval("{ const end = performance.now() + 31000; performance.now = () => end; document.body.append('Next') }")
+                if token == "entry:waiting":
+                    sandbox._eval("document.body.setAttribute('aria-busy', 'true'); expire.cb(); document.body.removeAttribute('aria-busy')")
+                else:
+                    sandbox._eval("expire.cb(); window.dispatchEvent(new Event('pagehide'))")
+                assert sandbox._eval(natives) is True
+                assert (await sandbox.navigation_probe(None, [], expected_url=url, watch=(token, False)))["entry"] is None
         finally:
             sandbox.close()
 

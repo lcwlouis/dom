@@ -58,11 +58,14 @@ _RECORD_WORK = re.compile(
     r"\b(?:forms?|sav(?:e|es|ing)(?!\s+(?:a\s+|the\s+)?screenshots?\b)|send(?:s|ing)?(?!\s+(?:me|us)\b)|"
     r"order(?:s|ing)?(?!\s+to\b)|buy(?:ing)?|purchas\w+|check\s?out|book(?:s|ing|ings)?|reserv\w+|pay\w*|transfer\w*|"
     r"donat\w+|regist\w+|sign\s?-?up|enrol\w*|appl(?:y|ies|ying|ications?)|publish\w*|post(?:s|ing)?|upload\w*|"
+    r"join\w*|rsvp\w*|sign\s+(?:me|us)\s+up|contests?|competitions?|prizes?|giveaways?|raffles?|entry fees?|"
+    r"reviews?|ratings?|rate|subscriptions?|payouts?|bets?|wager\w*|tournaments?|leaderboards?|"
     r"expenses?|invoices?|surveys?|feedback|requests?|claims?|tickets?|comments?|messages?|e-?mails?|records?|"
     r"accounts?|delet\w+|cancel\w*|subscri\w+|vot(?:e|es|ing)|confirm\w*|creat(?:e|es|ing)|updat(?:e|es|ing))\b",
     re.I,
 )
 _GAME = re.compile(r"\b(?:games?|puzzles?|wordle|quiz(?:zes)?|riddles?|crosswords?|trivia)\b", re.I)
+_PLAY = re.compile(r"\b(?:play|solve|guess|answer|beat|finish|complete|win|submit\s+(?:guesses|answers)|do\s+(?:the\s+)?wordle)\b", re.I)
 _GAME_CONTROL = re.compile(r"\b(?:guess(?:es)?|answer|word|tile|letter|puzzle|game|quiz|trivia)\b", re.I)
 # Words that appear while a page is still sending, or once it could not.
 _UNSETTLED = (
@@ -131,7 +134,7 @@ def is_submit(element: dict) -> bool:
             or re.search(r"\b(?:cookie|consent|privacy preferences)\b", text, re.I)
             or element.get("tag") == "a" and element.get("role") != "button"):
         return False
-    return submit_control or bool(_WRITE.search(text))
+    return submit_control or bool(_WRITE.search(text) or re.match(r"^\s*(?:join|rsvp|sign up|register)\b", text, re.I))
 
 
 def pressed_key(key: str) -> str:
@@ -147,14 +150,14 @@ def activates(key: str) -> bool:
 def game_entry(brief: str, target: dict) -> bool:
     """Require game intent and a game control. Unknown submissions keep the ordinary receipt requirement."""
     words = re.sub(r"https?://\S+", " ", brief, flags=re.I)
-    if (not _GAME.search(words) or _RECORD_WORK.search(brief)
-            or re.search(r"\b(?:do not|don['’]?t|never|without)\s+(?:play|solv|answer|guess)", words, re.I)):
+    if (not _GAME.search(words) or not _PLAY.search(words) or _RECORD_WORK.search(brief)
+            or re.search(r"\b(?:do not|don['’]?t|never|without)\s+(?:play|solv|answer|guess|beat|finish|complete|win|submit|do)", words, re.I)):
         return False
     # Enter with nothing focused goes to the page's key handler. A focused submit button needs its own label.
     if target.get("tag") in ("body", "html"):
         return True
-    label = str(target.get("text") or target.get("placeholder") or "")
-    return bool(_GAME_CONTROL.search(label) and not _RECORD_WORK.search(label))
+    label = " ".join(str(target.get(key) or "") for key in ("text", "placeholder", "submitter"))
+    return bool(_GAME_CONTROL.search(label) and not _RECORD_WORK.search(label) and not re.search(r"\bscores?\b", label, re.I))
 
 
 def is_next(element: dict) -> bool:
@@ -230,14 +233,15 @@ def submit_effect(brief: str, target: dict, requested: str | None) -> Effect:
     # The worker can request stronger proof on generic controls. It cannot
     # downgrade a payment indicated by the owner or the observed control.
     control = normalized(str(target.get("text") or ""))
+    submitter = normalized(str(target.get("submitter") or ""))
     words = set(re.findall(r"\w+", brief.casefold()))
-    action = set(re.findall(r"\w+", control))
+    action = set(re.findall(r"\w+", f"{control} {submitter}"))
     draft = "draft" in words and not words.isdisjoint({"save", "create"})
     if (requested == Effect.PAYMENT or "pay" in action or "pay" in words
             or ("payment" in action and "draft" not in action)
             or ("payment" in words and not draft)):
         return Effect.PAYMENT
-    if draft or requested == Effect.DRAFT or control in {"save draft", "save as draft", "create draft"}:
+    if draft or requested == Effect.DRAFT or {control, submitter} & {"save draft", "save as draft", "create draft"}:
         return Effect.DRAFT
     return Effect.RECORD
 
@@ -316,8 +320,8 @@ class Entry:
     """What was entered in one turn, to tell the next one from a repeat."""
 
     site: tuple
-    own: frozenset[str]  # what this run filled or typed
-    values: frozenset[str]  # with everything else the form held
+    values: tuple[str, ...]  # in page order, including repeated letters or digits
+    question: int | None
 
 
 @dataclass
@@ -428,40 +432,59 @@ class Navigation:
                 self.baseline_rows = {receipt_row(row) for row in rows}
         target = snapshot.get("target") or {}
         self.entry_key = self.entry_place(url, target)
-        self.entry_made = Entry(page_key(url)[:2], self.known_values({}), self.known_values(snapshot))
+        self.entry_made = self.current_entry(url, snapshot)
         self.entry_filled, self.typed = dict(self.filled), ""
         self.turn_based = bool(
             target and self.effect == Effect.RECORD and requested is None and not self.baseline_url
             and target.get("method") in (None, "", "get", "dialog") and (self.form_complete or not target.get("hasForm"))
-            and game_entry(brief, target)
+            and snapshot.get("entered", []) is not None and game_entry(brief, target)
         )
 
     @staticmethod
     def entry_place(url: str, target: dict) -> tuple:
+        if target.get("submit_key"):
+            return url, target["submit_key"], normalized(str(target.get("submitter") or ""))
         tag = target.get("tag")
         label = "" if tag in ("body", "html") else normalized(str(target.get("text") or ""))  # a page's text changes
         return url, tag, label
 
-    def known_values(self, snapshot: dict) -> frozenset[str]:
-        prefilled = snapshot.get("prefilled") if snapshot.get("prefilled_complete") is True else None
-        return frozenset(normalized(value) for value in [*(prefilled or []), *self.filled.values(), self.typed]
-                         if isinstance(value, str) and value.strip())
+    def current_entry(self, url: str, snapshot: dict) -> Entry:
+        # A form's current values replace our keystroke history. The same guess after a dialog
+        # closes or a prefilled field stops needing input must still compare equal.
+        if "entered" in snapshot:
+            fields = snapshot["entered"] or []
+        elif snapshot.get("prefilled_complete") is True:
+            fields = snapshot.get("prefilled") or []
+        else:
+            fields = list(self.filled.values()) or [self.typed]
+        values = tuple(" ".join(value.casefold().split()) for value in fields if isinstance(value, str))
+        question = snapshot.get("question")
+        return Entry(page_key(url)[:2], values if any(values) else (), question if type(question) is int and question > 0 else None)
 
     def note_key(self, key: str) -> None:
         if key.casefold() == "backspace":
             self.typed = self.typed[:-1]
-        elif len(key) == 1 and key.isprintable() and not key.isspace():
+        elif len(key) == 1 and key.isalnum():
             self.typed = (self.typed + key)[-160:]
 
     def repeats_entry(self, url: str, snapshot: dict, *, submits: bool) -> bool:
         """Check earlier guesses too. Another selector or an intervening guess does not permit a repeat."""
-        if not self.entries:
+        if not submits or not self.entries:
             return False
-        site = page_key(url)[:2]
-        own, values = self.known_values({}), self.known_values(snapshot)
-        unknown = submits and not values and self.unproven == Unproven.SENT
-        return any(entry.site == site and (unknown or own and own == entry.own or values and values == entry.values)
-                   for entry in self.entries)
+        new = self.current_entry(url, snapshot)
+        for entry in self.entries:
+            if new.site != entry.site:
+                continue
+            if not new.values:
+                return self.unproven == Unproven.SENT
+            # A true/false quiz can have the same answer twice. Require a different,
+            # explicit question number and never apply this exception after a possible write.
+            if (self.unproven == Unproven.SHOWN and entry.question and new.question
+                    and entry.question != new.question):
+                continue
+            if new.values == entry.values:
+                return True
+        return False
 
     def watch_entry(self, token: str, before: str) -> None:
         self.entry, self.entry_before = token, before
@@ -700,6 +723,11 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
         : query(selector);
       const form = el?.form || el?.closest('form');
       const group = el?.closest('form, dialog, [role=dialog], [role=banner]');
+      // Pressing Enter in a text field uses the first submit button in tree order.
+      const controls = form ? Array.from(form.elements).slice(0, 40) : [];
+      const submitter = !form ? null : el.type === 'submit' ? el :
+        el.localName === 'input' ? controls.find(field => field.type === 'submit') : null;
+      const submitLabel = submitter && (submitter.innerText || submitter.getAttribute('aria-label') || submitter.value || '');
       const describe = (el) => el ? {{
         tag: el.localName.slice(0, 40), role: (el.getAttribute('role') || '').slice(0, 48),
         type: (el.type || '').slice(0, 48), text: (el.innerText || el.getAttribute('aria-label') || el.value && el.type === 'submit' && el.value || '').slice(0, 120),
@@ -712,7 +740,13 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
         hasForm: Boolean(form), invalid: Boolean(form?.querySelector(':invalid')),
         script_submit: Boolean(form && (el.onclick || form.onsubmit && ['submit', 'image'].includes(el.type))),
         read_form: /(?:^|\\/)(?:search|filter|sort)(?:[/?#-]|$)/i.test(form?.getAttribute('action') || ''),
-        method: (el.getAttribute('formmethod') || form?.getAttribute('method') || '').toLowerCase().slice(0, 12),
+        method: (submitter?.getAttribute('formmethod') || el.getAttribute('formmethod') ||
+                 form?.getAttribute('method') || '').toLowerCase().slice(0, 12),
+        ...(submitter ? {{
+          submitter: submitLabel.slice(0, 120),
+          submit_key: [Array.prototype.indexOf.call(document.forms, form), controls.indexOf(submitter),
+                       form.id.slice(0, 48), submitter.id.slice(0, 48)].join(':'),
+        }} : {{}}),
       }} : null;
       const values = fields.map((key) => {{
         const field = query(key);
@@ -849,24 +883,41 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
       if (!{json.dumps(baseline)}) return result;
       if (form) {{
         const prefilled = [];
+        // Only a game needs the ordered visible values, including unnamed boxes.
+        // They are never evidence that an ordinary form was saved.
+        const game = new RegExp({json.dumps(_GAME_CONTROL.pattern)}, 'i').test(
+          [result.target.text, result.target.placeholder, result.target.submitter].join(' '));
+        let entered = game && (!submitter || submitLabel.length <= 120 && !submitter.matches(':disabled') &&
+          !submitter.hasAttribute('formaction')) && !form.querySelector('input[type=image]') ? [] : null;
         const implicitSubmitter = el?.matches('input:not([type=submit], [type=image])') &&
-          Array.from(form.elements).slice(0, 40).some(field => field.name && field.type === 'submit' && !field.matches(':disabled'));
+          controls.some(field => field.name && field.type === 'submit' && !field.matches(':disabled'));
         let complete = form.elements.length <= 40 && el?.type !== 'image' && !implicitSubmitter;
-        for (const field of Array.from(form.elements).slice(0, 40)) {{
-          if (!field.name || field.matches(':disabled') ||
+        for (const field of controls) {{
+          if (field.matches(':disabled') ||
               (/^(checkbox|radio)$/i.test(field.type) && !field.checked) ||
               (/^(submit|image)$/i.test(field.type) && field !== el) ||
               /^(button|reset)$/i.test(field.type)) continue;
+          const box = entered && field.matches('input, textarea, select') &&
+            !/^(hidden|image|submit)$/i.test(field.type) && visible(field);
+          if (!field.name && !box) continue;
           if (!field.matches('input, textarea, select, button') ||
               /^(password|file|image)$/i.test(field.type) ||
-              /^(?:current-password|new-password|one-time-code|cc-)/i.test(field.autocomplete || '') ||
-              /password|secret|token|csrf|credential/i.test(field.name)) {{
-            complete = false;
+              /(?:^|\\s)(?:current-password|new-password|one-time-code|cc-)/i.test(field.autocomplete || '') ||
+              /password|secret|token|csrf|credential|passcode|\\botp\\b/i.test(
+                [field.name, field.id, field.getAttribute('aria-label'), field.placeholder].join(' '))) {{
+            if (field.name) complete = false;
+            entered = null;
             continue;
           }}
           const captured = field.localName === 'select'
             ? Array.from(field.selectedOptions).filter(option => !option.matches(':disabled')).map(option => option.value)
             : [field.value];
+          if (box) {{
+            if (entered.length + captured.length > 8 || size([...entered, ...captured]) > 550 ||
+                captured.some(value => size(value) > 100)) entered = null;
+            else entered.push(...captured);
+          }}
+          if (!field.name) continue;
           if (field.hasAttribute('dirname') || captured.some(value => !value.trim() || size(value) > 100) ||
               prefilled.length + captured.length > 8 || size([...prefilled, ...captured]) > 550) {{
             complete = false;
@@ -876,6 +927,14 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
         }}
         result.prefilled = prefilled;
         result.prefilled_complete = complete;
+        if (game) {{
+          result.entered = complete ? entered : null;
+          if (entered && form.querySelector('input[type=radio]')) {{
+            const questions = Array.from((document.body?.innerText || '').slice(0, 8192)
+              .matchAll(/^\\s*Question\\s+(\\d{{1,4}})\\b/gim));
+            if (questions.length === 1) result.question = Number(questions[0][1]);
+          }}
+        }}
       }}
       if (size(result) > 3800) return null;
       if (watch) return result;
@@ -902,6 +961,7 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
         if (!rows || !doc.querySelector('ul, ol, table') || doc.querySelector('form, script, iframe, frame') ||
             new RegExp({json.dumps(_FAILURE.pattern)}, 'i').test(doc.body?.textContent || '')) return result;
         const record = {{url: link.href, rows, complete: true}};
+        if (size(result) + size(record) >= 3750 && result.entered) result.entered = null;
         if (size(result) + size(record) < 3750) result.baseline = record;
       }} catch {{}}
       return result;
@@ -920,7 +980,7 @@ def entry_expression(token: str, start: bool, *, expected_url: str) -> str:
       const result = {{href: location.href.slice(0, 256), time_origin: performance.timeOrigin}};
       if (!{json.dumps(start)}) {{
         const current = window[key];
-        const facts = current?.token === token ? current.report() : null;
+        const facts = current?.token === token ? current.final || current.report() : null;
         result.entry = facts;
         if (facts && (!facts.intact || facts.failed || facts.unseen ||
             (!facts.open && !facts.unsettled && facts.elapsed >= (facts.changed ? {ENTRY_SECONDS} : {IGNORED_SECONDS})))) {{
@@ -968,7 +1028,22 @@ def entry_expression(token: str, start: bool, *, expected_url: str) -> str:
         seen.clear();
         if (window[key]?.token === token) delete window[key];
       }};
-      timer = setTimeout(stop, 30000);
+      // Model calls can outlast the observer. Restore every hook on time, but
+      // let the next probe consume a completed observation once on this document.
+      timer = setTimeout(() => {{
+        const current = window[key];
+        if (current?.token !== token) return;
+        let last;
+        try {{ last = current.report(); }} finally {{ stop(); }}
+        if (!last.intact || last.open || last.failed || last.unseen || last.unsettled ||
+            last.elapsed < (last.changed ? {ENTRY_SECONDS} : {IGNORED_SECONDS})) return;
+        const clear = () => {{
+          window.removeEventListener('pagehide', clear);
+          if (window[key]?.token === token) delete window[key];
+        }};
+        window[key] = {{token, final: last, stop: clear}};
+        window.addEventListener('pagehide', clear, {{once: true}});
+      }}, 30000);
       window.addEventListener('pagehide', stop, {{once: true}});
       const answered = (ok) => {{ open -= 1; if (!ok) failed += 1; }};
       wrap(window, 'fetch', (send, [input, init]) => {{

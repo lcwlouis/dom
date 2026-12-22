@@ -3161,8 +3161,11 @@ class DesktopWorker:
             submits = name == "click" and navigation.is_submit(element)
             if activation:
                 submits = navigation.is_submit(element)
-                if key not in ("space", "spacebar", " ") and element.get("tag") == "input" and element.get("hasForm"):
-                    submits |= navigation.is_submit({**element, "type": "submit"})
+                if key not in ("space", "spacebar", " "):
+                    if element.get("tag") == "input" and element.get("hasForm"):
+                        submits |= navigation.is_submit({**element, "type": "submit"})
+                    elif state.typed and element.get("tag") in ("body", "html"):
+                        submits |= navigation.game_entry(run.brief, element)
             if name == "click" or activation:
                 submits |= snapshot is None or args.get("effect") in ("payment", "draft")
             if submits:

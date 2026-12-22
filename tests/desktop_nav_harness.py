@@ -818,19 +818,21 @@ class ChromiumSandbox:
 
     async def press_key(self, key: str) -> dict[str, Any]:
         async def _action() -> dict[str, Any]:
-            if key in ("Space", " "):
-                await self._run_sync(self._eval, """
-                    (async () => {
-                      if (document.activeElement?.matches('button, input[type=submit], [role=button]'))
-                        document.activeElement.click();
-                      if (window.__navIdle) await window.__navIdle();
-                    })()
-                    """)
-            else:
-                await self._run_sync(
-                    self._eval,
-                    f"document.activeElement && document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(key)}, bubbles: true}}))",
-                )
+            # A synthetic keydown cannot exercise the browser's implicit form submission.
+            def press():
+                event = {"key": key}
+                if key == "Enter":
+                    event.update(code="Enter", windowsVirtualKeyCode=13, text="\r")
+                elif key in ("Space", " "):
+                    event.update(key=" ", code="Space", windowsVirtualKeyCode=32, text=" ")
+                elif len(key) == 1:
+                    event["text"] = key
+                self._cdp.call("Input.dispatchKeyEvent", {"type": "keyDown", **event}, session=self._session)
+                event.pop("text", None)
+                self._cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", **event}, session=self._session)
+                self._eval("(async () => { if (window.__navIdle) await window.__navIdle(); })()")
+
+            await self._run_sync(press)
             return {"success": True}
 
         return await self._tracked("press_key", {"key": key}, _action)
