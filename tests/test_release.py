@@ -596,3 +596,102 @@ def test_dom_deploy_recover_runs_the_recovery(layout, monkeypatch, capsys):
     assert calls == [(lay.root.resolve(), home.resolve())] and "No unfinished deploy" in capsys.readouterr().out
     assert cli.main(["deploy", str(home), "--root", str(lay.root)]) == 1  # neither a tag nor --recover
     assert cli.main(["deploy", str(home), "v0.10.0", "--recover", "--root", str(lay.root)]) == 1
+
+
+def test_current_check_reads_names_without_downloading_release_objects(repo, layout):
+    lay, _ = layout
+    assert release.check(lay, repo.as_uri(), "v0.10.0") is None
+    assert not lay.cache.exists()
+
+
+def test_first_offer_fetches_just_the_newest_valid_commit_and_reuses_it(repo, layout, monkeypatch):
+    lay, _ = layout
+    # A semver tag on a blob isn't a release. A real annotated tag still peels to its commit.
+    git(repo, "tag", "v0.12.0", "HEAD:marker.txt")
+    newest = release.check(lay, repo.as_uri(), "v0.8.0")
+    assert newest.tag == "v0.10.0"
+    assert git(lay.cache, "rev-list", "--count", newest.commit) == "1"
+    assert not git(lay.cache, "tag", "-l", "v0.9.0")
+    calls, run = [], release._git
+
+    def observe(*args, **kw):
+        calls.append(args)
+        return run(*args, **kw)
+
+    monkeypatch.setattr(release, "_git", observe)
+    assert release.check(lay, repo.as_uri(), "v0.8.0") == newest
+    assert any("ls-remote" in args for args in calls)
+    assert all("fetch" not in args for args in calls)
+
+
+def test_moved_and_deleted_tags_never_use_a_stale_offer(repo, layout):
+    lay, home = layout
+    old = release.check(lay, repo.as_uri(), "v0.9.0")
+    current = lay.current()
+    git(repo, "tag", "-f", "v0.10.0", "v0.9.0")
+    moved = release.check(lay, repo.as_uri(), "v0.9.0")
+    assert moved.commit != old.commit and moved.commit == git(repo, "rev-parse", "v0.9.0")
+    result, events = run_deploy(lay, home, repo, FakeSystemd(lay, home), expect=old.commit)
+    assert not result.ok and "changed" in result.message and not events
+    git(repo, "tag", "-d", "v0.10.0")
+    assert release.check(lay, repo.as_uri(), "v0.9.0") is None
+    result, events = run_deploy(lay, home, repo, FakeSystemd(lay, home), expect=old.commit)
+    assert not result.ok and "no release tag" in result.message and not events
+    assert lay.current() == current
+
+
+def test_stage_skips_test_images_but_preserves_built_dashboard_and_version(repo, layout):
+    lay, home = layout
+    screens = repo / "web/screens/baseline"
+    screens.mkdir(parents=True)
+    (screens / "test.png").write_bytes(b"not needed on the Pi")
+    (screens.parent / "app.spec.ts").write_text("test")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "screens")
+    git(repo, "tag", "-f", "v0.10.0")
+    git(repo, "commit", "--allow-empty", "-qm", "newer")
+    git(repo, "tag", "v0.11.0")
+    assert release.check(lay, repo.as_uri(), "v0.8.0").tag == "v0.11.0"
+    result, _ = run_deploy(lay, home, repo, FakeSystemd(lay, home))
+    assert result.ok, result.message
+    assert not (lay.app / "web/screens/baseline").exists()
+    assert (lay.app / "web/screens/app.spec.ts").is_file()
+    assert (lay.app / release.DASHBOARD).is_file()
+    assert (lay.app / "version.txt").read_text() == "v0.10.0"
+
+
+def test_existing_full_cache_and_offline_fallback(repo, layout):
+    lay, home = layout
+    git(repo, "clone", "--bare", repo.as_uri(), str(lay.cache))
+    first = release.check(lay, repo.as_uri(), "v0.9.0")
+    assert first.tag == "v0.10.0"
+    previous = lay.current()
+    missing = repo.parent / "missing"
+    with pytest.raises(subprocess.CalledProcessError):
+        release.check(lay, missing.as_uri(), "v0.9.0")
+    result, events = run_deploy(lay, home, missing, FakeSystemd(lay, home))
+    assert not result.ok and not events and lay.current() == previous
+    assert release.check(lay, repo.as_uri(), "v0.9.0") == first
+
+
+def test_remote_that_retags_during_fetch_never_changes_the_running_release(repo, layout, monkeypatch):
+    lay, home = layout
+    current, run = lay.current(), release._git
+
+    def move(*args, **kw):
+        if "fetch" in args:
+            git(repo, "tag", "-f", "v0.10.0", "v0.9.0")
+        return run(*args, **kw)
+
+    monkeypatch.setattr(release, "_git", move)
+    result, events = run_deploy(lay, home, repo, FakeSystemd(lay, home))
+    assert not result.ok and "changed" in result.message
+    assert not events and lay.current() == current
+
+
+def test_an_offer_cannot_change_refs_during_staging(repo, layout):
+    lay, _ = layout
+    with release.deploy_lock(lay):
+        with pytest.raises(release.DeployBusy):
+            release.check(lay, repo.as_uri(), "v0.8.0")
+    assert not lay.cache.exists()

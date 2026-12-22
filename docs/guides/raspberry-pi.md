@@ -8,7 +8,7 @@ moving the database, notes or secrets.
 ~/dom/
   app -> releases/<tag>
   releases/<tag>/
-  repo.git/        cache of the release tags (created by dom deploy)
+  repo.git/        cache of downloaded releases
   instance/
   backups/
 ```
@@ -38,20 +38,26 @@ Maintainers [cut releases from tags](../../CONTRIBUTING.md#cut-a-release). See [
 
 ## Stage the first release
 
-Clone into a separate directory, such as `~/dom-source`, because `~/dom` holds the installed service.
-Choose a release tag and replace `vX.Y.Z` below. Deploy only release tags: each carries the built dashboard
-in a commit of its own, and a branch such as `main` does not, so the Pi never needs Node. Use [the update guide](update-and-roll-back.md) for subsequent releases.
+Choose a release tag and replace `vX.Y.Z` below. Each release includes its built dashboard, so the Pi never
+needs Node. Download just that tag into the cache Dom uses for [later updates](update-and-roll-back.md).
+The archive skips the dashboard test screenshots.
 
 ```sh
-git clone https://github.com/lcwlouis/dom.git ~/dom-source
-cd ~/dom-source
 root=~/dom
 tag=vX.Y.Z
 release="$root/releases/$tag"
 mkdir -p "$root/releases"
 mkdir "$release"
-git archive "$tag" | tar -x -C "$release"
-(cd "$release" && uv sync --frozen --no-dev)
+(
+    set -eo pipefail
+    git init --bare --quiet "$root/repo.git"
+    cd "$root/repo.git"
+    git fetch --depth=1 --no-tags https://github.com/lcwlouis/dom.git "refs/tags/$tag:refs/tags/$tag"
+    git archive "$tag" -- . ':(exclude)web/screens/baseline' | tar -x -C "$release"
+    cd "$release"
+    test -f dom/web/static/app/index.html
+    uv sync --frozen --no-dev
+)
 ```
 
 Use a new release directory each time. If staging fails, leave `app` pointing

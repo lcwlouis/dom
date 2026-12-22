@@ -26,9 +26,12 @@ cd "$root/app"
 
 The steps, in order:
 
-1. Fetch the release tags into `~/dom/repo.git` and check that the tag exists
-   (and, for `/update`, still points at the commit you were shown).
-2. Unpack the tag into `releases/vX.Y.Z` with `git archive`, check that it
+1. Check the repository's current tag list. An up-to-date check downloads no release files.
+   Dom fetches the chosen tag into `~/dom/repo.git` without its history and reuses a cached copy
+   only when the remote still advertises the same object. For `/update` the commit must also
+   match the one you were shown. Existing caches and rollback folders stay in place.
+2. Unpack the tag into `releases/vX.Y.Z` with `git archive`, skipping the dashboard test
+   screenshots in `web/screens/baseline`. Check that it
    has the built dashboard (`dom/web/static/app/index.html`), and run
    `uv sync --frozen --no-dev` there. Dom keeps running meanwhile. If this
    fails, nothing else changes. Tags before v0.8.2 have no built dashboard, so

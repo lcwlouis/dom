@@ -1,0 +1,1 @@
+- **Lighter updates.** Dom fetches only the selected release and skips dashboard test screenshots when unpacking it. Existing caches and rollback folders still work.
