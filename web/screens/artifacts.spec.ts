@@ -183,6 +183,10 @@ test("a source jump selects an exact version in its own side thread", async ({ p
       id: 42, msg_id: 42, mine: false, who: "Dom", text: "Done.", at: "2026-11-23T00:00:00Z",
       origin: "artifact", edited: false, media: null, artifact: { id: other, version: 1, title: "Weekend itinerary" },
     });
+    if (sent.length) data.messages.push({
+      id: 43, msg_id: 43, mine: true, who: "You", text: "Use headings", at: "2026-11-23T00:01:00Z",
+      origin: "web", edited: false, media: null,
+    });
     await route.fulfill({ json: data });
   });
   await page.route("**/api/talk/send", route => {
@@ -200,6 +204,7 @@ test("a source jump selects an exact version in its own side thread", async ({ p
   await page.locator("#side-draft").press("Enter");
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]).toEqual({ text: "Use headings", artifact_id: other, artifact_version: 1, thread: -1 });
+  await expect(page.getByRole("log", { name: /^Side thread/ }).locator('[data-message="43"]')).toBeInViewport();
   await expect(page.getByText("Revising Weekend itinerary · v1")).toHaveCount(0);
   expect(problems).toEqual([]);
 });

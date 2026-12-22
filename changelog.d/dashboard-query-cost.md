@@ -2,3 +2,4 @@
 - **Faster Today with long chat histories.** The timeline and activity chart can skip old messages on each refresh.
 - **Lighter private drafts.** Dom rechecks access and history without downloading the same draft again. An interrupted refresh leaves save errors visible. All artifacts takes you back to the list you came from.
 - Faster side threads in long chats. Schema 86 adds a lookup index for threaded messages, leaving their content and visibility unchanged.
+- Jump to the latest messages from a draft’s original conversation. Sending a reply there takes you straight to it, even if hundreds of messages arrived in between.
