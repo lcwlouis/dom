@@ -22,14 +22,32 @@ export function guardHistory(allow: () => boolean) {
   guards.add(allow);
   return () => { guards.delete(allow); };
 }
+/** Ask the guards before a move no link click or Back covers. */
+export function mayLeave() {
+  return [...guards].every(allow => allow());
+}
 
-/** Go to an /app page in place. `replace` swaps the current history entry (a link that only forwards). */
-export function navigate(href: string, { replace = false }: { replace?: boolean } = {}) {
+let confirmed = false;
+/** Back, for a page that has already asked what there is to ask: the guards don't ask again. */
+export function backConfirmed() {
+  confirmed = true;
+  history.back();
+}
+
+type Move = { replace?: boolean; state?: Record<string, unknown> };
+
+/** Change the address in place, keeping scroll and focus. Every new history entry goes through here, so it is numbered. */
+export function visit(href: string, { replace = false, state }: Move = {}) {
   const url = new URL(href, location.href);
-  if (replace) history.replaceState({routeIndex: position}, "", url);
-  else history.pushState({routeIndex: ++position}, "", url);
+  if (replace) history.replaceState({ ...state, routeIndex: position }, "", url);
+  else history.pushState({ ...state, routeIndex: ++position }, "", url);
   route.path = normalise(url.pathname);
   route.search = url.search;
+}
+
+/** Go to an /app page in place. `replace` swaps the current history entry (a link that only forwards). */
+export function navigate(href: string, move: Move = {}) {
+  visit(href, move);
   window.scrollTo({ top: 0 });
   // Move focus to the new page's heading so keyboard and screen-reader users land on it.
   queueMicrotask(() => {
@@ -56,7 +74,9 @@ export function interceptLinks(event: MouseEvent) {
 
 addEventListener("popstate", (event) => {
   const target = event.state?.routeIndex ?? 0;
-  if (target !== position && [...guards].some(allow => !allow())) {
+  const asked = confirmed;
+  confirmed = false;
+  if (!asked && target !== position && !mayLeave()) {
     history.go(position - target);
     return;
   }

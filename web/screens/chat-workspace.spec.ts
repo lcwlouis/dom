@@ -620,3 +620,22 @@ test("one attachment menu offers the photo and original file inputs", async ({pa
     await chooser.setFiles([]);
   }
 });
+
+test("initial layout changes keep the latest message in view until the owner scrolls up", async ({ page }) => {
+  await lookOn(page);
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.goto("/app");
+  const log = page.getByRole("log", { name: "Conversation with Dom" });
+  const list = log.getByRole("list", { name: "Messages and turns" });
+  await expect(list).toBeVisible();
+  const gap = () => log.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  // Late text layout adds six pixels to the message list after the initial scroll.
+  await list.evaluate((el) => { el.style.paddingBottom = "6px"; });
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await log.evaluate((el) => el.scrollTo({ top: 0 }));
+  await expect.poll(gap).toBeGreaterThan(120);
+  await list.evaluate((el) => { el.style.paddingBottom = "12px"; });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await log.evaluate((el) => el.scrollTop)).toBe(0);
+});

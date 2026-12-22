@@ -18,12 +18,12 @@ def _wire_bytes(schemas):
 async def test_builtin_catalogue_wire_budgets(make_app):
     """Measure compact UTF-8 on an empty account, before plugins and approved chat titles add variable text."""
     app = make_app()
-    for scope, count, budget in (("owner_dm", 21, 16_000), ("friend_dm", 6, 2_650), ("group", 6, 2_650)):
+    for scope, count, budget in (("owner_dm", 22, 16_000), ("friend_dm", 6, 2_650), ("group", 6, 2_650)):
         offered = await enabled_tools(app, scope)
         # Dropping tools must not be a way to meet the budget.
         assert len({tool.name for tool in offered}) == len(offered) == count
         schemas = [tool.openai_schema() for tool in offered]
-        assert _wire_bytes(schemas) <= budget, scope
+        assert _wire_bytes(schemas) <= budget, (scope, _wire_bytes(schemas))
 
 
 def test_optional_plugin_draft_fits_both_page_encodings():

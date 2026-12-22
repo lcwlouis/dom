@@ -1,0 +1,1 @@
+- **Shorter Telegram menu.** Seven everyday shortcuts appear first, followed by your approved plugin commands. Type `/help` for the full list grouped by topic. All commands still work by name.

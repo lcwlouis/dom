@@ -7,6 +7,9 @@
   import { onMount, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { getJSON, type SideThread, type TalkData, type TalkMessage, type TraceSummary } from "$lib/api";
+  import { route } from "$lib/router.svelte";
+  import { download, openArtifact, validId, validVersion, type Card } from "$lib/components/artifacts/artifacts";
+  import FileText from "@lucide/svelte/icons/file-text";
   import MessageBubble from "$lib/components/MessageBubble.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import IconButton from "$lib/components/kit/IconButton.svelte";
@@ -16,7 +19,7 @@
   import { useLookScope } from "$lib/look.svelte";
   import { cn } from "$lib/utils";
   import Composer from "./Composer.svelte";
-  import { recordedOutcome, scrolls, viewKey } from "./drafts";
+  import { composerKey, drafts, recordedOutcome, scrolls, viewKey } from "./drafts";
 
   // One chat's conversation, the same as in Telegram: the owner's DM in full, any other approved chat one line a message
   // with who wrote it and the chat's notes (dom/web/api_talk.py). It polls /api/talk with a cursor, every second while
@@ -85,6 +88,20 @@
     (asked === null ? "" : `chat=${asked}&`) +
     (inThread !== null ? `thread=${inThread}&` : startFrom !== null ? `side_from=${startFrom}&` : "");
   const idPrefix = sided ? "side" : "talk";
+  const open = openArtifact();
+  const reading = $derived(new URLSearchParams(route.search).has("artifact"));
+  // Written to the draft book, not this instance: the composer that reads it may be a later mount.
+  function selectRevision(card: Card) {
+    const side = sided ? { thread: inThread, from: startFrom } : null;
+    drafts.setRevision(composerKey(owner, asked, side, sided ? "side" : "message"), card);
+    tick().then(() => document.getElementById(idPrefix + "-draft")?.focus());
+  }
+  // A source link belongs only to the specified thread. Polls continue from the page cursor.
+  let source = $state(untrack(() => {
+    const params = new URLSearchParams(route.search);
+    const value = Number(params.get("message"));
+    return asked === null && params.has("thread") === sided && Number.isSafeInteger(value) && value > 0 ? value : null;
+  }));
   const me = untrack(() => owner);
   const place = me === undefined ? null : viewKey(me, asked ?? me, inThread, startFrom);
   let openTurn = $state<number | null>(untrack(() => turn));
@@ -141,6 +158,23 @@
   function settle() {
     if (Date.now() < settleUntil && openTurn === null && nearBottom(400)) scroller?.scrollTo({ top: scroller.scrollHeight });
   }
+  // The composer and message fonts can also change size after the first layout. Only
+  // follow the bottom if we were pinned to it immediately before the size change.
+  $effect(() => {
+    const box = scroller;
+    const list = loaded && box?.querySelector("ol");
+    if (!box || !list || !settleUntil) return;
+    let bottom = box.scrollHeight - box.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const pinned = box.scrollTop >= bottom - 1;
+      bottom = box.scrollHeight - box.clientHeight;
+      if (pinned && openTurn === null && Date.now() < settleUntil) box.scrollTop = bottom;
+    });
+    observer.observe(box);
+    observer.observe(list, { box: "border-box" });
+    return () => observer.disconnect();
+  });
+
   /** Where the owner is in this view, kept for coming back to it (the new look). */
   let above = $state(false);
   function mark() {
@@ -155,9 +189,9 @@
   }
 
   let traced = true;
-  async function load() {
+  async function load(): Promise<void> {
     try {
-      const data = await getJSON<TalkData>(`/api/talk?${query}${traceOn ? "trace=1" : ""}`, abort.signal);
+      const data = await getJSON<TalkData>(`/api/talk?${query}${source ? "message=" + source + "&" : ""}${traceOn ? "trace=1" : ""}`, abort.signal);
       if (disposed) return; // this chat is gone from the screen: its late answer is not shown, nor reported
       full = data.full;
       messages = [];
@@ -173,7 +207,11 @@
       settleUntil = Date.now() + 5000;
       // Coming back to a view the owner had scrolled up in (the new look) opens where they were.
       const mark = place !== null ? scrolls.get(place) : undefined;
-      if (mark && !mark.bottom && openTurn === null) {
+      if (source !== null) {
+        settleUntil = 0;
+        await tick();
+        scroller?.querySelector(`[data-message="${source}"]`)?.scrollIntoView({ block: "center" });
+      } else if (mark && !mark.bottom && openTurn === null) {
         settleUntil = 0;
         await tick();
         if (scroller) scroller.scrollTop = mark.top;
@@ -185,6 +223,10 @@
       if (opening && wide.current && openTurn === null && !fresh) window.scrollTo({ top: document.documentElement.scrollHeight });
     } catch (error) {
       if (disposed) return;
+      if (source !== null && error instanceof Error && /^404\b/.test(error.message)) {
+        source = null;
+        return load();
+      }
       failed = error instanceof Error ? error.message : "Unknown error";
       report(traced);
     }
@@ -503,7 +545,7 @@
           {:else if item.kind === "message"}
             {@const message = item.message}
             {@const sides = message.msg_id !== null ? (threadsAt.get(message.msg_id) ?? []) : []}
-            <li class="group/message">
+            <li data-message={message.id} class={cn("group/message", message.id === source && "rounded-xl ring-2 ring-signal/60")}>
               {#snippet start()}
                 <IconButton
                   label={`Start a side thread from “${short(message.text)}”`}
@@ -517,14 +559,28 @@
                 time={time(message.at)}
                 named={!full}
                 turn={message.turn ?? null}
-                action={full && !sided && onstartthread && message.msg_id !== null && message.msg_id > 0 ? start : undefined}
+                action={full && !reading && !sided && onstartthread && message.msg_id !== null && message.msg_id > 0 ? start : undefined}
               />
+              {#if full && asked === null && !message.mine && message.artifact && validId(message.artifact.id) && validVersion(message.artifact.version)}
+                {@const card = message.artifact}
+                <div class="mt-1 ml-auto grid max-w-80 gap-2 rounded-xl border bg-raised p-3">
+                  <p class="flex items-start gap-2 text-meta font-semibold"><FileText class="size-4 shrink-0 text-signal" aria-hidden="true" />
+                    <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{card.title}</span>
+                    <span class="font-mono text-caption text-muted-foreground">v{card.version}</span>
+                  </p>
+                  <div class="flex flex-wrap gap-2">
+                    <Button size="sm" variant="secondary" aria-label={`Open ${card.title} v${card.version}`}
+                      disabled={reading} onclick={event => open(card, event.currentTarget, sided, selectRevision)}>Open</Button>
+                    <Button size="sm" variant="outline" href={download(card)}>Download</Button>
+                  </div>
+                </div>
+              {/if}
               {#each sides as side (side.id)}
                 <div class={cn("mt-1 flex", message.mine ? "justify-start" : "justify-end")}>
                   <button
                     type="button"
                     class="flex max-w-[min(85%,36rem)] min-w-0 items-start gap-1.5 rounded-lg border bg-canvas/60 px-2.5 py-1.5 text-left text-meta outline-none hover:bg-raised focus-visible:ring-3 focus-visible:ring-ring/50"
-                    onclick={() => onopenthread?.(side.id!)}
+                    disabled={reading} onclick={() => onopenthread?.(side.id!)}
                   >
                     <CornerDownRight class="mt-0.5 size-3.5 shrink-0 text-signal" aria-hidden="true" />
                     <span class="min-w-0">

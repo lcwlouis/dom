@@ -25,8 +25,8 @@ from aiogram.exceptions import (
 )
 
 from dom import (
-    answers, asked_send, first_beat, guard, intent, news, notice, preferred_name, projects, room_style, salvage, secret_guard,
-    selftest, side_threads, turn_effects, turn_ledger, turn_log, workspace,
+    answers, artifact_receipts, asked_send, first_beat, guard, intent, news, notice, preferred_name, projects, room_style,
+    salvage, secret_guard, selftest, side_threads, turn_effects, turn_ledger, turn_log, workspace,
 )
 from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
 from dom import window as chat_window
@@ -239,15 +239,67 @@ class TurnAttempt:
     follow_ups: list[int] = field(default_factory=list)  # the follow-up the note offered (dom.follow_ups.offer)
     memory_check: tuple[int, str] | None = None  # the fact the note's <memory_check> named: asked once a reply asks it
     memory_uses: memory_recall.Uses | None = None  # the facts the note used: counted when its reply reaches the chat
+    # Owner messages whose private draft save began in this process, by row (shared by the dispatcher), and what a
+    # cut-off attempt at this turn's messages saved (dom.artifact_receipts).
+    draft_saves: dict[int, tuple[str, int] | None] = field(default_factory=dict)
+    unread: int = 0  # the topic's unread messages, `msg_id` the newest of them
+    saved_drafts: list[artifact_receipts.SavedRequest] = field(default_factory=list)
 
     def commit(self) -> None:
         self.committed = True
+
+    def resume_drafts(self, found: list[artifact_receipts.SavedRequest]) -> None:
+        """Rest this attempt on the saves as the store has them now: any result it would reuse, and the ledger that
+        checks its reply, which is empty after a restart. Only the save of the message being answered backs a claim
+        there. An earlier message's would let a change this one asked for be called done when it was refused."""
+        self.saved_drafts = found
+        ledger = self.repair_state.ledger
+        for item in found:
+            made = (item.id, item.version)
+            for key, result in self.tool_results.items():
+                if artifact_receipts.write_action(*key[:2]) and artifact_receipts.saved_version(result) == made:
+                    self.tool_results[key] = item.result()
+            for key, entry in list(ledger.by_call.items()):
+                if entry.tool == "artifact" and entry.mutation and made == (entry.facts.get("id"), entry.facts["version"]):
+                    del ledger.by_call[key]
+            if item.msg_id == self.msg_id and not item.deleted:
+                ledger.record(item.function, item.result(), ("artifact", f"message {item.row_id}", 0))
+
+    async def _save_draft(self, call: dict, offered: dict[str, Tool], ctx: TurnCtx) -> str:
+        """Run a private draft save, noting first which message it answers: a turn cut off from here on looks it up."""
+        request = ctx.artifact_request
+        if request is None or request.id is None:
+            return await execute_tool_call(call, offered, ctx)
+        artifact_receipts.remember(self.draft_saves, request.id)
+        result = await execute_tool_call(call, offered, ctx)
+        artifact_receipts.remember(self.draft_saves, request.id, artifact_receipts.saved_version(result))
+        return result
 
     async def run_tool(self, call: dict, offered: dict[str, Tool], ctx: TurnCtx) -> str:
         function = call["function"]
         invocation = tool_invocation(function)
         self.tool_calls[invocation] += 1
         key = (*invocation, self.tool_calls[invocation])
+        # A new turn context must recheck the selected version and rebuild its
+        # contiguous read offset. Keep the usual replay protection for writes.
+        if invocation[0] == "artifact":
+            with suppress(ValueError, RecursionError):
+                args = json.loads(invocation[1])
+                if isinstance(args, dict) and args.get("action") in ("read", "list"):
+                    result = await execute_tool_call(call, offered, ctx)
+                    if any(item.msg_id == self.msg_id for item in self.saved_drafts):
+                        ctx.artifact_reads.clear()  # this message has used its one save: reading opens no revision
+                    return result
+        saving = artifact_receipts.write_action(*invocation)
+        if saving is not None and self.saved_drafts and (repeat := await artifact_receipts.repeated(
+            ctx.store, ctx.owner_id, self.saved_drafts, self.msg_id, *saving,
+        )) is not None:
+            # Same event as a run tool, so the trace keeps no draft. The arguments are left out of it.
+            turn_log.event(
+                "tool", name="artifact", call_id=call.get("id"), arguments=json.dumps({"action": saving[0]}),
+                result=repeat, offered=True, error=repeat.startswith("error:"), duration_ms=0,
+            )
+            return repeat
         if key in self.tool_results:
             return self.tool_results[key]
         try:
@@ -259,7 +311,8 @@ class TurnAttempt:
             return result
         bound = TURN_EFFECT.set(effect)  # the task copies it: the change it writes is bound to the note in its commit
         try:
-            task = asyncio.create_task(execute_tool_call(call, offered, ctx))
+            run = execute_tool_call if saving is None else self._save_draft
+            task = asyncio.create_task(run(call, offered, ctx))
         finally:
             TURN_EFFECT.reset(bound)
         try:
@@ -497,6 +550,9 @@ class Dispatcher:
         # The finished tool results of a turn that failed (a model error, say), per chat and topic: the retry composes
         # the same turn again and must not repeat a send or a booking the failed attempt already made.
         self._failed_tools: dict[int, dict[int | None, dict[tuple[str, str, int], str]]] = {}
+        self._draft_saves: dict[int, tuple[str, int] | None] = {}  # see TurnAttempt.draft_saves
+        self._drafts_told: deque[int] = deque(maxlen=artifact_receipts.KEEP)  # avoid repeating a receipt on Retry
+        self._started = now()  # an unread message from before may have been worked on by an earlier process
         self._followups: dict[int, dict[int | None, list[int]]] = {}
         self._committed_tasks: set[asyncio.Task] = set()
         self._closing = False
@@ -1328,7 +1384,18 @@ class Dispatcher:
         self._spawn(self.app.chat_titles.refresh())  # a few Telegram asks, likewise on their own
         self._spawn(news.tick(self.app))  # the overnight news: searches and a call, so also on its own
         self._spawn(self.app.scheduled.tick(self.now()))
-        await self.jobs.tick()
+
+        async def own_work() -> None:
+            if self._closing:
+                return
+            try:
+                await self.app.self_work.tick()
+            except Exception:
+                log.exception("could not check self-directed work")
+
+        # On their own as well: one can take many minutes, and the steps below are due every minute. Dom's own work stays
+        # behind them: it starts while he sleeps, as the nightly self-test does, which has to stop once a task runs.
+        self._spawn(self.jobs.tick(then=own_work))
         try:
             await self.app.active_context.tick()
         except Exception:
@@ -1349,12 +1416,6 @@ class Dispatcher:
             log.exception("could not look at news to pass on")
         await self.openers.maybe(self.now())
         await self.app.assistant.tick(self.now())
-        if self._closing:
-            return
-        try:
-            await self.app.self_work.tick()
-        except Exception:
-            log.exception("could not check self-directed work")
 
     async def _poll_chats(self) -> list[asyncio.Task]:
         if self.app.owner_id is None:
@@ -1871,11 +1932,12 @@ class Dispatcher:
                 if topic_gone or failures >= MAX_TURN_FAILURES:
                     log.warning("giving up on the unread messages in chat %s (%s)", chat_id, type(exc).__name__)
                     self._failures.pop(fkey, None)
+                    saves = [] if topic_gone else await self._saved_beside(chat_id, topic_thread_id, topic_newest.msg_id)
                     await store.mark_chat_read(chat_id, topic_newest.msg_id, thread_id=topic_thread_id)
                     self._discard_topic_interrupted(chat_id, topic_thread_id)
                     if not topic_gone:
                         self._note_reply_gap(chat_id, topic_thread_id, topic_newest.msg_id)
-                    await self._tell_owner_gave_up(chat_id, exc, topic_gone)
+                    await self._tell_owner_gave_up(chat_id, exc, topic_gone, saves, topic_thread_id)
                     continue
                 return
             else:
@@ -1954,6 +2016,7 @@ class Dispatcher:
                 if turn_effects.recovery(outcomes) is None:
                     await store.drop_effects(ids)
                     continue
+                outcomes += await self._saved_beside(chat_id, thread_id, trigger)
                 if any(turn_effects.stale(effect, self.now()) for effect in effects):
                     await self._give_up_effects(chat_id, thread_id, trigger, ids, outcomes, "it was too long ago to bring up")
                     continue
@@ -1979,6 +2042,57 @@ class Dispatcher:
             chat_id, thread_id, ids, trigger, f"A change I made before I got cut off, told here because {why}: {lines}",
             clear_send=clear_send,
         )
+
+    async def _saved_beside(self, chat_id: int, thread_id: int | None, trigger: int) -> list[turn_effects.Outcome]:
+        """The private drafts saved for the messages whose cut-off changes are about to be told. Telling them reads those
+        messages, so no later turn would confirm the save."""
+        if trigger == 0 or chat_id != self.app.owner_id:
+            return []
+        store = self.app.store
+        try:
+            msg_ids = {item.msg_id for item in await store.unread_human_turn(chat_id, trigger, thread_id)}
+            rows = [row for msg_id in msg_ids if (row := await store.get_message(chat_id, msg_id)) is not None]
+            return [turn_effects.Outcome("done", item.line()) for item in await self._saves_of(rows)]
+        except Exception:  # the changes themselves are still told
+            log.exception("could not read a cut-off draft save in chat %s", chat_id)
+            return []
+
+    async def _saves_of(self, rows: Sequence[StoredMessage]) -> list[artifact_receipts.SavedRequest]:
+        """The private drafts a cut-off attempt at these unread owner messages saved. The store is read only for a message
+        that can have one: its save began in this process, or it was sent before this process started."""
+        rows = [row for row in rows if row.id is not None and (
+            row.id in self._draft_saves or artifact_receipts.sent_before(row, self._started))]
+        if not rows:
+            return []
+        return await artifact_receipts.find(
+            self.app.store, self.app.owner_id, sorted(rows, key=lambda row: row.id), self._draft_saves,
+        )
+
+    async def _saved_drafts(
+        self, attempt: TurnAttempt, newest: StoredMessage, window: list[StoredMessage],
+    ) -> list[artifact_receipts.SavedRequest]:
+        if newest.chat_id != str(self.app.owner_id) or attempt.late_document:  # a late document's message was answered
+            return []
+        said = [row for row in window if row.role == "user" and not row.is_deleted and row.thread_id == newest.thread_id]
+        return await self._saves_of(said[-attempt.unread:] if attempt.unread > 1 else [newest])
+
+    async def _confirm_saves(self, attempt: TurnAttempt, newest: StoredMessage) -> tuple[str, bool]:
+        """What the reply says of the drafts a cut-off attempt saved, from their receipts and never from the model, and
+        whether that is the whole reply. The model is asked only when something else needs an answer: an unread message
+        that saved nothing, or more in one that did. With no Jev to tell the latter, the line asks for it again, as for
+        other cut-off changes (`_asks_more`)."""
+        untold = [item for item in attempt.saved_drafts if item.row_id not in self._drafts_told]
+        told = "\n".join(item.line() for item in untold)
+        if not untold or len(attempt.saved_drafts) < attempt.unread:
+            return told, False
+        if any(item.edited for item in untold):
+            return told, True  # its line asks for what is missing
+        if not (attempt.escalation_retry or await self._asks_more(
+            int(newest.chat_id), newest.thread_id, newest.msg_id,
+            [turn_effects.Outcome("done", "Made the private draft change they asked for and saved it.")],
+        )):
+            return told, True
+        return (told, False) if self.jev is not None else (f"{told}\n{turn_effects.ASK_AGAIN}", True)
 
     async def _asks_more(
         self, chat_id: int, thread_id: int | None, trigger: int, outcomes: list[turn_effects.Outcome],
@@ -2277,7 +2391,10 @@ class Dispatcher:
         )
         await store.record_owner_event(f"A reply in {where} was cut off before it all went out. {what}")
 
-    async def _tell_owner_gave_up(self, chat_id: int, exc: Exception, gone: bool) -> None:
+    async def _tell_owner_gave_up(
+        self, chat_id: int, exc: Exception, gone: bool, saves: Sequence[turn_effects.Outcome] = (),
+        thread_id: int | None = None,
+    ) -> None:
         """Unread messages were given up on: the owner hears why rather than meeting silence. In his own DM a plain
         line goes out (it may not reach him if Telegram itself is the problem); for other chats, an event."""
         app = self.app
@@ -2289,7 +2406,14 @@ class Dispatcher:
             why = f"my turns kept failing ({type(exc).__name__})"
         try:
             if chat_id == app.owner_id:
-                await notice.send_notice(app, chat_id, "Couldn't answer your last messages", [f"{why}.", "Try again in a bit?"])
+                if saves:
+                    await notice.send_notice(
+                        app, chat_id, "I couldn't finish replying",
+                        [*(item.line for item in saves), f"{why}.", "Send just what's missing again."],
+                        message_thread_id=side_threads.telegram_thread(thread_id),
+                    )
+                else:
+                    await notice.send_notice(app, chat_id, "Couldn't answer your last messages", [f"{why}.", "Try again in a bit?"])
             elif app.owner_id is not None:
                 title = (await app.store.get_chat_auth_status(chat_id))["title"] or str(chat_id)
                 await app.store.record_owner_event(f"Gave up on the unread messages in {title}: {why}")
@@ -2337,6 +2461,7 @@ class Dispatcher:
             asyncio.current_task(), newest.msg_id, trace, waits.start, thread_id=topic_thread_id,
         )
         attempt.late_document = late_document
+        attempt.draft_saves, attempt.unread = self._draft_saves, count
         resumed = escalation_retry is not None
         if escalation_retry is not None:
             attempt.escalation_retry = escalation_retry
@@ -2633,6 +2758,8 @@ class Dispatcher:
         window = await self._window(chat_id, newest)
         count_wakes = state == "offline" and total_unread >= habits.wake_after_messages
         resume_wake = resumed and catch_up
+        # A message whose draft was saved was chosen for an answer then: it is not judged again and left without one.
+        resumed = resumed or bool(await self._saved_drafts(attempt, newest, window))
         if (state == "offline" and not background and not count_wakes and not resume_wake
                 and (scope == "friend_dm" or (self.jev is None and scope != "owner_dm"))):
             return TopicResult(False, until)
@@ -3003,6 +3130,7 @@ class Dispatcher:
         async def on_sent(_msg_id: int) -> None:
             confirmed.append(_msg_id)
             attempt.delivered = True
+            self._drafts_told.extend(item.row_id for item in attempt.saved_drafts if item.row_id not in self._drafts_told)
             if not attempt.read:
                 if actions is not None and actions.private and scope == "group":
                     # The bubbles stay out of the group's history, so this note is the durable record of the answer:
@@ -3050,8 +3178,10 @@ class Dispatcher:
                         try:
                             route = self._chat_route_id()
                             pac = "owner" if scope == "owner_dm" else "recipient"
+                            attempt.resume_drafts(await self._saved_drafts(attempt, newest, window))
+                            told, whole = await self._confirm_saves(attempt, newest)
                             correction = attempt.correction
-                            if (not correction and scope == "owner_dm" and app.desktop_worker is not None
+                            if (not correction and not whole and scope == "owner_dm" and app.desktop_worker is not None
                                     and not attempt.late_document):
                                 with model_request("triage", chat_id, partial(self.turn_allowed, chat_id, scope)):
                                     correction = await revisions.detect(
@@ -3060,13 +3190,20 @@ class Dispatcher:
                             if isinstance(correction, revisions.Change):
                                 attempt.commit()
                                 correction = await revisions.queue(app, newest, correction)
-                            if correction:
+                            if whole:
+                                turn_log.step("Confirmed a draft saved before the turn was cut off")
+                                actions = Actions()
+                            elif correction:
                                 actions = Actions(bubbles=[Bubble(text=correction)])
                             else:
                                 actions = await self._compose_turn(
                                     chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
                                     extra_note=note, attempt=attempt, skill=skill, pac=pac,
                                 )
+                            if told:
+                                actions = actions.model_copy(update={
+                                    "bubbles": [Bubble(text=told), *actions.bubbles], "no_response": False,
+                                })
                             await self._settle_beat(arrival)  # before the screening below: it sees what the reply sees
                             if await self._hold_for_leak_check(
                                 chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
@@ -3751,7 +3888,7 @@ class Dispatcher:
 
     async def _no_final_answer(
         self, chat_id: int, scope: Scope, newest: StoredMessage | None,
-        live: IncomingMessage | None, window: list[StoredMessage],
+        live: IncomingMessage | None, window: list[StoredMessage], attempt: TurnAttempt | None = None,
     ) -> Actions:
         """Record an owner event whenever no model produces a final answer, and give a waiting friend
         (or directly addressed group member) a short in-character line instead of silence."""
@@ -3772,6 +3909,14 @@ class Dispatcher:
         if newest is None or newest.is_bot:
             return Actions(no_response=True)
         if scope == "owner_dm":
+            # Don't ask the owner to repeat a write when only the model's final answer failed.
+            # A recovered save already has its confirmation prepended by the caller.
+            if attempt is not None:
+                if any(item.row_id == newest.id for item in attempt.saved_drafts):
+                    return Actions(bubbles=[Bubble(text=turn_effects.ASK_AGAIN)])
+                if newest.id in self._draft_saves and (saved := await self._saves_of([newest])):
+                    attempt.saved_drafts.extend(saved)
+                    return Actions(bubbles=[Bubble(text=f"{saved[0].line()}\n{turn_effects.ASK_AGAIN}")])
             return Actions(bubbles=[Bubble(text=NO_ANSWER_NOTICE)])
         if scope == "friend_dm":
             return Actions(bubbles=[Bubble(text=FRIEND_NO_ANSWER_LINE)])
@@ -3969,6 +4114,21 @@ class Dispatcher:
                 tools = [tool for tool in tools if tool.name != "web_search"]
                 if intent.direct_chat_search(unread):
                     note += "\nUse search to check chat history locally. Only report what the results support."
+        if attempt is not None and attempt.saved_drafts:
+            note += f"\n{artifact_receipts.note(attempt.saved_drafts)}"
+        # A message whose own save is done has a stale card for that very reason: it is not asked to pick a version.
+        if (in_owner_dm and answers_unread and newest and newest.authored and newest.sender_user_id == app.owner_id
+                and any(t.name == "artifact" for t in tools)
+                and not (attempt is not None and any(item.msg_id == newest.msg_id for item in attempt.saved_drafts))):
+            from dom.artifact_tool import SELECTED_EDIT
+
+            if newest.origin == "dashboard-artifact":
+                note += "\nThe owner selected a private draft in this message. " + SELECTED_EDIT
+            elif newest.reply_to_msg_id:
+                from dom import artifacts
+
+                if await artifacts.card_in_thread(app.store, app.owner_id, newest.reply_to_msg_id, newest.thread_id):
+                    note += "\nThe owner replied to an artifact card. " + SELECTED_EDIT
         nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
         local_ready = app.studio is not None and app.studio.ready
         media_offered: set[str] = set()  # media kinds this turn's note offers
@@ -4126,6 +4286,7 @@ class Dispatcher:
             reply_turn=attempt is not None, may_speak_here=may_speak_here,
             owner_texts=tuple(item.text for item in unread if item.authored),
             owner_texts_unread=answers_unread and attempt is not None,
+            artifact_request=newest if in_owner_dm and answers_unread and attempt is not None else None,
             thread_id=newest.thread_id if newest is not None else None,
             task_mode_active=task is not None,
             active_reminders=tuple(active_reminders), active_desktop_tasks=tuple(active_desktop_tasks),
@@ -4239,7 +4400,7 @@ class Dispatcher:
             turn_log.step("no answer")
             if scheduled_job or second_look:
                 raise  # the job (or the second look) tells a model failure from an intentional no_response
-            actions = await self._no_final_answer(chat_id, scope, newest, live, window)
+            actions = await self._no_final_answer(chat_id, scope, newest, live, window, attempt)
         except Exception:
             if not final_bot_turn:
                 raise

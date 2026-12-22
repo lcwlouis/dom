@@ -140,32 +140,32 @@
 [data-theme="dark"] .dashboard-new,
 [data-theme="dark"] [data-look="new"] {
   color-scheme: dark;
-  --canvas: #12241f;
-  --rail: #152a24;
-  --surface: #182e28;
-  --raised: #223b33;
-  --overlay: #1d362f;
-  --line: #3b5149;
-  --text: #eff6ed;
-  --text-muted: #b2c5ba;
-  --signal: #a7e1be;
-  --signal-strong: #c6eed6;
-  --tint: #28443a;
-  --primary-fill: #ace5c5;
-  --on-primary: #17392e;
+  --canvas: #151719;
+  --rail: #191c1e;
+  --surface: #1e2124;
+  --raised: #292d30;
+  --overlay: #26292d;
+  --line: #41474a;
+  --text: #f1f3f2;
+  --text-muted: #b9c2c4;
+  --signal: #9dd9b8;
+  --signal-strong: #c1e9d3;
+  --tint: #243c34;
+  --primary-fill: #aadfbe;
+  --on-primary: #123327;
   --focus: #9cc2ff;
-  --grid: #a7e1be0a;
+  --grid: #9dd9b80a;
   --shadow: #020a0850;
-  --sky: #253c38;
+  --sky: #2d3439;
   --attention: #ff985f;
   --attention-tint: #553c31;
   --attention-ink: #ffc09a;
   --access-tint: #403651;
   --access-ink: #dbc7ff;
-  --hover: #1f3832;
-  --selected: #2e5145;
-  --selected-edge: #a7e1be;
-  --bar: #5e8a77;
+  --hover: #2b3034;
+  --selected: #284439;
+  --selected-edge: #9dd9b8;
+  --bar: #73a28b;
 }
 
 /* shadcn-svelte's names resolve where they are declared, so the scope maps them again onto its own tokens. */
@@ -358,9 +358,9 @@
       --scroll-active: #24604a;
     }
     html[data-theme="dark"]:has(.dashboard-new) {
-      background-color: #12241f;
+      background-color: #151719;
       --scroll-thumb: #79a28e;
-      --scroll-active: #a7e1be;
+      --scroll-active: #9dd9b8;
     }
     @supports selector(::-webkit-scrollbar) {
       /* The transparent border grows the hit area. Only the ink changes

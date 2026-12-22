@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from aiogram.types import BufferedInputFile, ReplyParameters
 
-from dom import secret_guard, side_threads, workspace
+from dom import artifacts, secret_guard, side_threads, workspace
 from dom.models import IncomingMessage
 from dom.telegram.convert import _media
 from dom.telegram.executor import insert_command_reply, retry_telegram, send_text
@@ -175,7 +175,7 @@ async def _run_dashboard_command(
 async def send_from_dashboard(
     app: App, text: str, *, photo: bytes | None = None, mime: str | None = None, document: bytes | None = None,
     name: str | None = None, thread: int | None = None, side_from: int | None = None,
-    request_id: str | None = None,
+    request_id: str | None = None, artifact_id: str | None = None, artifact_version: int | None = None,
 ) -> SendOutcome:
     """Mirror the message into the owner DM, then start known commands in the background or record it as the owner's
     and wake the dispatcher. Returns its Telegram message id and whether it ran as a command. Holds the owner DM's
@@ -198,6 +198,15 @@ async def send_from_dashboard(
     sided = thread is not None or side_from is not None
     if sided and await is_known_owner_command(app, text):
         raise TalkRefused("Commands go in the main chat.")
+    if artifact_id is not None or artifact_version is not None:
+        if (not artifact_id or not artifact_version or side_from is not None or not text
+                or await is_known_owner_command(app, text)):
+            raise TalkRefused("Select a draft and send a message in its original conversation.")
+        doc = await artifacts.get(app.store, owner_id, artifact_id, artifact_version)
+        if doc["thread_id"] != thread:
+            raise TalkNotFound("This draft is in a different conversation.")
+        if doc["current_version"] != artifact_version:
+            raise artifacts.ArtifactError(409, "Open the latest version before requesting an edit.")
     row_id = 0
     async with app.ingest_locks[owner_id]:
         side, anchor, reply_to = await _side_target(app, owner_id, thread, side_from)
@@ -236,6 +245,15 @@ async def send_from_dashboard(
                 # before any later recording or dispatch error can cause a retry.
                 await app.store.kv_set(f"side_reply:{owner_id}:{side_from}:{request_id}",
                                        json.dumps([sent.message_id, side.thread_id]))
+        if artifact_id is not None:
+            try:
+                await artifacts.select_version(app.store, owner_id, sent.message_id, artifact_id, artifact_version)
+            except artifacts.ArtifactError as exc:
+                if exc.status != 404:
+                    raise
+                # Deleted during the mirror. Record the accepted message with its
+                # original origin so a missing selection cannot target another draft.
+                log.info("draft deleted during dashboard send (message %s)", sent.message_id)
         person = await app.store.resolve_person(owner_id, None, "")
         msg = IncomingMessage(
             chat_id=owner_id, chat_type="private", chat_title="", msg_id=sent.message_id, sender_id=owner_id,
@@ -259,7 +277,7 @@ async def send_from_dashboard(
                 # Kept from the bytes in hand, so the dispatcher has nothing to download and the turn reads where it is.
                 if (fields := await workspace.document_fields(app, msg, data=document)) is not None:
                     msg.media = {**msg.media, **fields}
-            await record_incoming(app, msg, origin=ORIGIN)
+            await record_incoming(app, msg, origin="dashboard-artifact" if artifact_id else ORIGIN)
     if is_command:
         app.talk_commands_running += 1
         app.dispatch._spawn(

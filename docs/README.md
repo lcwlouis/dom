@@ -25,6 +25,7 @@
 
 - [How Dom works](concepts/how-dom-works.md)
 - [Memory](concepts/memory.md)
+- [Private artifacts](concepts/artifacts.md)
 - [Privacy and data storage](concepts/privacy.md)
 - [Security](concepts/security.md)
 

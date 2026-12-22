@@ -1,0 +1,5 @@
+- **Private artifacts.** Create private Markdown and code drafts in your DM. Open a saved version from chat or Library, compare edits, restore earlier versions and download the exact text. Back up your home before upgrading to schema 85.
+- **Editing long drafts.** Quote a unique passage to change it while keeping the rest intact. If Dom restarts after saving, he can check which version he saved and whether Telegram confirmed the card.
+- **Slow chat lists.** The dashboard can show a slow response even when the next refresh has started. An older response can no longer overwrite a newer list.
+- **Follow-ups.** Dom can check for due follow-ups while a daily job is still running.
+- **Draft confirmations.** Dom checks for a saved version before reporting an edit and retries brief Telegram rate limits when sending the card. A side thread started from a card can create its own draft without changing the original.

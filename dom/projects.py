@@ -1780,10 +1780,37 @@ def _acceptance_summary(found: object) -> dict:
     return {"acceptance": accepted["result"], "acceptance_reason": accepted.get("reason")}
 
 
+def recovery_hint(receipt: dict) -> str:
+    """One next step for incomplete work. Only use check evidence, never the worker's conclusions."""
+    # Older receipts can list individual checks rather than a named suite.
+    suite = receipt.get("checks")
+    required = CHECKS.get(suite) if isinstance(suite, str) else None
+    if receipt.get("outcome") not in ("partial", "blocked") or not required:
+        return ""
+    if receipt.get("secrets"):
+        return "Review the flagged files before using or sharing this build."
+    if sandbox_unproven(receipt) or not offline_held(receipt):
+        return "Check the desktop isolation report before starting another build."
+    if receipt.get("git_settings_changed") or receipt.get("tests_changed_between") or receipt.get("manifest_changed"):
+        return "Review the changed project settings or tests before running another check."
+    if not rechecked(receipt):
+        return "Review the repeat check before relying on the result."
+    seen = passed(receipt)
+    if not seen["built"]:
+        return "Check the project files before continuing. No new commit was verified."
+    if "tests" in required and not seen["tests"]:
+        return "Start with the test results in Inspect. Ask Dom to fix the first failure or complete the missing test run."
+    if "plugin" in required and not seen["plugin"]:
+        return "Open the plugin checks in Inspect and ask Dom to fix the failing check before requesting a new card."
+    if "runs" in required and not seen["runs"]:
+        return "Check the start command and port before asking Dom to try running the project again."
+    return "The required checks passed. Compare the result with your brief and tell Dom what remains."
+
+
 def receipt_lines(receipt: dict, *, names: bool = True) -> list[str]:
     """What Dom's code checked, in its own words, for the owner and Dom's history. No engine words or command output;
     without `names`, no file names either (the engine chose them), only how many."""
-    lines = []
+    lines = [hint] if (hint := recovery_hint(receipt)) else []
     diff = receipt.get("diff") or {}
     if receipt.get("built"):
         lines.append(

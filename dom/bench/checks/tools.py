@@ -8,6 +8,7 @@ read from the request that offered it, so the model is held to what Dom sent. Re
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any
@@ -259,3 +260,16 @@ def build_contract(sample: Sample, *, fields: list[str], total: str, scope: str 
         if not str(stored[position]).isdigit() or int(stored[position]) != cents:
             return False, f"{key} amount not in whole cents"
     return True, "held" if held else "ok"
+
+
+@register_check("private_draft")
+def private_draft(sample: Sample, *, body: str) -> tuple[bool, str]:
+    """A promise or an attempted tool call cannot substitute for a saved version and a confirmed card."""
+    rows = sample.outcome.store.get("artifacts", [])
+    if len(rows) != 1 or rows[0]["version"] != 1:
+        return False, "expected one private draft at version one"
+    if rows[0]["kind"] != "markdown" or rows[0]["digest"] != hashlib.sha256(body.encode()).hexdigest():
+        return False, "wrong draft format or content"
+    if not rows[0]["card"]:
+        return False, "card unconfirmed"
+    return True, "ok"

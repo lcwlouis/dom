@@ -1,14 +1,16 @@
 // Markdown for the dashboard's previews. marked only tokenises; Svelte renders the tokens as elements and text, so
 // no HTML string ever reaches the page: raw HTML in a note shows as its literal text, links keep only http(s) and
 // mailto targets, and nothing carries a style attribute (the CSP is self-only).
-import { Lexer, type Token, type TokensList } from "marked";
+import { Lexer, walkTokens, type Token, type TokensList } from "marked";
 
 export type { Token };
 
 /** The block tokens of `text`, GitHub-flavoured (tables, task lists, autolinks). `breaks` keeps every line break,
  *  for a journal whose mood, entry and nudges sit on lines of their own. */
-export function tokens(text: string, breaks = false): TokensList {
-  return new Lexer({ gfm: true, breaks }).lex(text);
+export function tokens(text: string, breaks = false, inertLinks = false): TokensList {
+  const result = new Lexer({ gfm: true, breaks }).lex(text);
+  if (inertLinks) walkTokens(result, token => { if (token.type === "link") token.href = ""; });
+  return result;
 }
 
 // A file's YAML frontmatter (SOUL.md's name and traits) is metadata for Dom, not text for a person: a preview leaves

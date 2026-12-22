@@ -71,6 +71,7 @@ _MUTATIONS = {
     "gmail": {"draft", "send"},
     "set_preferred_name": {"run"},
     "write_brief": {"run"},
+    "artifact": {"create", "revise"},
     "propose_job": {"run"},
     "propose_memory_edit": {"run"},
     "jobs": {"pause", "resume"},
@@ -157,6 +158,9 @@ def receipt(function: dict, result: str) -> Receipt:
         parsed = None
     data = parsed if isinstance(parsed, dict) else {}
     facts = {key: data[key] for key in _RECEIPT_FIELDS if key in data}
+    if name == "artifact" and action in _MUTATIONS[name]:
+        facts["version"] = data.get("version")
+        facts["card_confirmed"] = data.get("card_confirmed") is True
     if name == "self_inspect" and args.get("include_timings") is True:
         facts["timing_report"] = _timing_report(data, result)
     if name == "goals" and isinstance(args.get("target_date"), str):
@@ -191,6 +195,11 @@ def receipt(function: dict, result: str) -> Receipt:
     mutation = action in _MUTATIONS.get(name, ())
     outcome: Outcome = "done"
     if not lower or lower.startswith(_REFUSED_PREFIX) or data.get("error") or data.get("ok") is False:
+        outcome = "refused"
+    elif name == "artifact" and mutation and (
+        data.get("saved") is not True or type(data.get("version")) is not int or data["version"] < 1
+        or not isinstance(data.get("id"), str) or not re.fullmatch("[0-9a-f]{32}", data["id"])
+    ):
         outcome = "refused"
     elif name == "search" and not (isinstance(args.get("query"), str) and args["query"].strip() and "hits" in facts):
         outcome = "refused"
@@ -673,6 +682,19 @@ _COUNT = re.compile(r"\b(no|zero|one|two|three|four|five|six|seven|eight|nine|te
 _NO_REMINDER_HERE = re.compile(r"\b(?:no|zero)\s+(?:reminder|ping|nudge)\b(?!s)[^,.;!?\n]*", re.I)
 _COUNT_WORDS = {word: i for i, word in enumerate("zero one two three four five six seven eight nine ten".split())}
 _CLAUSE = re.compile(r"[,;\u2014]|\b(?:but|and then)\b")
+_DRAFT_SAVED = re.compile(
+    r"^(?:i(?:'ve| have)?\s+)?(?:just\s+)?(?:saved|created|updated|revised|edited)\b"
+    r"[^.!?\n]{0,100}\b(?:artifact|private draft|library → artifacts)\b", re.I,
+)
+# During a draft turn a failed tool call may leave only "Saved v2" or a claim about the changed section.
+_DRAFT_CHANGE = re.compile(
+    r"^(?:(?:i(?:'ve| have)?\s+)?(?:just\s+)?(?:saved|created|updated|revised|edited|changed)\b"
+    r"|(?:your|the)\s+(?:private\s+)?(?:artifact|draft)\s+(?:is|was|has been)\s+(?:now\s+)?"
+    r"(?:updated|saved|revised|edited|changed|created)\b)", re.I,
+)
+DRAFT_UNCONFIRMED = "i couldn't confirm a save. check Library → Artifacts."
+_DRAFT_HISTORY = re.compile(r"\b(?:yesterday|earlier|last (?:night|week|month))\b", re.I)
+_DRAFT_SENT = re.compile(r"^(?:i(?:'ve| have)?\s+)?(?:just\s+)?(?:sent|posted)\b[^.!?\n]{0,80}\b(?:artifact|draft card)\b", re.I)
 # Only apply this check on a Drive turn. An approval card, a failed edit or a
 # successful read cannot substantiate a claim to have changed a document.
 _DRIVE_CHANGE = re.compile(
@@ -1406,6 +1428,20 @@ def _verdict(
         item.facts.get("timing_report") for item in ledger.match("self_inspect", "run")
     ):
         return False, "timing"
+    if ctx.scope == "owner_dm" and not question:
+        saved = ledger.match("artifact", "create", "revise")
+        if _DRAFT_SENT.search(clean) and not any(item.facts.get("card_confirmed") for item in saved):
+            return False, "artifact"
+        if not saved:
+            draft_calls = [item for item in ledger.entries if item.tool == "artifact"]
+            attempted = any(item.mutation for item in draft_calls)
+            other_change = any(item.mutation and item.outcome == "done" for item in ledger.entries)
+            if _DRAFT_SAVED.search(clean) or (
+                draft_calls and not other_change and (
+                    _DRAFT_CHANGE.search(clean) or (attempted and _BARE_DONE.fullmatch(clean))
+                )
+            ):
+                return False, "artifact history" if not attempted and _DRAFT_HISTORY.search(clean) else "artifact"
     if _is_question(clean):  # a question claims nothing, but "the plugin is ready, want to try it?" claims a build
         return _build_claim(clean, ledger, ctx, owner_text) or (True, "")
     # "no reminder on it", "no reminder unless you ask": about one goal or plan, not the owner's reminders (G-1)
@@ -1691,6 +1727,11 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
     if ledger.job_proposed() and reasons <= {"job", "reminder", "unset reminder"} and not reminder_changes:
         return [Bubble(text="that job card is waiting on your ok. nothing runs until you approve it.")]
+    if reasons == {"artifact history"}:
+        return [Bubble(text="check Library → Artifacts for the saved versions.")]
+    if reasons == {"artifact"}:
+        saved = ledger.match("artifact", "create", "revise")
+        return [Bubble(text=_receipt_line(saved[-1]) if saved else DRAFT_UNCONFIRMED)]
     if reasons == {"drive"}:
         if any(item.tool == "drive" and item.facts.get("uncertain") for item in ledger.entries):
             return [Bubble(text="i couldn't confirm the Drive change. check the file before trying again.")]
@@ -1845,6 +1886,10 @@ _REPEAT_WORDS = {"daily": ", every day", "weekdays": ", on weekdays", "weekly": 
 
 
 def _receipt_line(item: Receipt) -> str:
+    if item.tool == "artifact":
+        return f"saved v{item.facts['version']} in Library → Artifacts." + (
+            "" if item.facts["card_confirmed"] else " i couldn't confirm the Telegram card."
+        )
     if item.tool == "jobs":
         return f"{'paused' if item.action == 'pause' else 'resumed'} {shorten(item.facts.get('title') or 'that job', 80)}."
     if item.tool == "remind":
@@ -2001,6 +2046,13 @@ async def verify(
     turn_log.step("Unsupported action claim blocked")
     turn_log.event("action_verification", blocked=sorted(set(bad.values())), uncertain=len(uncertain))
     dropped = {b: {s for c, s in bad if c == b} for b in range(len(sentences))}
+    # "Updated the draft. Sunday is indoors now." The rest of that bubble can still imply a save.
+    # Keep independent answers in other bubbles, alongside the missing confirmation.
+    draft_failure = "artifact" in bad.values() and not ledger.match("artifact", "create", "revise")
+    if draft_failure:
+        for (b, _), reason in bad.items():
+            if reason == "artifact":
+                dropped[b].update(range(len(sentences[b])))
     left = " ".join(_without(bubble.text, sentences[b], dropped[b]) for b, bubble in enumerate(actions.bubbles))
     cut_words = " ".join(sentences[c][t] for c, t in bad)
     parts = [list(each) for each in sentences]
@@ -2008,6 +2060,8 @@ async def verify(
     # follow-up said to be dropped and not dropped, that it wasn't.
     unchanged = [GOAL_UNCHANGED] if "goal" in bad.values() and not ledger.goal_changed() else []
     unchanged += [FOLLOW_UP_OPEN] if "follow-up" in bad.values() else []
+    if draft_failure:
+        unchanged.append(DRAFT_UNCONFIRMED)
     if left.strip() and (lines := unchanged + confirmed_lines(await _unsaid(ledger, left, ctx), ledger, cut_words)):
         # The useful clause goes where the cut sentence stood ("pushed it to Sun and the check-in slid along. enjoy the
         # weekend!"): what was done, from its receipt, then what the draft said after it.

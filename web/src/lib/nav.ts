@@ -77,7 +77,7 @@ export const destinations: Destination[] = [
   },
   {
     id: "library", label: "Library", href: "/app/memory", icon: LibraryBig,
-    blurb: "What Dom remembers and keeps: his notes and soul, his world, briefs, files and media.",
+    blurb: "What Dom remembers and keeps: his notes and soul, his world, briefs, files, artifacts and media.",
     tabs: [
       { id: "notes", label: "Memory", href: "/app/memory", icon: NotebookText, blurb: "What Dom remembers, his soul file and memory imports." },
       // With layered memory on, Review folds into the Inbox (owner decision A): its address forwards there (App.svelte).
@@ -87,6 +87,7 @@ export const destinations: Destination[] = [
       { id: "world", label: "World", href: "/app/memory/world", icon: Globe, blurb: "Dom's own life: where he lives and works, his routine and the places he goes.", shown: () => !shell.layered },
       { id: "briefs", label: "Briefs", href: "/app/work/briefs", icon: FileText, blurb: "The briefs Dom wrote for you." },
       { id: "files", label: "Files", href: "/app/work/files", icon: FolderOpen, blurb: "The workspace Dom and his desktop share, and the files Dom may read. Browse, preview, upload and download." },
+      { id: "artifacts", label: "Artifacts", href: "/app/work/artifacts", icon: Layers, blurb: "Private documents and code from your conversations with Dom." },
       { id: "library", label: "Media", href: "/app/work/library", icon: Images, blurb: "What Dom made and kept: photos, voice and video notes, his own files and exports." },
     ],
   },

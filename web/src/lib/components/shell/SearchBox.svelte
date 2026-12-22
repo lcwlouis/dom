@@ -4,7 +4,7 @@
   import { Input } from "$lib/components/ui/input";
   import SearchMode from "./SearchMode.svelte";
   import { search, searchHref } from "$lib/nav";
-  import { navigate, route } from "$lib/router.svelte";
+  import { mayLeave, navigate, route } from "$lib/router.svelte";
   import { searchMode } from "$lib/search-mode.svelte";
   import { cn } from "$lib/utils";
 
@@ -25,7 +25,7 @@
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
-    navigate(searchHref(value, meaning));
+    if (mayLeave()) navigate(searchHref(value, meaning));
   }
 
   function change(next: boolean) {

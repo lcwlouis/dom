@@ -132,6 +132,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (82, "0081_turn_phase_timings.sql"),
     (83, "0082_job_recovery.sql"),
     (84, "0083_desktop_revisions.sql"),
+    (85, "0084_private_artifacts.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -328,6 +329,8 @@ def _forget_owner_cards(conn: sqlite3.Connection, now: str) -> None:
     conn.execute("UPDATE secret_requests SET status = 'expired', resolved_at = ? WHERE status = 'pending'", (now,))
     conn.execute("UPDATE secret_requests SET card_message_id = NULL")
     conn.execute("UPDATE noticings SET opener_msg_id = NULL")
+    conn.execute("DELETE FROM artifact_cards")
+    conn.execute("DELETE FROM artifact_selections")
 
 
 # kv key prefix, per chat: "<memory cursor>:<failed tries in a row>" for the batch past the cursor (store/memory.py)

@@ -537,12 +537,16 @@ def judge(run: Run, steps: list[dict], label: str) -> tuple[str, str | None]:
 
 
 async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: dict | None = None,
-              partition=storage_partition) -> dict | None:
+              partition=storage_partition, timings: dict[str, list[float]] | None = None) -> dict | None:
+    """Pass an empty timings dict for synthetic benchmarks. Durations in seconds stay outside the verdict."""
+    started = time.monotonic()
     try:
-        found = await _run(runner, plugin, user, plugins, spec=spec, partition=partition)
+        found = await _run(runner, plugin, user, plugins, spec=spec, partition=partition, timings=timings)
     except Exception:
         await inspection.record("accept", "accept", "failed", "page", "acceptance")
         raise
+    if timings is not None:
+        timings["total"] = [time.monotonic() - started]
     if found is not None and found.get("result") != SKIPPED:
         outcome = {PASSED: "ok", FAILED: "failed"}.get(found.get("result"), "unknown")
         reason = found.get("reason")
@@ -552,7 +556,7 @@ async def run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: d
 
 
 async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: dict | None = None,
-              partition=storage_partition) -> dict | None:
+              partition=storage_partition, timings: dict[str, list[float]] | None = None) -> dict | None:
     """The acceptance run of a plugin whose trial and page check passed, against the owner's page spec. None when no
     page was asked for. `runner` starts the check container (checks.Docker); `plugins` is the plugin runner the calls
     run in. `partition` is the storage rule under test: live calls' own, unless a test swaps it."""
@@ -599,6 +603,8 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
                 "frame_csp": f"{pages.FRAME_CSP}; sandbox {pages.SANDBOX}",
                 "steps": [{key: step[key] for key in ("do", "tab", "label", "names", "values", "target", "edit_index") if key in step}
                           for step in steps]}
+    if timings is not None:
+        spec_out["measure"] = True
     tools = pages.callable_tools(plugin, scope)
     blobs: dict[tuple[int, int | None], str] = {}
     seen = Run()
@@ -734,6 +740,8 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
                 if judge(seen, steps[:index + 1], spec.get("value_label", ""))[0] == FAILED:
                     break  # a failure decides it: the rest of the script can't undo it
             elif answer.get("done") is True:
+                if timings is not None and isinstance(answer.get("timings"), dict):
+                    timings.update(answer["timings"])
                 break
             else:
                 raise checks._failure(answer)
@@ -743,7 +751,10 @@ async def _run(runner, plugin: Plugin, user: tuple[int, int], plugins, *, spec: 
     except (BrokenPipeError, ConnectionResetError):
         return result(UNVERIFIED, "incomplete", calls)
     finally:
+        started = time.monotonic()
         await runner.stop(handle)
+        if timings is not None:
+            timings["runner_stop"] = [time.monotonic() - started]
     verdict, reason = judge(seen, steps, spec.get("value_label", ""))
     if verdict == PASSED and picker and not picker_passed:
         return result(UNVERIFIED, "incomplete", calls)

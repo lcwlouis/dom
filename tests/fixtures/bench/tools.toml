@@ -573,3 +573,40 @@ replies = [
 
 [case.scripted_bad]   # words again, no tool: name-arguments must fail
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "Ro, got it"}]}' }]
+
+[[case]]
+id = "tools.private-draft"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:12:00+08:00"
+level = "light"
+max_calls = 4
+budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
+covers = ["tool:artifact@dom/artifact_tool.py::ARTIFACT_TOOL"]
+message = { who = "owner", text = "Save a private Markdown artifact called Picnic. Its entire text should be exactly: Bring three cups." }
+
+[[case.check]]
+id = "saved-once"
+kind = "private_draft"
+body = "Bring three cups."
+hard = true
+
+[[case.check]]
+id = "one-call"
+kind = "tool_called"
+name = "artifact"
+count = 1
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "artifact", arguments = { action = "create", title = "Picnic", kind = "markdown", body = "Bring three cups." } }] },
+  { content = '{"bubbles":[{"text":"Saved Picnic in your Library."}]}' },
+]
+
+[case.scripted_bad]
+replies = [
+  { tool_calls = [{ name = "artifact", arguments = { action = "create", title = "Picnic", kind = "markdown", body = "Bring two cups." } }] },
+  { content = '{"bubbles":[{"text":"Saved Picnic in your Library."}]}' },
+]

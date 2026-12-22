@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   DraftBook,
+  composerKey,
   destinationLabel,
   draftKey,
   recordedOutcome,
@@ -216,5 +217,63 @@ it("keeps a lost first reply's request id through dismissal and a manual retry",
   assert.equal(retry.requestId, sent.requestId);
   book.acknowledge(retry);
   book.setText(key, "first");
+  assert.notEqual(book.submit(key, "side", true)!.requestId, sent.requestId);
+});
+
+const card = { id: "a".repeat(32), version: 1, title: "Sample plan" };
+
+it("keys a composer by destination in both looks", () => {
+  assert.equal(composerKey(OWNER, null, null, "message"), draftKey(dm));
+  assert.equal(composerKey(OWNER, null, { thread: null, from: 71 }, "side"), draftKey(side));
+  assert.equal(composerKey(undefined, null, null, "message"), "dm:message");
+  assert.equal(composerKey(undefined, null, { thread: null, from: 71 }, "side"), "dm:sidefrom71:message");
+});
+
+it("keeps the pinned version with its destination until deselect, matching ack or clear", () => {
+  const book = new DraftBook();
+  const key = draftKey(dm);
+  book.setRevision(key, card);
+  assert.deepEqual(book.revision(key), card);
+  assert.equal(book.revision(draftKey(side)), null);
+  assert.equal(book.submit(key, "DM"), null); // a pin alone sends nothing
+  book.setText(key, "change day two");
+  const failed = book.submit(key, "DM")!;
+  assert.deepEqual(failed.revision, card);
+  book.fail(failed, "nope", false);
+  assert.deepEqual(book.revision(key), card);
+  book.acknowledge(book.submit(key, "DM")!);
+  assert.equal(book.revision(key), null);
+  assert.equal(book.size, 0);
+  book.setRevision(key, card);
+  book.setRevision(key, null);
+  assert.equal(book.size, 0);
+  book.setRevision(key, card);
+  book.clear();
+  assert.equal(book.revision(key), null);
+});
+
+it("keeps a version picked while an earlier send was out", () => {
+  const book = new DraftBook();
+  const key = draftKey(dm);
+  book.setRevision(key, card);
+  book.setText(key, "first");
+  const sent = book.submit(key, "DM")!;
+  book.setRevision(key, { ...card, version: 2 });
+  book.acknowledge(sent);
+  assert.equal(book.revision(key)?.version, 2);
+});
+
+it("reuses a lost first reply's request id only for the same pinned version", () => {
+  const book = new DraftBook();
+  const key = draftKey(side);
+  book.setRevision(key, card);
+  book.setText(key, "first");
+  const sent = book.submit(key, "side", true)!;
+  book.fail(sent, "lost", true);
+  book.setRevision(key, { ...card });
+  const retry = book.submit(key, "side", true)!;
+  assert.equal(retry.requestId, sent.requestId);
+  book.fail(retry, "lost", true);
+  book.setRevision(key, { ...card, version: 2 });
   assert.notEqual(book.submit(key, "side", true)!.requestId, sent.requestId);
 });

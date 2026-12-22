@@ -29,7 +29,7 @@ from dom.desktop.receipts import describe_task, shown_status
 from dom.guard import check_local_private_text, check_url_private_text
 
 from dom.home import Home
-from dom.models import Scope
+from dom.models import Scope, StoredMessage
 from dom.notice import shorten
 from dom.owner_time import day_label
 from dom.presence import Habits, Presence
@@ -71,6 +71,26 @@ class PagePreflight:
 
 
 @dataclass(frozen=True)
+class ArtifactRead:
+    """What this turn has read of one version of a private draft, as character positions."""
+
+    prefix: int = 0  # read in turn from the start: a full replacement needs all of the draft
+    ranges: tuple[tuple[int, int], ...] = ()  # every part read, joined where they meet in any order: a passage's place
+
+    def extended(self, start: int, end: int) -> ArtifactRead:
+        joined: list[tuple[int, int]] = []
+        for low, high in sorted([*self.ranges, (start, end)]):
+            if joined and low <= joined[-1][1]:
+                joined[-1] = (joined[-1][0], max(joined[-1][1], high))
+            else:
+                joined.append((low, high))
+        return ArtifactRead(max(self.prefix, end) if start <= self.prefix else self.prefix, tuple(joined))
+
+    def covers(self, start: int, end: int) -> bool:
+        return any(low <= start and end <= high for low, high in self.ranges)
+
+
+@dataclass(frozen=True)
 class TurnCtx:
     scope: Scope
     chat_id: int
@@ -107,6 +127,8 @@ class TurnCtx:
     taint: Taint = field(default_factory=Taint)
     page_preflight: PagePreflight = field(default_factory=PagePreflight)
     thread_id: int | None = None
+    artifact_request: StoredMessage | None = None
+    artifact_reads: dict[tuple[str, int], ArtifactRead] = field(default_factory=dict)  # by draft ID and version, this turn
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
 
     @property
@@ -1699,6 +1721,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     and shared plugins sit at the end of the shared block, and desktop, T3 and owner-only plugins at
     the end of the owner block, so a change there reshapes only what follows it."""
     from dom import booking, files_tools, google_files, google_tools
+    from dom.artifact_tool import ARTIFACT_TOOL
     from dom.devices import FIND_DEVICES_TOOL
     from dom.memory_checkup import MEMORY_CHECKUP_TOOL
     from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
@@ -1727,6 +1750,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         PAGE_CAPABILITIES_TOOL,
         PLUGIN_PITCHES_TOOL,
         WRITE_BRIEF_TOOL,
+        ARTIFACT_TOOL,
         SELF_INSPECT_TOOL,
         OWN_CODE_TOOL,
         FIND_DEVICES_TOOL,

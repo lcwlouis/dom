@@ -133,7 +133,7 @@ async def test_recent_window_boundary_with_short_warning_only(make_app, monkeypa
     assert receipt["shadow"]["long"] is None
 
 
-@pytest.mark.parametrize("period", [4, 5, 6, 7])
+@pytest.mark.parametrize("period", [4, 5, 6, 7, 8])
 async def test_stall_after_renewal_needs_new_consent_even_without_a_warning(make_app, monkeypatch, period):
     steps = [*reads(150, period)]
     row, receipt, cards = await replay(make_app, monkeypatch, steps, approve=(100,))
@@ -141,6 +141,6 @@ async def test_stall_after_renewal_needs_new_consent_even_without_a_warning(make
     assert row["auto_extra_steps"] == 50 and receipt["outcome"] == "partial"
     assert receipt["shadow"]["short"] is None
     assert receipt["shadow"]["long"] == (
-        {"kind": f"cycle={period}", "step": period * 3, "later_pass": None} if period <= 6 else None
+        {"kind": f"cycle={period}", "step": period * 3, "later_pass": None} if period <= 7 else None
     )
-    assert receipt["shadow"]["sustained"] is (period <= 6)
+    assert receipt["shadow"]["sustained"] is (period <= 7)

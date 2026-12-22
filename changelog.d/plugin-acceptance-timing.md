@@ -1,0 +1,1 @@
+- **Plugin page checks.** Local tests now measure page opens, confirmation clicks, plugin replies, quiet waits and cleanup separately. The checks still use the same wait times and verify what a second viewer sees.

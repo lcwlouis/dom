@@ -190,7 +190,7 @@ Today kept as its own place): four destinations, then Waiting for you at the foo
 | --- | --- | --- |
 | Chat | Talk, All chats | `/app` (where the dashboard opens; `?chat=` for any chat but your DM), `/app/chats` |
 | Today | Today, Tasks, Reminders, Jobs, Own work | `/app/today`, `/app/work…` |
-| Library | Memory, Review, World, Briefs, Files, Media | `/app/memory…`, `/app/work/briefs…` |
+| Library | Memory, Review, World, Briefs, Files, Artifacts, Media | `/app/memory…`, `/app/work/briefs…` |
 | Settings | Settings, Access, Plugins, Spend, Usage, Activities, Carried history, Context, Turn log | `/app/system…`, `/app/memory/activities`, `/app/memory/carried` |
 
 The utility pages are reached by the tabs under each destination's header, so the sidebar doesn't repeat them. Pages

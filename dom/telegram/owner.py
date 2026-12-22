@@ -64,33 +64,48 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("dom.owner")
 
+# Telegram shortcuts. Commands outside the menu remain available by name and in /help.
 OWNER_COMMANDS = [
     BotCommand(command="status", description="Where Dom is and what he's doing"),
     BotCommand(command="wake", description="Wake Dom up"),
     BotCommand(command="sleep", description="Send Dom to sleep"),
-    BotCommand(command="pending", description="Chats waiting for your approval"),
     BotCommand(command="chats", description="Every group and DM Dom knows about"),
-    BotCommand(command="studio", description="Check media generation status"),
-    BotCommand(command="setup", description="What is set up and what isn't"),
-    BotCommand(command="preset", description="Change Dom's persona in a chat"),
-    BotCommand(command="fresh", description="Start this chat's window from now (/fresh undo to put it back)"),
-    BotCommand(command="side", description="Reply to a message with /side to start a side thread from it"),
-    BotCommand(command="proposals", description="Review pending or delete settled proposals"),
-    BotCommand(command="plugins", description="List, disable and delete plugins"),
-    BotCommand(command="skills", description="List, retire, restore and delete skills"),
     BotCommand(command="reminders", description="List, cancel and delete reminders"),
-    BotCommand(command="t3", description="View T3 sign-in, machines and audit history"),
-    BotCommand(command="modelchoice", description="Offer a model choice for the next chat reply"),
-    BotCommand(command="tasks", description="List, cancel and delete desktop tasks"),
-    BotCommand(command="ownwork", description="List, cancel and delete self-directed tasks"),
-    BotCommand(command="assistant", description="Assistant mode: /assistant on, off or status"),
-    BotCommand(command="stickers", description="Add or remove a sticker set"),
-    BotCommand(command="relay", description="Send a group your own words: /relay <chat> <text> (needs the setting)"),
-    BotCommand(command="import", description="Bring memories from another assistant"),
-    BotCommand(command="export", description="Get a zip of everything Dom remembers"),
-    BotCommand(command="update", description="Check for and install a new release"),
-    BotCommand(command="help", description="List these commands"),
+    BotCommand(command="proposals", description="Review pending or delete settled proposals"),
+    BotCommand(command="help", description="See all commands by topic"),
 ]
+
+HELP_GROUPS = {
+    "Everyday": OWNER_COMMANDS,
+    "Chats": [
+        BotCommand(command="pending", description="Chats waiting for your approval"),
+        BotCommand(command="fresh", description="Start this chat's window from now (/fresh undo to put it back)"),
+        BotCommand(command="side", description="Reply to a message with /side to start a side thread from it"),
+        BotCommand(command="relay", description="Send a group your own words: /relay <chat> <text> (needs the setting)"),
+    ],
+    "Personality and replies": [
+        BotCommand(command="preset", description="Change Dom's persona in a chat"),
+        BotCommand(command="assistant", description="Assistant mode: /assistant on, off or status"),
+        BotCommand(command="modelchoice", description="Offer a model choice for the next chat reply"),
+        BotCommand(command="stickers", description="Add or remove a sticker set"),
+    ],
+    "Tasks and tools": [
+        BotCommand(command="tasks", description="List, cancel and delete desktop tasks"),
+        BotCommand(command="ownwork", description="List, cancel and delete self-directed tasks"),
+        BotCommand(command="t3", description="View T3 sign-in, machines and audit history"),
+        BotCommand(command="studio", description="Check media generation status"),
+        BotCommand(command="skills", description="List, retire, restore and delete skills"),
+        BotCommand(command="plugins", description="List, disable and delete plugins"),
+    ],
+    "Memory": [
+        BotCommand(command="import", description="Bring memories from another assistant"),
+        BotCommand(command="export", description="Get a zip of everything Dom remembers"),
+    ],
+    "Setup and updates": [
+        BotCommand(command="setup", description="What is set up and what isn't"),
+        BotCommand(command="update", description="Check for and install a new release"),
+    ],
+}
 
 PROPOSALS_PER_PAGE = 10
 BULK_KINDS = ("memory_fact", "skill", "lan_address")  # what "Approve all" applies; the rest keep their own button
@@ -196,11 +211,17 @@ TELEGRAM_ONLY = frozenset({"side"})
 
 
 async def help_text(app: App, *, talk: bool = False) -> str:
-    """/help: the owner's commands, from the same list as the Telegram menu, approved plugin commands after them. On
-    the Talk page, without the ones that work only in Telegram."""
-    commands = [*OWNER_COMMANDS, *await surfaces.menu_commands(app)][:surfaces.MAX_MENU]
-    shown = [c for c in commands if not (talk and c.command in TELEGRAM_ONLY)]
-    return "Your commands:\n" + "\n".join(f"/{c.command} - {c.description}" for c in shown)
+    """List every command for this surface. Only the Telegram menu is capped. send_text splits long replies."""
+    sections = ["Your commands:"]
+    groups = {**HELP_GROUPS, "Plugin commands": await surfaces.menu_commands(app)}
+    for title, commands in groups.items():
+        lines = [
+            f"/{c.command} - {c.description}" for c in commands
+            if not (talk and c.command in TELEGRAM_ONLY)
+        ]
+        if lines:
+            sections.append("\n".join([title, *lines]))
+    return "\n\n".join(sections)
 
 
 async def refresh_menu(app: App) -> bool:

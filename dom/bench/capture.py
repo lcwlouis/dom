@@ -17,6 +17,7 @@ into a run folder, with at most one soft-miss rerun per case and `MAX_RERUNS` pe
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -30,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from dom import turn_log
+from dom import artifacts, turn_log
 from dom.actions import Actions
 from dom.adapters import ListedModel, adapter_for
 from dom.bench import rundir
@@ -379,13 +380,25 @@ async def _outcome(world: World, name: str, trace: turn_log.TurnTrace, performed
                          | {"due_local": due})
     cards = [{key: row[key] for key in ("id", "kind", "title", "source")} | {"body": json.loads(row["body_json"])}
              for row in await app.store.pending_proposals()]
+    effects = {"reminders": reminders, "proposals": cards}
+    # Only the sealed fictional account. Compare exact contents without duplicating draft text in the report.
+    if drafts := await artifacts.listing(app.store, app.owner_id):
+        effects["artifacts"] = []
+        for draft in drafts:
+            key, version = draft["id"], draft["version"]
+            saved = await artifacts.get(app.store, app.owner_id, key, version)
+            effects["artifacts"].append({
+                "kind": saved["kind"], "version": version,
+                "digest": hashlib.sha256(saved["body"].encode()).hexdigest(),
+                "card": await artifacts.card_message(app.store, app.owner_id, key, version) is not None,
+            })
     mine = [actions for chat_id, actions in performed if chat_id == world.chat_id]
     return Outcome(
         case=world.case.id, sample=name,
         delivered=mine[0].model_dump(mode="json") if mine else None,
         performed=[{"chat_id": chat_id, "actions": actions.model_dump(mode="json")} for chat_id, actions in performed],
         sent=[_sent(call) for call in world.bot.calls if call[0] in BOT_SENDS],
-        store={"reminders": reminders, "proposals": cards}, fleet=list(world.fleet.started), steps=list(trace.steps),
+        store=effects, fleet=list(world.fleet.started), steps=list(trace.steps),
         wall_s=round(wall, 3), error=error, extra=dict(extra),
     )
 

@@ -1,17 +1,20 @@
 """Owner controls: the "/" command menu, /status and /chats (rich-message tables) and their buttons."""
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.methods import LeaveChat
 from aiogram.methods import DeleteMessage, SendRichMessage
-from aiogram.types import BotCommandScopeChat, BotCommandScopeDefault, CallbackQuery, InputRichMessage, User
+from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, CallbackQuery, InputRichMessage, User
 from tghelpers import FRIEND, GROUP, OWNER, FakeBot, drain_dispatch, tg
 
 from dom import cli
+from dom.actions import TELEGRAM_TEXT_LIMIT, utf16_len
 from dom.models import StoredMessage
+from dom.plugins import surfaces
 from dom.telegram import handlers
 from dom.telegram.owner import OWNER_COMMANDS, publish_menu
 
@@ -89,33 +92,9 @@ async def two_approved_one_pending(make_app):
 
 # ---- the command menu ----------------------------------------------------------------
 
-def test_owner_commands():
-    assert [(c.command, c.description) for c in OWNER_COMMANDS] == [
-        ("status", "Where Dom is and what he's doing"),
-        ("wake", "Wake Dom up"),
-        ("sleep", "Send Dom to sleep"),
-        ("pending", "Chats waiting for your approval"),
-        ("chats", "Every group and DM Dom knows about"),
-        ("studio", "Check media generation status"),
-        ("setup", "What is set up and what isn't"),
-        ("preset", "Change Dom's persona in a chat"),
-        ("fresh", "Start this chat's window from now (/fresh undo to put it back)"),
-        ("side", "Reply to a message with /side to start a side thread from it"),
-        ("proposals", "Review pending or delete settled proposals"),
-        ("plugins", "List, disable and delete plugins"),
-        ("skills", "List, retire, restore and delete skills"),
-        ("reminders", "List, cancel and delete reminders"),
-        ("t3", "View T3 sign-in, machines and audit history"),
-        ("modelchoice", "Offer a model choice for the next chat reply"),
-        ("tasks", "List, cancel and delete desktop tasks"),
-        ("ownwork", "List, cancel and delete self-directed tasks"),
-        ("assistant", "Assistant mode: /assistant on, off or status"),
-        ("stickers", "Add or remove a sticker set"),
-        ("relay", "Send a group your own words: /relay <chat> <text> (needs the setting)"),
-        ("import", "Bring memories from another assistant"),
-        ("export", "Get a zip of everything Dom remembers"),
-        ("update", "Check for and install a new release"),
-        ("help", "List these commands"),
+def test_owner_menu_shortcuts():
+    assert [c.command for c in OWNER_COMMANDS] == [
+        "status", "wake", "sleep", "chats", "reminders", "proposals", "help",
     ]
 
 
@@ -125,8 +104,27 @@ async def test_help_lists_the_owner_commands_without_a_model_turn(make_app):
     await say(app, OWNER, OWNER, "/help", 900)
     [(_, chat_id, text, _)] = app.bot.of("send")
     assert chat_id == OWNER and text.startswith("Your commands:")
-    assert all(f"/{c.command} - {c.description}" in text for c in OWNER_COMMANDS)
+    assert "\n\nEveryday\n/status - " in text and "\n\nChats\n/pending - " in text
+    assert "Plugin commands" not in text
+    lines = [line for line in text.splitlines() if line.startswith("/")]
+    assert lines[:len(OWNER_COMMANDS)] == [f"/{c.command} - {c.description}" for c in OWNER_COMMANDS]
+    assert sorted(line.split(" - ")[0] for line in lines) == sorted(handlers._OWNER_ONLY_COMMANDS | {"/side"})
     assert app.script.requests == []  # answered by code, not the chat model
+
+
+async def test_help_keeps_plugin_commands_beyond_the_menu_limit(make_app, monkeypatch):
+    app = make_app()
+    extra = [BotCommand(command=f"weather{i}", description="🌤" * 100) for i in range(105)]
+    monkeypatch.setattr(surfaces, "menu_commands", AsyncMock(return_value=extra))
+    await publish_menu(app.bot, OWNER, extra)
+    assert app.bot.of("set_commands")[-1][1] == (OWNER_COMMANDS + extra)[:100]
+
+    await say(app, OWNER, OWNER, "/help", 901)
+    parts = [text for _, _, text, _ in app.bot.of("send", OWNER)]
+    assert len(parts) > 1 and all(utf16_len(text) <= TELEGRAM_TEXT_LIMIT for text in parts)
+    lines = "\n".join(parts).splitlines()
+    assert lines[lines.index("Plugin commands") + 1:] == [f"/{c.command} - {c.description}" for c in extra]
+    assert app.script.requests == []
 
 
 async def test_publish_menu_scopes_commands_to_the_owner_and_clears_the_default():

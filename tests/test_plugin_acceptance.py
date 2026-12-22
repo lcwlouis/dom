@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from statistics import median
+from types import SimpleNamespace
 
 import pytest
 
@@ -208,6 +210,49 @@ def accept(plugin, *, plugins=None, browser=BROWSER, spec=SPEC, **options):
                                       plugins if plugins is not None else LocalPlugins(), spec=spec, **options))
 
 
+def measured_accept(plugin, spec, *, opens, presses, confirms):
+    """Run the existing synthetic controls once. Use pytest -s for a local timing report."""
+    timings = {}
+    found = accept(plugin, spec=spec, timings=timings)
+    assert found["result"] == acceptance.PASSED, found
+    assert not timings.keys() & found.keys() and "timings" not in found
+    assert set(timings) == {"browser_start", "open", "press", "confirm", "storage_reply", "confirm_reply",
+                            "settle", "quiet", "close", "teardown", "runner_stop", "total"}
+    assert len(timings["open"]) == len(timings["close"]) == opens
+    assert len(timings["press"]) == presses
+    assert len(timings["confirm"]) == len(timings["confirm_reply"]) == confirms
+    assert len(timings["storage_reply"]) > 1
+    assert len(timings["settle"]) == len(timings["quiet"]) == opens + presses + confirms
+    assert all(idle <= elapsed for idle, elapsed in zip(timings["quiet"], timings["settle"]))
+    assert 0 < sum(timings["quiet"]) < timings["total"][0]
+    print(plugin.manifest.name, "seconds")
+    for phase, values in timings.items():
+        assert all(isinstance(value, (int, float)) and value >= 0 for value in values)
+        if values:
+            later = f" later median {median(values[1:]):.4f}" if len(values) > 1 else ""
+            print(f"{phase} x{len(values)} sum {sum(values):.4f} first {values[0]:.4f}{later}")
+    return found
+
+
+def test_late_reply_restarts_the_full_quiet_wait(monkeypatch):
+    from dom.desktop import check_helper as helper
+
+    # Advance only on browser events. A late write finishes just before the original idle deadline.
+    now = 0.0
+    monkeypatch.setattr(helper, "time", SimpleNamespace(monotonic=lambda: now))
+    calls = helper.Calls(timings={"quiet": [], "settle": []})
+    events = iter([0.9, 1.0, 1.5, 2.0])
+
+    def next_event(timeout):
+        nonlocal now
+        now = next(events)
+        if now == 0.9:
+            calls.last = now
+
+    helper.settle(SimpleNamespace(events=SimpleNamespace(get=next_event)), [], calls)
+    assert calls.timings == {"quiet": [1.1], "settle": [2.0]}
+
+
 CONTROLS = ("tally", "missing_page", "no_storage", "inert", "local_only", "lost_write", "wrong_way", "minus_adds",
             "double_display", "per_viewer", "absolute", "no_dedupe", "no_dedupe_read_first", "hidden_take",
             "retry_read_only", "read_back")
@@ -224,7 +269,7 @@ def test_every_control_passes_its_own_trial():
 
 @needs_browser
 def test_the_reference_tally_passes():
-    found = accept(plugin_of())
+    found = measured_accept(plugin_of(), SPEC, opens=12, presses=8, confirms=0)
     assert found["result"] == acceptance.PASSED, found
     assert acceptance.passes(found) and found["ran"] == ["values", "kept", "shared", "isolated", "race", "retry"]
     said = projects.acceptance_words(found)
@@ -535,7 +580,7 @@ def records_plugin(change=None):
 
 @needs_browser
 def test_editable_records_from_confirmed_fields():
-    found = accept(records_plugin(), spec=RECORDS)
+    found = measured_accept(records_plugin(), RECORDS, opens=7, presses=11, confirms=0)
     assert found["result"] == "passed", found
     assert found["ran"] == ["records", "record_retry", "conflict", "isolated", "validation"]
     assert "two viewers" in projects.acceptance_words(found)
@@ -753,7 +798,8 @@ def test_expense_list_accepts_decimal_input_and_keeps_cents(monkeypatch, picker)
         request = {**EXPENSES, "image_intake": "picker",
                    "records": {**cases, "create": {**cases["create"], "input": ["Tea", "3.5"]}}}
     spec = projects.check_page_spec(request)
-    found = accept(expenses_plugin(), spec=spec)
+    found = (accept(expenses_plugin(), spec=spec) if picker else
+             measured_accept(expenses_plugin(), spec, opens=7, presses=8, confirms=6))
     assert found["result"] == acceptance.PASSED, found
     assert {"record_retry", "isolated", "money_list"} <= set(found["ran"])
     assert ("picker" in found["ran"]) == picker

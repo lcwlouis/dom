@@ -2,7 +2,7 @@
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import PanelRightOpen from "@lucide/svelte/icons/panel-right-open";
   import X from "@lucide/svelte/icons/x";
-  import { onMount } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { getJSON, type ChatList, type ChatListItem, type ChatsData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
@@ -11,6 +11,7 @@
   import ChatSwitcher from "$lib/components/chat/ChatSwitcher.svelte";
   import ChatWorkspace from "$lib/components/chat/ChatWorkspace.svelte";
   import Conversation from "$lib/components/chat/Conversation.svelte";
+  import { ListReads } from "$lib/components/chat/list-reads";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import PinnedWorkspace from "$lib/components/kit/PinnedWorkspace.svelte";
@@ -20,7 +21,10 @@
   import { Switch } from "$lib/components/ui/switch";
   import { look } from "$lib/look.svelte";
   import type { Destination, Tab } from "$lib/nav";
-  import { route } from "$lib/router.svelte";
+  import { backConfirmed, navigate, route, visit } from "$lib/router.svelte";
+  import { provideArtifactReader, type Card } from "$lib/components/artifacts/artifacts";
+  import LazyPage from "$lib/components/LazyPage.svelte";
+  import LookScope from "$lib/components/kit/LookScope.svelte";
 
   // Chat, where the dashboard opens (/app): Talk and Chats in one place, conversation first (Stage 1, S4). The chat on
   // screen fills the page; its title is the switcher that opens every other chat, newest first after your DM, and All
@@ -53,6 +57,62 @@
   const current = $derived<ChatListItem | undefined>(chatId === null ? dm : list?.chats.find((chat) => chat.id === chatId));
   const title = $derived(chatId === null ? "Your DM" : (current?.title ?? "This chat"));
 
+  // A reader is a sibling of the workspace. Hide the conversation on phones without
+  // unmounting either composer or its scroll position. Browser Back closes the reader.
+  const artifact = $derived(chatId === null ? params.get("artifact") : null);
+  const reading = $derived(artifact !== null);
+  let fromSide = $state(false);
+  let opener: HTMLElement | null = null;
+  let select = $state<((card: Card) => void) | undefined>();
+  function showArtifact(card: Card, replace = true) {
+    const url = new URL(location.href);
+    url.searchParams.set("artifact", card.id);
+    url.searchParams.set("version", String(card.version));
+    // The entry pushed to open the reader is marked, and stays marked across versions: closing goes back over it.
+    navigate(url.href, { replace, state: replace ? history.state : { reader: true } });
+  }
+  provideArtifactReader((card, button, side, reply) => {
+    if (reading) return;
+    fromSide = side;
+    opener = button;
+    select = reply;
+    showArtifact(card, false);
+  });
+  let closing = false; // Back is on its way: a second close must not go back twice
+  let revising: Card | undefined; // handed over once the conversation shows again
+  function closeArtifact(reply?: Card) {
+    if (closing) return;
+    if (reply) {
+      opener = null;
+      revising = reply;
+    }
+    if (history.state?.reader) {
+      closing = true;
+      backConfirmed(); // the reader has already asked about unsaved changes
+      return;
+    }
+    // A direct link has no conversation entry behind it.
+    const url = new URL(location.href);
+    url.searchParams.delete("artifact");
+    url.searchParams.delete("version");
+    navigate(url.href, { replace: true });
+  }
+  $effect(() => {
+    if (reading) return;
+    const focus = opener;
+    const card = revising;
+    const reply = select;
+    opener = null;
+    select = undefined;
+    revising = undefined;
+    closing = false;
+    if (card) untrack(() => reply?.(card)); // its reads are not this effect's
+    if (focus) tick().then(() => {
+      focus.focus({ preventScroll: true });
+      focus.scrollIntoView({ block: "nearest" });
+    });
+  });
+
   // What the conversation on screen reported: whether traces are on at all, and whether Dom is typing there.
   let traced = $state(true);
   let typing = $state(false);
@@ -62,20 +122,15 @@
 
   const abort = new AbortController();
   let listFailed = $state(false);
-  // A poll and a refresh after a turn can overlap. Only the latest read may update room visibility.
-  let listRequest = 0;
-  async function loadList() {
-    const request = ++listRequest;
-    try {
-      const next = await getJSON<ChatList>("/api/chats/list", abort.signal);
-      if (request !== listRequest || abort.signal.aborted) return;
+  const listReads = new ListReads<ChatList>(
+    (signal) => getJSON("/api/chats/list", signal),
+    (next) => {
       list = next;
       listFailed = false;
-    } catch {
-      // the switcher keeps the last list it had
-      if (request === listRequest && !abort.signal.aborted) listFailed = true;
-    }
-  }
+    },
+    () => (listFailed = true), // the switcher keeps the last list it had
+  );
+  const loadList = () => listReads.refresh();
   async function loadChats() {
     try {
       chats = await getJSON<ChatsData>("/api/chats", abort.signal);
@@ -84,15 +139,16 @@
     }
   }
   onMount(() => {
-    loadList();
+    listReads.poll();
     loadChats();
     const refresh = () => {
-      if (document.visibilityState === "visible") void loadList();
+      if (document.visibilityState === "visible") listReads.poll();
     };
     const timer = setInterval(refresh, PANEL_MS);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       abort.abort();
+      listReads.stop();
       document.removeEventListener("visibilitychange", refresh);
       clearInterval(timer);
     };
@@ -103,9 +159,7 @@
     const url = new URL(location.href);
     change(url);
     if (url.search === location.search) return;
-    if (push) history.pushState({}, "", url);
-    else history.replaceState(history.state, "", url);
-    route.search = url.search;
+    visit(url.href, push ? {} : { replace: true, state: history.state });
   }
 
   // A row in the switcher switches here without the router's page change (which scrolls to the top and moves focus
@@ -118,7 +172,7 @@
     go((url) => {
       if (chat.scope === "owner_dm") url.searchParams.delete("chat");
       else url.searchParams.set("chat", String(chat.id));
-      for (const key of ["turn", "thread", "side"]) url.searchParams.delete(key);
+      for (const key of ["turn", "thread", "side", "message", "artifact", "version"]) url.searchParams.delete(key);
     }, true);
     // The new chat's conversation has its own title: focus goes back there, as it would to the one that was clicked
     // (once the popover has closed and tried to return it to the old one).
@@ -137,8 +191,10 @@
 
   /** Open a side thread, or one about to start from a message: a new history entry, so Back closes it. */
   function openThread(change: { thread?: number; side?: number }) {
+    if (reading) return;
     go((url) => {
       url.searchParams.delete("thread");
+      url.searchParams.delete("message");
       url.searchParams.delete("side");
       if (change.thread !== undefined) url.searchParams.set("thread", String(change.thread));
       if (change.side !== undefined) url.searchParams.set("side", String(change.side));
@@ -147,13 +203,17 @@
   }
   /** The first message made the thread: the address names it now, in place. */
   function threadMade(id: number) {
+    // The entry behind an open reader still says ?side=: close in place rather than go back to it.
+    if (reading) history.replaceState({ ...history.state, reader: false }, "");
     go((url) => {
       url.searchParams.delete("side");
       url.searchParams.set("thread", String(id));
     }, false);
   }
   function closeThread() {
+    if (reading) return;
     go((url) => {
+      url.searchParams.delete("message");
       url.searchParams.delete("thread");
       url.searchParams.delete("side");
     }, true);
@@ -180,11 +240,14 @@
   });
 </script>
 
+<div class={reading ? "min-w-0 max-lg:flex max-lg:min-h-0 max-lg:flex-1 lg:grid lg:grid-cols-2 lg:gap-3" : "contents"}>
+<div class={reading ? "min-w-0 max-lg:hidden" : "contents"}>
 {#if look.on}
   <!-- The new look: the rooms, the conversation and its inspector in one workspace. The classic page is below. -->
   <ChatWorkspace
     {list}
     {listFailed}
+    readerPane={reading ? fromSide ? "inspector" : "talk" : null}
     {chatId}
     owner={dm?.id}
     {title}
@@ -222,7 +285,7 @@
     <InfoGlyph label="About this chat" class="max-sm:hidden">One line a message, the way Dom reads it here. A note you add only Dom sees.</InfoGlyph>
   {/if}
   <span class="ml-auto flex shrink-0 items-center gap-1.5">
-    <Switch id="talk-trace" checked={tracing} onCheckedChange={setTracing} disabled={!traced} />
+    <Switch id="talk-trace" checked={tracing} onCheckedChange={setTracing} disabled={!traced || reading} />
     <Label for="talk-trace">Trace</Label>
     <InfoGlyph label="About Trace">Shows every turn's full audit between the messages: triage, the exact prompt, each model call with its request and response, tools, checks, delivery and what ran after. Secrets are redacted.</InfoGlyph>
   </span>
@@ -246,7 +309,7 @@
     <p class="kicker">Side thread{chatId === null ? "" : ` · ${title}`}</p>
     <p class="truncate text-sm font-semibold">{threadTitle || "…"}</p>
   </div>
-  <IconButton label="Close the side thread" icon={X} variant="ghost" class="shrink-0 max-lg:hidden" onclick={closeThread} />
+  <IconButton label="Close the side thread" icon={X} variant="ghost" class="shrink-0 max-lg:hidden" disabled={reading} onclick={closeThread} />
 {/snippet}
 
 <!-- On a phone the page's header gives its room to the conversation: the card's own bar names the chat. The heading
@@ -267,8 +330,9 @@
 <PinnedWorkspace class="max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col" bodyClass="max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col">
   <div
     class={[
+      reading && (fromSide ? "[&>[data-talk-card]:first-child:not(:only-child)]:hidden" : "[&>[data-talk-card]:nth-child(2)]:hidden"),
       "grid gap-6 max-lg:min-h-0 max-lg:flex-1 grid-rows-[minmax(0,1fr)] lg:h-full",
-      threadOpen ? "lg:grid-cols-[minmax(0,1fr)_minmax(22rem,28rem)]" : "lg:grid-cols-[minmax(0,1fr)_19rem]",
+      reading ? "lg:grid-cols-1" : threadOpen ? "lg:grid-cols-[minmax(0,1fr)_minmax(22rem,28rem)]" : "lg:grid-cols-[minmax(0,1fr)_19rem]",
     ]}
   >
     <!-- On a phone a side thread takes the conversation's place; on a wide screen it sits beside it. -->
@@ -305,7 +369,7 @@
           onsettled={settled}
         />
       {/key}
-    {:else if wide.current}
+    {:else if wide.current && !reading}
       <aside class="lg:min-h-0 lg:overflow-y-auto" aria-label="Chat info">
         <div class="rounded-xl border bg-surface p-4">{@render info()}</div>
       </aside>
@@ -313,3 +377,15 @@
   </div>
 </PinnedWorkspace>
 {/if}
+</div>
+{#if artifact !== null}
+  <LookScope class="min-w-0 flex-1 max-lg:min-h-0 lg:h-[clamp(28rem,calc(100dvh-4.75rem),70rem)]">
+    {#key artifact + ":" + params.get("version")}
+      <LazyPage page={import("$lib/components/artifacts/Reader.svelte")} props={{
+        id: artifact, version: Number(params.get("version")), chat: true,
+        onversion: showArtifact, onclose: () => closeArtifact(), onreply: select ? closeArtifact : undefined,
+      }} />
+    {/key}
+  </LookScope>
+{/if}
+</div>

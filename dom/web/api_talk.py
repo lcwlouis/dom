@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from dom import side_threads, talk, turn_log
+from dom import artifacts, side_threads, talk, turn_log
 from dom.models import GENERATED_MEDIA
 from dom.telegram import owner
 from dom.tracer import redact_text
@@ -49,6 +49,8 @@ NOTE_PREFIX = "The owner added a note on the dashboard: "
 
 
 class Send(BaseModel):
+    artifact_id: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
+    artifact_version: int | None = Field(None, strict=True, ge=1, le=100)
     model_config = ConfigDict(extra="forbid")
     text: str = ""  # its limit is talk.MAX_TEXT, checked with the owner's wording in talk.py; the body is bounded above
     photo: str | None = Field(None, max_length=11_000_000)  # base64, at most 8 MB decoded
@@ -102,7 +104,7 @@ def _message(row, full: bool = True, turns: dict[int, dict] | None = None) -> di
         "id": row.id, "msg_id": row.msg_id, "kind": "message", "mine": mine,
         "who": "Dom" if mine else "You" if full else (row.sender_name or "Someone"),
         "text": row.text if full else _line(row), "at": row.created_at,
-        "origin": row.origin, "edited": row.is_edited, "media": media,
+        "origin": "dashboard" if row.origin == "dashboard-artifact" else row.origin, "edited": row.is_edited, "media": media,
         # The owner's DM only: on Dom's messages, the turn that sent them (model, tokens, cost, time and lane).
         **({"turn": (turns or {}).get(row.id)} if full and mine else {}),
     }
@@ -196,6 +198,7 @@ async def read_talk(
     chat: int | None = Query(None),
     after: int | None = Query(None, ge=0),
     before: int | None = Query(None, ge=1),
+    message: int | None = Query(None, ge=1, le=2**63 - 1),
     trace: bool = False,
     trace_after: int | None = Query(None, ge=0),
     thread: int | None = Query(None),
@@ -224,7 +227,16 @@ async def read_talk(
         raise HTTPException(404, "No such side thread in this chat.")
     view = thread if thread is not None else "main"
     has_more = False
-    if after is not None:
+    if message is not None and after is None and before is None:
+        if not full:
+            raise HTTPException(404, "Message unavailable.")
+        rows = await app.store.get_chat_messages_after(chat_id, message - 1, limit=FIRST_PAGE,
+                                                       include_reports=True, thread=view)
+        if not rows or rows[0].id != message:
+            raise HTTPException(404, "Message unavailable.")
+        older, _ = await app.store.get_recent_chat_messages(chat_id, 1, before_id=message, include_reports=True, thread=view)
+        has_more = bool(older)
+    elif after is not None:
         rows = await app.store.get_chat_messages_after(
             chat_id, after, include_events=not full, include_reports=full, thread=view,
         )
@@ -242,6 +254,12 @@ async def read_talk(
         "typing": app.dispatch.turn_running(chat_id) or (chat_id == app.owner_id and app.talk_commands_running > 0),
         "traced": app.traces is not None,
     }
+    card_ids = [row.msg_id for row in rows if row.role == "assistant" and row.origin == "artifact" and row.msg_id]
+    if full and card_ids:
+        cards = await artifacts.card_metadata(app.store, chat_id, card_ids)
+        for item in data["messages"]:
+            if card := cards.get(item["msg_id"]):
+                item["artifact"] = card
     if side is not None:
         anchor = await app.store.get_message(chat_id, side["anchor_msg_id"]) if side["anchor_msg_id"] is not None else None
         data["thread"] = {
@@ -297,7 +315,10 @@ async def send(request: Request) -> dict:
         outcome = await talk.send_from_dashboard(
             app, body.text, photo=photo, mime=body.mime, document=document, name=body.name,
             thread=body.thread, side_from=body.side_from, request_id=body.request_id,
+            artifact_id=body.artifact_id, artifact_version=body.artifact_version,
         )
+    except artifacts.ArtifactError:
+        raise
     except talk.TalkRefused as refusal:
         raise HTTPException(404 if isinstance(refusal, talk.TalkNotFound) else 400, str(refusal)) from None
     except Exception as exc:
