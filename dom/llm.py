@@ -50,6 +50,42 @@ _turn_effort: ContextVar[TurnEffort | None] = ContextVar("turn_effort", default=
 _response_metadata: ContextVar[dict | None] = ContextVar("response_metadata", default=None)
 
 
+@dataclass
+class _CompletionRoute:
+    client: ChatClient | FallbackClient
+    used_fallback: bool = False
+    stalled: bool = False
+
+
+_route: ContextVar[_CompletionRoute | None] = ContextVar("completion_route", default=None)
+
+
+@contextmanager
+def observe_route(client: ChatClient | FallbackClient):
+    """Keep retry decisions local to this completion. The shared client's timestamps are for status only."""
+    route = _CompletionRoute(client)
+    token = _route.set(route)
+    try:
+        yield route
+    finally:
+        _route.reset(token)
+
+
+def _stream_deadline(exc: Exception) -> str | None:
+    if isinstance(exc, httpx.ReadTimeout):
+        try:
+            return exc.request.extensions.get("dom_stream_deadline")
+        except RuntimeError:  # transport exception without a request
+            pass
+    return None
+
+
+def stream_exhausted(client: ChatClient | FallbackClient, exc: Exception) -> bool:
+    """A configured fallback or the bounded plain-response repair may have failed differently."""
+    route = _route.get()
+    return _stream_deadline(exc) is not None or (route is not None and route.client is client and route.stalled)
+
+
 @contextmanager
 def response_metadata():
     """Capture only safe lengths and the finish reason for a scoped model call."""
@@ -560,12 +596,8 @@ class FallbackClient:
                     or any(m.get("role") == "tool" or m.get("tool_calls") for m in messages)
                     or modalities.has_attachments(messages)):
                 raise
-            try:
-                deadline = exc.request.extensions.get("dom_stream_deadline")
-            except RuntimeError:  # transport exception without a request
-                deadline = None
             remaining = timeout - (monotonic() - started)
-            if deadline != "between_chunks" or remaining <= 0:
+            if _stream_deadline(exc) != "between_chunks" or remaining <= 0:
                 raise
             plain = copy(self.primary)  # the shared client continues streaming other turns
             plain.streams = False
@@ -589,12 +621,15 @@ class FallbackClient:
         self, messages: list[dict], tools: list[dict], *, start: int, once: bool, timeout: float,
     ) -> dict:
         refusals = []
+        route = _route.get()
         for index in range(start, len(self.providers)):
             provider = self.providers[index]
             fallback = index > 0
             try:
                 reply = await provider.complete(messages, tools, fallback=fallback, once=once, timeout=timeout)
             except (httpx.TransportError, httpx.HTTPStatusError, MissingProviderKey, AcpError) as exc:
+                if route is not None and route.client is self and _stream_deadline(exc) is not None:
+                    route.stalled = True
                 status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
                 if isinstance(exc, ProviderBudgetError):
                     refusals.append(exc.refusal)
@@ -610,6 +645,8 @@ class FallbackClient:
             if request_kind(provider.kind) == "chat":
                 self.last_model = provider.endpoint.model
                 if fallback:
+                    if route is not None and route.client is self:
+                        route.used_fallback = True
                     self.last_fallback_at = provider.usage.now() if provider.usage else datetime.now(timezone.utc)
             return reply
 

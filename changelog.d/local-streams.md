@@ -1,1 +1,2 @@
 - **Fewer repeated model calls.** If a local model has finished and sent usage but stalls before closing the stream, Dom keeps the validated reply. Empty updates no longer keep a stalled response alive.
+- A stalled stream no longer starts the same route again on a shorter timer. The owner can still use the retry card. One chat switching providers no longer changes another chat's rewording.

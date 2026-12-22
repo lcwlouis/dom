@@ -20,7 +20,7 @@ from dom.tool_feedback import SKIPPED_RESULTS, RepetitionGuard, feedback
 from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, NOTHING_LEFT, TEXT_REPLY, Actions, Bubble, RequestedAction
 from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
-from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient, response_metadata
+from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient, observe_route, response_metadata
 from dom.salvage import Salvaged, lookup_reply
 from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
@@ -661,17 +661,15 @@ async def run_turn(
         prompt: list[dict], tools: list[dict], *, on_fallback: bool = False, repair: bool = False,
     ) -> dict:
         nonlocal failed_over
-        before = getattr(client, "last_fallback_at", None)
-        with turn_log.measure_phase("repair_retry") if repair else nullcontext():
+        with observe_route(client) as route, turn_log.measure_phase("repair_retry") if repair else nullcontext():
             if escalation is not None:
                 reply = await escalation.complete(client, prompt, tools, on_fallback=on_fallback)
             elif on_fallback and isinstance(client, FallbackClient):
                 reply = await client.complete_on_fallback(prompt, tools)
             else:
                 reply = await client.complete(prompt, tools)
-        # A put-back starts at the primary again, so after a failover it would wait out the stall once more for a
-        # rewording only. (Another chat's failover on the shared client can also skip one: the safe side.)
-        failed_over = failed_over or getattr(client, "last_fallback_at", None) != before
+        # A rewording would start at the stalled primary again, even after a successful plain-response repair.
+        failed_over = failed_over or route.used_fallback or route.stalled
         if isinstance(content := reply.get("content"), str) and "<" in content:
             reply = {**reply, "content": _visible_reply(content)}
         return reply
