@@ -258,6 +258,16 @@ Web search failed its test. For SearXNG, HTTP 403 means JSON output is off: enab
 `settings.yml`. A warning means the search provider's key isn't set. Change the route in
 **Settings → Setup → Search** or with `dom setup <home> search`. [Models and providers](models-and-providers.md).
 
+<a id="search.news"></a>
+
+## search.news
+
+Evening news needs a list of headlines and links. OpenRouter web returns prose, so Dom skips it
+for news. Ordinary searches still work. To receive headlines, choose a search provider that
+returns a list, such as SearXNG. A fallback can provide the list too. Review the provider's
+data policy before adding it, as it will receive your configured place or country. To keep
+news off, set `news = false` under `[world]`.
+
 <a id="models.triage"></a>
 
 ## models.triage
