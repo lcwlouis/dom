@@ -465,7 +465,7 @@ def _turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
         check = ctx.page_preflight
         if offered["draft_plugin"] is DRAFT_PLUGIN_TOOL and offered["page_capabilities"] is PAGE_CAPABILITIES_TOOL:
             draft = (checked_draft_schema(*check.needs[1:], money_total=check.money_total)
-                     if check.needs and check.needs[0] == ctx.chat_id and monotonic() < check.expires
+                     if check.needs and check.matches(ctx, monotonic())
                      else draft_before_page_check())
             return [draft if t is DRAFT_PLUGIN_TOOL else t.openai_schema() for t in offered.values()]
     return [t.openai_schema() for t in offered.values()]

@@ -68,6 +68,11 @@ class PagePreflight:
     needs: tuple[int, str, str, str] | None = None
     expires: float = 0
     money_total: bool = False
+    request: tuple | None = field(default=None, repr=False)
+
+    def matches(self, ctx: TurnCtx, now: float) -> bool:
+        return (self.needs is not None and self.needs[0] == ctx.chat_id
+                and self.request == ctx.request_key() and now < self.expires)
 
 
 @dataclass(frozen=True)
@@ -130,6 +135,14 @@ class TurnCtx:
     artifact_request: StoredMessage | None = None
     artifact_reads: dict[tuple[str, int], ArtifactRead] = field(default_factory=dict)  # by draft ID and version, this turn
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
+    _request_token: object = field(default_factory=object, repr=False, compare=False)
+
+    def request_key(self) -> tuple:
+        """For ephemeral selections only. Recomposition can copy the turn, a new request cannot inherit it."""
+        msg = self.artifact_request
+        return (self._request_token, self.scope, self.owner_id, self.chat_id, self.sender_id, self.thread_id,
+                self.owner_texts_unread, self.owner_texts,
+                (msg.id, msg.msg_id, msg.updated_at, msg.reply_to_msg_id, msg.text) if msg else None)
 
     @property
     def tainted(self) -> bool:

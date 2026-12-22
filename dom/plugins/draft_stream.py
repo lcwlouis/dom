@@ -140,6 +140,8 @@ def streamable(tool: dict) -> dict:
         keys["records"] = {**records, "properties": examples}
     encoded = json.dumps(keys, separators=(",", ":"))
     example = f" {_EXAMPLE}" if records else ""
+    if "scope" not in keys:
+        example = example.replace('"scope":"group","shared_state":true,', "")
     text = {"type": "string", "description": (
         f"One JSON object as text, no markdown. {description} Keys/schemas: {encoded}{example}")}
     schema = {**parameters, "properties": {**props, "page": text}}
@@ -161,14 +163,16 @@ class TrailingRecordData(ValueError):
         self.records = records
 
 
-def decode_page(text: str, *, wire: bool = False) -> dict:
-    """Decode one page contract. Only the explicit string wire format can declare no page."""
+def decode_page(text: str, *, wire: bool = False, checked: bool = False) -> dict:
+    """Only a current page check can supply missing fields. Only the wire format can declare no page."""
     text = text.strip()
     if len(text) <= 65536:
         page, end = json.JSONDecoder(object_pairs_hook=_unique_keys).raw_decode(text)
         tail = text[end:].strip()
         if isinstance(page, dict):
             if wire and not tail and len(page) == 1 and page.get("none") is True:
+                return page
+            if checked and not tail and "none" not in page:
                 return page
             # Some tool calls close the nested object twice. Never ignore any other trailing data.
             if "scope" in page and "shared_state" in page:

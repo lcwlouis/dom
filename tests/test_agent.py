@@ -77,6 +77,7 @@ async def test_draft_details_require_a_current_check_in_this_chat(env):
     tools = [PAGE_CAPABILITIES_TOOL, DRAFT_PLUGIN_TOOL]
     ctx = ctx_for(env, "owner_dm", OWNER, OWNER)
     ctx.page_preflight.needs = (OWNER, "group", "records", "none")
+    ctx.page_preflight.request = ctx.request_key()
     ctx.page_preflight.expires = 0
     script = Script(*(reply(json.dumps(FINAL)) for _ in range(4)))
     client = make_client(script)
