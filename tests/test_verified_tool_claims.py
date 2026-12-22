@@ -171,3 +171,44 @@ async def test_unset_reminder_preserves_a_real_build_receipt(make_app, queued):
     text = " ".join(b.text for b in answer.bubbles)
     assert ("queued" in text) == queued
     assert UNSET_REMINDER in text
+
+
+@pytest.mark.parametrize("tool,action,claim", [
+    ("files", "write", "Done."), ("files", "write", "I've saved it."),
+    ("files", "write", "Updated notes.md."), ("goals", "update", "All set!"),
+    ("jobs", "pause", "Sorted."), ("jobs", "resume", "done"), ("remind", "update", "Done."),
+])
+async def test_refused_edits_cannot_end_in_a_bare_confirmation(make_app, tool, action, claim):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "Please edit this")
+    ledger = TurnLedger()
+    ledger.record(call(tool, {"action": action})["function"], "error: changed since selection", (tool, "", 1))
+    answer = await verify(Actions(bubbles=[Bubble(text=claim)]), ledger, (), ctx, False)
+    assert answer.bubbles and all(bubble.text != claim for bubble in answer.bubbles)
+
+
+@pytest.mark.parametrize("draft", ["Done?", "I haven't saved it.", "Did you say ‘done’?", "You are all set to try again."])
+async def test_refused_edits_keep_questions_and_honest_answers(make_app, draft):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "Please edit this")
+    ledger = TurnLedger()
+    ledger.record(call("files", {"action": "write"})["function"], "error: no file selected", ("files", "", 1))
+    answer = await verify(Actions(bubbles=[Bubble(text=draft)]), ledger, (), ctx, False)
+    assert [bubble.text for bubble in answer.bubbles] == [draft]
+
+
+async def test_a_refusal_does_not_cancel_a_later_save_receipt(make_app):
+    from dom.actions import Actions, Bubble
+    from dom.turn_ledger import TurnLedger, verify
+
+    ctx = owner_ctx(make_app(), "Please edit this")
+    ledger = TurnLedger()
+    function = call("files", {"action": "write"})["function"]
+    ledger.record(function, "error: read the file first", ("files", "", 1))
+    ledger.record(function, "ok: wrote 5 bytes to notes.md", ("files", "", 2))
+    answer = await verify(Actions(bubbles=[Bubble(text="Done.")]), ledger, (), ctx, False)
+    assert [bubble.text for bubble in answer.bubbles] == ["Done."]
