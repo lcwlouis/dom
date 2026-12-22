@@ -735,7 +735,7 @@ async def test_cancel_releases_the_worker_lock_while_it_waits_for_the_sandbox(ma
     from test_desktop_worker import Model, Sandbox, adopt, task_row, wait_task
 
     app = make_app()
-    entered, release = asyncio.Event(), asyncio.Event()
+    asking, entered, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     class Slow(Sandbox):
         stops = 0
@@ -746,6 +746,7 @@ async def test_cancel_releases_the_worker_lock_while_it_waits_for_the_sandbox(ma
             Slow.stops += 1
 
     async def blocked():
+        asking.set()
         await asyncio.Future()
 
     sandbox = app.sandbox = Slow()
@@ -753,13 +754,17 @@ async def test_cancel_releases_the_worker_lock_while_it_waits_for_the_sandbox(ma
     worker = adopt(app, DesktopWorker(app, sandbox))
     app.config = app.config.model_copy(update={"desktop_mode": "local"})
     task_id = await worker.enqueue(OWNER, "Example")
-    await asyncio.sleep(0.01)
+    # A cold SQLite write can take longer than a timer. Cancel the blocked model call,
+    # so the next task cannot accidentally inherit that call and block forever.
+    await asyncio.wait_for(asking.wait(), 10)
     cancelling = asyncio.create_task(worker.cancel(OWNER, task_id))
-    await asyncio.wait_for(entered.wait(), 2)
-    assert not worker.control.locked()  # the lock is not held while the sandbox lock is awaited
-    with pytest.raises(ValueError, match="shutting down"):  # but the stop is reserved: no new task can claim the container
-        await worker.enqueue(OWNER, "Another")
-    release.set()
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert not worker.control.locked()  # the lock is not held while the sandbox lock is awaited
+        with pytest.raises(ValueError, match="shutting down"):  # the stop is reserved
+            await worker.enqueue(OWNER, "Another")
+    finally:
+        release.set()
     assert await cancelling
     assert Slow.stops == 1
     await worker.enqueue(OWNER, "Another")  # reservation released
