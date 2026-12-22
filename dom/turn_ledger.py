@@ -669,11 +669,14 @@ _MEMORY_COMPLETION = re.compile(
 _NOTE_OBJECT = re.compile(r"\b(?:notes?|memory)\b", re.I)
 _BARE_DONE = re.compile(r"^\s*(?:all\s+)?(?:done|sorted|all set)[.! ,]*$", re.I)
 _EDIT_CONFIRMATION = re.compile(
-    r"^(?:(?:ok(?:ay)?|yep|done)[,! ]+)?(?:i(?:'ve| have)?\s+)?(?:just )?"
-    r"(?:saved|updated|edited|changed|moved|rescheduled|paused|resumed|sorted|fixed)"
-    r"(?:\s+(?:it|that|this|(?:the |your )?(?:file|job|goal|reminder)|[\w./-]+\.\w+))?[.! ]*$",
+    r"^(?:(?:all )?(?:done|sorted|all set)[,!:—]\s+.+|"
+    r"(?:(?:ok(?:ay)?|yep|done)[,! ]+)?(?:i(?:'ve| have)?\s+)?(?:just )?"
+    r"(?:saved|updated|edited|changed|moved|rescheduled|paused|resumed|sorted|fixed|deleted|cancell?ed)"
+    r"(?:\s+(?:it|that|this|(?:the |your )?(?:file|job|goal|reminder|event)|[\w./-]+\.\w+))?"
+    r"(?:\s+(?:to|at|for|with|in|on)\s+.+)?[.! ]*)$",
     re.I,
 )
+_EVENT_MOVED = re.compile(r"^(?:i(?:'ve| have)? )?(?:moved|rescheduled) [^.!?\n]{1,100} (?:to|for) .+", re.I)
 _CALLED_OFF = re.compile(r"\b(?:cancell?ed|stopped|killed|scrapped|ended|called (?:it|that) off)\b", re.I)
 _NO_DESKTOP = re.compile(r"\b(?:nothing(?:'s| is)? running|no (?:active|running) (?:desktop )?tasks)\b", re.I)
 _NO_RESULT = re.compile(r"\b(?:came back (?:with nothing|empty)|(?:task|desktop) returned nothing)\b", re.I)
@@ -1457,7 +1460,8 @@ def _verdict(
     if ctx.scope == "owner_dm" and not question:
         # Even when intent classification missed the request, a refused edit is no basis for "done".
         # A later successful retry or a pending card still owns its normal, more specific checks.
-        if _BARE_DONE.fullmatch(clean) or _EDIT_CONFIRMATION.fullmatch(clean):
+        if (_BARE_DONE.fullmatch(clean) or _EDIT_CONFIRMATION.fullmatch(clean)
+                or (ledger.match("calendar", "move", outcome="refused") and _EVENT_MOVED.fullmatch(clean))):
             edits = [item for item in ledger.entries if item.mutation]
             if edits and all(item.outcome == "refused" for item in edits):
                 refused = {item.tool for item in edits}
@@ -1469,7 +1473,9 @@ def _verdict(
                     return False, "goal"
                 if refused == {"remind"} and all(item.action == "update" for item in edits):
                     return False, "unmoved reminder"
-                if refused <= {"files", "jobs", "goals", "remind"}:
+                if refused == {"drive"}:
+                    return False, "drive"
+                if refused <= {"files", "jobs", "goals", "remind", "calendar", "drive"}:
                     return False, "change"
         saved = ledger.match("artifact", "create", "revise")
         if _DRAFT_SENT.search(clean) and not any(item.facts.get("card_confirmed") for item in saved):

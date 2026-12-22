@@ -121,29 +121,50 @@ _ID = re.compile(r"(?<![0-9a-z])([rg])([0-9a-f]{15})(?![0-9a-z])")
 # Exact words count only beside one of these, so talk about a goal is not taken for a change to it. "set" and "make"
 # are left out: "set a reminder to call mum" asks for a new one.
 _RETIME = re.compile(r"\b(?:mov(?:e|ing)|reschedul\w*|push|shift|postpone|delay|snooze|extend|change|bring)\b")
+_MONTHS = r"january|february|march|april|may(?! (?:i|we|you|they)\b)|june|july|august|september|october|november|december"
 # The same verbs, and "make it 6", asking outright for another time ("change it to French" asks for something else).
 _ASKS = re.compile(
     r"(?:^|[.!?,;])\s*(?:(?:please|no|ok(?:ay)?|yes|actually|(?:can|could|would|will) you)[\s,]+)*"
     r"(?:move|make (?:it|this|that)|reschedule|push|shift|postpone|delay|snooze|extend|change|bring)\b[^.!?]{0,80}?"
     r"(?:\d|\b(?:noon|midday|midnight|morning|afternoon|evening|night|tonight|today|tomorrow|later|earlier|one|two|three"
     r"|four|five|six|seven|eight|nine|ten|eleven|twelve|half|(?:mon|tues|wednes|thurs|fri|satur|sun)day"
-    r"|(?:minute|hour|day|week|month)s?)\b)"
+    rf"|{_MONTHS}|(?:minute|hour|day|week|month)s?)\b)"
 )
 _QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
+_REFUSAL = re.compile(r"\b(?:don't|do not|never|no need to|leave it|keep it|if|unless|never mind)\b")
 _READ_ONLY = re.compile(
     r"^(?:what|when|why|how|which|who|did|does|was|has|have|is|are|ok(?:ay)? thanks|thanks|thank you)\b"
-    r"|\b(?:don't|do not|never|no need to|leave it|keep it|can you tell me)\b"
+    r"|\bcan you tell me\b|" + _REFUSAL.pattern
+)
+_LEAD_IN = re.compile(
+    r"^(?:(?:ok(?:ay)? thanks|thanks|thank you)[,!. ]+|(?:what|why|when|how) [^?]+\? +|"
+    r"(?:keep|leave) it (?:repeating|weekly|daily|monthly|yearly), (?:just )?|don't forget to )"
 )
 _SCHEDULE_QUESTION = re.compile(r"\b(?:when|what time|reminders?|goals?|due|overdue|scheduled|deadline)\b")
 _SHORT_TIME = re.compile(
     r"^(?:(?:actually|no|please|instead|at|on|to|in|by|next|remind me at)[, ]+)*"
     r"(?:\d|(?:a|an) (?:minute|hour|day|week|month|year)\b|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half)\b"
-    r"|(?:noon|midnight|today|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b)"
+    rf"|(?:{_MONTHS}|noon|midnight|today|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b)"
 )
 _ANOTHER_CHANGE = re.compile(
-    r"\b(?:and|also|then) (?:please |can you )?(?:reword|rename|change|add|create|make|set|cancel|drop|remind|update)\b"
-    r"|[.!?;]\s*(?:please )?(?:remind me|create|add|set|rename|reword)\b"
+    r"(?:\b(?:and|also|then) |[.!?,;]\s*)(?:please |can you )?"
+    r"(?:reword|rename|change|add|create|make|set|cancel|drop|remind|update|pause|mark|finish|complete|"
+    r"note|delete|move|reschedule|push|shift|edit|fix|link|unlink)\b"
 )
+
+
+def _time_request(text: str) -> tuple[bool, bool, bool]:
+    """Time edit, read-only, and whether a separate change is requested after the time."""
+    words = _ID.sub("", text).lstrip("# ,:")
+    if lead := _LEAD_IN.match(words):
+        # A question or greeting on its own never grants an edit. Only strip it before a separate request.
+        rest = words[lead.end():]
+        if _ASKS.match(rest):
+            words = rest
+    short = _SHORT_TIME.match(words)
+    read_only = bool(_READ_ONLY.search(words) or short and words.endswith("?"))
+    request = _ASKS.search(words) or short or (_RETIME.match(words) and re.search(r"[.!?]\s*\d", words))
+    return bool(request and not read_only), read_only, bool(request and not read_only and _ANOTHER_CHANGE.search(words, request.end()))
 
 
 def subject(kind: Kind, public_id: str) -> str:
@@ -292,6 +313,8 @@ def _target(conn: sqlite3.Connection, owner: int, request: StoredMessage, beside
         for msg_id in beside:
             other = _message(conn, owner, msg_id)
             if other is not None and _own(other, owner):
+                if _REFUSAL.search(_plain(other["text"])):
+                    raise Ambiguous(NOT_ONE)
                 found |= _points_at(conn, owner, other)
     if len(found) > 1:
         raise Ambiguous(NOT_ONE)
@@ -409,7 +432,7 @@ def unmoved_reminder(ledger: TurnLedger, ctx: TurnCtx) -> bool:
     ):
         return False
     return bool(ledger.match("remind", "update", outcome="refused")) or any(
-        _ASKS.search(_plain(text)) for text in ctx.owner_texts or ())
+        _time_request(_plain(text))[0] for text in ctx.owner_texts or ())
 
 
 async def offered(
@@ -420,11 +443,8 @@ async def offered(
     if not request.reply_to_msg_id and not (_ID.search(text) or _look_for_names(text)):
         return Offer()
     beside = tuple(msg_id for msg_id in unread if msg_id is not None and msg_id != request.msg_id)
-    words = _ID.sub("", text).lstrip("# ,:")
-    read_only = bool(_READ_ONLY.search(words))
-    wants_time = not read_only and bool(_ASKS.search(words) or _SHORT_TIME.match(words)
-                                        or (_RETIME.match(words) and re.search(r"[.!?]\s*\d", words)))
-    date_only = not beside and not _ANOTHER_CHANGE.search(words)
+    wants_time, read_only, another = _time_request(text)
+    date_only = not another  # a greeting beside a reschedule does not grant an unrelated cancellation
 
     def read(conn: sqlite3.Connection) -> Action | Offer:
         if not _owner(store, owner_id) or len(beside) > MOST_BESIDE:

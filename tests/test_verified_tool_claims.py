@@ -177,6 +177,13 @@ async def test_unset_reminder_preserves_a_real_build_receipt(make_app, queued):
     ("files", "write", "Done."), ("files", "write", "I've saved it."),
     ("files", "write", "Updated notes.md."), ("goals", "update", "All set!"),
     ("jobs", "pause", "Sorted."), ("jobs", "resume", "done"), ("remind", "update", "Done."),
+    ("files", "write", "Done, Saturday is the gallery now."),
+    ("files", "write", "I updated notes.md with gallery."),
+    ("calendar", "move", "I've moved it to Friday at 6pm."),
+    ("calendar", "move", "Moved Dentist to Friday."),
+    ("calendar", "delete", "Deleted the event."), ("calendar", "move", "Done!"),
+    ("jobs", "pause", "Paused Morning digest."), ("jobs", "resume", "Resumed the job for you."),
+    ("drive", "append", "Done, the line's in the document now."),
 ])
 async def test_refused_edits_cannot_end_in_a_bare_confirmation(make_app, tool, action, claim):
     from dom.actions import Actions, Bubble
@@ -189,7 +196,12 @@ async def test_refused_edits_cannot_end_in_a_bare_confirmation(make_app, tool, a
     assert answer.bubbles and all(bubble.text != claim for bubble in answer.bubbles)
 
 
-@pytest.mark.parametrize("draft", ["Done?", "I haven't saved it.", "Did you say ‘done’?", "You are all set to try again."])
+@pytest.mark.parametrize("draft", [
+    "Done?", "I haven't saved it.", "Did you say ‘done’?", "You are all set to try again.",
+    "Done checking. I couldn't update notes.md.", "I updated you on the plan, but the file is unchanged.",
+    "The instructions say “I updated notes.md” but nothing was written.", "I could update it if you want.",
+    "Done reading, but I didn't save the edit.", "I saved it yesterday, not this time.",
+])
 async def test_refused_edits_keep_questions_and_honest_answers(make_app, draft):
     from dom.actions import Actions, Bubble
     from dom.turn_ledger import TurnLedger, verify

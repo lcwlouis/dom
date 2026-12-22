@@ -739,7 +739,8 @@ async def test_an_honest_answer_after_a_refusal_goes_out_whole(make_app, honest)
     assert sent_texts(app)[-1] == honest
 
 
-async def test_a_move_said_without_a_call_is_put_back_and_then_made(make_app):
+@pytest.mark.parametrize("request_text", ["make it 6pm tomorrow", "6pm tomorrow"])
+async def test_a_move_said_without_a_call_is_put_back_and_then_made(make_app, request_text):
     app = make_app()
     await online(app, OWNER)
     row, message = await delivered(app)
@@ -748,7 +749,7 @@ async def test_a_move_said_without_a_call_is_put_back_and_then_made(make_app):
         reply(said("moved it to 6pm tomorrow")),
     )
     use(app, model)
-    await handlers.handle_message(app, answering(app, 50, "make it 6pm tomorrow", message["msg_id"]))
+    await handlers.handle_message(app, answering(app, 50, request_text, message["msg_id"]))
     await drain_dispatch(app.dispatch)
     assert (await app.store.get_reminder(OWNER, row["id"]))["due_at"] == SIX_UTC
     assert sent_texts(app)[-1] == "moved it to 6pm tomorrow"
@@ -962,3 +963,69 @@ async def test_a_status_question_by_name_is_read_only_without_a_card_or_id(make_
     response = await ask(app, ctx, args, "remind" if kind == "reminder" else "goals")
     assert snapshot(app) == before and receipts(app) == []
     assert not ctx.contextual and response.startswith("error:")
+
+
+@pytest.mark.parametrize("text", [
+    "Keep it weekly, just move it to 6pm", "Leave it repeating, push it to Friday",
+    "Don't forget to move it to 6pm", "Thanks! Move it to 6pm", "Why is it at 9am? Move it to 6pm",
+    "Move it to July", "Can you shift it to December?", "Thanks, could you move it to 6pm?",
+])
+async def test_polite_rescheduling_still_limits_the_change_to_the_time(make_app, text):
+    app = make_app()
+    row = await remind(app)
+    await dom_said(app, 1, about(row))
+    ctx, _ = await turn(app, 2, text, reply=1)
+    assert ctx.date_only and [act.id for act in ctx.contextual] == [row["public_id"]]
+    before = snapshot(app)
+    assert (await ask(app, ctx, {"action": "cancel", "id": row["public_id"]}, "remind")).startswith("error:")
+    assert snapshot(app) == before
+
+
+@pytest.mark.parametrize("text", [
+    "Thanks, don't move it to 6pm", "Why did you move it to 6pm?", "What if I move it to Friday?",
+    "Don't forget to leave it alone", "Keep it weekly, don't move it", "Please don't change this",
+    "Can you tell me if you moved it to Friday?", "Thanks! Did you move it to 6pm?", "If it's sunny, move it to 6pm",
+])
+async def test_questions_conditions_and_negations_do_not_enable_rescheduling(make_app, text):
+    app = make_app()
+    row = await remind(app)
+    await dom_said(app, 1, about(row))
+    ctx, _ = await turn(app, 2, text, reply=1)
+    assert not ctx.contextual and ctx.date_only
+
+
+@pytest.mark.parametrize("before,text,can_move", [
+    ("hey", "make it 6pm", True), ("Ok!", "what time is this?", False),
+    ("don't move it", "actually make it 6pm", False), ("leave it alone", "6pm", False),
+    ("make it 6pm", "don't move it", False),
+])
+async def test_second_unread_message_never_unlocks_unrelated_edits(make_app, before, text, can_move):
+    app = make_app()
+    row, other = await remind(app), await remind(app, "Feed the cat")
+    await dom_said(app, 1, about(row))
+    await request_turn(app, 2, text=before)
+    ctx, _ = await turn(app, 3, text, reply=1, beside=(2,))
+    assert bool(ctx.contextual) == can_move and ctx.date_only
+    original = snapshot(app)
+    args = {"action": "cancel", "id": other["public_id"]}
+    assert (await ask(app, ctx, args, "remind")).startswith("error:")
+    assert snapshot(app) == original
+
+
+async def test_greeting_edited_into_a_negation_between_offer_and_write_prevents_move(make_app):
+    app = make_app()
+    row = await remind(app)
+    await dom_said(app, 1, about(row))
+    await request_turn(app, 2, text="hi")
+    ctx, _ = await turn(app, 3, "make it 6pm", reply=1, beside=(2,))
+    await app.store.record_message_edit(OWNER, 2, "Don't move it", dom_was_online_and_read=False)
+    before = snapshot(app)
+    assert (await ask(app, ctx, {"when": SIX})).startswith("error:")
+    assert snapshot(app) == before and not receipts(app)
+
+
+async def test_month_only_is_still_a_goal_date_request(make_app):
+    app = make_app()
+    row = await goal(app)
+    ctx, _ = await turn(app, 1, "Push Finish the kite to March")
+    assert ctx.date_only and [act.id for act in ctx.contextual] == [row["public_id"]]
