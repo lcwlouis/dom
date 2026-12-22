@@ -514,7 +514,7 @@ class NativeMedia:
         return self._descriptions.get(self._key(chat_id, msg_id, media))
 
     def start_describing(
-        self, chat_id: int, msg_id: int, media: dict, work: Coroutine[Any, Any, None], *, background: bool,
+        self, chat_id: int, msg_id: int, media: dict, work: Coroutine[Any, Any, bool], *, background: bool,
     ) -> asyncio.Task:
         """Run `work` as the one job describing this file. It belongs to no caller, so one that stops waiting (the
         catch-up wait is over, a newer message restarted the turn) leaves it to store what is already being paid for;
@@ -555,7 +555,7 @@ class NativeMedia:
         except video.Unwatchable as exc:
             log.info("could not watch a clip in chat %s (%s)", chat_id, exc)
             return None
-        sound, transcript = await self.hear(chat_id, seen.audio, background)
+        sound, transcript = await self.hear(chat_id, seen.audio, background, source=(msg_id, media))
         if transcript:  # a key read out in the clip is masked before it is kept or shown to a model
             transcript, _ = await secret_guard.masked(self.d.app, transcript)
         if not await store.holds_media(chat_id, msg_id, media):  # replaced or gone meanwhile: its strips would be in the way
@@ -586,7 +586,9 @@ class NativeMedia:
                 return "audio" in await self.modalities.accepts(provider.endpoint)
         return False
 
-    async def hear(self, chat_id: int, audio: bytes | None, background: bool) -> tuple[str, str | None]:
+    async def hear(
+        self, chat_id: int, audio: bytes | None, background: bool, *, source: tuple[int, dict] | None = None,
+    ) -> tuple[str, str | None]:
         """A clip's sound as (what happened, the transcript): if the chat model takes audio natively, use it; else try
         local STT when configured; else fall back to `[models.media]` if it takes audio. With none, the clip's sound
         goes unheard and its note says so."""
@@ -598,7 +600,7 @@ class NativeMedia:
         stt = getattr(self.d.app, "stt", None)
         if not chat_hears and stt is not None:
             try:
-                async with self.d._media_request(chat_id, background=background):
+                async with self.d._media_request(chat_id, background=background, source=source):
                     text = await stt.transcribe(audio, mime="audio/mp4", filename="clip.m4a")
                 text = text.strip()
                 if not text or text.lower().startswith("(no speech"):
@@ -621,7 +623,7 @@ class NativeMedia:
             {"type": "input_audio", "input_audio": {"data": base64.b64encode(audio).decode("ascii"), "format": "m4a"}},
         ]}]
         try:
-            async with self.d._media_request(chat_id, background=background):
+            async with self.d._media_request(chat_id, background=background, source=source):
                 reply = await client.complete(messages, [])
         except ModelCallSkipped:
             return "not transcribed", None

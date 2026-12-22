@@ -1184,11 +1184,19 @@ class Dispatcher:
             yield
 
     @asynccontextmanager
-    async def _media_request(self, chat_id: int, *, background: bool = False) -> AsyncIterator[None]:
+    async def _media_request(
+        self, chat_id: int, *, background: bool = False, source: tuple[int, dict] | None = None,
+    ) -> AsyncIterator[None]:
         """A media model call for a chat. Work Dom does on his own (aged media, the memory pass, the look before a send)
         passes `background`, so the monthly cap and area limits apply to it even in the owner DM; the daily cap does not."""
-        allowed = self.background_allowed if background else self.model_allowed
-        with model_request("media", chat_id, partial(allowed, chat_id)):
+        async def allowed() -> bool:
+            # Download, decoding and waiting for the model can all outlast the attachment.
+            # Check the file again at the point of use, including a provider retry.
+            if source is not None and not await self.app.store.holds_media(chat_id, *source):
+                return False
+            return await (self.background_allowed if background else self.model_allowed)(chat_id)
+
+        with model_request("media", chat_id, allowed):
             await check_model_allowed()
             yield
 
@@ -1199,16 +1207,19 @@ class Dispatcher:
         a caller that can wait may try again once the window resets."""
         if self.app.media_describer is None:
             return True
-        while await self.app.store.holds_media(chat_id, msg_id, media, undescribed=True):
-            if (running := self.native.describing(chat_id, msg_id, media)) is None:
-                if self._closing:
-                    return True
-                if not self._media_budget(chat_id):
-                    return False
-                await asyncio.wait({self._start_describing(chat_id, msg_id, media, background)})
-                return True
-            job, in_background = running
+        while not self._closing:
+            # Reserve the job before even the first store read. A caller resuming from an
+            # earlier read could otherwise miss a job that has already written its result.
+            running = self.native.describing(chat_id, msg_id, media)
+            if running is None:
+                job, in_background = self._start_describing(chat_id, msg_id, dict(media), background), background
+            else:
+                job, in_background = running
             await asyncio.wait({job})
+            if job.cancelled():
+                return True
+            if not job.result():
+                return False
             if background or not in_background:
                 return True
             # Its background limits may have refused it. They don't hold for this caller, who tries if nothing came of it.
@@ -1244,17 +1255,22 @@ class Dispatcher:
             job.add_done_callback(hand_over)
         return job
 
-    async def _describe_file(self, chat_id: int, msg_id: int, media: dict, background: bool) -> None:
+    async def _describe_file(self, chat_id: int, msg_id: int, media: dict, background: bool) -> bool:
         try:
+            if not await self.app.store.holds_media(chat_id, msg_id, media, undescribed=True):
+                return True
+            if not self._media_budget(chat_id):
+                return False
             # a clip shown as frame strips is described from them, else the media model describes the file whole
             description = await self.native.describe(
-                chat_id, msg_id, media, self._media_request(chat_id, background=background),
+                chat_id, msg_id, media, self._media_request(chat_id, background=background, source=(msg_id, media)),
             )
             if description:  # a key shown in a screenshot or read out in a voice note is masked as a pasted one is
                 description, _ = await secret_guard.masked(self.app, description)
             await self.app.store.set_media_description(chat_id, msg_id, description, media=media)
         except Exception:
             log.exception("could not record media description in chat %s", chat_id)
+        return True
 
     async def _note_failure(
         self, chat_id: int, category: str, text: str, *, thread_id: int | None = None,

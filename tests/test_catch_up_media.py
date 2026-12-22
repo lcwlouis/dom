@@ -125,6 +125,64 @@ async def catch_up_too_slow(app, route, *asked, chat=GROUP):
 
 # --- the wait ----------------------------------------------------------------------------------------------------------
 
+async def test_a_saved_description_wins_over_an_earlier_read_that_returns_late(away, monkeypatch):
+    app, route = await away()
+    await unread(app, 1)
+    photo = stored(app)
+    route.let_go()
+    read, release = asyncio.Event(), asyncio.Event()
+    holds = app.store.holds_media
+
+    async def delayed(*args, **kwargs):
+        held = await holds(*args, **kwargs)
+        if not read.is_set():
+            read.set()
+            await release.wait()
+        return held
+
+    monkeypatch.setattr(app.store, "holds_media", delayed)
+    lagging = asyncio.create_task(app.dispatch._describe(GROUP, 1, photo))
+    await asyncio.wait_for(read.wait(), 3)
+    # Let the other caller either join the first job or (on the old code) finish
+    # a whole description while the first caller still holds a stale read.
+    describing = app.dispatch.native.describing
+
+    def joining(*args):
+        job = describing(*args)
+        if job is not None:
+            release.set()
+        return job
+
+    monkeypatch.setattr(app.dispatch.native, "describing", joining)
+    try:
+        await asyncio.wait_for(app.dispatch._describe(GROUP, 1, photo), 3)
+    finally:
+        release.set()
+        await lagging
+    assert route.asked == ["p1"]
+    assert len(app.dispatch._media_times[GROUP]) == 1
+
+
+async def test_replaced_before_a_queued_description_can_start_is_never_sent(away):
+    app, route = await away()
+    await unread(app, 1)
+    photo = stored(app)
+    route.let_go()
+    fetching = asyncio.Event()
+    download = app.bot.download
+
+    async def replace(file_id):
+        data = await download(file_id)
+        await app.store.record_message_edit(GROUP, 1, "", media={**photo, "file_id": "new"})
+        fetching.set()
+        return data
+
+    app.bot.download = replace
+    await app.dispatch._describe(GROUP, 1, photo)
+    assert fetching.is_set() and not route.asked
+    assert stored(app)["file_id"] == "new" and stored(app)["description"] is None
+
+
 async def test_the_photo_being_described_when_the_wait_ends_is_kept_and_no_other_is_started(away):
     app, route = await away()
     await unread(app, 1, 2, 3)
