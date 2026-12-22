@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
 from dom.salvage import MIN_CONFIDENCE
+from dom.search import list_route
 from dom.usage import Kind, ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
@@ -152,15 +153,19 @@ def _clearly_no(answer: object, bar: float = MIN_CONFIDENCE) -> bool:
 async def gather(
     app: App, queries: Sequence[str], owner: int, allowed: Allowed, *, include_prose: bool = True,
 ) -> list[Result]:
-    """Search approved queries in order. ModelCallSkipped signals a blocked run; a dead search costs only that query."""
+    """Search approved queries in order. ModelCallSkipped signals a blocked run; a dead search costs only that query.
+    Without `include_prose`, no provider that answers in prose is asked."""
     logger = log if include_prose else logging.getLogger("dom.news")
+    search = app.search_client if include_prose else list_route(app.search_client)
+    if search is None and not include_prose:
+        return []
     found = []
     for number, query in enumerate(queries, 1):
         try:
             with model_request("search", owner, allowed):
                 if include_prose:
                     await check_model_allowed()
-                outcome = await app.search_client.search_with_meta(query)
+                outcome = await search.search_with_meta(query)
         except ModelCallSkipped:
             raise
         except Exception as exc:

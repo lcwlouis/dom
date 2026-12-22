@@ -5,13 +5,15 @@ The job searches for the `[world]` place (or country), then asks one model call 
 of the results. The web is untrusted, and the headlines reach every chat's prompt, so the model never writes a word
 that is stored: it returns only `result_index`, a `date` and the `headline` it means, and code keeps the result's own
 title (capped) and its own domain, only when the headline is a near-verbatim excerpt of that title and the title
-passes `safe`, a conservative filter for anything that reads as an instruction. The file is filtered again on
-reading, so a hand-edited or older file can never carry one into a prompt.
+passes `safe`, a conservative filter for anything that reads as an instruction. The only edits code makes to a title are
+to leave out a site name its domain confirms and to write a " | " between its parts as " - ". The file is filtered
+again on reading, so a hand-edited or older file can never carry an instruction into a prompt.
 
 One Jev call then screens the headlines that passed (they are fed as data, one choice question each) and keeps
 only those it is confident do not try to steer a bot; with Jev unavailable nothing is written. The searches and the
 calls are background work: they go through `background_allowed` under the `search` and `news` usage kinds, so the spend
-caps apply. Every failure is quiet: the old file stays as it was and one log line says why.
+caps apply. Only the search providers that return a result list are asked: a prose answer has no titles to keep, so it
+would be money for nothing. Every failure is quiet: the old file stays as it was and one log line says why.
 The reply path never fetches anything: `read` only reads the file, and only when it is less than `FRESH` old. The file
 holds public news and nothing from any chat, so every chat scope may read it.
 """
@@ -30,6 +32,7 @@ from dom import reflection, webread
 from dom.agent import unfence
 from dom.home import Home, PrivateAccessError
 from dom.presence import read_habits
+from dom.search import list_route
 from dom.style import DASHES
 from dom.traits import decode
 from dom.usage import ModelCallSkipped, model_request
@@ -75,22 +78,49 @@ def queries(where: str) -> list[str]:
 
 _PUBLISHER = re.compile(r"\s+[|-]\s+([a-zA-Z0-9][a-zA-Z0-9 .'-]{2,39})$")
 _PUNCTUATION = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', **dict.fromkeys(DASHES, "-")})
+# A site name that also says what the story is ("Fact Check" on factcheck.org) is never dropped as only a name.
+_QUALIFIER = re.compile(
+    r"fact|check|verif|debunk|myth|hoax|fake|false|rumou?r|satir|parod|spoof|opinion|editorial|sponsor|advert|promot|"
+    r"correct|retract", re.IGNORECASE,
+)
+_PIPE = " | "
+_SMALL = {"of", "the", "and", "for"}  # words a site name may hold in lower case
 
 
-def _headline(result: Result) -> str:
-    """Drop a trailing publication name only when the source domain corroborates it.
+def _headline(result: Result) -> tuple[str, str]:
+    """The result's title as it may be kept, and its lead: the part a quote may stop at.
 
-    An arbitrary clause after a dash can reverse the headline's meaning. Never shorten the model's answer
-    to make it match, or add words from that answer to the news file.
+    A trailing publication name is dropped only when the source domain corroborates it. Any other tail stays in what is
+    kept, since a clause or a label after the headline can reverse its meaning, so a quote may leave out what follows a
+    pipe or a dash and a name without anything being lost. Never shorten the model's answer to make it match, or add
+    words from that answer to the news file.
     """
-    title = _flat(result.title)
+    lead = title = _flat(result.title)
     suffix = _PUBLISHER.search(title.translate(_PUNCTUATION))  # one-to-one mapping preserves source offsets
-    if suffix and len((headline := title[:suffix.start()]).split()) >= 3:
-        label = re.sub("[^a-z0-9]", "", suffix[1].lower())
+    if suffix and len((before := title[:suffix.start()]).split()) >= 3:
+        name = suffix[1]
+        label = re.sub("[^a-z0-9]", "", name.lower())
         source = {word.replace("-", "") for word in result.domain.lower().split(".")[:-1] if len(word) >= 3}
-        if label in source or label.removeprefix("the") in source:
-            return headline
-    return title
+        if (label in source or label.removeprefix("the") in source) and not _QUALIFIER.search(name):
+            lead = title = before
+        elif all(word[0].isupper() or word[0].isdigit() or word in _SMALL for word in name.split()):
+            lead = before
+    lead = lead.partition(_PIPE)[0]
+    return title, lead if len(lead.split()) >= 3 else title
+
+
+def _line(headline: str, domain: str) -> str:
+    """The headline as the file holds it, or "" when it may not go in. The pipes between a title's parts are written as
+    hyphens, so no markup is kept. Each part must also be `safe` alone, since an order after a pipe opens its part as it
+    would a headline, and one must be long enough to be a headline. A title at the cap was probably cut there (by the
+    search client, or at a space, one short), and a cut could have taken a qualifier from its last part, so it is dropped."""
+    parts = headline.split(_PIPE)
+    if len(parts) == 1:
+        title = _title(headline)
+        return title if safe(title, domain) else ""
+    title = " - ".join(parts)
+    whole = len(title) < HEADLINE_MAX - 1 and max(len(part.split()) for part in parts) >= 3
+    return title if whole and all(safe(text, domain) for text in (title, *parts)) else ""
 
 
 def _excerpt(headline: object, title: str) -> bool:
@@ -107,8 +137,9 @@ def _excerpt(headline: object, title: str) -> bool:
 
 def parse(reply: object, found: list[Result], limit: int = MAX_LINES) -> list[Item]:
     """The items to keep for a model reply. Each names a result by number, dates it, and quotes its headline; what is
-    kept is that result's own title and domain, never the model's words. An item is dropped for an unknown or repeated
-    number, a headline that is not an excerpt of that title, a title that is not `safe`, or a date that is not a date."""
+    kept is that result's own title (`_line`) and domain, never the model's words. An item is dropped for an unknown or
+    repeated number, a headline that is not an excerpt of that title, a title that is not `safe`, or a date that is not
+    a date."""
     entries = reply.get("items") if isinstance(reply, dict) else None
     kept: list[Item] = []
     used: set[int] = set()
@@ -123,11 +154,9 @@ def parse(reply: object, found: list[Result], limit: int = MAX_LINES) -> list[It
             day = date.fromisoformat(str(entry.get("date")))
         except ValueError:
             continue
-        headline = _headline(result)
-        title, quote = _title(headline), entry.get("headline")
-        if safe(title, result.domain) and (_excerpt(quote, headline) or (
-            headline != result.title and _excerpt(quote, result.title)
-        )):
+        headline, lead = _headline(result)
+        title, quote = _line(headline, result.domain), entry.get("headline")
+        if title and any(_excerpt(quote, source) for source in (headline, result.title, lead)):
             used.add(number)
             kept.append(Item(day.isoformat(), title, result.domain))
         if len(kept) == limit:
@@ -163,12 +192,12 @@ def read(home: Home, now: datetime) -> list[Item]:
 
 
 def usable(app: App) -> bool:
-    """News needs the switch, a place or a country, a search route that has a key, and the triage model (Jev), which
-    screens the headlines before anything is written."""
-    world = app.config.world
+    """News needs the switch, a place or a country, a search provider that returns a result list and has its key, and
+    the triage model (Jev), which screens the headlines before anything is written."""
+    world, search = app.config.world, list_route(app.search_client)
     return (
         world.news and bool(world.place.strip() or world.country) and app.jev is not None
-        and app.search_client is not None and app.search_client.available
+        and search is not None and search.available
     )
 
 
