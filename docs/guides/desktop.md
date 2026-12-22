@@ -100,6 +100,20 @@ containers: offline plugins need only Docker, but with no Docker at all, no plug
 
 ## Chromium and startup
 
+In **Today → Tasks**, choose **Start computer** to get the local desktop ready ahead of time.
+For a direct request such as “Open example.org”, Dom can also prepare the default local
+computer while the owner reviews a start card. The browser starts with its usual profile,
+mounts, firewall checks and idle timeout. The task itself gets no time on the computer
+until approval. Rejecting the card leaves an already prepared computer idle. Remote,
+guest and named computers and project builds do not use this shortcut.
+
+To measure the cost of starting the services on a development host, run
+`python -m scripts.desktop_startup_eval` with the sandbox image already installed.
+The script creates disposable containers with networking disabled and a fresh profile.
+It compares the desktop API and browser with the same browser running alone. The latter
+has no task API or viewer. Neither measurement includes the host's firewall probes,
+workspace checks, access checks or first model call.
+
 Local mode passes the packaged `seccomp-chromium.json` profile to Docker.
 Docker’s default profile blocks namespace operations Chromium needs to start
 its sandbox. The packaged profile permits `unshare`, `setns`, `clone3` and

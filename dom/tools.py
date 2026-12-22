@@ -889,6 +889,27 @@ def _web_search_tool(client: SearchClient | SearchRouter) -> Tool:
     )
 
 
+# Only the owner's own fresh request can justify preparing a local computer while the task
+# waits for approval. Never look in the model's brief, a tool result or a quoted reply.
+_OPEN_COMPUTER = re.compile(
+    r"^(?:(?:can|could|would) you )?(?:please )?"
+    r"(?:(?:use|start|open) (?:the |your )?(?:desktop|browser)(?: to (?:open|visit|browse|play|read|check) [^\n]+)?"
+    r"|(?:open|visit|browse|play|go to) (?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?)"
+    r"[.!?]*$", re.I,
+)
+
+
+def _requested_computer(ctx: TurnCtx) -> bool:
+    if not (ctx.is_owner_dm() and ctx.sender_id == ctx.owner_id and ctx.owner_texts_unread and ctx.owner_texts):
+        return False
+    # Take only a self-contained last request. A correction may have withdrawn an earlier one.
+    text = ctx.owner_texts[-1].strip()
+    return bool(_OPEN_COMPUTER.fullmatch(text) and not re.search(
+        r"\b(?:if|unless|later|wait|after|until|don't|don’t|not|never|instead|cancel|stop|build|project|plugin)\b",
+        text, re.I,
+    ))
+
+
 async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
     if ctx.scope != "owner_dm" or ctx.chat_id != ctx.owner_id or ctx.desktop is None:
         return "error: desktop tasks are available only in the owner's DM"
@@ -898,6 +919,11 @@ async def _start_desktop_task(args: dict, ctx: TurnCtx) -> str:
             # never takes an earlier build's, which may not be what the owner asks for now.
             raise projects.ProjectError("a plugin is built with draft_plugin, which states what the owner asked its "
                                         "page to do, or that it has none; use draft_plugin")
+        # Some models echo the default project checks even on a plain browser request.
+        # No project or command may silently turn into a free-form task.
+        if (args.get("checks") == "build_test" and args.keys() <= {"brief", "container", "checks"}
+                and _requested_computer(ctx)):
+            args = {key: value for key, value in args.items() if key != "checks"}
         build = projects.build_spec(args)
         if build is not None and build.get("samples") and ctx.app is not None:  # checked again before each fetch
             await asyncio.to_thread(check_url_private_text, ctx.app.config, ctx.app.home, build["samples"])
@@ -960,6 +986,8 @@ async def _hold_desktop_task(
         return f"error: Not started and not queued: {exc}. Tell the owner it did not start."
     if build is not None:
         ctx.held_cards.append({"project": projects.rel(build["kind"], build["name"]), "proposal": proposal_id})
+    elif (ctx.desktop is not None and args.get("container") in (None, "default") and _requested_computer(ctx)):
+        ctx.desktop.prepare_owner_computer(proposal_id)
     return held
 
 
@@ -971,8 +999,9 @@ START_DESKTOP_TASK = Tool(
         "gave for this task. Exclude secrets, private notes, history, owner events and memory files. For login tell the "
         "worker to call handoff at the login page. Owner signs in via live view and taps Done. Never request or type "
         "secrets. Optional container isolates project files and logins (lowercase letters, digits, hyphens). One task "
-        "per container, subject to host capacity. Build only on owner request. Give project and, if new, one-line why "
-        "plus test_command and/or run_command with port. No package installs. Default checks build_test. Claim "
+        "per container, subject to host capacity. For browsing send only brief and optional container. "
+        "Build only on owner request. Give project and, if new, one-line why "
+        "plus test_command and/or run_command with port. No package installs. Claim "
         "build, test or run success only when the receipt confirms it. Plugin builds require plugin (lowercase letters, "
         "digits, underscores) and initial why. Omit commands, port and checks. Both tests and plugin check must pass. "
         "For larger builds engine=subscription uses a sandboxed coding agent only on owner request or agreement, "
@@ -986,7 +1015,7 @@ START_DESKTOP_TASK = Tool(
         "test_command": {"type": "string", "maxLength": projects.COMMAND_LIMIT},
         "run_command": {"type": "string", "maxLength": projects.COMMAND_LIMIT},
         "port": {"type": "integer", "minimum": projects.PORTS.start, "maximum": projects.PORTS.stop - 1},
-        "checks": {"type": "string", "enum": list(projects.CHECKS)},
+        "checks": {"type": "string", "enum": list(projects.CHECKS), "description": "Project builds only. Omit for browsing."},
         "plugin": {"type": "string", "maxLength": 32},
         "engine": {"type": "string", "enum": list(projects.ENGINES)},
     }, "required": ["brief"]},

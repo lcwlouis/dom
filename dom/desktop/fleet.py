@@ -7,6 +7,7 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
+from contextvars import Context
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING
@@ -66,6 +67,7 @@ class DesktopFleet:
         self._factory = sandbox_factory or self._build
         self._options = worker_options
         self.lanes: dict[str, Lane] = {}
+        self._warming: asyncio.Task | None = None
         non_guest = [h.config for h in self.hosts if not h.config.guest]
         first = non_guest[0] if non_guest else (self.hosts[0].config if self.hosts else None)
         self.default = first.name if first is not None and first.mode == "remote" else DEFAULT
@@ -212,10 +214,37 @@ class DesktopFleet:
                     log.warning("could not stop an idle desktop container to make room for a guest task (%s)", exc)
         return await self._refusal(lane) if freed else reason
 
+    def prepare_owner_computer(self, proposal_id: int) -> None:
+        """Overlap a local cold start with the wait for a card. No brief or task is passed here."""
+        lane = self.lanes.get(self.default)
+        if (lane is None or lane.host.config.mode != "local" or self.for_guests(lane)
+                or lane.status() != "stopped" or self.app.stopping
+                or self._warming is not None and not self._warming.done()):
+            return
+        self._warming = asyncio.create_task(self._prepare(lane, proposal_id), context=Context())
+
+    async def _prepare(self, lane: Lane, proposal_id: int) -> None:
+        try:
+            if await self._refusal(lane):
+                return
+            row = await self.app.store.get_proposal(proposal_id)
+            if not row or row["status"] != "pending" or row["kind"] != "desktop_task":
+                return
+            if (self.app.stopping or lane.status() != "stopped" or lane.worker.busy()
+                    or lane.worker.control.locked() or lane.worker._held()):
+                return
+            # LocalSandbox serializes concurrent starts, checks admission under the host lock and
+            # starts its normal idle timer. Never hold worker.control during a slow startup.
+            await lane.sandbox.ensure_running()
+        except Exception as exc:
+            # The card still decides the task. Never turn a failed optimization into a retry of it.
+            log.warning("Desktop preparation skipped (%s)", type(exc).__name__)
+
     async def _refusal(self, lane: Lane) -> str | None:
         if lane.host.config.mode == "local" and lane.name != GUEST and await workspace.check_cap(self.app, fresh=True):
             return workspace.FULL_MESSAGE  # the mounted folder is over its cap: no new desktop work until it is cleared
-        if lane.status() == "ready":
+        if lane.status() == "ready" or (lane.status() == "starting" and lane.name == self.default
+                                        and self._warming is not None and not self._warming.done()):
             return None  # it already holds its slot
         busy = [other.name for other in self.lanes.values() if other.host is lane.host and other is not lane and other.worker.busy()]
         return await lane.host.refusal(lane.sandbox, busy=busy, memory=lane.host.config.mode == "local")
@@ -372,6 +401,9 @@ class DesktopFleet:
             log.warning("could not report desktop task %s (%s)", row["id"], type(exc).__name__)
 
     async def close(self) -> None:
+        if self._warming is not None and not self._warming.done():
+            self._warming.cancel()
+            await asyncio.gather(self._warming, return_exceptions=True)
         await stop_sweep(self.app)
         lanes = list(self.lanes.values())
         for lane in lanes:
