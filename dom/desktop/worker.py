@@ -107,6 +107,8 @@ WORKER_SYSTEM_PROMPT = (
     "Use text first and look only when text fails. A map, chart or game drawn on a <canvas> has no text in the page: "
     "once it has loaded, call look (or save_screenshot, to show the owner) to see it, instead of spending steps on "
     "read_page or list_elements. Approved skills are references for the current brief. "
+    "When a result says Dom holds clicks after a submission, that is Dom's own rule and not a frozen or crashed browser: "
+    "read the page for the result, and say a page froze or crashed only if a tool reported it. "
     "Call propose_skill only when the brief asks you to remember how, or when the work succeeded only after a "
     "workaround you had to find during this run that a future run would need; never for a routine one-off. Then call "
     "it once, after the work succeeds, with a reusable procedure. Use placeholders and omit personal data and secrets. Call finish with a concise result and an honest outcome: done, partial or blocked. To show the owner a page, save_screenshot and pass its path in finish files; "
@@ -232,6 +234,10 @@ ENDED_SHORT = {
     "cost": "It used up its spending limit before it finished.",
 }
 NOT_RUN = "Not run: the task is being wrapped up."
+HOLD_UNANSWERED = "Stopped: this submission is still not confirmed, and it will not be sent again."
+SETTLED = ("No handoff was needed: the page has finished with your entry and clicks work again. Read the page and go on. "
+           "Call handoff again only for a login, a captcha or a payment.")
+UNPROVEN_ENTRY = "I couldn't confirm this result from the page itself, so it isn't marked done."
 
 
 SWEEP_PENDING = ("Dom is still checking for Docker sandboxes a build may have left before it restarted; try again in "
@@ -477,6 +483,10 @@ class PlanBreach(Exception):
 
 class Interrupted(SandboxError):
     """A self-directed task stopped early because its owner is up or talking."""
+
+
+class HandoffTimedOut(SandboxError):
+    """The owner did not answer a handoff in time."""
 
 
 class ScreenBusy(SandboxError):
@@ -2252,7 +2262,7 @@ class DesktopWorker:
                         )):
                             raise SandboxError(too_big)
                         name = ""
-                        dispatched = False
+                        dispatched = refused = False
                         dispatch_error = None
                         try:
                             name, args = tools.arguments(call["function"])
@@ -2265,6 +2275,7 @@ class DesktopWorker:
                                 if "outcome" not in args:
                                     raise SandboxError("finish needs outcome: done, partial or blocked")
                                 if run.navigation is not None:
+                                    await self._settle_entry(run, client, run.navigation)
                                     problem = run.navigation.pending_problem()
                                     if args["outcome"] == "done":
                                         problem = run.navigation.finish_problem(args.get("evidence", ""), args.get("files"))
@@ -2277,6 +2288,8 @@ class DesktopWorker:
                                         )
                                     ):
                                         return progress.unverified(problem, run.navigation.submit_site)
+                                    if args["outcome"] == "done" and run.navigation.unproven:
+                                        result, args["outcome"] = await self._entry_result(run, client, args, result)
                                 if run.build is not None and (held := await self._fix_round(client, run, args, steps)):
                                     raise building.NotFinished(held)
                                 if args.get("files") and await self._secret_live(run, client):
@@ -2338,6 +2351,11 @@ class DesktopWorker:
                                 reason = self._redact(client, args["reason"], run).strip()[:500]
                                 if not reason:
                                     raise ValueError("handoff needs a reason")
+                                if checking := run.navigation is not None and run.navigation.held:
+                                    await self._settle_entry(run, client, run.navigation)
+                                    if not run.navigation.held:
+                                        raise SandboxError(SETTLED)
+                                    reason = await self._owner_check(run, client)
                                 host = await self._browser_host(client)
                                 observed = self.app.dispatch.now()
                             elif name == "propose_skill":
@@ -2353,7 +2371,9 @@ class DesktopWorker:
                                         run.tool_limit = limit
                                         try:
                                             dispatched = True
+                                            refusals = run.navigation.refusals if run.navigation is not None else 0
                                             result = await run.tool(client, name, args)
+                                            refused = run.navigation is not None and run.navigation.refusals > refusals
                                         finally:
                                             run.tool_limit = None
                                 except TimeoutError:
@@ -2366,19 +2386,19 @@ class DesktopWorker:
                             result = f"Tool error: {exc}" if isinstance(exc, SandboxError) else "Tool error: invalid arguments"
                         else:
                             if name == "handoff":
-                                before = clock()
-                                await self._wait_for_owner(run.task_id, run.chat_id, steps, reason, host, observed)
-                                await inspection.record("resume", "handoff", "ok", "session")
-                                run.deadline += clock() - before
-                                # Only a successful handoff clears the site where the owner left the browser.
-                                if landed := await self._browser_host(client):
-                                    run.sites.add(normalize_site(landed) or landed)
-                                if run.navigation is not None:
-                                    run.navigation.handoff_unread = True
-                                result = "Owner confirmed the handoff is done. Verify the page after sign-in."
+                                result = await self._hand_over(run, client, steps, reason, host, observed, checking)
+                                if result is None:
+                                    why, result = "loop", HOLD_UNANSWERED
+                            elif not why and run.navigation is not None and run.navigation.refusals >= navigation.HELD_LIMIT:
+                                if (said := await self._ask_about_hold(run, client, steps)) is None:
+                                    why = "loop"
+                                else:
+                                    result = f"{result}\n{said}"
                         if dispatched and name in _INSPECT_TOOLS:
                             kind, phase, artifact = _INSPECT_TOOLS[name]
                             problem = run.navigation.blocked if run.navigation is not None else None
+                            if refused:
+                                problem = navigation.Blocked.SUBMITTED_UNCONFIRMED
                             if dispatch_error:
                                 await inspection.record(kind, phase, "failed", artifact, dispatch_error)
                             elif problem is not None:
@@ -2395,11 +2415,8 @@ class DesktopWorker:
                         if run.navigation is not None:
                             if run.navigation.blocked is not None:
                                 why = "loop"
-                            elif run.navigation.submit_url is not None:
-                                if run.navigation.baseline_url:
-                                    content += "\nVerify the saved record on the site's read-only history or details page before finishing."
-                                else:
-                                    content += "\nThe submission could not be confirmed. Do not submit it again."
+                            elif run.navigation.held:
+                                content += "\n" + navigation.hint(run.navigation)
                         if not why:
                             if _waits(call["function"]):
                                 repeats.reset()
@@ -2458,8 +2475,10 @@ class DesktopWorker:
                 messages.append({"role": "user", "content": f"The budget was extended.\n[{run.budget_left(steps)}]"})
             if pending:
                 raise SandboxError("Work stopped before the queued change could be applied.")
-            if run.navigation is not None and (problem := run.navigation.pending_problem()):
-                return progress.unverified(problem, run.navigation.submit_site)
+            if run.navigation is not None:
+                await self._settle_entry(run, client, run.navigation)
+                if problem := run.navigation.pending_problem():
+                    return progress.unverified(problem, run.navigation.submit_site)
             if why in MODEL_STOPS:
                 # Still close and verify a build. Never reissue a stalled request
                 # with a bigger time budget or ask it to report its own failure.
@@ -2474,6 +2493,61 @@ class DesktopWorker:
             progress.paused = reason
             raise ModelCallSkipped
         raise LimitReached(why)
+
+    async def _hand_over(self, run: Run, client: SandboxClient, steps: int, reason: str, host: str | None,
+                         observed: datetime, checking: bool) -> str | None:
+        """Wait for the owner, then say what they did. `checking`: the wait is about a held submission, and None says
+        nobody answered, so the task ends on what is known about that submission and not on the wait."""
+        clock = asyncio.get_running_loop().time
+        before = clock()
+        try:
+            await self._wait_for_owner(run.task_id, run.chat_id, steps, reason, host, observed, checking)
+        except HandoffTimedOut:
+            if not checking:
+                raise
+            run.deadline += clock() - before
+            return None
+        await inspection.record("resume", "handoff", "ok", "session")
+        run.deadline += clock() - before
+        # Only a successful handoff clears the site where the owner left the browser.
+        if landed := await self._browser_host(client):
+            run.sites.add(normalize_site(landed) or landed)
+        state = run.navigation
+        if state is not None:
+            state.owner_looked()
+        if not checking or state is None:
+            return "Owner confirmed the handoff is done. Verify the page after sign-in."
+        return navigation.OWNER_LOOKED + (navigation.LOOKED_ENTRY if state.turn_based else navigation.LOOKED_FORM)
+
+    async def _owner_check(self, run: Run, client: SandboxClient) -> str:
+        assert run.navigation is not None
+        url = await self._browser_url(client) or ""
+        return navigation.owner_check(run.navigation, await self._navigation_text(run, client, url))
+
+    async def _ask_about_hold(self, run: Run, client: SandboxClient, steps: int) -> str | None:
+        """Too many presses were refused. The owner is asked, once a task, to look at a held submission. None ends the
+        task: they were asked before or did not answer, nobody can be asked, or a finished entry is being repeated."""
+        state = run.navigation
+        assert state is not None
+        if not state.held or state.owner_asked or run.guest or run.is_own or "handoff" not in run.names:
+            return None
+        state.owner_asked = True
+        return await self._hand_over(
+            run, client, steps, await self._owner_check(run, client), await self._browser_host(client),
+            self.app.dispatch.now(), True,
+        )
+
+    async def _entry_result(self, run: Run, client: SandboxClient, args: dict, result: str) -> tuple[str, str]:
+        """A finish that says done after entries no record proves. It is done only when nothing was sent and the line
+        it quotes appeared on the page after the last entry; that line goes in the report. Otherwise it is partial."""
+        state = run.navigation
+        assert state is not None
+        evidence = " ".join(args.get("evidence", "").split())
+        if state.unproven == navigation.Unproven.SHOWN and evidence:
+            url = await self._browser_url(client) or ""
+            if state.shows_result(evidence, await self._navigation_text(run, client, url)):
+                return f'{result}\nThe page shows: "{self._redact(client, evidence, run)}"', "done"
+        return f"{result}\n{UNPROVEN_ENTRY}", "partial"
 
     async def _fix_round(self, client: SandboxClient, run: Run, args: dict, steps: int) -> str | None:
         """Before a build may finish: Dom's checks on it as it stands (building.self_check). While one fails and a fix
@@ -2959,11 +3033,17 @@ class DesktopWorker:
         if name not in SECRET_LIVE_TOOLS and await self._secret_live(run, client):
             return SECRET_LIVE
         state = run.navigation
-        activation = name == "press" and args.get("key", "").casefold() in ("enter", "space", "spacebar", " ")
-        if state is not None and (state.submit_url is not None or state.watched_action) and (name == "click" or activation):
-            # Delegated handlers can turn an otherwise ordinary control into a second write.
-            reason = navigation.Blocked.SUBMITTED_UNCONFIRMED if state.watched_action else state.submit_problem()
-            return navigation.message(reason, state.submit_site)
+        activation = name == "press" and navigation.activates(args.get("key", ""))
+        if state is not None and state.held:
+            if name in ("click", "press", "fill", "browse"):
+                await self._settle_entry(run, client, state)
+            # Delegated handlers can turn an otherwise ordinary control into a second write. A secret typed now could
+            # not be saved, and a saved login submits the form it fills.
+            if state.held and (name in ("click", "type_secret") or activation
+                               or name == "fill_saved_login" and await self._on_submitted_page(client, state)):
+                state.refusals += 1
+                page = await self._navigation_text(run, client, await self._browser_url(client) or "")
+                return navigation.refusal(state, page)
         if name == "type_secret":
             return await self._type_secret(run, client, args)
         if name == "saved_logins":
@@ -3029,7 +3109,7 @@ class DesktopWorker:
         if name in PAGE_TOOLS and (refusal := await self._landing_refusal(run, client, name)) is not None:
             return refusal
         if state is not None and name == "read_page" and navigation.page_text(result):
-            state.handoff_unread = False
+            state.page_read()
         return result
 
     async def _navigate_owner(
@@ -3044,8 +3124,8 @@ class DesktopWorker:
         probe = getattr(client, "navigation_probe", None)
         if name in PAGE_READS and (refusal := await self._pre_read_refusal(run, client, name, url)):
             return refusal
-        key = args.get("key", "").casefold()
-        activation = name == "press" and key in ("enter", "space", "spacebar", " ")
+        key = navigation.pressed_key(args.get("key", ""))
+        activation = name == "press" and navigation.activates(key)
         element = {}
         snapshot = None
         probe_target = target
@@ -3077,17 +3157,21 @@ class DesktopWorker:
             submits = name == "click" and navigation.is_submit(element)
             if activation:
                 submits = navigation.is_submit(element)
-                if key == "enter" and element.get("tag") == "input" and element.get("hasForm"):
+                if key not in ("space", "spacebar", " ") and element.get("tag") == "input" and element.get("hasForm"):
                     submits |= navigation.is_submit({**element, "type": "submit"})
             if name == "click" or activation:
                 submits |= snapshot is None or args.get("effect") in ("payment", "draft")
             if submits:
                 if state.repeats_completed(url, target):
+                    state.refusals += 1
                     return navigation.message(navigation.Blocked.SUBMIT_UNVERIFIED)
                 snapshot = await self._navigation_probe(client, probe_target, [], url, baseline=True)
                 if isinstance(target, int) and not navigation.same_listed_target(element, (snapshot or {}).get("target")):
                     snapshot = None
-            elif element.get("hasForm") and (
+            if (name == "click" or activation) and state.repeats_entry(url, snapshot or {}, submits=submits):
+                state.refusals += 1
+                return navigation.REPEATED
+            if not submits and element.get("hasForm") and (
                 name == "click" and element.get("type") in ("submit", "image") or activation
             ):
                 watched_read = secrets.token_hex(8)
@@ -3101,6 +3185,11 @@ class DesktopWorker:
         if submits:
             state.begin_submit(url, (snapshot or {}).get("baseline"), target, snapshot=snapshot,
                                brief=run.brief, requested=args.get("effect"))
+            if state.turn_based:
+                await self._watch_entry(run, client, state, url)
+                if url != (await self._browser_url(client) or ""):
+                    state.cancel_undispatched()
+                    return "Tool error: the browser moved. Read the current page and choose a fresh target."
         elif watched_read is not None:
             # Until the observer reports a read, even a GET-looking control may have issued a write.
             state.watched_action = True
@@ -3114,14 +3203,16 @@ class DesktopWorker:
                 state.cancel_undispatched()
             raise
         except (SandboxError, TimeoutError, asyncio.CancelledError):
+            if submits:
+                state.entry = None  # the press may still arrive: what the page shows so far is not its last word
             if watched_read is not None:
-                state.begin_submit(url, None, target, snapshot=snapshot)
+                state.begin_submit(url, None, target, snapshot=snapshot, brief=run.brief, requested=args.get("effect"))
             raise
         landed = await self._browser_url(client) or ""
         failed = isinstance(result, dict) and any(result.get(key) is False for key in ("success", "ok"))
         if (refusal := await self._landing_refusal(run, client, name, landed=landed)) is not None:
             if watched_read is not None:
-                state.begin_submit(url, None, target, snapshot=snapshot)
+                state.begin_submit(url, None, target, snapshot=snapshot, brief=run.brief, requested=args.get("effect"))
             return refusal
         if watched_read is not None:
             observed_write = None
@@ -3135,12 +3226,18 @@ class DesktopWorker:
                 and before[0] != after[0] and navigation.page_key(after[1]) == navigation.page_key(landed)
             )
             if failed or not native_read:
-                state.begin_submit(url, None, target, snapshot=snapshot)
+                state.begin_submit(url, None, target, snapshot=snapshot, brief=run.brief, requested=args.get("effect"))
                 submits = True
             else:
                 state.watched_action = False
         if failed:
+            if submits:
+                state.entry = None
             return result
+        if name == "press" and not activation:
+            state.note_key(args["key"])
+        elif name == "click" and not submits:
+            state.note_key(str(element.get("text") or "").strip())  # a letter on an on-screen keyboard
         if name == "list_elements":
             state.listed = navigation.indexed_targets(result)
             state.listed_url = landed
@@ -3181,7 +3278,7 @@ class DesktopWorker:
                 text = await self._navigation_text(run, client, landed)
             state.page(landed, text, next_page=next_page)
             if name == "read_page" and text:
-                state.handoff_unread = False
+                state.page_read()
                 state.export(text, asyncio.get_running_loop().time())
         return result
 
@@ -3196,6 +3293,35 @@ class DesktopWorker:
             except SandboxError:
                 pass
         return None
+
+    async def _on_submitted_page(self, client: SandboxClient, state: navigation.Navigation) -> bool:
+        """Whether the browser is on the page of the held submission. A login elsewhere can be the way to its record."""
+        url = await self._browser_url(client)
+        return not url or state.submit_url is None or navigation.page_key(url)[:3] == navigation.page_key(state.submit_url)[:3]
+
+    async def _watch_entry(self, run: Run, client: SandboxClient, state: navigation.Navigation, url: str) -> None:
+        token = navigation.ENTRY + secrets.token_hex(8)
+        before = await self._navigation_text(run, client, url)
+        ready = await self._navigation_probe(client, None, [], url, watch=(token, True))
+        if ready and ready.get("entry") == "ready":
+            state.watch_entry(token, before)
+
+    async def _settle_entry(self, run: Run, client: SandboxClient, state: navigation.Navigation) -> None:
+        """Ask the page about a held entry, waiting out the shortest time it has to be watched."""
+        if state.entry is None or not state.held or run.secret_pages is not None:
+            return
+        try:
+            async with asyncio.timeout_at(run.deadline):
+                for _ in range(3):
+                    url = await self._browser_url(client) or ""
+                    if state.entry is None or await self._pre_read_refusal(run, client, "read_page", url):
+                        return
+                    probe = await self._navigation_probe(client, None, [], url, watch=(state.entry, False))
+                    if not (wait := state.settle_entry(probe)):
+                        return
+                    await asyncio.sleep(wait)
+        except TimeoutError:
+            pass  # still held
 
     async def _pre_read_refusal(self, run: Run, client: SandboxClient, name: str, url: str) -> str | None:
         if not url_host(url) and url not in tools.BLANK:
@@ -3594,6 +3720,7 @@ class DesktopWorker:
 
     async def _wait_for_owner(
         self, task_id: int, chat_id: int, steps: int, reason: str, host: str | None, observed: datetime,
+        checking: bool = False,
     ) -> None:
         done = asyncio.Event()
         deadline = asyncio.get_running_loop().time() + self.handoff_seconds
@@ -3613,11 +3740,13 @@ class DesktopWorker:
                     raise asyncio.CancelledError
                 # A slow recorder must not consume the owner's handoff window before the card goes out.
                 observation = asyncio.create_task(inspection.record("handoff", "handoff", "waiting_owner", "session"))
-                await self.app.dispatch.desktop_handoff(task_id, steps, chat_id, reason, host, observed, self.container)
+                await self.app.dispatch.desktop_handoff(
+                    task_id, steps, chat_id, reason, host, observed, self.container, *([True] if checking else []),
+                )
                 await done.wait()
         except TimeoutError:
             await inspection.record("handoff", "handoff", "failed", "session", "timeout")
-            raise SandboxError("owner handoff timed out") from None
+            raise HandoffTimedOut("owner handoff timed out") from None
         except asyncio.CancelledError:
             cancelled = True
             raise

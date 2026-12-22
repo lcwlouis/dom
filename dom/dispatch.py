@@ -3698,9 +3698,9 @@ class Dispatcher:
 
     async def desktop_handoff(
         self, task_id: int, steps: int, chat_id: int, reason: str, host: str | None = None,
-        observed: datetime | None = None, container: str = DEFAULT,
+        observed: datetime | None = None, container: str = DEFAULT, checking: bool = False,
     ) -> None:
-        await self.desktop_reports.desktop_handoff(task_id, steps, chat_id, reason, host, observed, container)
+        await self.desktop_reports.desktop_handoff(task_id, steps, chat_id, reason, host, observed, container, checking)
 
     async def desktop_budget_ask(
         self, task_id: int, steps: int, chat_id: int, extra: int, token: str, container: str = DEFAULT,

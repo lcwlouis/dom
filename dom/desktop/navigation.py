@@ -53,6 +53,26 @@ _MESSAGES = {
 _PAGE = re.compile(r"(?im)^\s*(?:#+\s*)?page\s+(\d+)\s+of\s+(\d+)\b")
 _NEXT = re.compile(r"^(?:next(?: page)?\b|[›»→]$)", re.I)
 _WRITE = re.compile(r"\b(?:submit|save|confirm|send|place order|pay|create|post|apply|continue)\b", re.I)
+# Work whose point is something kept, sent or bought. An entry made for it is always held until a record proves it.
+_RECORD_WORK = re.compile(
+    r"\b(?:forms?|sav(?:e|es|ing)(?!\s+(?:a\s+|the\s+)?screenshots?\b)|send(?:s|ing)?(?!\s+(?:me|us)\b)|"
+    r"order(?:s|ing)?(?!\s+to\b)|buy(?:ing)?|purchas\w+|check\s?out|book(?:s|ing|ings)?|reserv\w+|pay\w*|transfer\w*|"
+    r"donat\w+|regist\w+|sign\s?-?up|enrol\w*|appl(?:y|ies|ying|ications?)|publish\w*|post(?:s|ing)?|upload\w*|"
+    r"expenses?|invoices?|surveys?|feedback|requests?|claims?|tickets?|comments?|messages?|e-?mails?|records?|"
+    r"accounts?|delet\w+|cancel\w*|subscri\w+|vot(?:e|es|ing)|confirm\w*|creat(?:e|es|ing)|updat(?:e|es|ing))\b",
+    re.I,
+)
+_GAME = re.compile(r"\b(?:games?|puzzles?|guess\w*|play\w*|quiz\w*|riddles?|crosswords?|trivia|solv\w+)\b", re.I)
+# Words that appear while a page is still sending, or once it could not.
+_UNSETTLED = (
+    r"\b(?:submitting|sending|saving|loading|connecting|uploading|processing|pending|awaiting|please wait|one moment|"
+    r"in progress|(?:network|server|connection) error|offline|timed? ?out|failed|something went wrong)\b"
+)
+ENTRY = "entry:"  # prefix of a `watch` token that observes an in-page entry instead of a GET form
+ENTRY_SECONDS = 1.5  # the shortest time an entry is watched before the page may show it is over
+IGNORED_SECONDS = 5.0  # the same for a press the page did not react to at all, such as a word a game does not take
+HELD_LIMIT = 3  # refused presses before the owner is asked, or the task ends
+_PRESSES = frozenset({"enter", "return", "numpadenter", "kp_enter", "\n", "\r", "\r\n", "space", "spacebar", " "})
 RECEIPT_ROWS = 20
 RECEIPT_ROW_BYTES = 100
 _ETA = re.compile(r"\b(?:eta|time remaining)\s*:?\s*(\d{1,6})\s*(seconds?|secs?|minutes?|mins?)\b", re.I)
@@ -111,6 +131,21 @@ def is_submit(element: dict) -> bool:
             or element.get("tag") == "a" and element.get("role") != "button"):
         return False
     return submit_control or bool(_WRITE.search(text))
+
+
+def pressed_key(key: str) -> str:
+    """The key a chord ends in: a site may take Control+Enter or the number pad's Enter for the same press."""
+    last = key.casefold().rsplit("+", 1)[-1]
+    return last.strip(" ") or last
+
+
+def activates(key: str) -> bool:
+    return pressed_key(key) in _PRESSES
+
+
+def asks_for_record(brief: str) -> bool:
+    submits = re.search(r"\bsubmi(?:t|ts|tted|tting|ssions?)\b", brief, re.I) and not _GAME.search(brief)
+    return bool(submits or _RECORD_WORK.search(brief))
 
 
 def is_next(element: dict) -> bool:
@@ -261,6 +296,21 @@ class DownloadCheck(IntEnum):
     POPULATED = 2  # The owner asked for data. A CSV template alone is insufficient.
 
 
+class Unproven(IntEnum):
+    NONE = 0
+    SHOWN = 1  # the page showed the entry's result and nothing was sent
+    SENT = 2  # something was sent, or the owner said to go on: no record of it was read
+
+
+@dataclass(frozen=True)
+class Entry:
+    """What was entered in one turn, to tell the next one from a repeat."""
+
+    site: tuple
+    own: frozenset[str]  # what this run filled or typed
+    values: frozenset[str]  # with everything else the form held
+
+
 @dataclass
 class Navigation:
     blocked: Blocked | None = None
@@ -290,6 +340,25 @@ class Navigation:
     eta_since: float = 0.0
     filled: dict[str, str] = field(default_factory=dict)
     form_url: str = ""
+    # An entry in a page that keeps its turns to itself, such as a guess in a game (see `watch_entry`).
+    entry: str | None = None  # the token of the observer on the page
+    entry_key: tuple = ()  # the page and control it was made with
+    entry_made: Entry | None = None
+    entry_filled: dict[str, str] = field(default_factory=dict)
+    typed: str = ""  # single characters pressed since the last submission: a keyboard game has no field to read
+    entry_before: str = ""  # the page's text just before it
+    last_entry: Entry | None = None  # the last one the page finished with
+    turn_based: bool = False  # the held submission is such an entry
+    unproven: Unproven = Unproven.NONE  # how the entries before now were released without a record to prove them
+    refusals: int = 0  # presses refused since the hold began, or since the owner last looked
+    owner_asked: bool = False  # the one check Dom asks for by himself was used
+    owner_checked: bool = False  # the owner looked after the submission and tapped Done
+    owner_key: tuple | None = None  # the page and control the owner let this run go on with
+
+    @property
+    def held(self) -> bool:
+        """A submission's result is unknown, so nothing that could send it again is pressed."""
+        return self.submit_url is not None or self.watched_action
 
     def page(self, url: str, text: str, *, next_page: bool = False) -> None:
         if not (match := _PAGE.search(text)):
@@ -326,6 +395,8 @@ class Navigation:
         self.submit_target = target
         self.readback = None
         self.needs_receipt = True
+        self.entry, self.turn_based = None, False
+        self.refusals, self.owner_checked = 0, False
         snapshot = snapshot or {}
         self.effect = submit_effect(brief, snapshot.get("target") or {}, requested)
         self.receipt_document = None
@@ -346,6 +417,104 @@ class Navigation:
                     and len(rows) <= RECEIPT_ROWS and all(isinstance(row, str) for row in rows)):
                 self.baseline_url = history
                 self.baseline_rows = {receipt_row(row) for row in rows}
+        target = snapshot.get("target") or {}
+        self.entry_key = self.entry_place(url, target)
+        self.entry_made = Entry(page_key(url)[:2], self.known_values({}), self.known_values(snapshot))
+        self.entry_filled, self.typed = dict(self.filled), ""
+        self.turn_based = bool(
+            target and self.effect == Effect.RECORD and requested is None and not self.baseline_url
+            and target.get("method") in (None, "", "get", "dialog") and (self.form_complete or not target.get("hasForm"))
+            and not asks_for_record(brief)
+            # Enter with nothing focused goes to the page's own key handler, not to a control with a label.
+            and (target.get("tag") in ("body", "html") or not _RECORD_WORK.search(str(target.get("text") or "")))
+        )
+
+    @staticmethod
+    def entry_place(url: str, target: dict) -> tuple:
+        tag = target.get("tag")
+        label = "" if tag in ("body", "html") else normalized(str(target.get("text") or ""))  # a page's text changes
+        return page_key(url)[:3], tag, label
+
+    def known_values(self, snapshot: dict) -> frozenset[str]:
+        prefilled = snapshot.get("prefilled") if snapshot.get("prefilled_complete") is True else None
+        return frozenset(normalized(value) for value in [*(prefilled or []), *self.filled.values(), self.typed]
+                         if isinstance(value, str) and value.strip())
+
+    def note_key(self, key: str) -> None:
+        if key.casefold() == "backspace":
+            self.typed = self.typed[:-1]
+        elif len(key) == 1 and key.isprintable() and not key.isspace():
+            self.typed = (self.typed + key)[-160:]
+
+    def repeats_entry(self, url: str, snapshot: dict, *, submits: bool) -> bool:
+        """Whether this press would make the entry the site has just finished with once more, by whatever control."""
+        last = self.last_entry
+        if last is None or page_key(url)[:2] != last.site:
+            return False
+        own, values = self.known_values({}), self.known_values(snapshot)
+        if own and own == last.own or values and values == last.values:
+            return True
+        # After a write, an entry that cannot be told from the last one counts as the same.
+        return submits and not values and self.unproven == Unproven.SENT
+
+    def watch_entry(self, token: str, before: str) -> None:
+        self.entry, self.entry_before = token, before
+
+    def settle_entry(self, probe: dict | None) -> float:
+        """Release the hold once the page itself shows the entry is over: it stayed on the same document, no write was
+        seen to leave it, and it reacted to the entry or, watched for longer, ignored one whose values are known. Only
+        the owner can let a run go on past an entry that was sent somewhere, and then only while the page reacts, every
+        write was answered and the values are known. What was entered is remembered, so the same entry is refused even
+        if a write went unseen. Returns the seconds still to watch, 0 once there is nothing to wait for."""
+        facts = (probe or {}).get("entry")
+        if self.entry is None or not isinstance(facts, dict):
+            return 0
+        elapsed = facts.get("elapsed")
+        if type(elapsed) not in (int, float) or facts.get("intact") is not True:
+            self.entry = None
+            return 0
+        quiet = facts.get("writes") == 0 and facts.get("frames") is False
+        known = self.entry_made is not None and bool(self.entry_made.values)
+        approved = known and self.owner_key == self.entry_key
+        if facts.get("unseen") != 0 or facts.get("failed") != 0 or not (quiet or approved):
+            self.entry = None  # a write cannot be taken back: there is nothing more to learn by watching
+            return 0
+        changed = facts.get("changed") is True
+        if facts.get("unsettled") is not False or not (changed or quiet and known):
+            return max(0, ENTRY_SECONDS - elapsed)
+        if elapsed < (needed := ENTRY_SECONDS if changed else IGNORED_SECONDS):
+            return needed - elapsed
+        if facts.get("open") == 0:
+            self.release_entry(Unproven.SHOWN if quiet else Unproven.SENT)
+        return 0
+
+    def release_entry(self, unproven: Unproven) -> None:
+        self.last_entry = self.entry_made
+        self.unproven = max(self.unproven, unproven)
+        self.submit_url, self.watched_action, self.needs_receipt = None, False, False
+        self.entry, self.refusals = None, 0
+        # A value filled for the next entry stays; the ones this entry used must not be put back on the page.
+        self.filled = {field: value for field, value in self.filled.items() if self.entry_filled.get(field) != value}
+
+    def owner_looked(self) -> None:
+        self.handoff_unread = True
+        self.refusals = 0
+        self.owner_checked = self.held
+
+    def page_read(self) -> None:
+        """The page was read. After the owner checked an entry, the run may go on from what it shows. Any other
+        submission stays held: a form's fate is proved by its record, not by a tap on Done."""
+        self.handoff_unread = False
+        if self.owner_checked and self.held and self.turn_based:
+            self.owner_key = self.entry_key
+            self.release_entry(Unproven.SENT)
+        self.owner_checked = False
+
+    def shows_result(self, evidence: str, page: str) -> bool:
+        """Whether `evidence` is on the page now, was not there before the last entry and does not report a failure."""
+        snippet = normalized(evidence.removeprefix("- ").strip())
+        return (4 <= len(snippet) <= 500 and snippet in normalized(page) and snippet not in normalized(self.entry_before)
+                and not _FAILURE.search(evidence))
 
     def receipt_page(self, landed: str) -> bool:
         return bool(self.baseline_url and landed and page_key(landed) == page_key(self.baseline_url))
@@ -394,6 +563,7 @@ class Navigation:
             self.filled.clear()
 
     def cancel_undispatched(self) -> None:
+        self.entry = None
         self.submit_url = None
         self.needs_receipt = False
 
@@ -450,10 +620,66 @@ def message(reason: Blocked, site: str = "") -> str:
         return f"Blocked [{reason}]. I tried to submit the form, but I couldn't confirm it saved. Check the record or its status on {site} before trying again."
     return f"Blocked [{reason}]. {_MESSAGES[reason]}"
 
+
+def what_was_sent(effect: Effect) -> str:
+    return {Effect.PAYMENT: "a payment", Effect.DRAFT: "a draft"}.get(effect, "a form or entry")
+
+
+def refusal(state: Navigation, page: str) -> str:
+    """A press refused while a submission is held: whose rule it is, what the page shows, and what to do instead."""
+    site = state.submit_site or "this site"
+    reason = Blocked.SUBMITTED_UNCONFIRMED if state.watched_action else state.submit_problem()
+    shown = " ".join(page.split())
+    seen = (f'The page still answers. It shows: "{shown[:400]}{"…" if len(shown) > 400 else ""}"' if shown
+            else "The page could not be read just now.")
+    if state.owner_checked:
+        step = "The owner has looked at it. Call read_page before anything else."
+    elif state.baseline_url:
+        step = (f"Next: browse {state.baseline_url} and look for the new record. If it is there, finish with that line as "
+                "evidence. If it is not, finish with outcome partial or blocked.")
+    else:
+        step = ("Next: call read_page and compare it with what you entered, and browse the site's own history or status page "
+                "if it has one. If nothing shows the result, call handoff so the owner can check, or finish with outcome "
+                "partial or blocked.")
+    return (f"Blocked [{reason}]. Not pressed ({state.refusals} of {HELD_LIMIT}). You already submitted "
+            f"{what_was_sent(state.effect)} on {site} and its result is not confirmed, so Dom holds clicks, Enter and Space "
+            "to avoid sending it twice. This is Dom's own rule: the page and the browser have not failed. Another key, "
+            f"selector, tab or login does not lift it. {seen} {step}")
+
+
+def hint(state: Navigation) -> str:
+    """The line under every result while a submission is held."""
+    if state.baseline_url:
+        return "Verify the saved record on the site's read-only history or details page before finishing."
+    if state.entry is not None:
+        return ("Your entry is not confirmed yet. Do not make the same one again. Call read_page: if it shows the result, go "
+                "on with the next entry, and Dom checks the page first. If that was the last one, finish and "
+                "quote the new line that shows the result as evidence.")
+    return ("The submission could not be confirmed. Do not submit it again. Reading, scrolling and browse still work; "
+            "clicks, Enter and Space are held by Dom.")
+
+
+def owner_check(state: Navigation, page: str) -> str:
+    """The reason on the owner's card, in Dom's own words: the worker's guess at what went wrong is not a fact."""
+    site = state.submit_site or "a site"
+    return (f"I submitted {what_was_sent(state.effect)} on {site} once and can't confirm it went through. "
+            + ("The page still responds. " if page else "")
+            + "I haven't sent it again. Check the page, then tap Done.")
+
+
+REPEATED = ("Blocked: not pressed. This is the entry you already made here, and the site finished with it. Read the page "
+            "and make a different entry, or finish with what it shows.")
+OWNER_LOOKED = ("The owner looked at the page after your submission and tapped Done. Call read_page now and go by what it "
+                "shows, not by what you expect. Do not make the same submission again. ")
+LOOKED_ENTRY = "After reading it you can go on with a different entry."
+LOOKED_FORM = "Clicks stay held for this submission: finish with what the page or the site's records show."
+
 # The evaluate endpoint has a 4 KiB response cap. Only inspect named targets and
 # never return credentials or arbitrary document HTML.
 def target_expression(selector: str | int | None, fields: list[str], *, expected_url: str, baseline: bool = False,
                       watch: tuple[str, bool] | None = None) -> str:
+    if watch is not None and watch[0].startswith(ENTRY):
+        return entry_expression(*watch, expected_url=expected_url)
     return f"""(async () => {{
       if (location.href !== {json.dumps(expected_url)}) return null;
       const selector = {json.dumps(selector)};
@@ -668,5 +894,113 @@ def target_expression(selector: str | int | None, fields: list[str], *, expected
         const record = {{url: link.href, rows, complete: true}};
         if (size(result) + size(record) < 3750) result.baseline = record;
       }} catch {{}}
+      return result;
+    }})()"""
+
+
+def entry_expression(token: str, start: bool, *, expected_url: str) -> str:
+    """Watch an in-page entry from just before the press (`start`), then say what the page did. The observer lives in the
+    document, so a page that navigated or reloaded has none and the entry stays held. A request the page made past it,
+    through a function it had kept from before, shows in the resource timeline once its answer was read. One whose
+    answer is never read stays unseen: that is why the same entry is refused whatever this says (`repeats_entry`)."""
+    return f"""(() => {{
+      if (location.href !== {json.dumps(expected_url)}) return null;
+      const key = Symbol.for("dom:entry");
+      const token = {json.dumps(token)};
+      const result = {{href: location.href.slice(0, 256), time_origin: performance.timeOrigin}};
+      if (!{json.dumps(start)}) {{
+        result.entry = window[key]?.token === token ? window[key].report() : null;
+        return result;
+      }}
+      window[key]?.stop();
+      const look = () => (document.body?.innerText || '') + ' ' +
+        Array.from(document.querySelectorAll('[aria-label]')).slice(0, 400).map((el) => el.getAttribute('aria-label')).join(' ');
+      const plain = (text) => text.slice(0, 64000).replace(/\\b\\d{{1,2}}(?::\\d{{2}}){{1,2}}\\b/g, '').replace(/\\s+/g, ' ').trim();
+      const waiting = (text) => (text.match(new RegExp({json.dumps(_UNSETTLED)}, 'gi')) || []).length;
+      const before = look();
+      const at = performance.now();
+      let writes = 0, open = 0, failed = 0;
+      const known = new Map(), seen = new Map(), undo = [], intact = [];
+      const note = (map, url) => {{
+        try {{
+          const name = new URL(url, document.baseURI);
+          name.hash = '';
+          map.set(name.href, (map.get(name.href) || 0) + 1);
+        }} catch {{ writes += 1; }}
+      }};
+      const isWrite = (method) => !['GET', 'HEAD', 'OPTIONS'].includes(String(method || 'GET').toUpperCase());
+      const wrap = (owner, name, call) => {{
+        const original = owner?.[name];
+        if (typeof original !== 'function') return;
+        const wrapped = function () {{ return call.call(this, () => Reflect.apply(original, this, arguments), arguments); }};
+        owner[name] = wrapped;
+        intact.push(() => owner[name] === wrapped);
+        undo.push(() => {{ if (owner[name] === wrapped) owner[name] = original; }});
+      }};
+      const answered = (ok) => {{ open -= 1; if (!ok) failed += 1; }};
+      wrap(window, 'fetch', (send, [input, init]) => {{
+        const request = input instanceof Request ? input : null;
+        note(known, request ? request.url : input);
+        const answer = send();
+        if (isWrite(init?.method ?? request?.method)) {{
+          writes += 1;
+          open += 1;
+          Promise.resolve(answer).then((response) => answered(response.ok || response.type === 'opaque'), () => answered(false));
+        }}
+        return answer;
+      }});
+      const requests = new WeakMap();
+      wrap(XMLHttpRequest.prototype, 'open', function (send, [method, url]) {{
+        requests.set(this, [method, url]);
+        return send();
+      }});
+      wrap(XMLHttpRequest.prototype, 'send', function (send) {{
+        const [method, url] = requests.get(this) || ['POST', ''];
+        note(known, url);
+        if (isWrite(method)) {{
+          writes += 1;
+          open += 1;
+          this.addEventListener('loadend', () => answered(this.status >= 200 && this.status < 300), {{once: true}});
+        }}
+        return send();
+      }});
+      for (const [owner, name] of [[Navigator, 'sendBeacon'], [HTMLFormElement, 'submit'], [window.WebSocket, 'send'],
+                                   [window.RTCDataChannel, 'send'], [window.Worker, 'postMessage'],
+                                   [window.ServiceWorker, 'postMessage']]) {{
+        wrap(owner?.prototype, name, (send, [url]) => {{
+          writes += 1;
+          if (name === 'sendBeacon') note(known, url);
+          return send();
+        }});
+      }}
+      const submitted = (event) => setTimeout(() => {{ if (!event.defaultPrevented) writes += 1; }}, 0);
+      window.addEventListener('submit', submitted, true);
+      const loads = ['img', 'image', 'css', 'link', 'script', 'font', 'audio', 'video', 'track', 'input', 'icon'];
+      const record = (entries) => {{
+        for (const entry of entries) if (entry.startTime >= at && !loads.includes(entry.initiatorType)) note(seen, entry.name);
+      }};
+      const observer = new PerformanceObserver((list) => record(list.getEntries()));
+      observer.observe({{type: 'resource'}});
+      window[key] = {{
+        token,
+        stop: () => {{
+          undo.forEach((restore) => restore());
+          window.removeEventListener('submit', submitted, true);
+          observer.disconnect();
+          delete window[key];
+        }},
+        report: () => {{
+          record(observer.takeRecords());
+          const now = look();
+          return {{
+            elapsed: (performance.now() - at) / 1000, writes, open, failed, intact: intact.every((check) => check()),
+            unseen: Array.from(seen).filter(([url, count]) => count > (known.get(url) || 0)).length,
+            changed: plain(now) !== plain(before),
+            unsettled: waiting(now) > waiting(before) || Boolean(document.querySelector('[aria-busy="true"]')),
+            frames: Boolean(document.querySelector('iframe, frame, object, embed')),
+          }};
+        }},
+      }};
+      result.entry = "ready";
       return result;
     }})()"""

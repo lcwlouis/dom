@@ -871,6 +871,19 @@ is told so. At six, the task is wrapped up as blocked, with no extension. For `c
 `save_screenshot`, whose replies only say that they ran, the screen afterwards must be unchanged too. A call that waits on
 purpose (the log-in handoff, or a shell or Python call that runs `sleep`) is never counted as a repeat.
 
+**Submissions Dom can't confirm.** After your task submits a form, Dom holds clicks, `Enter` and `Space` until the site's
+own record shows the submission was saved, so that nothing is sent twice. Reading, scrolling and opening another address
+still work. An entry in a page that keeps its turns to itself, such as a guess in a word game, is released once the page
+has dealt with it: Dom watches the page for at least 1.5 seconds and goes on only if it stayed open and he saw nothing
+sent. The same entry is refused afterwards. If the page did send something, Dom asks you first.
+
+After three refused presses, Dom sends you one **Check a submission** card. It says what he submitted, on which site, and
+whether the page still responds. Tap **Done** once you have looked. A game can then go on with a different entry; a form,
+payment or draft stays held. If you don't answer, or the refusals start again, the task ends and the report says the
+submission isn't confirmed. A game is reported as done only when the page shows its result and nothing was sent;
+otherwise it is **Partly done**. Tasks from groups and friends, and Dom's own tasks, can click only links and
+type only in a search box, so none of this applies to them.
+
 **Done, partly done, blocked.** A task finishes by saying which: done (everything the brief asked, checked), partial
 (some of it is left) or blocked (it could not do it). A task that was wrapped up is never done, whatever it says. Reports,
 `/tasks`, `/ownwork`, the Work page and what Dom remembers show **Partly done** or **Blocked**; under Dom's own report of

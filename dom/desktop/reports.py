@@ -62,8 +62,9 @@ class DesktopReports:
 
     async def desktop_handoff(
         self, task_id: int, steps: int, chat_id: int, reason: str, host: str | None = None,
-        observed: datetime | None = None, container: str = DEFAULT,
+        observed: datetime | None = None, container: str = DEFAULT, checking: bool = False,
     ) -> None:
+        """`checking`: nobody has to log in. A submission could not be confirmed, and `reason` says so in Dom's words."""
         app = self.app
         if chat_id != app.owner_id:
             return
@@ -76,10 +77,11 @@ class DesktopReports:
         ref = await app.store.public_id("d", task_id)
         buttons.append(InlineKeyboardButton(text="Done", callback_data=f"desktop:done:{ref}:{steps}"))
         sent = await notice.send_notice(
-            app, chat_id, f"Log-in needed{'' if container == DEFAULT else f' on the {container} desktop'}",
+            app, chat_id, ("Check a submission" if checking else "Log-in needed")
+            + ("" if container == DEFAULT else f" on the {container} desktop"),
             [reason, f"Browser was on {host or 'an unknown site'} at {observed:%H:%M}."] if link else
             [reason, f"Browser was on {host or 'an unknown site'} at {observed:%H:%M}. Open Desktop in the dashboard."],
-            buttons=buttons,
+            buttons=buttons, **({"line_limit": REASON_LIMIT} if checking else {}),
         )
         if isinstance(message_id := getattr(sent, "message_id", None), int):
             await app.store.kv_set(f"{HANDOFF_CARD}{task_id}", str(message_id))
