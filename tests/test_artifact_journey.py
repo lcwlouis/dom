@@ -108,6 +108,43 @@ async def test_dispatch_from_telegram_and_selected_dashboard_reply(make_app, bro
         assert jump.json()["messages"][0]["id"] == draft["message_id"]
 
 
+async def test_long_dashboard_edit_survives_restart_and_restore(make_app, browser):
+    """One selected edit, its interrupted confirmation and a later restore all refer to the same draft."""
+    from dom import artifacts
+    from test_agent import call, reply, said
+    from test_turn_effects import Model, online, restart, sent_texts, tick, use
+
+    app = make_app()
+    handler = await capability(app)
+    await online(app, OWNER)
+    passage = {"old_text": "Sunday: park", "new_text": "Sunday: gallery"}
+    source = "Sunday: park\n" + "Tea & toast ☕\r\n" * 3000
+    draft = json.loads(await handler({**CREATE, "body": source}, await request_turn(app, 12)))
+    await app.store.mark_chat_read(OWNER, 12)
+    model = Model(reply(tool_calls=[call("artifact", {"action": "read"})]),
+                  reply(tool_calls=[call("revise_artifact", passage, "edit")]), hold_at=3)
+    use(app, model)
+    path = BASE + draft["id"]
+    async with browser(app) as client:
+        post = {"artifact_id": draft["id"], "artifact_version": 1, "text": "Change Sunday from park to gallery."}
+        assert (await client.post("/api/talk/send", json=post, headers=JSON)).status_code == 200
+        await asyncio.wait_for(model.reached.wait(), timeout=5)
+        await app.dispatch.close()
+        card = await artifacts.card_message(app.store, OWNER, draft["id"], 2)
+        assert card
+        after = Model(reply(said("Which version should I use?")))
+        restart(app, after, minutes=1)
+        await tick(app)
+        assert not after.requests and "v2" in sent_texts(app)[-1]
+        assert await artifacts.card_message(app.store, OWNER, draft["id"], 2) == card
+        restore = {"base_version": 2, "version": 1, "operation_id": "restore-after-restart"}
+        assert (await client.post(path + "/restore", json=restore, headers=JSON)).json()["version"] == 3
+        changed = source.replace(passage["old_text"], passage["new_text"])
+        for version, body in enumerate((source, changed, source), 1):
+            downloaded = await client.get(f"{path}/download?version={version}", headers=SAME_SITE)
+            assert downloaded.content == body.encode()
+
+
 async def test_ambiguous_or_ineligible_and_network_failure(make_app, monkeypatch):
     app = make_app()
     call = await capability(app)

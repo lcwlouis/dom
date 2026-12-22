@@ -12,9 +12,14 @@ Open the card in Chat or go to **Library → Artifacts**. With a dashboard URL c
 Telegram also offers Open and Download. Sign in with the owner account to use those links.
 
 Reply to the card or select the version in Chat and ask Dom to change a section.
-If two drafts could match, select one explicitly. Dom reads a version through the chat model
-before replacing it. The configured model provider can see that text. Dom keeps only timing
-and event types in the debug trace for turns that use this tool. You can also edit directly
+If two drafts could match, select one explicitly. Dom reads the whole version before rewriting
+it. For a long draft, ask for one change and quote a distinctive passage. Once Dom has read
+that passage, he can replace it if it occurs exactly once in the selected version. Everything
+outside the passage stays byte for byte the same. If the wording occurs twice, include a little
+more surrounding text. For a large rewrite, use **Edit** in **Library → Artifacts**.
+
+The configured chat model provider can see the text Dom reads. Dom keeps only timing and
+event types in the debug trace for turns that use this tool. You can also edit directly
 in the reader without asking the model. Use **Compare** to check changes before restoring.
 
 ## Versions and limits
@@ -36,7 +41,9 @@ the latest version and decide what to save.
 A save beyond a limit fails. History has no automatic expiry. Download any versions you need before
 deleting a document to make room. Telegram delivery is separate from saving. If a send fails or its
 outcome is uncertain, look in the Library. Dom records the send attempt before sending to avoid
-posting the same card twice after a restart.
+posting the same card twice after a restart. If a reply is interrupted after a save, Dom
+checks which version the original request saved before confirming it. A later edit can
+make a different version current.
 
 ## Deletion and backups
 
