@@ -19,6 +19,7 @@ from aiogram.types import BufferedInputFile
 from pydantic import ValidationError
 
 from dom import global_search, own_code, projects, turn_log
+from dom.job_selection import JobSelection
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, UNSUPPORTED_NAG
 from dom.active_context import history as _carried
@@ -131,6 +132,7 @@ class TurnCtx:
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
     taint: Taint = field(default_factory=Taint)
     page_preflight: PagePreflight = field(default_factory=PagePreflight)
+    job_selection: JobSelection = field(default_factory=JobSelection)
     thread_id: int | None = None
     artifact_request: StoredMessage | None = None
     artifact_reads: dict[tuple[str, int], ArtifactRead] = field(default_factory=dict)  # by draft ID and version, this turn
@@ -161,6 +163,14 @@ class TurnCtx:
             self.app is not None and self.owner_id is not None and self.scope == "owner_dm"
             and self.chat_id == self.owner_id == self.app.owner_id and self.sender_id in (None, self.owner_id)
         )
+
+    def answers_owner_request(self) -> bool:
+        """The turn answers a message the owner just wrote himself, in this very chat and thread."""
+        message = self.artifact_request
+        return bool(self.is_owner_dm() and self.reply_turn and self.owner_texts_unread and not self.scheduled_job
+                    and message and message.authored and message.id and message.msg_id and not message.is_deleted
+                    and message.sender_user_id == self.owner_id and message.role == "user"
+                    and message.chat_id == str(self.owner_id) and message.thread_id == self.thread_id)
 
 
 @dataclass(frozen=True)
@@ -600,6 +610,7 @@ async def _jobs(args: dict, ctx: TurnCtx) -> str:
     action = args.get("action")
     if action == "list":
         rows = await app.store.list_jobs()
+        await ctx.job_selection.select(ctx, rows)
         last_runs = {}
         for row in rows:
             runs = await app.store.job_runs(row["id"])
@@ -622,30 +633,13 @@ async def _jobs(args: dict, ctx: TurnCtx) -> str:
             for row in rows
         ], ensure_ascii=False)
     if action in ("pause", "resume"):
-        raw_id = args.get("job_id")
-        if not isinstance(raw_id, str) or not raw_id.strip():
-            return "error: job_id must be a job's id, as the jobs list shows it"
-        if action == "resume" and ctx.tainted:  # outside content may have asked for this: pausing is safe, resuming is not
+        if action == "resume" and ctx.tainted:
             return (
                 "error: Not resumed: Dom read outside content in this turn, so only the owner resumes a job. "
                 "Tell the owner they can resume it on the dashboard."
             )
-        job = await app.store.get_job(raw_id.strip())
-        if job is None:
-            return f"error: Job #{raw_id.strip()} not found."
-        if action == "pause":
-            if not await app.scheduled.pause(job["public_id"]):
-                return f"error: Job #{job['public_id']} changed while pausing it, so it was not paused. Check the jobs list and try again."
-            await app.store.record_owner_event(f"Paused job #{job['public_id']} ({job['title']})")
-            return json.dumps({"id": job["public_id"], "title": job["title"], "status": "paused"}, ensure_ascii=False)
-        try:
-            resumed = await app.scheduled.resume(job["public_id"])
-        except ValueError as exc:
-            return f"error: {exc}"
-        if not resumed:
-            return f"error: Job #{job['public_id']} changed while resuming it, so it was not resumed. Check the jobs list and try again."
-        await app.store.record_owner_event(f"Resumed job #{job['public_id']} ({job['title']})")
-        return json.dumps({"id": job["public_id"], "title": job["title"], "status": "active"}, ensure_ascii=False)
+        result = await ctx.job_selection.change(ctx, args)
+        return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
     return "error: action must be list, pause or resume"
 
 

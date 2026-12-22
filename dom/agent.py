@@ -26,7 +26,7 @@ from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
 from dom import style as tone
-from dom.tools import REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
+from dom.tools import JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, Taint, Tool, TurnCtx
 from dom.turn_ledger import (
     UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, memory_request, reminder_management_requested, verify,
 )
@@ -459,6 +459,9 @@ def _existing_results(messages: list[dict], offered: dict[str, Tool]):
 
 def _turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
     """Only change what the model reads. Execution always uses the original scoped tools."""
+    overrides = {}
+    if offered.get("jobs") is JOBS_TOOL:
+        overrides["jobs"] = ctx.job_selection.schema(ctx, JOBS_TOOL)
     if "draft_plugin" in offered and "page_capabilities" in offered:
         from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, checked_draft_schema, draft_before_page_check
 
@@ -467,8 +470,8 @@ def _turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
             draft = (checked_draft_schema(*check.needs[1:], money_total=check.money_total)
                      if check.needs and check.matches(ctx, monotonic())
                      else draft_before_page_check())
-            return [draft if t is DRAFT_PLUGIN_TOOL else t.openai_schema() for t in offered.values()]
-    return [t.openai_schema() for t in offered.values()]
+            overrides["draft_plugin"] = draft
+    return [overrides.get(t.name) or t.openai_schema() for t in offered.values()]
 
 
 async def run_turn(
@@ -621,6 +624,8 @@ async def run_turn(
     if prior_tasks:
         await restrict_task_tools(plugin=any(e.tool == "page_capabilities" or "plugin_name" in e.facts
                                              for e in prior_tasks))
+    if offered.get("jobs") is JOBS_TOOL:
+        await ctx.job_selection.select(ctx)
     schemas = _turn_schemas(offered, ctx)
     fingerprint = prompt_fingerprint(messages, schemas)
     log.info("prompt chat=%s %s", ctx.chat_id, fingerprint)
@@ -1169,7 +1174,7 @@ async def run_turn(
                     key = (name, result)
                     refusals[key] += 1
                     stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT
-            if task_calls:
+            if task_calls or (offered.get("jobs") is JOBS_TOOL and ctx.job_selection.ref):
                 schemas = _turn_schemas(offered, ctx)
             # After tool results the model tends to answer in prose, so say the format again here.
             format_note = "Tool outcomes in order: " + " / ".join(statuses) + ". " + TOOLS_DONE

@@ -759,7 +759,8 @@ def _unbacked_job_claim(clean: str, ledger: TurnLedger) -> bool:
             continue
         if kind in ("pause", "resume"):
             wanted = "paused" if kind == "pause" else "active"
-            backed_now = bool(ledger.match("jobs", kind)) or shown(lambda row: row.get("status") == wanted)
+            # A read proves the state, never that Dom made a change in this turn.
+            backed_now = bool(ledger.match("jobs", kind)) or (not did and shown(lambda row: row.get("status") == wanted))
         elif kind == "run":
             backed_now = shown(lambda row: (row.get("last_run") or {}).get("state") == "sent")
         else:  # no tool creates or edits a job; a listed one does show that it exists

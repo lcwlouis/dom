@@ -45,6 +45,10 @@ A scheduled job is a small piece of work Dom does on a schedule and sends to you
 
 ### Set it up
 
+To pause or resume a job in your DM, use its exact title or ID, such as “Pause the Morning digest job” or
+“Resume #j0123456789abcde”. If two jobs share a title, use the ID. If the job changed while you were talking,
+check its new state before asking again. Asking about a job or listing jobs never changes its schedule.
+
 After downtime, Dom considers the latest scheduled time for each active job. He can catch it up once within three hours.
 After that, Jobs records it as missed. Earlier times from the outage are skipped. Jobs also shows whether an interrupted
 run continued, Telegram confirmed delivery, or the outcome is uncertain. A run with an uncertain outcome stays in

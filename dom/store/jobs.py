@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from dom.review import Revision, check_proposal
+from dom.store.store import bind_effect
 
 if TYPE_CHECKING:
     from dom.store.messages import RecordHook
@@ -296,7 +297,7 @@ class JobsMixin:
     ) -> bool:
         def update() -> bool:
             with self._tx() as conn:
-                row = conn.execute("SELECT status FROM jobs WHERE id = ? AND updated_at = ?", (job_id, expected)).fetchone()
+                row = conn.execute("SELECT status, public_id FROM jobs WHERE id = ? AND updated_at = ?", (job_id, expected)).fetchone()
                 if row is None:
                     return False
                 if status == "active" and row["status"] != "active":
@@ -316,6 +317,8 @@ class JobsMixin:
                         "WHERE job_id = ? AND state = 'deferred'",
                         (f"paused ({reason})" if reason else "job paused", at, job_id),
                     )
+                if changed:
+                    bind_effect(conn, "jobs", job_id, {"public_id": row["public_id"], "status": status})
                 if changed and event:
                     self._insert_owner_event(conn, event, at)
             if changed and event:

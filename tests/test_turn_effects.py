@@ -349,7 +349,7 @@ async def test_the_unclear_kind_asks_once(make_app):
     from dom import turn_effects
 
     app = make_app()
-    outcome = await turn_effects.outcome(app, {"tool": "jobs", "action": "pause", "arguments": "{}", "result": None,
+    outcome = await turn_effects.outcome(app, {"tool": "future_tool", "action": "pause", "arguments": "{}", "result": None,
                                                "object_id": None, "object": None, "before": {}})
     assert outcome.kind == "unclear" and outcome.line.endswith("want me to check and do it again?")
 
