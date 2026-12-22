@@ -68,6 +68,7 @@ class DesktopFleet:
         self._options = worker_options
         self.lanes: dict[str, Lane] = {}
         self._warming: asyncio.Task | None = None
+        self._warming_for: int | None = None
         non_guest = [h.config for h in self.hosts if not h.config.guest]
         first = non_guest[0] if non_guest else (self.hosts[0].config if self.hosts else None)
         self.default = first.name if first is not None and first.mode == "remote" else DEFAULT
@@ -221,10 +222,33 @@ class DesktopFleet:
                 or lane.status() != "stopped" or self.app.stopping
                 or self._warming is not None and not self._warming.done()):
             return
+        self._warming_for = proposal_id
         self._warming = asyncio.create_task(self._prepare(lane, proposal_id), context=Context())
+
+    async def release_preparation(self, proposal_id: int) -> None:
+        """The owner declined this card or it expired. Leave a computer in actual use alone."""
+        if self._warming_for != proposal_id or self._warming is None:
+            return
+        lane = self.lanes.get(self.default)
+        if (lane is None or lane.worker.busy() or lane.worker.control.locked() or lane.worker._held()):
+            return
+        self._warming_for = None
+        if not self._warming.done():
+            self._warming.cancel()
+        elif isinstance(lane.sandbox, LocalSandbox):
+            async with lane.worker.control:
+                if not lane.worker.busy() and not lane.worker._held():
+                    try:
+                        await lane.sandbox.stop_preparation(proposal_id)
+                    except SandboxError:
+                        log.warning("Could not stop the unused prepared desktop")
 
     async def _prepare(self, lane: Lane, proposal_id: int) -> None:
         try:
+            row = await self.app.store.get_proposal(proposal_id)
+            if (not row or row["status"] != "pending" or row["kind"] != "desktop_task"
+                    or lane.worker.busy() or lane.worker.control.locked() or lane.worker._held()):
+                return
             if await self._refusal(lane):
                 return
             row = await self.app.store.get_proposal(proposal_id)
@@ -235,7 +259,10 @@ class DesktopFleet:
                 return
             # LocalSandbox serializes concurrent starts, checks admission under the host lock and
             # starts its normal idle timer. Never hold worker.control during a slow startup.
-            await lane.sandbox.ensure_running()
+            if isinstance(lane.sandbox, LocalSandbox):
+                await lane.sandbox.ensure_running(preparation=proposal_id)
+            else:
+                await lane.sandbox.ensure_running()
         except Exception as exc:
             # The card still decides the task. Never turn a failed optimization into a retry of it.
             log.warning("Desktop preparation skipped (%s)", type(exc).__name__)
@@ -244,7 +271,8 @@ class DesktopFleet:
         if lane.host.config.mode == "local" and lane.name != GUEST and await workspace.check_cap(self.app, fresh=True):
             return workspace.FULL_MESSAGE  # the mounted folder is over its cap: no new desktop work until it is cleared
         if lane.status() == "ready" or (lane.status() == "starting" and lane.name == self.default
-                                        and self._warming is not None and not self._warming.done()):
+                                        and self._warming is not None and not self._warming.done()
+                                        and getattr(lane.sandbox, "start_admitted", False)):
             return None  # it already holds its slot
         busy = [other.name for other in self.lanes.values() if other.host is lane.host and other is not lane and other.worker.busy()]
         return await lane.host.refusal(lane.sandbox, busy=busy, memory=lane.host.config.mode == "local")
@@ -402,7 +430,8 @@ class DesktopFleet:
 
     async def close(self) -> None:
         if self._warming is not None and not self._warming.done():
-            self._warming.cancel()
+            if not self._warming.cancelling():
+                self._warming.cancel()
             await asyncio.gather(self._warming, return_exceptions=True)
         await stop_sweep(self.app)
         lanes = list(self.lanes.values())

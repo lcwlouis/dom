@@ -104,8 +104,9 @@ In **Today → Tasks**, choose **Start computer** to get the local desktop ready
 For a direct request such as “Open example.org”, Dom can also prepare the default local
 computer while the owner reviews a start card. The browser starts with its usual profile,
 mounts, firewall checks and idle timeout. The task itself gets no time on the computer
-until approval. Rejecting the card leaves an already prepared computer idle. Remote,
-guest and named computers and project builds do not use this shortcut.
+until approval. If the card expires or you decline it, Dom stops the unused computer.
+Opening the viewer or starting another task keeps it available under the usual idle
+timeout. Remote, guest and named computers and project builds skip this preparation.
 
 To measure the cost of starting the services on a development host, run
 `python -m scripts.desktop_startup_eval` with the sandbox image already installed.

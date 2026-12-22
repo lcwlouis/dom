@@ -1332,6 +1332,11 @@ class Proposals:
         except ReviewChanged:  # the store's own check, in the claim's transaction: something changed it meanwhile
             return Decision(CHANGED, "changed")
 
+    async def _release_preparation(self, proposal_id: int) -> None:
+        release = getattr(self.app.desktop_worker, "release_preparation", None)
+        if release is not None:
+            await release(proposal_id)
+
     async def _decide_reviewed(self, proposal_id: int, approve: bool, revision: Revision) -> Decision:
         app = self.app
         status = "approved" if approve else "rejected"
@@ -1359,6 +1364,7 @@ class Proposals:
         if row["kind"] == "desktop_task" and approve:
             if now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:  # a held brief goes stale fast
                 if await app.store.decide_proposal(proposal_id, "expired", at, self._apply, revision=SERVER):
+                    await self._release_preparation(proposal_id)
                     await app.store.record_owner_event(f"Expired proposal #{row['public_id']}")
                 return Decision("Expired", "expired")
             if "revision" not in body:
@@ -1399,6 +1405,8 @@ class Proposals:
             return Decision(str(error) if isinstance(error, Refused) else "Could not write the proposal. It is still pending.", "pending")
         if not changed:
             return Decision("already handled", "handled")
+        if row["kind"] == "desktop_task" and not approve:
+            await self._release_preparation(proposal_id)
         delivery = None
         if row["kind"] == "cross_chat":
             cross_chat = app.dispatch.cross_chat
@@ -1603,6 +1611,8 @@ class Proposals:
                 for row in await self.app.store.pending_proposals() if row["kind"] == "plugin"
             }
         for row in expired:
+            if row["kind"] == "desktop_task":
+                await self._release_preparation(row["id"])
             if row["kind"] != "plugin":
                 continue
             try:  # an update nobody answered must not leave the approved version off

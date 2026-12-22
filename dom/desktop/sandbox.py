@@ -360,6 +360,8 @@ class LocalSandbox:
         self._status: Status = "off" if config.desktop_mode == "off" else "stopped"
         self._workspace_mounted = False
         self._projects_mounted = False
+        self.start_admitted = False
+        self._prepared_for: int | None = None
         self.error: str | None = None
         # The last removal of this container failed (Docker could not stop it, remove it, or say it was gone): the
         # container may still be there, as a build left it. Cleared once it is gone.
@@ -376,6 +378,7 @@ class LocalSandbox:
 
     def touch(self) -> None:
         self._last_use = self._clock()
+        self._prepared_for = None
 
     @contextmanager
     def in_use(self):
@@ -467,7 +470,7 @@ class LocalSandbox:
                 return False
             return True
 
-    async def ensure_running(self) -> SandboxClient:
+    async def ensure_running(self, *, preparation: int | None = None) -> SandboxClient:
         async with self._lock:
             if self._status == "off":
                 raise SandboxError("desktop is off")
@@ -482,6 +485,7 @@ class LocalSandbox:
                 else:
                     async with self.host.start_lock:
                         await self.host.admit(self)
+                        self.start_admitted = True
                         await self._start()
             except Refused as exc:
                 self._status = "stopped"  # nothing is wrong with this container; the host is full
@@ -490,6 +494,14 @@ class LocalSandbox:
             except (SandboxError, OSError) as exc:
                 self._status = "error"
                 self.error = str(exc) if isinstance(exc, SandboxError) else "could not prepare desktop profile"
+                if preparation is not None and not self.removal_failed and self.error != LAN_REACHABLE:
+                    # A speculative failure must not take a future approval offline. Retry from scratch only
+                    # when the container is verifiably absent. Every real start still checks the firewall.
+                    try:
+                        if await self._state() is None:
+                            self._status = "stopped"
+                    except SandboxError:
+                        self.removal_failed = True
                 raise SandboxError(self.error) from None
             except asyncio.CancelledError:
                 self._status = "stopped"
@@ -497,8 +509,11 @@ class LocalSandbox:
                     self._status = "error"
                     self.error = "could not remove the desktop container"
                 raise
+            finally:
+                self.start_admitted = False
             self._status = "ready"
             self.touch()
+            self._prepared_for = preparation
             if self._idle_task is None or self._idle_task.done():
                 self._idle_task = asyncio.create_task(self._watch_idle())
             assert self.client is not None
@@ -784,6 +799,12 @@ class LocalSandbox:
     async def stop(self) -> None:
         async with self._lock:
             await self._stop()
+
+    async def stop_preparation(self, proposal_id: int) -> None:
+        """Release a declined card's unused computer. A viewer touch or another start retires the claim."""
+        async with self._lock:
+            if self._status == "ready" and not self._users and self._prepared_for == proposal_id:
+                await self._stop()
 
     async def reset_profile(self) -> None:
         """Stop this container and delete its browser profile, so its next start has no logins or history.
