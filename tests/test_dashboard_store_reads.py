@@ -229,3 +229,33 @@ async def test_context_rechecks_the_hint_after_a_concurrent_commit(store, monkey
     monkeypatch.setattr(store, "_window_version", interleaved)
     rows = await store.get_window_from(-12, None, 3, thread_id=7, filter_thread=True, topic_rows=hints)
     assert [row.msg_id for row in rows] == [9]
+
+
+@pytest.mark.parametrize("analyze", [False, True])
+async def test_talk_thread_counts_and_paging_skip_unrelated_history(store, analyze):
+    from dom import side_threads
+
+    side = await side_threads.create(store, 111, title="Tea", origin="dashboard", anchor_msg_id=1)
+    other = await side_threads.create(store, 111, title="Other", origin="dashboard", anchor_msg_id=2)
+    messages(store, 111, [
+        (1, {}), (2, {}), (3, {"topic": side.thread_id}), (4, {"topic": side.thread_id, "role": "user"}),
+        (5, {"topic": side.thread_id, "command": 1}), (6, {"topic": side.thread_id, "deleted": 1}),
+        (7, {"topic": side.thread_id, "role": "event"}),
+    ])
+    messages(store, 222, [(3, {"topic": side.thread_id})])
+
+    async def read():
+        rows = await side_threads.listed(store, 111)
+        tail, _ = await store.get_recent_chat_messages(111, 40, thread=side.thread_id)
+        poll = await store.get_chat_messages_after(111, 0, thread=side.thread_id)
+        return ({r["thread_id"]: (r["messages"], r["last_at"]) for r in rows},
+                [r.msg_id for r in tail], [r.msg_id for r in poll])
+
+    before, base = await steps(store, read)
+    assert before[0] == {side.thread_id: (2, AT), other.thread_id: (0, None)}
+    messages(store, 111, ((i, {}) for i in range(10, 6010)))
+    if analyze:
+        store._conn.execute("ANALYZE")
+    actual, work = await steps(store, read)
+    assert actual == before
+    assert work <= base + 3000, (base, work)
