@@ -14,6 +14,11 @@ note first if enabled and within quota. Generated photos are skipped when they
 cannot be sent. See [Privacy](../concepts/privacy.md#what-leaves-the-host) for what Dom shares
 with the generation service and Jev.
 
+Studio can refuse a particular kind of media when a model fails or memory
+runs low. Dom pauses that kind for 15 seconds. A smaller job, such as a local
+voice note after a failed video, may still fit. A full Studio queue pauses
+all local renders. Memory checks still run before each render.
+
 When the chat model writes a bubble that promises media ("sending you a pic",
 "here's a voice note") without setting its field, nothing is sent. Dom puts the
 reply back to the model once, to set the field or drop the promise (only to drop
@@ -208,7 +213,10 @@ face detector's files, pinned and checked, so a render never downloads them.
 **What it costs.** The still is made inside the video note's reservation, so one
 note can never be refused for lack of a photo allowance, and a refused note makes
 no still. It counts as one more item toward the studio-wide `daily` total (the
-note counts twice there); it does not use the chat's photo allowance. A local
+note counts twice there). It leaves the chat's photo allowance intact. Dom holds
+both slots during generation so a second chat cannot claim either one. If you
+exempt local renders from the daily limit, a cloud backup still needs room
+under that limit. A local
 still costs nothing. A cloud image backup records its cost as `studio_image`
 usage and obeys the spend cap, so a cloud-only video note costs the image plus
 the avatar video (and the voice): if the video then fails, the still's cost is

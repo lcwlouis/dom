@@ -1,5 +1,6 @@
 """v0.8.4 W7: scenes for video notes, a gap per kind, event days, a voice per backup."""
 
+import asyncio
 import base64
 import json
 import shutil
@@ -424,6 +425,110 @@ async def test_the_still_counts_toward_the_studio_wide_total_but_not_the_chats_p
     assert total == 2 and [kind for kind, _ in rows] == ["video_note"]  # two items of studio work, one delivered note
     left = (await app.studio_quota.standing(app.config.studio, "owner_dm", OWNER, app.dispatch.now())).left
     assert left["photo"] == 2 and left["video_note"] == 0
+
+
+async def test_still_occupies_a_daily_slot_until_recorded(make_app, studio_server, raw_stills, monkeypatch):
+    app = await scene_app(make_app, studio_server, limits=StudioLimits(daily=2))
+    image = app.studio.image
+    observed = []
+
+    async def while_rendering(*args):
+        async with app.studio_quota.reserve(
+            app.config.studio, "friend_dm", FRIEND, "voice", app.dispatch.now(),
+        ) as accepted:
+            observed.append(accepted)
+        return await image(*args)
+
+    monkeypatch.setattr(app.studio, "image", while_rendering)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert observed == [False]
+    assert (await app.store.studio_usage(OWNER, app.dispatch.now()))[0] == 2
+
+
+async def test_cancelled_video_keeps_the_still_slot_through_its_write(make_app, studio_server, monkeypatch):
+    from dom.actions import Actions, VideoNote
+    from dom.telegram.executor import deliver_studio
+
+    app = await scene_app(make_app, studio_server, limits=StudioLimits(daily=2))
+    record = app.store.record_still
+    writing, finish = asyncio.Event(), asyncio.Event()
+    held = []
+
+    async def hold_write(*args):
+        writing.set()
+        await finish.wait()
+        held.append(app.studio_quota.sending(OWNER))
+        await record(*args)
+
+    async def unexpected_send(_):
+        pytest.fail("a cancelled video must not be sent")
+
+    monkeypatch.setattr(app.store, "record_still", hold_write)
+    task = asyncio.create_task(deliver_studio(
+        app, OWNER, "owner_dm", None, None, Actions(video_note=VideoNote(text="hello")), unexpected_send,
+    ))
+    try:
+        await asyncio.wait_for(writing.wait(), 5)
+        task.cancel()
+        # Run the cancellation handler before the outstanding database write returns.
+        asyncio.get_running_loop().call_soon(finish.set)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        finish.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert held == [True]
+    assert not app.studio_quota.sending(OWNER)
+    assert (await app.store.studio_usage(OWNER, app.dispatch.now()))[0] == 1
+    assert not posts(studio_server, "/v1/video_note")
+
+
+async def test_two_local_exempt_chats_cannot_both_buy_the_last_daily_slot(make_app, studio_server):
+    app = await scene_app(make_app, studio_server, limits=StudioLimits(daily=1), local_exempt_from_budget=True)
+    quota, config = app.studio_quota, app.config.studio
+    now = app.dispatch.now()
+    async with quota.reserve(config, "owner_dm", OWNER, "voice", now) as owner:
+        async with quota.reserve(config, "friend_dm", FRIEND, "voice", now) as friend:
+            assert owner and friend  # both may render locally
+            jobs = [("owner_dm", OWNER), ("friend_dm", FRIEND)]
+            results = await asyncio.gather(*(quota.cloud_daily_allowed(config, *job, now) for job in jobs))
+            assert sorted(results) == [False, True]
+            # Checking policy again before sending the same request keeps the original slot.
+            assert await quota.cloud_daily_allowed(config, *jobs[results.index(True)], now)
+            assert not await quota.cloud_daily_allowed(config, *jobs[results.index(False)], now)
+    # Neither sent a message. A failed render must release the slot.
+    async with quota.reserve(config, "friend_dm", FRIEND, "voice", now) as friend:
+        assert friend and await quota.cloud_daily_allowed(config, "friend_dm", FRIEND, now)
+
+
+async def test_local_exemption_cannot_buy_a_scene_with_only_the_video_slot_left(
+    make_app, studio_server, cloud_server, raw_stills,
+):
+    app = await scene_app(make_app, studio_server, local_exempt_from_budget=True, limits=StudioLimits(daily=1))
+    configure(app, cloud_server, images=(IMAGE,), default_outfit="casual")
+    (app.config.home / "studio-portraits").mkdir()
+    (app.config.home / "studio-portraits" / "casual.png").write_bytes(PORTRAIT)
+    studio_server[3]["/v1/image"] = {"error": "worker-failed"}
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert not cloud_server[1]
+    assert app.bot.of("video_note")
+    assert (await app.store.studio_usage(OWNER, app.dispatch.now()))[0] == 1
+
+
+async def test_no_paid_still_for_an_unkeyed_cloud_video_backup(
+    make_app, studio_server, cloud_server, raw_stills, monkeypatch,
+):
+    app = await scene_app(make_app, studio_server)
+    monkeypatch.delenv("NO_VIDEO_KEY", raising=False)
+    configure(app, cloud_server, images=(IMAGE,), default_outfit="casual",
+              video_fallbacks=(VIDEO.model_copy(update={"api_key_env": "NO_VIDEO_KEY"}),))
+    (app.config.home / "studio-portraits").mkdir()
+    (app.config.home / "studio-portraits" / "casual.png").write_bytes(PORTRAIT)
+    studio_server[3]["/v1/image"] = {"error": "busy"}
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert posts(studio_server, "/v1/image")
+    assert not cloud_server[1]
 
 
 async def test_a_still_that_has_no_room_left_in_the_daily_total_is_not_made(make_app, studio_server, raw_stills):

@@ -10,7 +10,7 @@ import sqlite3
 from collections import Counter, deque
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
-from functools import cache, partial
+from functools import partial
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 from collections.abc import AsyncIterator, Coroutine, Iterator, Sequence
@@ -61,7 +61,7 @@ from dom.native_media import NativeMedia
 from dom.openers import Openers
 from dom.think_more import NOW_NOTE as THINK_NOW_NOTE, ThinkMore
 from dom.provider_budget import ProviderBudgetNotices
-from dom.studio.cloud import providers as studio_providers
+from dom.studio.cloud import keyed_kinds
 from dom.studio.moments import NudgeGate, good_moment
 from dom.studio.policy import (
     Kind as StudioKind, NUDGE_NAMES, UNAVAILABLE_NOTE as STUDIO_UNAVAILABLE, enabled as studio_enabled, nudge_line, outfits,
@@ -4160,25 +4160,14 @@ class Dispatcher:
         media_offered: set[str] = set()  # media kinds this turn's note offers
         if not final_bot_turn and not tool_free and (app.studio is not None or app.cloud_studio is not None):
             config = app.config
-            running_keys = app.running_chat_keys()
-
-            @cache  # the same key can serve several backup kinds; only cache its presence for this turn
-            def _has_media_secret(name: str) -> bool:
-                try:
-                    return bool(config.media_secret(name, extra_chat_values=running_keys))
-                except (OSError, ValueError):  # fail closed: no media offered on an unreadable key
-                    log.warning("could not read media key %s; not offering that backup", name)
-                    return False
-
             # Kinds switched on for this scope that something could serve: the local studio once set up, else a
             # backup whose key holds a value (the key lookup reads .env). With none, media never comes up.
             switched_on = {kind for kind in get_args(StudioKind) if studio_enabled(config.studio, scope, kind)}
             local_kinds = {kind for kind in switched_on if app.studio is not None and app.studio.can(kind)}
             needs_backup = switched_on - local_kinds
-            keyed = await asyncio.to_thread(lambda: {
-                kind for kind in needs_backup
-                if any(_has_media_secret(b.api_key_env) for b in studio_providers(config.studio, kind))
-            }) if needs_backup and app.cloud_studio is not None else set()
+            keyed = await asyncio.to_thread(
+                keyed_kinds, config, needs_backup, app.running_chat_keys(),
+            ) if needs_backup and app.cloud_studio is not None else set()
             usable = switched_on if app.studio is not None else keyed
             if usable:
                 media_allowed = allow_media and (not opener or config.studio.proactive)

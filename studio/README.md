@@ -21,7 +21,9 @@ Use the same token in the bot's private environment. Keep the token path, refere
 
 ## Configure the studio
 
-Copy [studio.example.toml](studio.example.toml) to the private directory as `studio.toml`. Replace the sample addresses and paths. Use the real LAN interface address for `bind_host` and prefer one address per allowed interface of the bot host. Include local container and VM CIDRs in `denied_sources`, even if they overlap an allowed range. The built-in denies cover loopback, the host's interfaces and the standard desktop VM and bridge ranges. If the host also runs desktop sandboxes, copy its maximum container count, per-container memory in MiB and minimum free memory into `[desktop]`.
+Copy [studio.example.toml](studio.example.toml) to the private directory as `studio.toml`. Replace the sample addresses and paths. Use the real LAN interface address for `bind_host` and prefer one address per allowed interface of the bot host. Include local container and VM CIDRs in `denied_sources`, even if they overlap an allowed range. The built-in denies cover loopback, the host's interfaces and the standard desktop VM and bridge ranges.
+
+Studio always keeps 16 GiB free. If the same machine hosts desktop sandboxes, set the maximum container count and the per-container memory in MiB in `[desktop]`. Studio adds those containers and any `min_free_memory_mb` **on top of** the 16 GiB. For example, one 1600 MiB container and no additional floor reserve about 17.6 GiB before any render memory. Copying a host floor of 16384 MiB into Studio as well would reserve about 33.6 GiB. The desktop host has its own admission checks. Leave them in place.
 
 ### Over Tailscale
 

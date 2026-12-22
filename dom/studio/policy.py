@@ -297,6 +297,8 @@ class StudioQuota:
         self.events = events
         self._lock = asyncio.Lock()
         self._pending: set[int] = set()
+        self._daily_slots: set[int] = set()  # non-exempt jobs, plus exempt jobs that move to cloud
+        self._stills: set[int] = set()  # extra items made within a video's reservation
 
     def _ceiling(self, config: StudioConfig) -> float:
         """The owner's event-day maximum multiplier (1 with no event days)."""
@@ -314,7 +316,8 @@ class StudioQuota:
             return {}
         total, rows = await self.store.studio_usage(chat_id, now)
         now_standing = standing(
-            config.limits, scope, total + len(self._pending), rows, now, await self._boost(now), config.spontaneity,
+            config.limits, scope, total + len(self._pending) + len(self._stills), rows, now,
+            await self._boost(now), config.spontaneity,
             self._ceiling(config), ignore_daily_budget=self._ignore_budget(config),
         )
         result = {}
@@ -336,27 +339,40 @@ class StudioQuota:
         counts toward the global total."""
         total, rows = await self.store.studio_usage(chat_id, now)
         return standing(
-            config.limits, scope, total + len(self._pending), rows, now, await self._boost(now), config.spontaneity,
+            config.limits, scope, total + len(self._pending) + len(self._stills), rows, now,
+            await self._boost(now), config.spontaneity,
             self._ceiling(config), ignore_daily_budget=self._ignore_budget(config),
         )
 
-    async def has_room_for_still(self, config: StudioConfig, scope: str, chat_id: int, now: datetime) -> bool:
-        """After this chat's reserved video note, is there still a slot in the daily total for the still it is filmed
-        from? Without one the note animates the portrait instead."""
+    @asynccontextmanager
+    async def reserve_still(self, config: StudioConfig, scope: str, chat_id: int, now: datetime):
+        """Hold a second slot until this frame has been counted or abandoned. Never lock during a render."""
         async with self._lock:
-            total, rows = await self.store.studio_usage(chat_id, now)
-            return standing(
-                config.limits, scope, total + len(self._pending), rows, now, await self._boost(now), config.spontaneity,
-                self._ceiling(config), ignore_daily_budget=self._ignore_budget(config),
-            ).daily_left > 0
+            accepted = (chat_id in self._pending and chat_id not in self._stills
+                        and (await self.standing(config, scope, chat_id, now)).daily_left > 0)
+            if accepted:
+                self._stills.add(chat_id)
+        try:
+            yield accepted
+        finally:
+            if accepted:
+                self._stills.discard(chat_id)
 
     async def cloud_daily_allowed(self, config: StudioConfig, scope: str, chat_id: int, now: datetime) -> bool:
-        """Whether the strict global daily cap still allows a cloud fallback (local budget exemption never lifts cloud)."""
-        total, rows = await self.store.studio_usage(chat_id, now)
-        return standing(
-            config.limits, scope, total, rows, now, await self._boost(now), config.spontaneity,
-            self._ceiling(config), ignore_daily_budget=False,
-        ).daily_left > 0
+        """Claim the daily slot before a local-exempt job starts paid work. A recheck reuses the same slot."""
+        async with self._lock:
+            if chat_id not in self._pending:
+                return False
+            total, rows = await self.store.studio_usage(chat_id, now)
+            # Even this chat's pending still is extra, separate from the eventual video or voice delivery.
+            other = len(self._daily_slots - {chat_id}) + len(self._stills)
+            if standing(
+                config.limits, scope, total + other, rows, now, await self._boost(now), config.spontaneity,
+                self._ceiling(config), ignore_daily_budget=False,
+            ).daily_left <= 0:
+                return False
+            self._daily_slots.add(chat_id)
+            return True
 
     async def remaining(self, config: StudioConfig, scope: str, chat_id: int, now: datetime) -> dict[Kind, int]:
         async with self._lock:
@@ -369,8 +385,11 @@ class StudioQuota:
             accepted = kind in await self._remaining(config, scope, chat_id, now)
             if accepted:
                 self._pending.add(chat_id)
+                if not self._ignore_budget(config):
+                    self._daily_slots.add(chat_id)
         try:
             yield accepted
         finally:
             if accepted:
+                self._daily_slots.discard(chat_id)
                 self._pending.discard(chat_id)
