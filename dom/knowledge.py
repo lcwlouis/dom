@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from uuid import uuid4
 
 import httpx
 
@@ -42,6 +43,7 @@ _UNTIL = re.compile(r"\(until (\d{4}-\d{2}-\d{2})\)")
 _CHAT_NOTE = re.compile(r"memory/chats/(-?\d+)\.md")
 _ENTITY_NOTE = notes.ENTITY_NOTE
 LAYERED_FILE = "memory:facts"  # the index's file name for layered memory's facts
+_LAYERED_FIELDS = ("memory_fact_id", "content_hash", "source_chat", "private", "valid_from", "valid_until", "pinned")
 _INDEX_RULES = "4"  # bump when what a line's tags mean changes, so every note file is read again
 _PRIVATE_SCOPES = ("owner_private", "admin_private")
 # A message fact counts only while its message is live: deletions that skip the store hooks still hide it.
@@ -140,7 +142,9 @@ class KnowledgeIndex:
         self.allowed = allowed or _allowed
         self.chat_id = chat_id
         self.router, self.staged_router = self._boot_routes(router)
+        self.index_revision = uuid4().hex
         self._indexing_keys: set[str] = set()
+        self._index_lock = asyncio.Lock()
         self._refresh_lock = asyncio.Lock()
         self._reindexing = False
         self._cancel = False
@@ -186,10 +190,9 @@ class KnowledgeIndex:
             paths = [] if self.layered_owner is not None else self._note_paths()
             known = await self.store._run(self._known_files)
             if self.layered_owner is not None:
-                known.pop(LAYERED_FILE, None)
-                facts, fingerprint = await self.store._run(self._layered_facts, self.layered_owner)
-                if full or (await self.store._run(self._known_files)).get(LAYERED_FILE) != fingerprint:
-                    await self.store._run(self._replace_file, LAYERED_FILE, fingerprint, facts)
+                prior = known.pop(LAYERED_FILE, None)
+                # Read and mirror under one store lock. Forget must not run between those operations.
+                await self.store._run(self._sync_layered, self.layered_owner, prior, full)
             for rel in paths:
                 try:
                     text = self.home.scoped(rel.startswith("private/")).read(rel)
@@ -265,32 +268,53 @@ class KnowledgeIndex:
             })
         return found
 
-    def _layered_facts(self, owner_id: int) -> tuple[list[dict[str, Any]], str]:
+    def _sync_layered(self, owner_id: int, prior: str | None, full: bool) -> None:
         """Every structured fact search may find (current or disputed, not Archive only), with its audience mapped
         onto the index's own scope columns: only the owner's DM is `private`, a chat's fact carries `source_chat`."""
         from dom.memory import db as memory_db
 
-        rows = memory_db.facts(self.store._conn, layers=("hot", "warm"), statuses=("current", "disputed"))
-        found = []
+        rows = memory_db.facts(self.store._conn, layers=("hot", "warm"), statuses=("current", "disputed"),
+                               include_heard_at=False)
+        found = {}
+        digest = hashlib.sha256()
         for row in rows:
             audience = memory_db.audience(row, str(owner_id))
             source_chat = audience.removeprefix("chat:") if audience.startswith("chat:") else None
             entities = [f"chat:{source_chat}"] if source_chat else []
-            found.append({
+            item = {
                 "source_key": f"memory_fact:{row['id']}", "file": LAYERED_FILE, "line_number": row["id"],
                 "text": row["text"], "source_chat": source_chat, "private": int(audience == "owner_dm"),
                 "at": row["valid_from"] or "", "valid_from": row["valid_from"] or "",
                 "valid_until": row["valid_until"] or "", "pinned": int(row["demote_policy"] == "ask"),
                 "content_hash": row["content_hash"], "memory_fact_id": row["id"], "entities": tuple(entities),
-            })
-        fingerprint = _hash(json.dumps([(f["memory_fact_id"], f["content_hash"], f["source_chat"], f["private"],
-                                         f["valid_until"]) for f in found]))
-        return found, fingerprint
+            }
+            found[row["id"]] = item
+            digest.update(json.dumps([item[k] for k in _LAYERED_FIELDS]).encode())
+        fingerprint = digest.hexdigest()
+        if full or prior is None:
+            self._replace_file(LAYERED_FILE, fingerprint, list(found.values()))
+        elif fingerprint != prior:
+            # Stable fact ids let the mirror retain unchanged FTS rows and entity links, even if other facts move.
+            obsolete = []
+            for old in self.store._conn.execute(
+                "SELECT id, " + ", ".join(_LAYERED_FIELDS) + " FROM knowledge_facts WHERE file=?", (LAYERED_FILE,),
+            ):
+                fact = found.get(old["memory_fact_id"])
+                if fact is not None and all(fact[k] == old[k] for k in _LAYERED_FIELDS):
+                    del found[old["memory_fact_id"]]
+                else:
+                    obsolete.append((old["id"],))
+            self._replace_file(LAYERED_FILE, fingerprint, list(found.values()), obsolete=obsolete)
 
-    def _replace_file(self, rel: str, fingerprint: str, facts: list[dict[str, Any]]) -> None:
+    def _replace_file(
+        self, rel: str, fingerprint: str, facts: list[dict[str, Any]], *, obsolete: list[tuple[int]] | None = None,
+    ) -> None:
         now = datetime.now(timezone.utc).isoformat()
         with self.store._tx() as conn:
-            conn.execute("DELETE FROM knowledge_facts WHERE source_kind = 'note' AND file = ?", (rel,))
+            if obsolete is None:
+                conn.execute("DELETE FROM knowledge_facts WHERE source_kind = 'note' AND file = ?", (rel,))
+            else:
+                conn.executemany("DELETE FROM knowledge_facts WHERE id = ?", obsolete)
             for fact in facts:
                 fact_id = self._insert_fact(conn, "note", fact)
                 self._link_entities(conn, fact_id, fact["entities"])
@@ -365,8 +389,10 @@ class KnowledgeIndex:
                 edited += conn.execute(
                     f"SELECT {columns} FROM messages WHERE id IN ({','.join('?' * len(part))})", part,
                 ).fetchall()
+            removed = False
             for row in [*edited, *fresh]:
-                conn.execute("DELETE FROM knowledge_facts WHERE message_id = ?", (row["id"],))
+                if conn.execute("DELETE FROM knowledge_facts WHERE message_id = ?", (row["id"],)).rowcount:
+                    removed = True
                 # A reply composed under a status is never mirrored, like a deleted one (PAC §6.5).
                 # Forget's "also keep the message out of Dom's search" (layered memory) leaves it out too.
                 if (row["is_deleted"] or row["pac_seen"] or row["is_command"] or row["role"] == "event"
@@ -386,7 +412,8 @@ class KnowledgeIndex:
                 )
             if fresh:
                 conn.execute("UPDATE knowledge_sync SET last_message_id = ?", (fresh[-1]["id"],))
-            self.store.prune_knowledge_entities(conn)
+            if removed:
+                self.store.prune_knowledge_entities(conn)
             return len(fresh) == SYNC_CHUNK or len(edited_ids) == SYNC_CHUNK
 
     def _sweep_due(self) -> bool:
@@ -410,12 +437,13 @@ class KnowledgeIndex:
                 (after, SWEEP_CHUNK),
             )]
             if ids:
-                conn.execute(
-                    "DELETE FROM knowledge_facts WHERE id BETWEEN ? AND ? AND source_kind = 'message' AND NOT EXISTS "
-                    "(SELECT 1 FROM messages m WHERE m.id = knowledge_facts.message_id AND m.is_deleted = 0)",
+                removed = conn.execute(
+                    "DELETE FROM knowledge_facts AS k WHERE id BETWEEN ? AND ? AND source_kind = 'message' AND "
+                    f"(message_id IS NULL OR NOT {_LIVE})",
                     (ids[0], ids[-1]),
                 )
-                self.store.prune_knowledge_entities(conn)
+                if removed.rowcount:
+                    self.store.prune_knowledge_entities(conn)
             more = len(ids) == SWEEP_CHUNK
             if more:
                 conn.execute("UPDATE knowledge_sync SET sweep_after_fact_id = ?", (ids[-1],))
@@ -569,7 +597,8 @@ class KnowledgeIndex:
         from dom.memory import visibility as memory_vis
 
         conn = self.store._conn
-        live = memory_db.facts(conn, ids=ids, layers=("hot", "warm"), statuses=("current", "disputed"))
+        live = memory_db.facts(conn, ids=ids, layers=("hot", "warm"), statuses=("current", "disputed"),
+                               include_heard_at=False)
         if not owner:
             present = memory_db.entities_for_users(conn, people)
             scope = "group" if memory_vis.is_group_chat(chat_id) else "friend_dm"
@@ -723,6 +752,7 @@ class KnowledgeIndex:
 
     def stage(self, router: EmbeddingRouter | None) -> bool:
         """Remember a changed route without replacing the route that still serves the completed index."""
+        self.index_revision = uuid4().hex
         if router is None:
             self.staged_router = None
             return False
@@ -734,18 +764,20 @@ class KnowledgeIndex:
     async def run_pending(self) -> None:
         """Refresh the graph, then embed what is new under the spend cap. The memory pass spawns this."""
         await self.refresh()
-        if self.router is None:
+        if self.router is None or self._reindexing or self._index_lock.locked():
             return
         if not self.store.vec_ok:
             if not self._no_vec_logged:
                 self._no_vec_logged = True
                 log.warning("sqlite-vec is unavailable; not embedding, meaning search uses keywords")
             return
-        for provider in self.router.providers:
-            if provider.available and await self._index_provider(provider, rebuild=False) and await self.store._run(
-                self._ready, provider.model_key, provider.endpoint.model,
-            ):
-                await self.store._run(self._activate, [provider.model_key], False)
+        # A confirmed rebuild takes precedence after the current batch. Never race its model reset or switch.
+        async with self._index_lock:
+            for provider in self.router.providers:
+                if self._reindexing:
+                    break
+                if provider.available and await self._index_provider(provider, rebuild=False, stop=lambda: self._reindexing):
+                    await self.store._run(self._activate, [provider], False)
 
     async def run_background(self) -> None:
         """`run_pending` for a spawned task: a failure is logged here and never surfaces as an unretrieved exception."""
@@ -758,7 +790,7 @@ class KnowledgeIndex:
 
     async def estimate(self) -> dict[str, Any]:
         """What a confirm would start: a staged model, or the serving model rebuilt after its probe drifted."""
-        staged = self.staged_router
+        revision, staged = self.index_revision, self.staged_router
         rebuild = staged is None and self.router is not None and await self.store._run(
             self._stale, self.router.providers[0].model_key,
         )
@@ -767,31 +799,36 @@ class KnowledgeIndex:
         return {
             "items": total, "rough_seconds": round(total * 0.55, 1),
             "model": chosen.providers[0].endpoint.model if chosen else "",
-            "staged": chosen is not None, "rebuild": bool(rebuild),
+            "staged": chosen is not None, "rebuild": bool(rebuild), "revision": revision,
         }
 
-    async def reindex(self) -> bool:
+    async def reindex(self, *, revision: str | None = None) -> bool:
         """Build the staged model beside the serving one and switch only when it is complete. With nothing staged but
         a drifted serving index, rebuild that model in place (its search is already off while it is stale)."""
-        if self._reindexing:
+        if self._reindexing or (revision is not None and revision != self.index_revision):
             return False
+        revision = self.index_revision
         router, in_place = self.staged_router, False
-        if router is None:
-            if self.router is None or not await self.store._run(self._stale, self.router.providers[0].model_key):
-                return False
-            router, in_place = self.router, True
         self._reindexing, self._cancel = True, False
         try:
-            return await self._reindex(router, in_place)
+            async with self._index_lock:
+                if router is None:
+                    if self.router is None or not await self.store._run(self._stale, self.router.providers[0].model_key):
+                        return False
+                    router, in_place = self.router, True
+                return await self._reindex(router, in_place, revision)
         finally:
             self._reindexing, self._cancel = False, False
 
-    async def _reindex(self, router: EmbeddingRouter, in_place: bool) -> bool:
+    async def _reindex(self, router: EmbeddingRouter, in_place: bool, revision: str) -> bool:
+        def stopped() -> bool:
+            return self._cancel or self.index_revision != revision
+
         await self.refresh()
         current_keys = {provider.model_key for provider in self.router.providers} if self.router else set()
         completed: list[EmbeddingProvider] = []
         for provider in router.providers:
-            if self._cancel:
+            if stopped():
                 break
             if not provider.available:
                 continue
@@ -802,20 +839,23 @@ class KnowledgeIndex:
                 rebuild = True
             else:
                 rebuild = False
-            if await self._index_provider(provider, rebuild=rebuild, stop=lambda: self._cancel) and await self.store._run(
-                self._ready, key, provider.endpoint.model,
-            ):
+            if await self._index_provider(provider, rebuild=rebuild, stop=stopped):
                 completed.append(provider)
-        if self._cancel:
+        switched = completed and not stopped() and await self.store._run(self._activate, completed, True, stopped)
+        if not switched and stopped():
             # Keep the flag until the whole run has stopped, then leave nothing of the staged model behind.
             if not in_place:
                 await self.store._run(self._drop_models, [p.model_key for p in router.providers if p.model_key not in current_keys])
-                self.staged_router = None
+                if self.staged_router is router:
+                    self.staged_router = None
+                    self.index_revision = uuid4().hex
             return False
-        if not completed:
+        if not switched:
             return False
-        await self.store._run(self._activate, [provider.model_key for provider in completed], True)
-        self.router, self.staged_router = router, None
+        self.router = router
+        if self.index_revision == revision:
+            self.staged_router = None
+            self.index_revision = uuid4().hex
         if not in_place:  # after the switch, so no search ever finds the serving model without its vectors
             await self.store._run(self._drop_other_models, [provider.model_key for provider in router.providers])
         return True
@@ -825,6 +865,7 @@ class KnowledgeIndex:
         if self._reindexing:
             self._cancel = True
             return
+        self.index_revision = uuid4().hex
         router, self.staged_router = self.staged_router, None  # at once: a reindex task about to start finds nothing
         if router is None:
             return
@@ -850,7 +891,8 @@ class KnowledgeIndex:
             return False
         self._indexing_keys.add(key)
         try:
-            await self.store._run(self._start_state, provider)
+            if not await self.store._run(self._start_state, provider):
+                return True  # already active, complete and current
             try:
                 return await self._embed_pending(provider, rebuild, stop)
             except asyncio.CancelledError:
@@ -858,7 +900,7 @@ class KnowledgeIndex:
             except Exception as exc:
                 # A database or provider surprise pauses this index; it never leaves it "running" or breaks the caller.
                 log.warning("embedding index paused for %s: %s", provider.endpoint.model, type(exc).__name__, exc_info=True)
-                await self.store._run(self._finish_state, key, "paused", type(exc).__name__)
+                await self.store._run(self._finish_state, provider, "paused", type(exc).__name__)
                 return False
         finally:
             self._indexing_keys.discard(key)
@@ -866,16 +908,22 @@ class KnowledgeIndex:
     async def _embed_pending(self, provider: EmbeddingProvider, rebuild: bool, stop: Callable[[], bool]) -> bool:
         key = provider.model_key
         if not rebuild and await self.store._run(self._stale, key):
-            await self.store._run(self._finish_state, key, "paused", "probe drift")
+            await self.store._run(self._finish_state, provider, "paused", "probe drift")
             return False
         first = True
+        after, wrapped = 0, False
         while True:
             if stop():
-                await self.store._run(self._finish_state, key, "idle", "")
+                await self.store._run(self._finish_state, provider, "idle", "")
                 return False
-            pending = await self.store._run(self._pending, key, BATCH_SIZE)
+            pending = await self.store._run(self._pending, provider, after)
             if not pending:
-                await self.store._run(self._finish_state, key, "idle", "")
+                # A rewritten note can reuse low rowids while a batch is in flight. Make one catch-up
+                # pass. Continuous edits cannot force repeated rescans, and activation checks again.
+                if after and not wrapped:
+                    wrapped, after = True, 0
+                    continue
+                await self.store._run(self._finish_state, provider, "idle", "")
                 return True
             texts = [row["text"] for row in pending]
             request = [PROBE_TEXT, *texts] if first else texts
@@ -887,43 +935,56 @@ class KnowledgeIndex:
             except Exception as exc:
                 error = "spend cap reached" if isinstance(exc, ModelCallSkipped) else type(exc).__name__
                 log.warning("embedding index paused for %s: %s", provider.endpoint.model, error)
-                await self.store._run(self._finish_state, key, "paused", error)
+                await self.store._run(self._finish_state, provider, "paused", error)
                 return False
             offset = 0
             if first:
                 drifted = await self.store._run(self._save_probe, provider, batch.vectors[0])
                 if drifted and not rebuild:
-                    await self.store._run(self._finish_state, key, "paused", "probe drift")
+                    await self.store._run(self._finish_state, provider, "paused", "probe drift")
                     return False
                 offset = 1
                 first = False
             await self.store._run(self._save_vectors, provider, pending, batch.vectors[offset:])
+            after = pending[-1]["id"]
 
     def _distinct_texts(self) -> int:
-        return self.store._conn.execute("SELECT COUNT(DISTINCT content_hash) FROM knowledge_facts").fetchone()[0]
+        return self.store._conn.execute(
+            f"SELECT COUNT(*) FROM (SELECT DISTINCT k.content_hash FROM knowledge_facts k WHERE {_LIVE})"
+        ).fetchone()[0]
 
     def _done(self, model_key: str, model_id: str | None = None) -> int:
         """Distinct texts this model has a vector for."""
         extra, params = ("", (model_key,)) if model_id is None else (" AND v.model_id = ?", (model_key, model_id))
         return self.store._conn.execute(
-            "SELECT COUNT(DISTINCT k.content_hash) FROM knowledge_facts k JOIN knowledge_vectors v "
-            f"ON v.content_hash = k.content_hash WHERE v.model_key = ?{extra}", params,
+            f"SELECT COUNT(*) FROM knowledge_vectors v WHERE v.model_key = ?{extra} AND EXISTS "
+            f"(SELECT 1 FROM knowledge_facts k WHERE k.content_hash = v.content_hash AND {_LIVE})", params,
         ).fetchone()[0]
 
-    def _start_state(self, provider: EmbeddingProvider) -> None:
+    def _start_state(self, provider: EmbeddingProvider) -> bool:
+        total = self._distinct_texts()
+        done = self._done(provider.model_key, provider.endpoint.model)
+        if done == total and self.store._conn.execute(
+            "SELECT 1 FROM embedding_indexes WHERE model_key=? AND model_id=? AND active=1 AND stale=0 "
+            "AND state='idle' AND last_error='' AND total=? AND done=?",
+            (provider.model_key, provider.endpoint.model, total, done),
+        ).fetchone():
+            return False
         self.store._conn.execute(
             "INSERT INTO embedding_indexes(model_key, model_id, state, total, done, updated_at) "
             "VALUES (?, ?, 'running', ?, ?, ?) ON CONFLICT(model_key) DO UPDATE SET model_id=excluded.model_id, "
             "state='running', total=excluded.total, done=excluded.done, last_error='', updated_at=excluded.updated_at",
-            (provider.model_key, provider.endpoint.model, self._distinct_texts(),
-             self._done(provider.model_key, provider.endpoint.model), datetime.now(timezone.utc).isoformat()),
+            (provider.model_key, provider.endpoint.model, total, done, datetime.now(timezone.utc).isoformat()),
         )
+        return True
 
-    def _pending(self, model_key: str, limit: int) -> list[dict[str, Any]]:
+    def _pending(self, provider: EmbeddingProvider, after: int) -> list[dict[str, Any]]:
+        """Seek from the last batch, selecting the first live copy of each missing text in source order."""
         return [dict(row) for row in self.store._conn.execute(
-            "SELECT k.content_hash, k.text FROM knowledge_facts k WHERE NOT EXISTS "
-            "(SELECT 1 FROM knowledge_vectors v WHERE v.model_key = ? AND v.content_hash = k.content_hash) "
-            "GROUP BY k.content_hash ORDER BY MIN(k.id) LIMIT ?", (model_key, limit),
+            "SELECT f.id, f.content_hash, f.text FROM knowledge_facts f WHERE f.id > ? AND NOT EXISTS "
+            "(SELECT 1 FROM knowledge_vectors v WHERE v.model_key=? AND v.content_hash=f.content_hash AND v.model_id=?) "
+            "AND f.id = (SELECT MIN(k.id) FROM knowledge_facts k WHERE k.content_hash=f.content_hash "
+            f"AND {_LIVE}) ORDER BY f.id LIMIT ?", (after, provider.model_key, provider.endpoint.model, BATCH_SIZE),
         )]
 
     def _stale(self, model_key: str) -> bool:
@@ -948,20 +1009,24 @@ class KnowledgeIndex:
         if len(facts) != len(vectors):
             raise ValueError("embedding provider returned the wrong batch size")
         with self.store._tx() as conn:
+            added = 0
             for fact, vector in zip(facts, vectors):
-                conn.execute(
+                saved = conn.execute(
                     "INSERT INTO knowledge_vectors(model_key, content_hash, model_id, dimensions, vector) "
-                    "SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM knowledge_facts WHERE content_hash = ?) "
+                    f"SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM knowledge_facts k WHERE content_hash=? AND {_LIVE}) "
                     "ON CONFLICT(model_key, content_hash) DO UPDATE SET model_id=excluded.model_id, "
-                    "dimensions=excluded.dimensions, vector=excluded.vector",
+                    "dimensions=excluded.dimensions, vector=excluded.vector WHERE knowledge_vectors.model_id<>excluded.model_id",
                     (provider.model_key, fact["content_hash"], provider.endpoint.model, len(vector), _blob(vector),
                      fact["content_hash"]),
                 )
+                added += saved.rowcount
             conn.execute(
-                "UPDATE embedding_indexes SET total=?, done=?, updated_at=? WHERE model_key=?",
-                (self._distinct_texts(), self._done(provider.model_key, provider.endpoint.model),
-                 datetime.now(timezone.utc).isoformat(), provider.model_key),
+                "UPDATE embedding_indexes SET done=done+?, total=MAX(total,done+?), updated_at=? WHERE model_key=?",
+                (added, added, datetime.now(timezone.utc).isoformat(), provider.model_key),
             )
+        if added != len(facts):
+            # A concurrent edit made at least one result obsolete. Repair progress outside the batch write lock.
+            self._finish_state(provider, "running", "")
 
     def _save_probe(self, provider: EmbeddingProvider, vector: tuple[float, ...]) -> bool:
         """Compare the fixed probe with the FIRST one stored, never the latest, so slow drift adds up and is caught."""
@@ -982,10 +1047,12 @@ class KnowledgeIndex:
         )
         return False
 
-    def _finish_state(self, key: str, state: str, error: str) -> None:
+    def _finish_state(self, provider: EmbeddingProvider, state: str, error: str) -> None:
+        # Recount at transitions and on invalidation, never under every batch's write lock.
         self.store._conn.execute(
-            "UPDATE embedding_indexes SET state=?, last_error=?, updated_at=? WHERE model_key=?",
-            (state, error[:200], datetime.now(timezone.utc).isoformat(), key),
+            "UPDATE embedding_indexes SET state=?, last_error=?, total=?, done=?, updated_at=? WHERE model_key=?",
+            (state, error[:200], self._distinct_texts(), self._done(provider.model_key, provider.endpoint.model),
+             datetime.now(timezone.utc).isoformat(), provider.model_key),
         )
 
     def _reset_model(self, provider: EmbeddingProvider) -> None:
@@ -999,13 +1066,20 @@ class KnowledgeIndex:
                 (provider.model_key, provider.endpoint.model, datetime.now(timezone.utc).isoformat()),
             )
 
-    def _activate(self, keys: list[str], exclusive: bool) -> None:
+    def _activate(
+        self, providers: list[EmbeddingProvider], exclusive: bool, stop: Callable[[], bool] = _never,
+    ) -> bool:
         """Flag complete indexes as the ones that serve. `exclusive` is a confirmed switch: no other index serves."""
         with self.store._tx() as conn:
+            # The graph can change while a second provider runs. Check all candidates at the switch itself.
+            keys = [p.model_key for p in providers if self._ready(p.model_key, p.endpoint.model)]
+            if not keys or stop():
+                return False
             if exclusive:
                 conn.execute("UPDATE embedding_indexes SET active=0")
             for key in keys:
-                conn.execute("UPDATE embedding_indexes SET active=1 WHERE model_key=? AND stale=0", (key,))
+                conn.execute("UPDATE embedding_indexes SET active=1 WHERE model_key=? AND stale=0 AND active=0", (key,))
+        return True
 
     def _drop_models(self, keys: list[str]) -> None:
         with self.store._tx() as conn:

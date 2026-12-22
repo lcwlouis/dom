@@ -132,3 +132,45 @@ for (const action of ["Edit", "Remove"]) {
     await expect(button).toBeEnabled();
   });
 }
+
+test("a running meaning index polls only progress and refreshes its estimate on completion", async ({ page }) => {
+  await page.clock.install();
+  let estimates = 0;
+  const requests = reads(page);
+  let done = 16;
+  await page.route("**/api/memory/index/estimate", route => {
+    estimates++;
+    return route.fulfill({ json: {
+      items: 48, rough_seconds: 26, model: "fixture-model", staged: done < 48, rebuild: false, revision: "index-test",
+    } });
+  });
+  await page.route("**/api/memory/index/progress", route => route.fulfill({ json: {
+    done, left: 48 - done, model: "fixture-model", state: done === 48 ? "idle" : "running", last_error: "", stale: false,
+  } }));
+  await page.goto("/app/system");
+  await page.locator("summary").filter({ hasText: "Meaning index" }).click();
+  const index = page.getByRole("region", { name: "Meaning index" });
+  await expect(index.getByText("Running", { exact: true })).toBeVisible();
+  const initial = estimates;
+  expect(initial).toBeGreaterThan(0);
+  done = 32;
+  await page.clock.fastForward(3100);
+  await expect(index.getByText("32", { exact: true })).toBeVisible();
+  expect(estimates).toBe(initial);
+  const polls = () => requests.filter(path => path === "/api/memory/index/progress").length;
+  const prior = polls();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  done = 48;
+  await page.clock.fastForward(30_000);
+  expect(polls()).toBe(prior);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(index.getByText("Idle", { exact: true })).toBeVisible();
+  await expect(index.getByRole("button", { name: "Confirm reindex" })).toHaveCount(0);
+  expect(estimates).toBe(initial + 1);
+});

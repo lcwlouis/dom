@@ -1598,7 +1598,7 @@ export type SttView = {
 };
 
 /** GET /api/memory/index/estimate and /progress, POST …/confirm and …/cancel (dom/web/api_memory.py). */
-export type IndexEstimate = { items: number; rough_seconds: number; model: string; staged: boolean; rebuild: boolean };
+export type IndexEstimate = { items: number; rough_seconds: number; model: string; staged: boolean; rebuild: boolean; revision: string };
 export type IndexProgress = { done: number; left: number; model: string; state: string; last_error: string; stale: boolean };
 
 /** GET /api/world and the writes under /api/world (dom/web/api_world.py). The sheet itself saves through /api/memory/save. */

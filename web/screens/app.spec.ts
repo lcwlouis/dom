@@ -2924,11 +2924,12 @@ test.describe("interactions under the CSP", () => {
     let state: "idle" | "running" = "idle";
     const actions: string[] = [];
     await page.route("**/api/memory/index/estimate", (route) =>
-      route.fulfill({ json: { items: 240, rough_seconds: 132, model: "example/embed-small", staged: state === "idle", rebuild: false } }));
+      route.fulfill({ json: { items: 240, rough_seconds: 132, model: "example/embed-small", staged: state === "idle", rebuild: false, revision: "choice-1" } }));
     await page.route("**/api/memory/index/progress", (route) =>
       route.fulfill({ json: { done: state === "running" ? 60 : 0, left: state === "running" ? 180 : 240, model: state === "running" ? "example/embed-small" : "", state, last_error: "", stale: false } }));
     await page.route(/\/api\/memory\/index\/(confirm|cancel)$/, async (route) => {
       const action = new URL(route.request().url()).pathname.split("/").pop()!;
+      expect(route.request().postDataJSON()).toEqual({ revision: "choice-1" });
       actions.push(action);
       state = action === "confirm" ? "running" : "idle";
       await route.fulfill({ json: { ok: true } });

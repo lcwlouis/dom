@@ -299,9 +299,11 @@ def facts(
     layers: Iterable[str] = LAYERS,
     statuses: Iterable[str] = ("current",),
     ids: Iterable[int] | None = None,
+    include_heard_at: bool = True,
 ) -> list[dict[str, Any]]:
     """Facts with their page's kind and visibility fields joined in (`entity_kind`, `entity_default`,
-    `entity_chat`), and `heard_at` (`HEARD_AT`), ordered by id so rendering is deterministic."""
+    `entity_chat`), and optionally `heard_at` (`HEARD_AT`), ordered by id so rendering is deterministic.
+    The search mirror does not need either history lookup used to compute the hearing date."""
     where = [f"f.layer IN ({_marks(layers := tuple(layers))})", f"f.status IN ({_marks(statuses := tuple(statuses))})"]
     args: list[Any] = [*layers, *statuses]
     if entity_ids is not None:
@@ -317,18 +319,16 @@ def facts(
         where.append(f"f.id IN ({_marks(ids)})")
         args.extend(ids)
     cols = ", ".join(f"f.{c}" for c in FACT_COLUMNS)
+    heard = f", {HEARD_AT}" if include_heard_at else ""
     rows = conn.execute(
-        f"SELECT {cols}, e.kind, e.default_visibility, e.telegram_chat_id, e.label, {HEARD_AT} FROM memory_facts f "
+        f"SELECT {cols}, e.kind, e.default_visibility, e.telegram_chat_id, e.label{heard} FROM memory_facts f "
         f"JOIN memory_entities e ON e.id = f.about_entity_id WHERE {' AND '.join(where)} ORDER BY f.id",
         args,
-    ).fetchall()
-    out = []
-    for row in rows:
-        fact = dict(zip(FACT_COLUMNS, row))
-        (fact["entity_kind"], fact["entity_default"], fact["entity_chat"], fact["entity_label"],
-         fact["heard_at"]) = row[len(FACT_COLUMNS):]
-        out.append(fact)
-    return out
+    )
+    fields = (*FACT_COLUMNS, "entity_kind", "entity_default", "entity_chat", "entity_label")
+    if include_heard_at:
+        fields += ("heard_at",)
+    return [dict(zip(fields, row)) for row in rows]
 
 
 def fact_audiences(conn: sqlite3.Connection, ids: Sequence[int]) -> list[dict[str, Any]]:
