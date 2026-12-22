@@ -10,7 +10,7 @@ import re
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from time import monotonic
 from typing import TYPE_CHECKING, Awaitable, Callable
@@ -31,6 +31,10 @@ if TYPE_CHECKING:
 
 TIMEOUT_SECONDS = 90
 CONNECT_TIMEOUT_SECONDS = 5  # an unreachable home lab should fail over fast
+# Within one chat answer, a local server that kept a call waiting this long for a connection is not asked again for the
+# recheck window. A refusal that comes back at once costs nothing, so that server is still asked on every call.
+SLOW_CONNECT_SECONDS = 1
+CONNECT_RECHECK_SECONDS = 10
 # A streamed call (the home lab only) has three deadlines. The first token takes as long as the server needs to read
 # the prompt: about 1.5 ms per uncached token measured on the home lab, so a fully cold 30k-token prompt needs about
 # 60 s. Once tokens flow, a gap this long is a stall. The overall limit is the call's `timeout`.
@@ -69,6 +73,47 @@ def observe_route(client: ChatClient | FallbackClient):
         yield route
     finally:
         _route.reset(token)
+
+
+@dataclass
+class _AnswerRoute:
+    """What one chat answer's own calls learned about its route. Only the task running the answer may use it: a tool or
+    background task started inside copies the context, and must find out for itself."""
+    task: asyncio.Task | None
+    client: FallbackClient | None = None
+    served: int | None = None  # the provider that gave the answer's latest reply, None after a failed call
+    blocked_at: dict[int, float] = field(default_factory=dict)  # local servers that kept it waiting for a connection
+
+    def failed(self, index: int, provider: ChatClient, exc: Exception) -> None:
+        if is_local_url(provider.endpoint.base_url) and getattr(exc, "dom_connect_seconds", 0) >= SLOW_CONNECT_SECONDS:
+            self.blocked_at[index] = monotonic()
+        else:
+            self.blocked_at.pop(index, None)
+
+    def next_up(self, start: int) -> int | None:
+        """The provider that gave the latest reply, when every provider before it blocked within the window. With any
+        other provider in between, the configured order stands: that one never answered here."""
+        if self.served is None or self.served <= start:
+            return None
+        now = monotonic()
+        blocked = all(now - self.blocked_at.get(index, -math.inf) < CONNECT_RECHECK_SECONDS
+                      for index in range(start, self.served))
+        return self.served if blocked else None
+
+
+_answer: ContextVar[_AnswerRoute | None] = ContextVar("answer_route", default=None)
+
+
+def _answer_route(client: FallbackClient) -> _AnswerRoute | None:
+    """The running answer's route, for its own observed chat calls (`observe_route` inside `turn_effort`) only."""
+    route, answer = _route.get(), _answer.get()
+    if (route is None or route.client is not client or answer is None or answer.task is not asyncio.current_task()
+            or request_kind(client.primary.kind) != "chat"):
+        return None
+    if answer.client is not client:  # nothing learned on one route applies to another
+        answer.client, answer.served = client, None
+        answer.blocked_at.clear()
+    return answer
 
 
 def _stream_deadline(exc: Exception) -> str | None:
@@ -140,11 +185,14 @@ def capture_message_lengths(message: dict) -> None:
 def turn_effort(effort: TurnEffort):
     """Hold a turn's level (dom.effort) for every chat call inside: tool rounds, put-backs, the repair round and
     fallbacks. A route set to auto outside one (background work, a probe) sends no effort, so the server keeps its own
-    default, as before auto; so does a turn whose models are unknown (source `unknown_model`)."""
+    default, as before auto; so does a turn whose models are unknown (source `unknown_model`). The same span is one
+    answer, so what its calls learn about the route (`_AnswerRoute`) starts and ends here too."""
     token = _turn_effort.set(effort)
+    answer = _answer.set(_AnswerRoute(asyncio.current_task()))
     try:
         yield effort
     finally:
+        _answer.reset(answer)
         _turn_effort.reset(token)
 
 
@@ -411,6 +459,7 @@ class ChatClient:
             if not self.available:
                 raise MissingProviderKey("Set the provider's API key in .env.")
             count_attempt()
+            asked_at = monotonic()
             try:
                 with (
                     turn_log.measure_phase("repair_retry") if attempt else nullcontext(),
@@ -440,7 +489,9 @@ class ChatClient:
                             raise httpx.ReadTimeout("model response exceeded the overall deadline", request=request) from None
                     if call is not None:
                         call.received(response)
-            except (httpx.TransportError, asyncio.CancelledError):
+            except (httpx.TransportError, asyncio.CancelledError) as exc:
+                if isinstance(exc, (httpx.ConnectTimeout, httpx.ConnectError)):
+                    exc.dom_connect_seconds = monotonic() - asked_at  # this attempt only, without earlier retries
                 if self.usage is not None and (kind == "escalation" or streamed_usage):
                     # a stream that failed after its usage chunk was still billed; an escalation is counted as a call
                     lost = httpx.Response(200, json={"usage": streamed_usage}) if streamed_usage else None
@@ -648,12 +699,32 @@ class FallbackClient:
     ) -> dict:
         refusals = []
         route = _route.get()
-        for index in range(start, len(self.providers)):
+        order = [*range(start, len(self.providers))]
+        # A local server that just kept this answer waiting for a connection would do so again on every tool round. Ask
+        # the provider that gave the last reply first. If it fails, the configured order runs in full, with that failure
+        # counted at its own place, so a provider is asked at most once and only a success changes the result.
+        answer = _answer_route(self)
+        first = answer.next_up(start) if answer is not None else None
+        early: Exception | None = None
+        if first is not None:
+            order.insert(0, first)
+            log.info("model %s on %s answers first: the route before it just timed out connecting",
+                     self.providers[first].endpoint.model, self.providers[first].address)
+        if answer is not None:
+            answer.served = None
+        for index in order:
             provider = self.providers[index]
             fallback = index > 0
             try:
+                if index == first and early is not None:
+                    raise early
                 reply = await provider.complete(messages, tools, fallback=fallback, once=once, timeout=timeout)
             except (httpx.TransportError, httpx.HTTPStatusError, MissingProviderKey, AcpError) as exc:
+                if answer is not None and exc is not early:
+                    answer.failed(index, provider, exc)
+                if index == first and early is None:
+                    early = exc
+                    continue
                 if route is not None and route.client is self and _stream_deadline(exc) is not None:
                     route.stalled = True
                 status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
@@ -668,6 +739,9 @@ class FallbackClient:
                 log.warning("model %s on %s failed (%s); trying the next provider",
                             provider.endpoint.model, provider.address, status or type(exc).__name__)
                 continue
+            if answer is not None:
+                answer.served = index
+                answer.blocked_at.pop(index, None)
             if request_kind(provider.kind) == "chat":
                 self.last_model = provider.endpoint.model
                 if fallback:
