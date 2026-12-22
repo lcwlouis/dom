@@ -635,11 +635,10 @@ async def _jobs(args: dict, ctx: TurnCtx) -> str:
     if action == "list":
         rows = await app.store.list_jobs()
         await ctx.job_selection.select(ctx, rows)
-        last_runs = {}
-        for row in rows:
-            runs = await app.store.job_runs(row["id"])
-            if run := next((run for run in runs if not run["slot"].startswith("preview:")), None):
-                last_runs[row["id"]] = {"date": run["slot"], "state": run["state"]}
+        last_runs = {
+            job_id: {"date": run["slot"], "state": run["state"]}
+            for job_id, run in (await app.store.latest_job_runs()).items()
+        }
         return json.dumps([
             {
                 "id": row["public_id"],

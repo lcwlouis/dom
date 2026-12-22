@@ -162,13 +162,12 @@ async def _enabled_since(app: App) -> datetime | None:
     return datetime.fromisoformat(raw) if raw else None
 
 
-async def _outside_content(app: App, job: dict) -> str:
+def _outside_content(body_json: str | None) -> str:
     """Whether the job's card said its words came from outside content ("read", "imported" or "held"), kept after approval."""
-    if job["proposal_id"] is None:
+    if body_json is None:
         return ""
-    card = await app.store.get_proposal(job["proposal_id"])
     try:
-        mark = json.loads(card["body_json"]).get("outside_content") if card is not None else None
+        mark = json.loads(body_json).get("outside_content")
     except ValueError:
         return ""
     if not mark:
@@ -185,6 +184,9 @@ async def _jobs_page(app: App, focus: str | None = None) -> dict:
     enabled_since = await _enabled_since(app)
     jobs_cfg = app.config.jobs
     rows = await app.store.list_jobs()
+    # One read each for all jobs: the page must not cost more store calls as jobs are added.
+    history = await app.store.job_run_summaries(today_iso, limit=RUNS_LIMIT)
+    cards = await app.store.job_card_bodies()
     spent_today = round(await app.scheduled.spent_today(), 6)
     search = app.search_client
     search_ok = search is not None and search.available
@@ -198,13 +200,11 @@ async def _jobs_page(app: App, focus: str | None = None) -> dict:
             active_count += 1
         if focus and job["public_id"] == focus:
             linked = job["public_id"]
-        runs = await app.store.job_runs(job["id"], limit=RUNS_LIMIT)
-        today_run = next((run for run in runs if run["slot"] == today_iso), None)
-        if today_run is None:
-            today_run = await app.store.job_run(job["id"], today_iso)
-        last_scheduled = next((run for run in runs if not run["slot"].startswith("preview:")), None)
+        # A job deleted since `list_jobs` has no history left to show.
+        runs = history.get(job["id"]) or {"recent": [], "today": None, "latest": None}
+        last_scheduled = runs["latest"]
         next_run, next_run_iso, waits_for_tomorrow, today_slot_done, today_slot_state = _next_schedule(
-            job, now, tz, today_run, enabled_since,
+            job, now, tz, runs["today"], enabled_since,
         )
         items.append({
             "id": job["public_id"],
@@ -217,7 +217,7 @@ async def _jobs_page(app: App, focus: str | None = None) -> dict:
             "paused_reason": job["paused_reason"],
             "failures": job["failures"],
             "source": job["source"],
-            "outside_content": await _outside_content(app, job),
+            "outside_content": _outside_content(cards.get(job["id"])),
             "created_at": job["created_at"],
             "updated_at": job["updated_at"],
             "in_sleep": _in_sleep(job["at"], habits),
@@ -226,7 +226,7 @@ async def _jobs_page(app: App, focus: str | None = None) -> dict:
             "waits_for_tomorrow": waits_for_tomorrow,
             "today_slot_done": today_slot_done,
             "today_slot_state": today_slot_state,
-            "avg_cost": _avg_cost(runs),
+            "avg_cost": _avg_cost(runs["recent"]),
             "last_run": _run_view(last_scheduled, tz) if last_scheduled is not None else None,
         })
 

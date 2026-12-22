@@ -25,6 +25,8 @@ _PENDING_DELIVERY = (
     "state = 'deferred' AND retry_at IS NULL "
     "AND (recovered = 1 OR (draft_json IS NOT NULL AND job_revision IS NOT NULL))"
 )
+# The latest run on each job's schedule, previews left out. Highest id wins, not the newest slot or start time.
+_LATEST_RUN_IDS = "SELECT MAX(id) FROM job_runs WHERE slot NOT LIKE 'preview:%' GROUP BY job_id"
 
 
 def _run_key(prefix: str, run_id: int) -> str:
@@ -377,6 +379,51 @@ class JobsMixin:
         return await self._run(lambda: [dict(row) for row in self._conn.execute(
             "SELECT * FROM job_runs WHERE job_id = ? ORDER BY id DESC LIMIT ?", (job_id, limit),
         )])
+
+    async def latest_job_runs(self) -> dict[int, dict[str, Any]]:
+        """The `slot` and `state` of each job's latest scheduled run, by internal job id. Previews never count, and a
+        job with no scheduled run is absent."""
+        return await self._run(lambda: {
+            row["job_id"]: {"slot": row["slot"], "state": row["state"]}
+            for row in self._conn.execute(f"SELECT job_id, slot, state FROM job_runs WHERE id IN ({_LATEST_RUN_IDS})")
+        })
+
+    async def job_run_summaries(self, today: str, *, limit: int = 20) -> dict[int, dict[str, Any]]:
+        """What the jobs page shows of every job's history, read together, by internal job id: `recent` (the newest
+        `limit` runs with previews, newest first: slot, state and cost only), `today` (the run of slot `today`) and
+        `latest` (the latest scheduled run). The last two are found however many previews came after them."""
+        def select() -> dict[int, dict[str, Any]]:
+            found = {
+                row[0]: {"recent": [], "today": None, "latest": None} for row in self._conn.execute("SELECT id FROM jobs")
+            }
+            # `+id` keeps each job's lookup on the (job_id, slot) index instead of walking every job's runs by id.
+            for row in self._conn.execute(
+                "SELECT r.job_id, r.slot, r.state, r.cost_usd FROM jobs j JOIN job_runs r ON r.id IN "
+                "(SELECT id FROM job_runs WHERE job_id = j.id ORDER BY +id DESC LIMIT ?) ORDER BY r.id DESC", (limit,),
+            ):
+                found[row["job_id"]]["recent"].append(dict(row))
+            # CROSS JOIN makes SQLite start from the jobs, so each is one index lookup, not a scan of every run.
+            for row in self._conn.execute(
+                "SELECT r.job_id, r.slot, r.state, r.retry_at FROM jobs j CROSS JOIN job_runs r "
+                "WHERE r.job_id = j.id AND r.slot = ?", (today,),
+            ):
+                found[row["job_id"]]["today"] = dict(row)
+            for row in self._conn.execute(
+                "SELECT id, job_id, slot, state, detail, output, turn_id, cost_usd, started_at, finished_at, retry_at "
+                f"FROM job_runs WHERE id IN ({_LATEST_RUN_IDS})",
+            ):
+                found[row["job_id"]]["latest"] = dict(row)
+            return found
+
+        return await self._run(select)
+
+    async def job_card_bodies(self) -> dict[int, str]:
+        """The stored card body (JSON text) each job was approved from, by internal job id. A job with no card is absent."""
+        return await self._run(lambda: {
+            row["id"]: row["body_json"] for row in self._conn.execute(
+                "SELECT j.id, p.body_json FROM jobs j JOIN proposals p ON p.id = j.proposal_id",
+            )
+        })
 
     async def job_run(self, job_id: int, slot: str) -> dict[str, Any] | None:
         def select() -> dict[str, Any] | None:
