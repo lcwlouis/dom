@@ -14,7 +14,10 @@ async function fixture(page: Page) {
   const problems: string[] = [];
   page.on("request", req => {
     const url = new URL(req.url());
-    if (url.host !== "127.0.0.1:" + PREVIEW_PORT || url.pathname === "/never-load") problems.push(url.href);
+    // WebKit reports chat's local image blobs here too. Still reject foreign origins and the trap image.
+    const localImage = url.protocol === "blob:" && req.resourceType() === "image";
+    if (url.origin !== "http://127.0.0.1:" + PREVIEW_PORT || (url.protocol !== "http:" && !localImage)
+        || url.pathname === "/never-load") problems.push(url.href);
   });
   page.on("pageerror", error => problems.push(error.message));
   page.on("console", message => { if (/content security policy/i.test(message.text())) problems.push(message.text()); });
@@ -37,7 +40,6 @@ async function fixture(page: Page) {
       const doc = read(version);
       return route.fulfill({ json: url.searchParams.get("metadata") === "true" ? { ...doc, body: undefined } : doc });
     }
-    if (action === "download") return route.fulfill({ body: bodies[version - 1], headers: { "Content-Disposition": "attachment; filename=weekend.md" } });
     const data = request.postDataJSON();
     writes.push({ action, ...data });
     if (data.base_version !== bodies.length) return route.fulfill({ status: 409, json: {} });
@@ -51,16 +53,28 @@ async function fixture(page: Page) {
   return { bodies, problems, writes };
 }
 
-test("a pinned version previews safely, downloads, compares, restores and deletes", async ({ page }) => {
+test("a download serves the exact version open in the reader", async ({ page }) => {
+  // An intercepted route doesn't produce a WebKit download. Exercise the attachment headers and bytes from Dom.
+  const list = await page.request.get("/api/artifacts/list");
+  expect(list.ok()).toBeTruthy();
+  const doc = (await list.json()).items.find((item: { title: string }) => item.title === "Station picnic");
+  expect(doc.current_version).toBe(2);
+  for (const [version, body] of [[1, "Café at noon."], [2, "Museum at two."]] as const) {
+    await page.goto(index + "?id=" + doc.id + "&version=" + version);
+    const download = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Download v" + version }).click();
+    expect(await readFile(await (await download).path(), "utf8")).toBe("# Picnic\n\n" + body + "\n");
+  }
+});
+
+test("a pinned version previews safely, compares, restores and deletes", async ({ page }) => {
   const { bodies, problems, writes } = await fixture(page);
   await page.setViewportSize({ width: 375, height: 700 });
   await page.goto(link + "&download=1");
   await expect(page.getByRole("heading", { name: "Weekend", exact: true })).toBeVisible();
   await expect(page.locator("[data-artifact-reader] img")).toHaveCount(0);
   await expect(page.locator("[data-artifact-reader] .markdown a")).toHaveCount(0);
-  const download = page.waitForEvent("download");
-  await page.getByRole("link", { name: "Download v1" }).click();
-  expect(await readFile(await (await download).path(), "utf8")).toBe(original);
+  await expect(page.getByRole("link", { name: "Download v1" })).toHaveAttribute("href", "/api/artifacts/" + id + "/download?version=1");
   await page.getByRole("button", { name: "Source", exact: true }).click();
   await expect(page.locator("[data-artifact-reader] pre")).toContainText("# Weekend");
   await page.getByRole("button", { name: "Latest v2" }).click();
