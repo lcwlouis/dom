@@ -30,6 +30,7 @@ from dom import reflection, webread
 from dom.agent import unfence
 from dom.home import Home, PrivateAccessError
 from dom.presence import read_habits
+from dom.style import DASHES
 from dom.traits import decode
 from dom.usage import ModelCallSkipped, model_request
 from dom.webread import HEADLINE_MAX, STEERS_BOTS, Result, _domain, _flat, _norm, _title, results, safe
@@ -72,8 +73,8 @@ def queries(where: str) -> list[str]:
     return [f"top news today in {where}", f"events in {where} in the next few days"]
 
 
-_PUBLISHER = re.compile(r"\s+[|–—-]\s+([a-zA-Z0-9][a-zA-Z0-9 .'-]{2,39})$")
-_PUNCTUATION = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-"})
+_PUBLISHER = re.compile(r"\s+[|-]\s+([a-zA-Z0-9][a-zA-Z0-9 .'-]{2,39})$")
+_PUNCTUATION = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', **dict.fromkeys(DASHES, "-")})
 
 
 def _headline(result: Result) -> str:
@@ -83,7 +84,7 @@ def _headline(result: Result) -> str:
     to make it match, or add words from that answer to the news file.
     """
     title = _flat(result.title)
-    suffix = _PUBLISHER.search(title)
+    suffix = _PUBLISHER.search(title.translate(_PUNCTUATION))  # one-to-one mapping preserves source offsets
     if suffix and len((headline := title[:suffix.start()]).split()) >= 3:
         label = re.sub("[^a-z0-9]", "", suffix[1].lower())
         source = {word.replace("-", "") for word in result.domain.lower().split(".")[:-1] if len(word) >= 3}

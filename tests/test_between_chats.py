@@ -1252,6 +1252,9 @@ async def test_a_voice_answer_is_checked_again_right_before_it_is_sent(make_app)
     class FakeStudio:
         ready = True
 
+        def can(self, kind):
+            return kind == "voice"
+
         async def probe_early(self):
             pass
 

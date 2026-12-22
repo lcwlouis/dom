@@ -200,6 +200,12 @@ def _checked_page(details: dict, scope: str, state: str, image: str) -> dict:
     return {**fixed, **details}
 
 
+def _require_total(page: object) -> None:
+    records = page.get("records") if isinstance(page, dict) else None
+    if not isinstance(records, dict) or not records.get("list_total"):
+        raise ValueError("The checked money total is missing. Give the requested field as records.list_total")
+
+
 async def _draft(args: dict, ctx: TurnCtx) -> str:
     """Make a plugin the one way there is (plugins-as-builds spec §3, decision 1): a build in its plugin project, whose
     receipt, when done, files the card the owner reviews. Held on a start card after outside content, as any build."""
@@ -228,13 +234,16 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
         urls = projects.check_samples(args.get("sample_urls"))
         if isinstance(requested_page, str):
             requested_page = _page_object(requested_page, checked=checked)
+        if money_total and preflight:
+            # A stateless replacement also conflicts with shared_state. Explain the missing owner requirement first.
+            _require_total(requested_page)
         if preflight and isinstance(requested_page, dict) and "none" not in requested_page:
             requested_page = _checked_page(requested_page, *preflight[1:])
         existing = await asyncio.to_thread(projects.read_manifest, app.home.root, projects.OWNER, project)
         spec = draft_page_spec(requested_page, owner_text="\n".join(ctx.owner_texts or ()) if existing is None else "")
         page = spec or {}
-        if money_total and preflight and not page.get("records", {}).get("list_total"):
-            raise ValueError("The checked money total is missing. Give the requested field as records.list_total")
+        if money_total and preflight:
+            _require_total(page)
         labels = [str(page.get("value_label") or ""),
                   *(str(button.get("label") or "") for button in page.get("buttons") or [] if isinstance(button, dict))]
         if records := page.get("records"):
