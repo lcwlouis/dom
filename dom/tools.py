@@ -212,6 +212,23 @@ class TurnCtx:
                     and message.sender_user_id == self.owner_id and message.role == "user"
                     and message.chat_id == str(self.owner_id) and message.thread_id == self.thread_id)
 
+    async def owner_request_stands(self) -> bool:
+        """Before acting on a selection, check the message again and include corrections since composition."""
+        if not self.answers_owner_request() or self.store.owner_id != self.owner_id:
+            return False
+        key, request = self.request_key(), self.artifact_request
+        if self.owner_words_now is not None:
+            current = await self.owner_words_now()
+        else:
+            unread = await self.store.unread_human_turn(self.owner_id, request.msg_id, request.thread_id)
+            current = [item for item in unread if item.authored]
+        if (not current or current[-1].msg_id != request.msg_id
+                or tuple(item.text for item in current) != self.owner_texts):
+            return False
+        present = await self.store.pac_read(lambda conn: contextual.current_request(conn, self.owner_id, request) is not None)
+        return (present and key == self.request_key() and self.answers_owner_request()
+                and self.store.owner_id == self.owner_id)
+
 
 @dataclass(frozen=True)
 class Tool:

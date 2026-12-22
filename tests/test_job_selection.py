@@ -9,15 +9,9 @@ from dom.agent import _turn_schemas
 from dom.scheduled import JobSpec
 from dom.store.store import TURN_EFFECT
 from dom.tools import JOBS_TOOL
-from test_scheduled_cards import _ctx, jobs_app
+from test_artifact_journey import request_turn
+from test_scheduled_cards import jobs_app
 from tghelpers import OWNER
-
-
-def requested(app, text):
-    ctx = _ctx(app, request=text)
-    if ctx.artifact_request:
-        ctx.artifact_request.thread_id = 8
-    return replace(ctx, thread_id=8)
 
 
 async def create(app, title="Morning digest"):
@@ -38,7 +32,7 @@ def offered(turn):
 async def test_status_or_ambiguous_text_does_not_grant_permission(make_app, question):
     app = jobs_app(make_app)
     job = await create(app)
-    ctx = requested(app, question)
+    ctx = await request_turn(app, 1, thread=8, text=question)
     await JOBS_TOOL.handler({"action": "list"}, ctx)
     assert offered(ctx) == {"action": {"type": "string", "enum": ["list"]}}
     assert (await JOBS_TOOL.handler({"action": "pause", "job_id": job["public_id"]}, ctx)).startswith("error:")
@@ -49,7 +43,7 @@ async def test_id_free_selection_rechecks_owner_thread_request_and_stamp(make_ap
     app = jobs_app(make_app)
     job = await create(app)
     wrong = await create(app, "Weekly")
-    ctx = requested(app, "Could you pause the Morning digest job?")
+    ctx = await request_turn(app, 1, thread=8, text="Could you pause the Morning digest job?")
     assert len(json.loads(await JOBS_TOOL.handler({"action": "list"}, ctx))) == 2
     assert offered(ctx) == {"action": {"type": "string", "enum": ["list", "pause"]}}
     for args in ({"job_id": wrong["public_id"]}, {"other": "weekly"}, {"job_id": None}, {"action": "resume"}):
@@ -71,16 +65,31 @@ async def test_duplicate_title_never_uses_a_model_id_as_tiebreaker(make_app):
     app = jobs_app(make_app)
     job = await create(app)
     await create(app, "MORNING DIGEST")
-    ctx = requested(app, "Pause Morning digest")
+    ctx = await request_turn(app, 1, thread=8, text="Pause Morning digest")
     await JOBS_TOOL.handler({"action": "list"}, ctx)
     assert (await JOBS_TOOL.handler({"action": "pause", "job_id": job["public_id"]}, ctx)).startswith("error:")
     assert all(row["status"] == "active" for row in await app.store.list_jobs())
 
 
+async def test_job_follow_up_after_selection_invalidates_the_action(make_app):
+    app = jobs_app(make_app)
+    job = await create(app)
+    ctx = await request_turn(app, 1, text="Pause Morning digest")
+
+    async def latest():
+        return await app.dispatch._owner_words_now(OWNER, None, True)
+
+    ctx = replace(ctx, owner_words_now=latest)
+    await JOBS_TOOL.handler({"action": "list"}, ctx)
+    await request_turn(app, 2, text="Leave the job alone.")
+    assert (await JOBS_TOOL.handler({"action": "pause"}, ctx)).startswith("error:")
+    assert (await app.store.get_job(job["id"]))["status"] == "active"
+
+
 async def test_deleted_and_recreated_job_cannot_inherit_selection(make_app):
     app = jobs_app(make_app)
     old = await create(app)
-    ctx = requested(app, "Pause Morning digest")
+    ctx = await request_turn(app, 1, thread=8, text="Pause Morning digest")
     await JOBS_TOOL.handler({"action": "list"}, ctx)
     assert (await app.scheduled.delete(old["public_id"], old["updated_at"]))[0]
     current = await create(app)
@@ -93,7 +102,7 @@ async def test_action_saves_once_and_recovers_even_before_the_reply(make_app):
     app = jobs_app(make_app)
     job = await create(app)
     ref = job["public_id"]
-    ctx = requested(app, "Pause the morning digest job.")
+    ctx = await request_turn(app, 1, thread=8, text="Pause the morning digest job.")
     action = {"action": "pause"}
     assert turn_effects.journaled("jobs", json.dumps(action))
     effect_id = await app.store.begin_effect(OWNER, 8, 9, "jobs", "pause", json.dumps(action), {},
@@ -114,14 +123,39 @@ async def test_action_saves_once_and_recovers_even_before_the_reply(make_app):
     assert await app.store.get_job(ref) == changed
     recovered = await turn_effects.outcome(app, effect)
     assert recovered.kind == "done" and "paused" in recovered.line
-    resume = requested(app, f"Resume job #{ref}")
+    resume = await request_turn(app, 2, thread=8, text=f"Resume job #{ref}")
     await JOBS_TOOL.handler({"action": "list"}, resume)
     assert offered(resume)["action"]["enum"] == ["list", "resume"]
     resume.mark_untrusted()
     assert offered(resume)["action"]["enum"] == ["list"]
     assert "outside content" in await JOBS_TOOL.handler({"action": "resume"}, resume)
     assert await app.store.get_job(ref) == changed
-    assert json.loads(await JOBS_TOOL.handler({"action": "resume"}, requested(app, f"Resume #{ref}")))["status"] == "active"
+    assert json.loads(await JOBS_TOOL.handler({"action": "resume"}, await request_turn(app, 3, thread=8, text=f"Resume #{ref}")))["status"] == "active"
     assert "active now" in (await turn_effects.outcome(app, effect)).line
     assert (await JOBS_TOOL.handler({"action": "pause"}, ctx)).startswith("error:")
     assert (await app.store.get_job(ref))["status"] == "active"
+
+
+@pytest.mark.parametrize("race", ["withdrawn", "another", "disabled", "owner"])
+async def test_job_rechecks_request_and_matching_titles_at_commit(make_app, monkeypatch, race):
+    app = jobs_app(make_app)
+    await create(app)
+    ctx = await request_turn(app, 11, text="Pause Morning digest")
+    await JOBS_TOOL.handler({"action": "list"}, ctx)
+    original = app.store.set_job_status
+
+    async def before_commit(*args, **kwargs):
+        if race == "withdrawn":
+            await app.store.record_message_edit(OWNER, 11, "Never mind.", dom_was_online_and_read=False)
+        elif race == "another":
+            await create(app)
+        elif race == "disabled":
+            app.config = app.config.model_copy(update={"jobs": app.config.jobs.model_copy(update={"enabled": False})})
+        else:
+            app.store.owner_id = OWNER + 1
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "set_job_status", before_commit)
+    result = await JOBS_TOOL.handler({"action": "pause"}, ctx)
+    assert all(row["status"] == "active" for row in await app.store.list_jobs())
+    assert result.startswith("error:")

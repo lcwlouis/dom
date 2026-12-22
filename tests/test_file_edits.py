@@ -538,3 +538,98 @@ async def test_shared_file_observation_cannot_move_to_a_new_request_in_the_same_
     fresh = replace(await request_turn(app, 82, text=ASK), file_reads=turn.file_reads)
     assert await OWNER_FILES_TOOL.handler(bound, fresh) == NOT_SELECTED
     assert on_disk(tree) == BEFORE
+
+
+@pytest.mark.parametrize("text,path", [
+    ("In notes.md and other.md change one Saturday to gallery.", "notes.md"),
+    ("Compare notes.md with other.md.", "other.md"),
+    ("Read notes.md and save as copy.md", "notes.md"),
+    ("Change notes.md from beach to gallery", "other.md"),
+    ("What is in notes.md?", "notes.md"),
+])
+async def test_a_path_cannot_pick_among_files_or_bypass_a_read(make_app, text, path):
+    app, tree = await started(make_app, **{"other.md": BEFORE})
+    model = Model(content_only(path=path), reply(said("please clarify.")))
+    await ask(app, model, text)
+    assert on_disk(tree) == on_disk(tree, "other.md") == BEFORE
+    assert tool_result(model.requests[1]).startswith("error:")
+
+
+async def test_a_path_cannot_resolve_an_ambiguous_request_after_reading(make_app):
+    app, tree = await started(make_app, **{"other.md": BEFORE})
+    model = Model(do(READ), content_only(path="notes.md"), reply(said("please clarify.")))
+    await ask(app, model, "In notes.md and other.md change one Saturday to gallery.")
+    assert on_disk(tree) == on_disk(tree, "other.md") == BEFORE
+    assert tool_result(model.requests[2]).startswith("error:")
+
+
+async def test_withdrawal_while_recording_file_checkpoint_prevents_write(make_app, monkeypatch):
+    app, tree = await started(make_app)
+    original = app.store.checkpoint_effect
+
+    async def checkpoint(*args, **kwargs):
+        await original(*args, **kwargs)
+        await app.store.record_message_edit(OWNER, 1, "Leave it alone.", dom_was_online_and_read=False)
+
+    monkeypatch.setattr(app.store, "checkpoint_effect", checkpoint)
+    model = Model(do(READ), content_only(), reply(said("leaving it alone.")))
+    await ask(app, model)
+    assert offered(model.requests[1]) and on_disk(tree) == BEFORE
+    assert tool_result(model.requests[2]).startswith("error:")
+
+
+async def test_new_file_can_be_created_by_name(make_app):
+    app, tree = await started(make_app)
+    model = Model(content_only(path="plan.md"), reply(said("saved it.")))
+    await ask(app, model, "Create plan.md with the itinerary")
+    assert on_disk(tree, "plan.md") == AFTER
+
+
+@pytest.mark.parametrize("text,path", [
+    ("Create plan.md with the itinerary", "shared/plan.md"),
+    ("Change the dinner on missing.md", "missing.md"),
+    ("Review the words 'edit notes.md' for me.", "notes.md"),
+])
+async def test_edit_cannot_create_a_missing_source_or_choose_a_different_folder(make_app, text, path):
+    app, tree = await started(make_app)
+    model = Model(do(READ), content_only(path=path), reply(said("please check.")))
+    await ask(app, model, text)
+    assert tool_result(model.requests[2]).startswith("error:")
+    assert on_disk(tree) == BEFORE and not (tree.root / "shared" / "plan.md").exists()
+    assert not (tree.root / "missing.md").exists()
+
+
+async def test_a_quoted_if_is_content_not_a_condition(make_app):
+    app, tree = await started(make_app)
+    model = Model(do(READ), content_only(BEFORE + "if it rains"), reply(said("saved.")))
+    await ask(app, model, 'Append "if it rains" to notes.md')
+    assert on_disk(tree) == BEFORE + "if it rains"
+
+
+async def test_copy_never_replaces_a_new_destination_arriving_while_staging(make_app, monkeypatch):
+    app, tree = await started(make_app)
+    original = Tree._stage
+
+    def stage(parent, data):
+        temp = original(parent, data)
+        (tree.root / "copy.md").write_text("another version")
+        return temp
+
+    monkeypatch.setattr(Tree, "_stage", staticmethod(stage))
+    model = Model(do(READ), content_only(path="copy.md"), reply(said("please check.")))
+    await ask(app, model, "Read notes.md and save it as copy.md")
+    assert on_disk(tree, "copy.md") == "another version" and on_disk(tree) == BEFORE
+    assert tool_result(model.requests[2]).startswith("error:") and not leftovers(tree)
+
+
+@pytest.mark.parametrize("text", [
+    "In notes.md, tell me what would happen if you change Saturday to gallery.",
+    "Would it be better to edit notes.md to say museum?",
+    "If it rains, change notes.md to say museum.",
+    "Does notes.md say 'change Saturday to gallery'?",
+])
+async def test_hypothetical_or_quoted_changes_are_read_only(make_app, text):
+    app, tree = await started(make_app)
+    model = Model(do(READ), content_only(), reply(said("please clarify.")))
+    await ask(app, model, text)
+    assert on_disk(tree) == BEFORE and not offered(model.requests[1])

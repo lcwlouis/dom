@@ -291,6 +291,8 @@ async def _draft(args: dict, ctx: TurnCtx) -> str:
     if not spec.get("none"):
         state = "records" if spec.get("records") else "counter" if spec.get("shared_state") else "none"
         needs = (ctx.chat_id, spec.get("scope"), state, spec.get("image_intake", "none"))
+        if preflight and ctx.artifact_request is not None and not await ctx.owner_request_stands():
+            return "error: Not started: the request changed. Confirm what the owner wants and check the page again."
         if not preflight or preflight != needs or time.monotonic() >= expires:
             return ("error: Not started: call page_capabilities in this owner turn before drafting a page. "
                     "Use the requested scope, state and image intake unchanged. A check is valid for one draft "

@@ -36,8 +36,9 @@ one-off reminders move with it once. You can also name one without a reply, by i
 "move", or by its id.
 
 Dom's code picks the reminder or goal from your message, so the model only fills in the time. This needs exactly one
-match. If your message fits two, or none, Dom works from the list as before or asks which one you mean. Before he saves,
-he checks again that you haven't edited or deleted your message and that nothing about the reminder or goal has changed.
+match. If your message fits two, ask for the list and use the ID. A question about when a named reminder or goal
+is due keeps the change tools off for that request. Before Dom saves, he checks for edits, deletions and follow-up
+messages and checks that nothing about the reminder or goal has changed.
 If something has, he changes nothing and tells you. One message makes one change, so send another to move it again. A
 one-off reminder that has already gone off can't be moved: ask for a new one.
 
@@ -60,8 +61,8 @@ A scheduled job is a small piece of work Dom does on a schedule and sends to you
 ### Set it up
 
 To pause or resume a job in your DM, use its exact title or ID, such as “Pause the Morning digest job” or
-“Resume #j0123456789abcde”. If two jobs share a title, use the ID. If the job changed while you were talking,
-check its new state before asking again. Asking about a job or listing jobs never changes its schedule.
+“Resume #j0123456789abcde”. If two jobs share a title, use the ID. Dom checks your request and the matching jobs
+again when he saves the change. Asking about a job or listing jobs never changes its schedule.
 
 After downtime, Dom considers the latest scheduled time for each active job. He can catch it up once within three hours.
 After that, Jobs records it as missed. Earlier times from the outage are skipped. Jobs also shows whether an interrupted

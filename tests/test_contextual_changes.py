@@ -919,6 +919,20 @@ async def test_ambiguous_time_change_cannot_be_solved_by_guessing_an_id(make_app
     assert snapshot(app) == before and result.startswith("error:")
 
 
+async def test_a_newer_correction_stops_the_selected_move(make_app):
+    app = make_app()
+    await remind(app)
+    ctx, _ = await turn(app, 1, "move Water the ferns to 6pm")
+    await request_turn(app, 2, text="No, leave it alone.")
+
+    async def latest():
+        return await app.dispatch._owner_words_now(OWNER, None, True)
+
+    before = snapshot(app)
+    result = await ask(app, replace(ctx, owner_words_now=latest), {"when": SIX})
+    assert snapshot(app) == before and result.startswith("error:")
+
+
 async def test_plain_goal_update_uses_the_same_receipt_and_cannot_retarget(make_app):
     app = make_app()
     first, second = await goal(app), await goal(app, "New goal")
@@ -930,3 +944,21 @@ async def test_plain_goal_update_uses_the_same_receipt_and_cannot_retarget(make_
     before = snapshot(app)
     assert (await ask(app, ctx, {**args, "goal_id": second["public_id"]}, "goals")).startswith("error:")
     assert snapshot(app) == before
+
+
+@pytest.mark.parametrize("kind,question", [
+    ("reminder", "When is the Water the ferns reminder?"),
+    ("reminder", "What time is Water the ferns?"),
+    ("goal", "When is Finish the kite due?"),
+    ("goal", "Is my goal Finish the kite overdue?"),
+])
+async def test_a_status_question_by_name_is_read_only_without_a_card_or_id(make_app, kind, question):
+    app = make_app()
+    row = await remind(app) if kind == "reminder" else await goal(app)
+    ctx, _ = await turn(app, 1, question)
+    before = snapshot(app)
+    args = ({"action": "update", "id": row["public_id"], "when": SIX} if kind == "reminder" else
+            {"action": "update", "goal_id": row["public_id"], "target_date": "2026-02-08"})
+    response = await ask(app, ctx, args, "remind" if kind == "reminder" else "goals")
+    assert snapshot(app) == before and receipts(app) == []
+    assert not ctx.contextual and response.startswith("error:")

@@ -88,10 +88,18 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
         return f"error: action must be one of {', '.join(actions)}"
     path = args.get("path") or ""
     selected = args.get(_VERSION) if action == "write" else None
+    named_write = False
     if action == "write":
         guarded = ctx.file_reads.request is not None or _VERSION in args
         if "path" not in args or (guarded and not _is_selected(args, ctx)):
             return NOT_SELECTED
+        words = unicodedata.normalize("NFC", "\n".join(ctx.owner_texts or ()))
+        named_write = ctx.answers_owner_request() and bool(_FILE_NAME.search(words))
+        if named_write and selected is None:
+            # An explicit path can create a named destination ("save as copy.md"). It cannot overwrite a
+            # source, choose between two files or quietly retarget a read-only question to another path.
+            if not isinstance(path, str) or not path or len(path) > 1000 or not _change_requested(words, path, creating=True):
+                return NOT_SELECTED
     try:
         if action == "list":
             listing = await asyncio.to_thread(tree.list, path)
@@ -117,7 +125,14 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
             checkpoint = await asyncio.to_thread(_file_checkpoint, tree, action, path, args)
             await app.store.checkpoint_effect("files", checkpoint)
         if action == "write":
-            size = await asyncio.to_thread(tree.write_text, path, args.get("content"), *([selected] if selected else []))
+            if selected is not None and await asyncio.to_thread(_owner_named, tree, words) != path:
+                return NOT_SELECTED
+            if (selected is not None or named_write) and not await ctx.owner_request_stands():
+                return "error: The owner's request changed. Nothing was saved. Ask what they want now."
+            if named_write and selected is None:
+                size = await asyncio.to_thread(tree.write_text, path, args.get("content"), create_only=True)
+            else:
+                size = await asyncio.to_thread(tree.write_text, path, args.get("content"), *([selected] if selected else []))
             line = f"wrote {size} bytes to {path}"
         elif action == "move":
             await asyncio.to_thread(tree.move, path, args.get("to") or "")
@@ -230,22 +245,30 @@ _FILE_NAME = re.compile(
 )
 
 
-def _mention(path: str) -> re.Pattern[str]:
+def _mention(path: str, *, full_only: bool = False) -> re.Pattern[str]:
     """`path` written out in full, or its bare file name, as a word of its own and not a part of another path."""
-    full, name = re.escape(path), re.escape(PurePosixPath(path).name)
-    return re.compile(rf"(?<![\w./\\~-])(?:(?:/?workspace/|\./)?{full}|{name})(?![\w/\\-]|\.\w)", re.IGNORECASE)
+    full = re.escape(path)
+    name = "" if full_only else "|" + re.escape(PurePosixPath(path).name)
+    return re.compile(rf"(?<![\w./\\~-])(?:(?:/?workspace/|\./)?{full}{name})(?![\w/\\-]|\.\w)", re.IGNORECASE)
 
 
-def _change_requested(words: str, path: str) -> bool:
+def _change_requested(words: str, path: str, *, creating: bool = False) -> bool:
     """A file name, even one like 'edit.md', is not a request to change it."""
-    text = _mention(unicodedata.normalize("NFC", path)).sub(" ", unicodedata.normalize("NFC", words)).casefold()
-    if re.search(r"\b(?:don['’]?t|do not|without|never|no changes?|read[ -]?only|leave it alone)\b", text):
+    # A new file has no observed path. A bare name must never supply a destination in a different folder.
+    mention = _mention(unicodedata.normalize("NFC", PurePosixPath(path).as_posix()), full_only=creating)
+    text, count = mention.subn(" ", unicodedata.normalize("NFC", words))
+    if not count:
         return False
-    if re.match(r"\s*(?:what|why|how|when|where|who|should|did|would it)\b", text):
+    text = re.sub(r"""(?<!\w)'[^'\n]*'(?!\w)|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’""", " ", text).casefold()
+    if re.search(r"\b(?:don['’]?t|do not|without|never|no changes?|read[ -]?only|leave it alone|if|unless|whether)\b", text):
         return False
+    if re.match(r"\s*(?:what|why|how|when|where|who|should|did|does|do|is|are|would it)\b", text):
+        return False
+    if creating:
+        return bool(re.search(r"\b(?:create|write|save|copy|make|export|generate)\b", text))
     return bool(re.search(
         r"\b(?:edit|change|update|fix|revise|replace|rewrite|append|insert|add|remove|correct|amend|save|write|"
-        r"format|reformat|tidy|shorten|expand|rename|make|set|sort|translate|reorder|clean up)\b", text,
+        r"format|reformat|tidy|shorten|expand|rename|make|create|export|set|sort|translate|reorder|clean up)\b", text,
     ))
 
 

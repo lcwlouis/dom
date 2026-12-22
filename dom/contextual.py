@@ -133,6 +133,7 @@ _READ_ONLY = re.compile(
     r"^(?:what|when|why|how|which|who|did|does|was|has|have|is|are|ok(?:ay)? thanks|thanks|thank you)\b"
     r"|\b(?:don't|do not|never|no need to|leave it|keep it|can you tell me)\b"
 )
+_SCHEDULE_QUESTION = re.compile(r"\b(?:when|what time|reminders?|goals?|due|overdue|scheduled|deadline)\b")
 _SHORT_TIME = re.compile(
     r"^(?:(?:actually|no|please|instead|at|on|to|in|by|next|remind me at)[, ]+)*"
     r"(?:\d|(?:a|an) (?:minute|hour|day|week|month|year)\b|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half)\b"
@@ -188,14 +189,27 @@ def _own(row: sqlite3.Row, owner: int) -> bool:
                 and not row["is_bot"] and not row["forwarded"] and not row["is_command"])
 
 
+def current_request(conn: sqlite3.Connection, owner: int, request: StoredMessage) -> sqlite3.Row | None:
+    """An edit, deletion or replacement in Telegram invalidates a selection made from the earlier text."""
+    row = _message(conn, owner, request.msg_id)
+    if (row is not None and _own(row, owner) and row["id"] == request.id
+            and all(row[key] == getattr(request, key) for key in ("text", "reply_to_msg_id", "thread_id"))):
+        return row
+    return None
+
+
 def _plain(text: str) -> str:
     return " ".join(text.translate(_QUOTES).casefold().split())
+
+
+def _look_for_names(text: str) -> bool:
+    return bool(_RETIME.search(text) or (_READ_ONLY.search(text) and _SCHEDULE_QUESTION.search(text)))
 
 
 def _named(conn: sqlite3.Connection, owner: int, text: str) -> set[tuple[str, str]]:
     """The live reminders and goals whose whole wording is in `text`. The longest go first and are taken out, so "call
     mum back" is not also "call mum". Two with the same words are both found, which is one too many."""
-    if not _RETIME.search(text):
+    if not _look_for_names(text):
         return set()
     worded: dict[str, set[tuple[str, str]]] = {}
     for kind, sql, args in (
@@ -238,10 +252,8 @@ def _row(conn: sqlite3.Connection, owner: int, kind: str, public_id: str) -> dic
 
 def _target(conn: sqlite3.Connection, owner: int, request: StoredMessage, beside: Iterable[int]) -> tuple[str, str]:
     """The one kind and public id the request points at, as the messages stand now."""
-    row = _message(conn, owner, request.msg_id)
-    if row is None or row["id"] != request.id or not _own(row, owner) or any(
-        row[key] != getattr(request, key) for key in ("text", "reply_to_msg_id", "thread_id")
-    ):
+    row = current_request(conn, owner, request)
+    if row is None:
         raise Refused(EDITED)
     found = _points_at(conn, owner, row)
     if found:  # the newest message must point at it itself; an earlier unread one may only agree
@@ -373,7 +385,7 @@ async def offered(
 ) -> Offer:
     """What this turn offers for the owner's message, and the note line that goes with it."""
     text = _plain(request.text or "")
-    if not request.reply_to_msg_id and not (_ID.search(text) or _RETIME.search(text)):
+    if not request.reply_to_msg_id and not (_ID.search(text) or _look_for_names(text)):
         return Offer()
     beside = tuple(msg_id for msg_id in unread if msg_id is not None and msg_id != request.msg_id)
     words = _ID.sub("", text).lstrip("# ,:")
@@ -388,7 +400,7 @@ async def offered(
         try:
             kind, public_id = _target(conn, owner_id, request, beside)
         except Ambiguous:
-            return Offer(note=NOT_ONE, date_only=True) if wants_time else Offer()
+            return Offer(note=NOT_ONE, date_only=True) if wants_time else Offer(date_only=read_only and date_only)
         except Refused:
             return Offer()
         if not wants_time:
@@ -510,6 +522,8 @@ async def run(handler: Callable[[dict, TurnCtx], Awaitable[str]], args: dict, ct
     try:
         change, plain = _change(args, ctx, kind)
         await ctx.store.pac_read(change.check)
+        if ctx.owner_words_now is not None and not await ctx.owner_request_stands():
+            raise Refused(EDITED)
         if change.action.kind == "goal" and change.value < ctx.reminders.today().isoformat():
             raise Refused(f"that date has already gone. {NOTHING} Ask the owner which date they mean.")
         return await handler(plain, replace(ctx, change=change))

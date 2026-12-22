@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import TYPE_CHECKING
+
+from dom.contextual import current_request
 
 if TYPE_CHECKING:
     from dom.tools import Tool, TurnCtx
@@ -55,6 +58,7 @@ class JobSelection:
     action: str | None = None
     ref: str | None = None
     stamp: str | None = None
+    title: str | None = field(default=None, repr=False)
     expires: float = 0
 
     async def select(self, ctx: TurnCtx, rows: list[dict] | None = None) -> None:
@@ -68,6 +72,7 @@ class JobSelection:
         matches = _matches(await ctx.store.list_jobs() if rows is None else rows, name)
         if len(matches) == 1 and matches[0]["status"] == ("active" if verb == "pause" else "paused"):
             self.ref, self.stamp = matches[0]["public_id"], matches[0]["updated_at"]
+            self.title = matches[0]["title"]
             self.action = verb
             self.expires = monotonic() + 300
 
@@ -101,22 +106,32 @@ class JobSelection:
             return "error: No matching job change. Ask the owner to name one active job to pause or paused job to resume."
         if args.keys() - {"action", "job_id"} or args.get("job_id", self.ref) != self.ref:
             return "error: Only the selected job can change. Send the action alone."
-        # Consume before yielding. Two calls in the same batch cannot both apply the change.
-        self.action = None
         target = _target(ctx)
-        jobs = _matches(await ctx.store.list_jobs(), target[1]) if target else []
         stopped = "paused" if action == "pause" else "resumed"
-        stale = f"error: Job #{self.ref} changed, so it was not {stopped}. Check the jobs list and ask again."
-        if (len(jobs) != 1 or jobs[0]["public_id"] != self.ref or jobs[0]["updated_at"] != self.stamp
-                or jobs[0]["status"] != ("active" if action == "pause" else "paused")):
+        stale = f"error: The request or job #{self.ref} changed, so it was not {stopped}. Check the jobs list and ask again."
+        if not target or not ctx.app.config.jobs.enabled:
             return stale
-        if (not ctx.is_owner_dm() or not ctx.app.config.jobs.enabled or self.request != ctx.request_key()
-                or monotonic() >= self.expires or (ctx.tainted and action == "resume")):
+
+        # Consume before yielding. Check the title and authorization inside the same transaction as the
+        # version check and the write. A second matching job need not change the first job's timestamp.
+        self.action = None
+        if ctx.owner_words_now is not None and not await ctx.owner_request_stands():
             return stale
+
+        def still_selected(conn: sqlite3.Connection) -> bool:
+            if (self.request != ctx.request_key() or _target(ctx) != target or ctx.store.owner_id != ctx.owner_id
+                    or not ctx.app.config.jobs.enabled or monotonic() >= self.expires or (ctx.tainted and action == "resume")
+                    or current_request(conn, ctx.owner_id, ctx.artifact_request) is None):
+                return False
+            rows = [dict(row) for row in conn.execute("SELECT public_id, title, status FROM jobs")]
+            found = _matches(rows, target[1])
+            return (len(found) == 1 and found[0]["public_id"] == self.ref
+                    and found[0]["status"] == ("active" if action == "pause" else "paused"))
+
         change = ctx.app.scheduled.pause if action == "pause" else ctx.app.scheduled.resume
         try:
-            if not await change(self.ref, expected=self.stamp):
+            if not await change(self.ref, expected=self.stamp, guard=still_selected):
                 return stale
         except ValueError as exc:
             return f"error: {exc}"
-        return {"id": self.ref, "title": jobs[0]["title"], "status": "paused" if action == "pause" else "active"}
+        return {"id": self.ref, "title": self.title, "status": "paused" if action == "pause" else "active"}

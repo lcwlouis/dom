@@ -296,11 +296,12 @@ class JobsMixin:
     async def set_job_status(
         self, job_id: int, expected: str, status: str, reason: str, at: str, *,
         active_limit: int | str = "unlimited", event: str = "",
+        guard: Callable[[sqlite3.Connection], bool] | None = None,
     ) -> bool:
         def update() -> bool:
             with self._tx() as conn:
                 row = conn.execute("SELECT status, public_id FROM jobs WHERE id = ? AND updated_at = ?", (job_id, expected)).fetchone()
-                if row is None:
+                if row is None or (guard is not None and not guard(conn)):
                     return False
                 if status == "active" and row["status"] != "active":
                     self._check_job_count(conn, active_limit)

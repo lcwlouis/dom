@@ -13,6 +13,7 @@ from dom.scheduled import JobSpec
 from dom.turn_ledger import TurnLedger, verify
 from dom.tools import JOBS_TOOL, PROPOSE_JOB_TOOL, REMIND_TOOL
 from dom.review import SERVER
+from test_artifact_journey import request_turn
 from test_owner_events import press
 from test_usage import online
 from test_scheduled_cards import _ctx, jobs_app
@@ -217,7 +218,8 @@ def call(name, args, number=1):
 
 
 async def checked(app, text, calls=(), *, request=None):
-    ctx, ledger = _ctx(app, request=request), TurnLedger()
+    ctx = await request_turn(app, 1, text=request) if request else _ctx(app)
+    ledger = TurnLedger()
     tools = {"propose_job": PROPOSE_JOB_TOOL, "jobs": JOBS_TOOL}
     for number, (name, args) in enumerate(calls):
         result = await tools[name].handler(args, ctx)

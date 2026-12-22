@@ -6,9 +6,8 @@ from dataclasses import replace
 import pytest
 
 from dom.agent import _turn_schemas
-from dom.models import StoredMessage
 from dom.plugins import draft_stream, tools
-from dom.tools import TurnCtx
+from test_artifact_journey import request_turn
 from test_desktop_worker import worker_for
 from tghelpers import OWNER
 
@@ -28,11 +27,17 @@ async def setup_turn(make_app, monkeypatch):
         return '{"id":"test"}'
 
     monkeypatch.setattr(tools, "_start_desktop_task", start)
-    msg = StoredMessage(id=1, msg_id=2, chat_id=str(OWNER), sender_user_id=OWNER, text="Make a list",
-                        visibility_scope="owner_dm", authored=True, created_at="2026-12-22T16:00:00Z")
-    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, desktop=app.desktop_worker, app=app,
-                  owner_texts=(msg.text,), owner_texts_unread=True, thread_id=7, artifact_request=msg)
-    return ctx, starts
+    turn = await request_turn(app, 2, thread=7, text="Make a list")
+    return replace(turn, desktop=app.desktop_worker), starts
+
+
+async def test_edited_page_request_stops_after_check_before_queuing_a_build(make_app, monkeypatch):
+    turn, starts = await setup_turn(make_app, monkeypatch)
+    await tools.PAGE_CAPABILITIES_TOOL.handler(CHECK, turn)
+    await turn.store.record_message_edit(OWNER, 2, "No page after all", dom_was_online_and_read=False)
+    response = await tools.DRAFT_PLUGIN_TOOL.handler({**BASE, "page": MONEY}, turn)
+    assert not starts and "Not started" in response
+    assert turn.page_preflight.needs is None
 
 
 def parameters(ctx):

@@ -232,6 +232,17 @@ async def test_an_edited_request_no_longer_backs_the_pick(setup):
     assert not await app.desktop_permissions.pending_requests()
 
 
+async def test_follow_up_while_reading_calendar_invalidates_the_original_pick(setup):
+    app, fake, ctx = await calendar_turn(setup, "Move Dentist to 3pm", dentist())
+    await request_turn(app, 2, text="No, leave it alone.")
+
+    async def latest():
+        return await app.dispatch._owner_words_now(OWNER, None, True)
+
+    assert (await change(replace(ctx, owner_words_now=latest), MOVE, _calendar)).startswith("error:")
+    assert not await app.desktop_permissions.pending_requests()
+
+
 async def test_the_full_calendar_call_is_held_to_the_version_that_was_listed(setup):
     app, fake, ctx = await calendar_turn(setup, "Move Dentist to 3pm", dentist(etag='"v1"'))
     fake.events[0]["etag"] = '"v2"'

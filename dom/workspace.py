@@ -374,9 +374,11 @@ class Tree:
             raise
         return name
 
-    def write_text(self, rel: str, content: str, expected: str | None = None) -> int:
+    def write_text(
+        self, rel: str, content: str, expected: str | None = None, *, create_only: bool = False,
+    ) -> int:
         """Create or replace a text file. The new content is staged and moved over, so a crash leaves the old file.
-        With `expected` (a version from `observe_text`) it only replaces that version, checked right before the move."""
+        A supplied version must still match just before the move. A create-only write can never replace a file."""
         if not isinstance(content, str) or len(content) > MAX_WRITE_CHARS:
             raise WorkspaceError(f"Write at most {MAX_WRITE_CHARS // 1000} thousand characters at a time.")
         data = content.encode("utf-8")
@@ -389,12 +391,20 @@ class Tree:
                 existing = None
             if existing is not None and not stat.S_ISREG(existing.st_mode):
                 raise WorkspaceError("That name is taken by something that is not a file.")
+            if create_only and existing is not None:
+                raise WorkspaceError("That file exists. Read the one file the owner wants to edit before replacing it.")
             self._room(len(data) - (existing.st_size if existing is not None else 0))
             temporary = self._stage(parent, data)
             try:
                 if expected is not None:
                     self._require_version(parent, name, expected)
-                os.rename(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)  # atomic; it replaces a file
+                if create_only:
+                    # Another writer can have created this destination during staging.
+                    os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+                    with contextlib.suppress(OSError):
+                        os.unlink(temporary, dir_fd=parent)
+                else:
+                    os.rename(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
             except (OSError, WorkspaceError) as error:
                 with contextlib.suppress(OSError):
                     os.unlink(temporary, dir_fd=parent)

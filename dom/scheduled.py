@@ -468,14 +468,18 @@ class ScheduledJobs:
             raise ValueError(issue)
         return await self.app.store.update_job(job["id"], expected, spec.model_dump(), self._now().isoformat())
 
-    async def pause(self, key: str, expected: str | None = None) -> bool:
+    async def pause(
+        self, key: str, expected: str | None = None, *, guard: Callable[[sqlite3.Connection], bool] | None = None,
+    ) -> bool:
         job = await self.app.store.get_job(key)
         return job is not None and await self.app.store.set_job_status(
             job["id"], expected or job["updated_at"], "paused", "owner", self._now().isoformat(),
-            event=f"Paused job #{job['public_id']}." if expected else "",
+            event=f"Paused job #{job['public_id']}." if expected else "", guard=guard,
         )
 
-    async def resume(self, key: str, expected: str | None = None) -> bool:
+    async def resume(
+        self, key: str, expected: str | None = None, *, guard: Callable[[sqlite3.Connection], bool] | None = None,
+    ) -> bool:
         job = await self.app.store.get_job(key)
         if job is None or (expected and expected != job["updated_at"]):
             return False
@@ -484,6 +488,7 @@ class ScheduledJobs:
         return await self.app.store.set_job_status(
             job["id"], expected or job["updated_at"], "active", "", self._now().isoformat(),
             active_limit=self.app.config.jobs.active_limit, event=f"Resumed job #{job['public_id']}." if expected else "",
+            guard=guard,
         )
 
     async def delete(self, key: str, expected: str) -> tuple[bool, str]:

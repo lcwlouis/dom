@@ -414,7 +414,9 @@ container and a remote desktop host never do. The browser profile stays outside 
   message, he can save the change by sending only the new text. Code sets the path and the version he read, and refuses
   the save if the file was changed, replaced, linked or removed since. A name that several files have, a second file
   name in the message, or a name found only in a file's text selects nothing. When a file is selected, the same
-  check applies even if the model repeats the path. To make a separate copy, name both the source and destination.
+  check applies even if the model repeats the path. To make a separate copy, name both the source and a new
+  destination, including its folder. Dom leaves an existing destination alone, even if someone created it
+  while he was preparing the copy.
 - **Links and tricks.** The desktop runs untrusted web content and can leave anything in `/workspace`, so every path
   is walked one directory at a time without following links (`O_NOFOLLOW` against the directory just opened), and only
   regular files and directories are touched. `..`, absolute and hidden paths are refused; links, pipes and devices are

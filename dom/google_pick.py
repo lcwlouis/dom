@@ -213,8 +213,6 @@ async def resolve(ctx: TurnCtx, tool: str, args: dict) -> tuple[Pick | None, str
         fields = fields - {"end"}  # only the full call can set an explicitly requested new end
     if not needs.keys() <= fields <= needs.keys() | may.keys():
         return None, pick.usage
-    request = ctx.artifact_request
-    stands = await ctx.store.unread_human_turn(ctx.owner_id, request.msg_id, request.thread_id)
-    if (not stands or stands[-1].msg_id != request.msg_id or tuple(item.text for item in stands if item.authored) != ctx.owner_texts):
-        return None, "error: the owner edited or removed that message after you read it. Nothing was changed. Ask what they want now."
+    if not await ctx.owner_request_stands():
+        return None, "error: the owner edited or removed that message or sent another. Nothing was changed. Ask what they want now."
     return pick, None

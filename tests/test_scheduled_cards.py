@@ -6,11 +6,11 @@ import pytest
 
 from dom import proposals
 from dom.config import JobsConfig
-from dom.models import StoredMessage
 from dom.reminders import IMPORT_TASK_JOBS_OFF, IMPORT_TASK_UNAVAILABLE, IMPORT_TASK_UNVERIFIED
 from dom.scheduled import JobSpec, schedule_label
 from dom.tools import JOBS_TOOL, PROPOSE_JOB_TOOL, REMIND_TOOL, TurnCtx, enabled_tools
 from dom.review import SERVER
+from test_artifact_journey import request_turn
 from test_memory_import import downtime, private, stage_all
 from test_owner_events import press
 from test_scheduled import BRIEF, Screen, Search
@@ -28,16 +28,10 @@ def jobs_app(make_app, *contents, enabled=True, with_jev=True, with_search=True,
     return app
 
 
-def _ctx(app, scope="owner_dm", chat_id=OWNER, sender_id=OWNER, *, request=None):
+def _ctx(app, scope="owner_dm", chat_id=OWNER, sender_id=OWNER):
     return TurnCtx(
         scope, chat_id, sender_id, app.home, app.store, app.owner_id,
         app.dispatch.presence, app=app, reminders=app.dispatch.reminders,
-        owner_texts=(request,) if request else None, owner_texts_unread=request is not None,
-        reply_turn=request is not None,
-        artifact_request=StoredMessage(
-            id=71, chat_id=str(chat_id), msg_id=81, sender_user_id=sender_id, visibility_scope=scope,
-            text=request, authored=True, created_at=app.dispatch.now().isoformat(),
-        ) if request else None,
     )
 
 
@@ -248,15 +242,15 @@ async def test_propose_job_and_jobs_tools_are_owner_dm_only(make_app):
 
     # Raw integer IDs are rejected; public_id pauses and resumes.
     assert (await JOBS_TOOL.handler({"action": "pause", "job_id": "1"}, _ctx(app))).startswith("error:")
-    paused = json.loads(await JOBS_TOOL.handler({"action": "pause", "job_id": job_ref}, _ctx(app, request=f"pause #{job_ref}")))
+    paused = json.loads(await JOBS_TOOL.handler({"action": "pause", "job_id": job_ref}, await request_turn(app, 1, text=f"pause #{job_ref}")))
     assert paused["status"] == "paused"
-    resumed = json.loads(await JOBS_TOOL.handler({"action": "resume", "job_id": job_ref}, _ctx(app, request=f"resume #{job_ref}")))
+    resumed = json.loads(await JOBS_TOOL.handler({"action": "resume", "job_id": job_ref}, await request_turn(app, 2, text=f"resume #{job_ref}")))
     assert resumed["status"] == "active"
 
     # Resume refuses if search is missing for a job with queries.
-    await JOBS_TOOL.handler({"action": "pause", "job_id": job_ref}, _ctx(app, request=f"pause #{job_ref}"))
+    await JOBS_TOOL.handler({"action": "pause", "job_id": job_ref}, await request_turn(app, 3, text=f"pause #{job_ref}"))
     app.search_client = None
-    assert (await JOBS_TOOL.handler({"action": "resume", "job_id": job_ref}, _ctx(app, request=f"resume #{job_ref}"))).startswith("error:")
+    assert (await JOBS_TOOL.handler({"action": "resume", "job_id": job_ref}, await request_turn(app, 4, text=f"resume #{job_ref}"))).startswith("error:")
 
 
 async def test_import_with_jobs_on_creates_job_card_handles_unsupported_cadence_and_keeps_fact(make_app, browser):
@@ -706,14 +700,14 @@ async def test_the_jobs_tool_will_not_resume_a_job_in_a_turn_that_read_outside_c
     spec = JobSpec(title="Brief", instruction="Send headlines.", queries=[], days=127, at="09:00")
     job = await app.scheduled.create(spec, source="dashboard")
     assert await app.scheduled.pause(job["public_id"])
-    ctx = _ctx(app, request="Pause Brief")
+    ctx = await request_turn(app, 1, text="Pause Brief")
     ctx.mark_untrusted()
     out = await JOBS_TOOL.handler({"action": "resume", "job_id": job["public_id"]}, ctx)
     assert out.startswith("error:") and "outside content" in out
     assert (await app.store.get_job(job["id"]))["status"] == "paused"
     assert not any("Resumed job" in r["text"] for r in app.store._conn.execute("SELECT text FROM messages WHERE role = 'event'"))
     # The owner's own turn resumes it, and a tainted turn may still pause it.
-    assert json.loads(await JOBS_TOOL.handler({"action": "resume", "job_id": job["public_id"]}, _ctx(app, request=f"resume #{job['public_id']}")))["status"] == "active"
+    assert json.loads(await JOBS_TOOL.handler({"action": "resume", "job_id": job["public_id"]}, await request_turn(app, 2, text=f"resume #{job['public_id']}")))["status"] == "active"
     assert json.loads(await JOBS_TOOL.handler({"action": "pause", "job_id": job["public_id"]}, ctx))["status"] == "paused"
 
 
@@ -728,13 +722,13 @@ async def test_pausing_or_resuming_a_job_that_changed_underneath_reports_failure
         return await real(job_id, expected, *args, **kwargs)
 
     app.store.set_job_status = raced
-    out = await JOBS_TOOL.handler({"action": "pause", "job_id": job["public_id"]}, _ctx(app, request=f"pause #{job['public_id']}"))
+    out = await JOBS_TOOL.handler({"action": "pause", "job_id": job["public_id"]}, await request_turn(app, 1, text=f"pause #{job['public_id']}"))
     assert out.startswith("error:") and "not paused" in out
     assert (await app.store.get_job(job["id"]))["status"] == "active"
     app.store.set_job_status = real
     assert await app.scheduled.pause(job["public_id"])
     app.store.set_job_status = raced
-    out = await JOBS_TOOL.handler({"action": "resume", "job_id": job["public_id"]}, _ctx(app, request=f"resume #{job['public_id']}"))
+    out = await JOBS_TOOL.handler({"action": "resume", "job_id": job["public_id"]}, await request_turn(app, 2, text=f"resume #{job['public_id']}"))
     assert out.startswith("error:") and "not resumed" in out
     assert (await app.store.get_job(job["id"]))["status"] == "paused"
     events = [r["text"] for r in app.store._conn.execute("SELECT text FROM messages WHERE role = 'event'")]
