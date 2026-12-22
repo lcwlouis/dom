@@ -14,12 +14,13 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
 from types import EllipsisType
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
@@ -266,6 +267,16 @@ class Reminders:
         self._tick_lock = asyncio.Lock()
         self._delivery_lock = asyncio.Lock()
         self._started_at: datetime | None = None
+        self.wake = asyncio.Event()  # something changed since the scheduler last looked, so it looks again now
+
+    @asynccontextmanager
+    async def _look_again(self) -> AsyncIterator[None]:
+        """Around a write that can make a reminder due sooner, and what tidies up after it. A write whose caller was
+        cancelled may still have been saved, so it counts too; a look with nothing to do is cheap."""
+        try:
+            yield
+        finally:
+            self.wake.set()
 
     @staticmethod
     def _retry_key(reminder_id: int) -> str:
@@ -371,7 +382,7 @@ class Reminders:
         """Run `write`, a store transaction that moves reminders, under the delivery lock, so the scheduler can't claim
         one of them between its read and its write; then drop the moved reminders' delivery and retry state, as `update`
         does."""
-        async with self._delivery_lock:
+        async with self._look_again(), self._delivery_lock:
             result = await write()
             for reminder_id in moved(result):
                 self._deliveries.pop(reminder_id, None)
@@ -456,10 +467,11 @@ class Reminders:
         confirm an identical active reminder and link any new check-in atomically."""
         app = self.app
         text, due, tz = self.plan(when, text, importance, repeat, zone)
-        reminder_id, created = await app.store.create_reminder(
-            app.owner_id, text, due.isoformat(), importance, repeat, self._now().isoformat(), MAX_ACTIVE, source, key,
-            self._key_digest(when, text, importance, repeat, zone), chat_goal=chat_goal,
-        )
+        async with self._look_again():
+            reminder_id, created = await app.store.create_reminder(
+                app.owner_id, text, due.isoformat(), importance, repeat, self._now().isoformat(), MAX_ACTIVE, source, key,
+                self._key_digest(when, text, importance, repeat, zone), chat_goal=chat_goal,
+            )
         if reminder_id is None:
             raise TooManyReminders(f"at most {MAX_ACTIVE} active reminders")
         if not created:
@@ -528,14 +540,17 @@ class Reminders:
                 raise ValueError("The proposed time has passed. You can reject this proposal and set a new reminder.")
         # Approving a card that showed the warning is the owner asking for these words; it lands with the approval.
         as_written = (AS_WRITTEN_PREFIX + text_digest(body["text"]), lambda _: "1") if needs_review(body) else None
-        if held_id is not None:
-            return await self.app.store.release_held_reminder(
-                proposal_id, owner, held_id, due.isoformat(), now.isoformat(), MAX_ACTIVE, kv=as_written, revision=revision,
+        async with self._look_again():
+            if held_id is not None:
+                return await self.app.store.release_held_reminder(
+                    proposal_id, owner, held_id, due.isoformat(), now.isoformat(), MAX_ACTIVE, kv=as_written,
+                    revision=revision,
+                )
+            return await self.app.store.approve_import_reminder(
+                proposal_id, owner, due.isoformat(), now.isoformat(), MAX_ACTIVE,
+                partial(_matches_import, text=body["text"], due=due, repeat=repeat, tz=tz), kv=as_written,
+                revision=revision,
             )
-        return await self.app.store.approve_import_reminder(
-            proposal_id, owner, due.isoformat(), now.isoformat(), MAX_ACTIVE,
-            partial(_matches_import, text=body["text"], due=due, repeat=repeat, tz=tz), kv=as_written, revision=revision,
-        )
 
     async def holds(self, text: str) -> bool:
         """Whether `text` must not be sent word for word: it reads like an instruction and the owner has not asked
@@ -588,7 +603,7 @@ class Reminders:
         """`change` is a contextual call's own check and record (dom.contextual). It is checked first here, so a repeat
         is told apart from a new time, and again in the write's transaction."""
         app = self.app
-        async with self._delivery_lock:
+        async with self._look_again(), self._delivery_lock:
             if change is not None:
                 await app.store.pac_read(change.check)
             previous = await app.store.get_reminder(app.owner_id, reminder_id)
@@ -643,7 +658,7 @@ class Reminders:
             return False, "There is no owner."
         if not expected_created_at:
             return False, STALE_MESSAGE
-        async with self._delivery_lock:
+        async with self._look_again(), self._delivery_lock:
             row = await app.store.get_reminder(owner, reminder_id)
             if row is None:
                 return False, "Reminder not found."
@@ -772,17 +787,27 @@ class Reminders:
             if not await self.app.store.skip_reminder(row["id"], row["due_at"], next_due, wall_time):
                 return
             self._deliveries.pop(row["id"], None)
+        self.wake.set()  # a repeating one has a new time
         log.info("skipped casual reminder %s: overdue since %s", row["id"], row["due_at"])
         await self.app.store.record_owner_event(
             f"Casual reminder #{row['public_id']} was skipped, not sent: it was more than "
             f"{int(CASUAL_STALE.total_seconds() // 3600)} hours overdue ({shorten(row['text'], 120)})."
         )
 
-    async def tick(self, *, startup: bool = False) -> None:
+    async def tick(
+        self, *, startup: bool = False, spawn: Callable[[Coroutine[Any, Any, None]], object] | None = None,
+    ) -> datetime | None:
+        """Deliver what is due and return the next time a reminder or a retry falls due (None: none is ahead). One that
+        is due but held (quiet hours) or being delivered has no such time: the scheduler's regular look finds the first,
+        and the end of a delivery sets `wake`.
+
+        With `spawn` each delivery runs as its own task and the look ends without it, so a slow model call or a Telegram
+        flood wait never holds up the next reminder. `_deliver` claims an occurrence, so two looks cannot send it twice."""
         app = self.app
         owner = app.owner_id
         if owner is None:
-            return
+            return None
+        ahead: list[datetime] = []
         async with self._tick_lock:
             now = self._now()
             if startup and self._started_at is None:
@@ -794,6 +819,9 @@ class Reminders:
             for row in await self.active():
                 due = datetime.fromisoformat(row["due_at"])
                 if due > now:
+                    ahead.append(due)
+                    continue
+                if row["id"] in self._in_flight:
                     continue
                 delivery = self._deliveries.get(row["id"])
                 if delivery is not None and delivery.due_at != row["due_at"]:
@@ -801,8 +829,10 @@ class Reminders:
                     delivery = None
                 if delivery is None and row["importance"] == "critical":
                     if (saved := await self._load_retry_state(row["id"], row["due_at"])) is not None:
-                        self._deliveries[row["id"]] = delivery = saved
+                        # An earlier look's delivery may have claimed this occurrence during the read: its state stands.
+                        delivery = self._deliveries.setdefault(row["id"], saved)
                 if delivery is not None and delivery.retry_at and delivery.retry_at > now:
+                    ahead.append(delivery.retry_at)
                     continue
                 missed = self._started_at is not None and due < self._started_at
                 if row["importance"] == "casual" and missed and self._started_at - due > CASUAL_STALE:
@@ -814,7 +844,21 @@ class Reminders:
                     continue
                 late = missed or now - due > timedelta(minutes=30)
                 pending.append(self._deliver(owner, row, late))
-            await asyncio.gather(*pending)
+            if spawn is None:
+                await asyncio.gather(*pending)
+            else:
+                for delivery_run in pending:
+                    spawn(self._logged(delivery_run))
+        return min(ahead, default=None)
+
+    @staticmethod
+    async def _logged(delivery_run: Coroutine[Any, Any, None]) -> None:
+        """A delivery nobody waits for. One that failed before it claimed its reminder (a store error) is left to the
+        next regular look."""
+        try:
+            await delivery_run
+        except Exception:
+            log.exception("could not check a due reminder")
 
     async def _in_character(self, owner: int, text: str, due_at: str) -> str | None:
         app = self.app
@@ -871,6 +915,8 @@ class Reminders:
                 )
                 delivery = saved if saved is not None else _Delivery(due_at=row["due_at"])
                 self._deliveries[reminder_id] = delivery
+            if delivery.retry_at and delivery.retry_at > self._now():
+                return  # another look's delivery failed since this one was started: its backoff stands
             self._in_flight.add(reminder_id)
 
         try:
@@ -910,6 +956,7 @@ class Reminders:
             return
         finally:
             self._in_flight.discard(reminder_id)
+            self.wake.set()  # a repeat has its next time, a failure its retry
 
         try:
             for message_id, chunk in zip(delivery.sent, delivery.history):

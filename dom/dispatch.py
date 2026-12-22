@@ -98,6 +98,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("dom.dispatch")
 TICK_SECONDS = 60
+REMINDER_SLACK = 0.05  # look this long after a reminder's time, so a timer that fires a hair early never looks twice
 DEBOUNCE_CAP = timedelta(seconds=15)  # a steady stream of messages cannot postpone a turn longer
 MAX_RESTARTS = 2
 MEDIA_WAIT_SECONDS = 15
@@ -1360,12 +1361,28 @@ class Dispatcher:
     async def _run_reminders(self) -> None:
         startup = True
         while True:
+            self.reminders.wake.clear()  # before the look: a change made during it is looked at again
+            due = None
             try:
-                await self.reminders.tick(startup=startup)
+                due = await self.reminders.tick(startup=startup, spawn=self._spawn)
             except Exception:
                 log.exception("could not check reminders")
             startup = False
-            await self.sleep(TICK_SECONDS)
+            await self._wait_for_reminder(due)
+
+    async def _wait_for_reminder(self, due: datetime | None) -> None:
+        """Wait until `due`, or until a change to the reminders. Never longer than a tick, which also catches the end of
+        quiet hours, a clock that jumped, and a reminder another process wrote."""
+        seconds = float(TICK_SECONDS)
+        if due is not None:
+            seconds = min(seconds, max(0.0, (due - self.now()).total_seconds()) + REMINDER_SLACK)
+        waits = [asyncio.create_task(self.sleep(seconds)), asyncio.create_task(self.reminders.wake.wait())]
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for wait in waits:
+                wait.cancel()
+            await asyncio.gather(*waits, return_exceptions=True)
 
     def _t3_update_due(self, local: datetime, habits) -> bool:
         """The T3 Code update check runs in the quiet hours, and not straight after Dom starts."""
