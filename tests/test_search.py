@@ -555,11 +555,21 @@ async def test_chain_stops_at_its_overall_deadline(monkeypatch):
     monkeypatch.setattr(search, "CHAIN_DEADLINE_SECONDS", 0.3)
     monkeypatch.setattr(search, "SEARCH_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(search, "MIN_ATTEMPT_SECONDS", 0.05)
-    seen = []
+    loop = asyncio.get_running_loop()
+    start = now = loop.time()
+    seen, budgets = [], []
 
     async def hang(request):
+        nonlocal now
         seen.append(request.url.host)
-        await asyncio.sleep(5)
+        budgets.append(request.extensions["timeout"]["read"])
+        # Advance to the actual request deadline. The loop should cancel the
+        # suspended transport before the next turn, independent of host load.
+        now += budgets[-1]
+        wake = asyncio.Event()
+        loop.call_soon(wake.set)
+        await wake.wait()
+        pytest.fail("the request was still active past its deadline")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(hang)) as http:
         router = SearchRouter(
@@ -567,11 +577,11 @@ async def test_chain_stops_at_its_overall_deadline(monkeypatch):
             SearchClient(DEEPSEEK_ENDPOINT, "ds-key", http),
             SearchClient(TAVILY_ENDPOINT, "tv-key", http),
         )
-        loop = asyncio.get_running_loop()
-        start = loop.time()
-        with pytest.raises(TimeoutError):
+        with monkeypatch.context() as clock, pytest.raises(TimeoutError):
+            clock.setattr(loop, "time", lambda: now)
             await router.search("python")
-        assert loop.time() - start < 0.6
+        assert now - start == pytest.approx(0.3)
+        assert budgets == pytest.approx([0.2, 0.1])
     assert seen == ["192.0.2.10", "api.deepseek.com"]
 
 
