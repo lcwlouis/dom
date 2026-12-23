@@ -744,13 +744,13 @@ beyond the models listed above.
   off), and what he notices meanwhile is logged as in shadow.
 - **Good and Not this.** For each message Dom starts on his own, `state.db`
   (table `started_messages`) keeps the chat, the time and your rating, and
-  points at the message; its words are not copied, so deleting or forgetting
-  the message takes the topic with it. A topic you turned down goes to the chat
-  model and to Jev only when Dom thinks of starting a message in that same chat
-  (or, for a follow-up said in a group, in that person's own DM), never to
-  another chat. Nobody but you sees the buttons or the ratings. Ratings
-  go with the other Between chats entries, except topics you turned down,
-  which stay until you take them back or forget the chat.
+  points at the message; its words are not copied, so deleting, unsending or
+  forgetting the message takes the topic with it. A topic you turned down goes
+  to the chat model and to Jev only when Dom means to start a message in that
+  same chat, never for another chat. Nobody but you sees the buttons or the
+  ratings. Ratings go with the other Between chats entries, except topics you
+  turned down, which stay until you take them back, the message is deleted, or
+  you forget the chat.
 - **Passing news on.** With `[between_chats] pass_on` in shadow (the default),
   the memory pass that already reads a group may name at most two things said
   there that someone in another approved chat would want to hear, each with

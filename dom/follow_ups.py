@@ -47,6 +47,7 @@ from dom.models import Scope
 from dom.telegram import executor
 from dom.notice import send_notice
 from dom.openers import GROUP_QUIET_PERIOD, LAST_MESSAGE, QUIET_PERIOD, SENT_COUNT, STARTED, _timestamp as _stamp
+from dom.started import UNCHECKED
 from dom.presence import read_habits
 from dom.store.store import CrossChatFull
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -591,9 +592,6 @@ class FollowUps:
             return None
         lessons = [rule["description"] for rule in await store.mind_rules() if rule["description"] and rule["effect"] ==
                    "never" and rule_applies(rule, "follow_up", item["source_chat_id"], item["said_by"], item["target_chat_id"])]
-        # what the owner turned down where it was said or may go (Not this, dom.started)
-        lessons += [f'Don\'t bring this up again: "{topic}"' for topic in await self.app.started.turned_down(
-            item["source_chat_id"], item["target_chat_id"], await self._dm_of(item["said_by"]))]
         verdict = judge(await self._ask_jev(item, lessons), bool(lessons))
         if verdict.unanswered:
             await store.settle_follow_up(item["id"], at, state="open", why=verdict.why, due_at=at + UNANSWERED)
@@ -632,6 +630,16 @@ class FollowUps:
             gone = "the gist names the group or someone in it"  # carried out of the group: no trace of it (as `_take`)
         if gone is not None:
             await store.settle_follow_up(item["id"], at, state="dropped", why=gone, drop_reason=gone, care=care)
+            return None
+        # Not this (dom.started) counts in the chat it was tapped for, so only once it is known where this one goes:
+        # what the owner turned down in someone's DM is never read beside a group's.
+        started = self.app.started
+        why = await started.against(target, [item["gist"]], await started.turned_down(target), self.jev())
+        if why == UNCHECKED:
+            await store.settle_follow_up(item["id"], at, state="open", why=why, due_at=at + UNANSWERED)
+            return None
+        if why is not None:
+            await store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why, care=care)
             return None
         await store.settle_follow_up(item["id"], at, state="acting", why=verdict.why, care=care, target_chat_id=target)
         return {**moved, "state": "acting", "care": care, "updated_at": at.isoformat()}
@@ -690,11 +698,14 @@ class FollowUps:
             why = LATE_WHY
             await self.store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None
-        since = _stamp(item["updated_at"])
-        if await self.store.person_message_times(item["target_chat_id"], since, 1) or await self.store.turned_down_since(
-                (item["source_chat_id"], item["target_chat_id"]), since):
+        if (await self.store.person_message_times(item["target_chat_id"], _stamp(item["updated_at"]), 1)
+                or await self._rated_since(item)):
             return await self._decide(item)
         return item
+
+    async def _rated_since(self, item: dict) -> bool:
+        """Whether the owner turned a topic down where it goes since it was decided (Not this)."""
+        return bool(await self.app.started.turned_down(item["target_chat_id"], _stamp(item["updated_at"])))
 
     async def _send(self, item: dict) -> str | None:
         """Compose and send the follow-up in its chat, as an opener with a reason: Dom's own words, a reply to the
@@ -749,7 +760,8 @@ class FollowUps:
                         return await self._not_live_why()
                     if (gone := await self._gone(item)) is not None:  # a rule saved, say, while he wrote it
                         return f"not sent: {gone}"
-                    if await store.latest_chat_message(chat) != latest or await self.wait_reason(item, self.now()):
+                    if (await store.latest_chat_message(chat) != latest or await self.wait_reason(item, self.now())
+                            or await self._rated_since(item)):
                         return None
                     await dispatch.presence.go_online(chat, habits, minutes)
                     first = True
@@ -764,6 +776,8 @@ class FollowUps:
                             stopped.append(await self._not_live_why())
                         elif (gone := await self._gone(item)) is not None:
                             stopped.append(f"not sent: {gone}")
+                        elif await self._rated_since(item):
+                            stopped.append(None)  # it waits, and Jev looks at it against that topic
                         else:
                             current = await store.latest_chat_message(chat)
                             if (current[0] if current else None) == expected:
@@ -828,7 +842,8 @@ class FollowUps:
             return await self._not_live_why()
         if (gone := await self._gone(item)) is not None:
             return f"not sent: {gone}"
-        if await store.latest_chat_message(chat) != latest or await self.wait_reason(item, self.now()):
+        if (await store.latest_chat_message(chat) != latest or await self.wait_reason(item, self.now())
+                or await self._rated_since(item)):
             return None
         cross = self.dispatch.cross_chat
         try:

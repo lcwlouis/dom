@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime
-from typing import Any, Iterable
+from typing import Any
 
 from dom.store.store import _iso
 
@@ -15,7 +15,12 @@ _SAID = (
     "ON m.id = p.message_id WHERE p.started_id = s.id AND m.is_deleted = 0 AND m.excluded_from_memory = 0 "
     "AND TRIM(m.text) NOT IN ('', '[sticker]', '[gif]') ORDER BY m.id))"
 )
-_GIST = "(SELECT NULLIF(TRIM(gist), '') FROM mind WHERE id = s.mind_id)"
+# Something of it is still in the chat: unsent, deleted or forgotten, a follow-up's gist is no topic either.
+LIVE = (
+    "EXISTS (SELECT 1 FROM started_message_parts p JOIN messages m ON m.id = p.message_id WHERE p.started_id = s.id "
+    "AND m.is_deleted = 0 AND m.excluded_from_memory = 0)"
+)
+_GIST = f"CASE WHEN {LIVE} THEN (SELECT NULLIF(TRIM(gist), '') FROM mind WHERE id = s.mind_id) END"
 _SELECT = f"SELECT s.*, {_SAID} AS text, {_GIST} AS gist FROM started_messages s"
 
 
@@ -58,54 +63,65 @@ class StartedMixin:
 
         await self._run(update)
 
-    async def rate_started(self, started_id: int, verdict: str | None, at: datetime) -> bool:
-        def update() -> bool:
+    async def rate_started(self, started_id: int, verdict: str | None, at: datetime) -> tuple[bool, dict[str, Any] | None]:
+        """Whether it was kept, and the goal whose check-ins it turned off: a goal's check-ins run on its own rhythm, so
+        Not this on one ends that, in the same transaction."""
+        def update() -> tuple[bool, dict[str, Any] | None]:
             with self._tx() as conn:
-                return conn.execute(
-                    "UPDATE started_messages SET verdict = ?, decided_at = ? WHERE id = ?",
+                row = conn.execute(
+                    "UPDATE started_messages SET verdict = ?, decided_at = ? WHERE id = ? RETURNING goal_id",
                     (verdict, _iso(at) if verdict else None, started_id),
-                ).rowcount == 1
+                ).fetchone()
+                if row is None or verdict != "not_this" or row[0] is None:
+                    return row is not None, None
+                goal = conn.execute(
+                    "UPDATE goals SET check_in_rhythm = '', updated_at = ? "
+                    "WHERE id = ? AND status = 'active' AND check_in_rhythm != '' RETURNING *", (_iso(at), row[0]),
+                ).fetchone()
+                if goal is None:
+                    return True, None
+                conn.execute(
+                    "INSERT INTO goal_history (goal_id, kind, note, source, created_at) VALUES (?, 'edited', ?, 'owner', ?)",
+                    (goal["id"], goal["text"][:300], _iso(at)),
+                )
+                return True, dict(goal)
 
         return await self._run(update)
 
-    async def rated_started(self, chats: Iterable[int], verdict: str, limit: int) -> list[dict[str, Any]]:
-        """The newest rated ones in these chats, newest first, that still have words."""
-        ids = sorted(set(chats))
-
+    async def rated_started(
+        self, chat_id: int, verdict: str, limit: int, since: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """The newest rated ones in this chat (since a time), newest first, that still have words."""
         def select() -> list[dict[str, Any]]:
             return [dict(row) for row in self._conn.execute(
-                f"SELECT * FROM ({_SELECT} WHERE s.verdict = ? AND s.chat_id IN ({','.join('?' * len(ids))})) "
+                f"SELECT * FROM ({_SELECT} WHERE s.verdict = ? AND s.chat_id = ? AND s.decided_at >= ?) "
                 "WHERE text IS NOT NULL OR gist IS NOT NULL ORDER BY decided_at DESC, id DESC LIMIT ?",
-                (verdict, *ids, limit),
+                (verdict, chat_id, "" if since is None else _iso(since), limit),
             )]
 
-        return await self._run(select) if ids else []
-
-    async def turned_down_since(self, chats: Iterable[int], since: datetime) -> bool:
-        ids = sorted(set(chats))
-        return bool(ids) and await self._run(lambda: self._conn.execute(
-            f"SELECT 1 FROM started_messages WHERE verdict = 'not_this' AND decided_at > ? "
-            f"AND chat_id IN ({','.join('?' * len(ids))}) LIMIT 1", (_iso(since), *ids),
-        ).fetchone()) is not None
+        return await self._run(select)
 
     async def started_log(self, limit: int) -> list[dict[str, Any]]:
-        """For the dashboard, newest first: the newest `limit`, and every one turned down however old."""
+        """For the dashboard, newest first: every one the owner rated, however old, and the newest `limit` he didn't."""
         def select() -> list[dict[str, Any]]:
             return [dict(row) for row in self._conn.execute(
                 f"SELECT r.*, c.title AS chat_title, c.chat_type FROM ({_SELECT}) r "
                 "JOIN chats c ON c.chat_id = CAST(r.chat_id AS TEXT) "
-                "WHERE (r.text IS NOT NULL OR r.gist IS NOT NULL) AND (r.verdict = 'not_this' OR r.id IN "
-                "(SELECT id FROM started_messages ORDER BY id DESC LIMIT ?)) ORDER BY r.id DESC", (limit,),
+                "WHERE (r.text IS NOT NULL OR r.gist IS NOT NULL) AND (r.verdict IS NOT NULL OR r.id IN "
+                f"(SELECT id FROM ({_SELECT} WHERE s.verdict IS NULL) WHERE text IS NOT NULL OR gist IS NOT NULL "
+                "ORDER BY id DESC LIMIT ?)) ORDER BY r.id DESC", (limit,),
             )]
 
         return await self._run(select)
 
     async def prune_started(self, before: datetime) -> None:
-        """Old ones go, except those turned down: their topics stay turned down until the owner says otherwise."""
+        """Old ones go, except those turned down: their topics stay turned down until the owner says otherwise, or
+        until nothing of the message is left."""
         def delete() -> None:
             with self._tx() as conn:
                 conn.execute(
-                    "DELETE FROM started_messages WHERE sent_at < ? AND verdict IS NOT 'not_this'", (_iso(before),),
+                    f"DELETE FROM started_messages AS s WHERE sent_at < ? AND (verdict IS NOT 'not_this' OR NOT {LIVE})",
+                    (_iso(before),),
                 )
 
         await self._run(delete)

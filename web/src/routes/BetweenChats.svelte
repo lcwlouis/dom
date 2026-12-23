@@ -117,7 +117,7 @@
     <section class="mb-4" aria-labelledby="between-started">
       <h2 id="between-started" class="text-sm font-medium">Messages Dom started</h2>
       <p class="mb-2 text-sm text-muted-foreground">
-        <b class="font-medium">Not this</b> keeps him from starting on that topic in that chat again. He still talks about it if someone brings it up. Only you see this.
+        <b class="font-medium">Not this</b> keeps him from starting on that topic in that chat again. He keeps to the last 30 you turned down there, and still talks about one if someone brings it up. Only you see this.
       </p>
       <ul class="grid gap-2">
         {#each started as message (message.id)}

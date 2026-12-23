@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable
 
 from dom.models import StoredMessage
+from dom.store.started import LIVE as STARTED_LIVE
 from dom.store.store import (
     _MESSAGE_COLUMNS,
     _iso,
@@ -622,5 +623,5 @@ class MindMixin:
         """Old items go, except a follow-up the owner turned down: its gist is the topic (dom.started)."""
         await self._run(
             self._conn.execute, "DELETE FROM mind WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM started_messages s "
-            "WHERE s.mind_id = mind.id AND s.verdict = 'not_this')", (_iso(before),),
+            f"WHERE s.mind_id = mind.id AND s.verdict = 'not_this' AND {STARTED_LIVE})", (_iso(before),),
         )

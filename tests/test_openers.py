@@ -534,20 +534,12 @@ async def test_an_opener_goes_as_before_when_jev_is_down(make_app):
     assert len(app.bot.of("send", OWNER)) == 1
 
 
-async def test_a_goal_check_in_is_not_asked_about(make_app, monkeypatch):
+async def test_a_goal_check_in_is_not_asked_about(make_app):
     """A goal check-in is about the owner's goal by design: Jev is not asked whether it says something."""
     app = make_app(contents=(json.dumps({"bubbles": [{"text": "how's the 5k training going?"}]}),))
     app.dispatch.jev = jev = Jev(substance=substance("empty", 0.99))
-
-    async def due(now):
-        return {"id": 1, "title": "Run a 5k", "kind": "goal"}
-
-    async def recorded(goal_id, at):
-        pass
-
-    monkeypatch.setattr(app.goals, "due_checkin", due)
-    monkeypatch.setattr(app.goals, "record_checkin", recorded)
-    monkeypatch.setattr("dom.openers.checkin_opener_note", lambda goal: "Check in on the goal.")
+    await app.goals.create("Run a 5k", check_in_rhythm="weekly")
+    app.dispatch.now.advance(days=8)
     openers, now = always_try(app)
     await openers.maybe(now())
     assert jev.calls == [] and len(app.bot.of("send", OWNER)) == 1
