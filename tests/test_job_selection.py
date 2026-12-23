@@ -5,7 +5,7 @@ import json
 import pytest
 
 from dom import turn_effects
-from dom.agent import _turn_schemas
+from dom.turn_tools import turn_schemas
 from dom.scheduled import JobSpec
 from dom.store.store import TURN_EFFECT
 from dom.tools import JOBS_TOOL
@@ -21,7 +21,7 @@ async def create(app, title="Morning digest"):
 
 
 def offered(turn):
-    return _turn_schemas({"jobs": JOBS_TOOL}, turn)[0]["function"]["parameters"]["properties"]
+    return turn_schemas({"jobs": JOBS_TOOL}, turn)[0]["function"]["parameters"]["properties"]
 
 
 @pytest.mark.parametrize("question", [

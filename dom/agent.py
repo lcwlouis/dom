@@ -26,10 +26,11 @@ from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
 from dom import style as tone
-from dom.tools import DESKTOP_TASK_CONTROL, JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, FileView, Taint, Tool, TurnCtx
+from dom.tools import JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, FileView, Taint, Tool, TurnCtx
 from dom.turn_ledger import (
-    UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, memory_request, reminder_management_requested, verify,
+    UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, memory_request, verify,
 )
+from dom.turn_tools import TASK_TOOLS, TurnTools
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -458,31 +459,6 @@ def _existing_results(messages: list[dict], offered: dict[str, Tool]):
             functions.clear()
 
 
-def _turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
-    """Only change what the model reads. Execution always uses the original scoped tools."""
-    overrides = {}
-    if offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
-        overrides["desktop_task_control"] = ctx.task_cancel.schema(ctx, DESKTOP_TASK_CONTROL)
-    if offered.get("jobs") is JOBS_TOOL:
-        overrides["jobs"] = ctx.job_selection.schema(ctx, JOBS_TOOL)
-    # A contextual tool is only a schema: its call runs as the tool it is pinned to (`Action.pinned`).
-    if ctx.date_only:
-        for name in ("remind", "goals"):
-            if name in offered:
-                overrides[name] = contextual.list_schema(name)
-    pointed = [item.schema for item in ctx.contextual if item.tool in offered]
-    if "draft_plugin" in offered and "page_capabilities" in offered:
-        from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, checked_draft_schema, draft_before_page_check
-
-        check = ctx.page_preflight
-        if offered["draft_plugin"] is DRAFT_PLUGIN_TOOL and offered["page_capabilities"] is PAGE_CAPABILITIES_TOOL:
-            draft = (checked_draft_schema(*check.needs[1:], money_total=check.money_total)
-                     if check.needs and check.matches(ctx, monotonic())
-                     else draft_before_page_check())
-            overrides["draft_plugin"] = draft
-    return [overrides.get(t.name) or t.openai_schema() for t in offered.values()] + pointed
-
-
 async def run_turn(
     client: ChatClient | FallbackClient,
     messages: list[dict],
@@ -545,7 +521,9 @@ async def run_turn(
     note_request = memory_request(ctx)
     invocation_counts: Counter[tuple[str, str]] = Counter()
     check_media_promises = media_offered is not None or media_nudge or repair_state.media_nudge_withdrawn
-    offered = {t.name: t for t in tools if ctx.scope in t.scopes}
+    toolset = TurnTools(tools, ctx)
+    offered = toolset.offered
+
     def record(function: dict, result: str) -> Receipt:
         invocation = tool_invocation(function)
         invocation_counts[invocation] += 1
@@ -612,43 +590,17 @@ async def run_turn(
         drop_moved()
         tools_called = tools_called or (required_reminder and ledger.reminder_created())
 
-    withdrawn_tools: set[str] = set()
-
     async def restrict_task_tools(*, plugin: bool) -> None:
-        # Starting a task does not ask for reminders or changes to cross-chat rules.
-        # Resolve the same owner intent used by the action verifier before any sibling can run.
-        candidates = {"remind", "between_chats"} if ctx.is_owner_dm() else set()
-        if plugin:
-            candidates.add("message_chat")
-            if not note_request:
-                candidates.add("propose_memory_edit")
-        candidates.intersection_update(offered)
-        if candidates - {"propose_memory_edit"}:
-            await resolve()
-        kinds = {action.kind for action in requested}
-        if required_tool:
-            candidates.discard(required_tool[0])
-        if "remind" in candidates and ("reminder" in kinds or reminder_management_requested(ctx)):
-            candidates.discard("remind")
-        if "rule" in kinds:
-            candidates.discard("between_chats")
-        if "send" in kinds:
-            candidates.discard("message_chat")
-        for name in candidates:
-            offered.pop(name)
-            withdrawn_tools.add(name)
+        await toolset.restrict_for_task(
+            plugin=plugin, note_request=note_request, resolve=resolve, wanted=lambda: (requested, required_tool),
+        )
 
-    task_tools = {"draft_plugin", "page_capabilities", "start_desktop_task"}
-    prior_tasks = [e for e in ledger.entries if e.tool in task_tools]
+    prior_tasks = [e for e in ledger.entries if e.tool in TASK_TOOLS]
     if prior_tasks:
         await restrict_task_tools(plugin=any(e.tool == "page_capabilities" or "plugin_name" in e.facts
                                              for e in prior_tasks))
-    if offered.get("jobs") is JOBS_TOOL:
-        await ctx.job_selection.select(ctx)
-    if offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
-        await ctx.task_cancel.select(ctx)
-    schemas = _turn_schemas(offered, ctx)
-    fingerprint = prompt_fingerprint(messages, schemas)
+    await toolset.open()
+    fingerprint = prompt_fingerprint(messages, toolset.schemas)
     log.info("prompt chat=%s %s", ctx.chat_id, fingerprint)
     turn_log.event(
         "prompt", fingerprint=fingerprint, scope=ctx.scope, messages=len(messages), tools=list(offered),
@@ -714,10 +666,10 @@ async def run_turn(
             ]})
         # A stale parallel call may still be narrated as a prepared card. When
         # the build was the only effect, answer from its receipt in that case.
-        if withdrawn_tools and any(e.tool in withdrawn_tools and e.outcome == "refused" for e in ledger.entries):
+        if toolset.withdrawn and any(e.tool in toolset.withdrawn and e.outcome == "refused" for e in ledger.entries):
             queued = ledger.queued_tasks()
             if (len(queued) == 1 and "plugin_name" in queued[0].facts
-                    and all(e is queued[0] or e.tool == "page_capabilities" or e.tool in withdrawn_tools
+                    and all(e is queued[0] or e.tool == "page_capabilities" or e.tool in toolset.withdrawn
                             and e.outcome == "refused" for e in ledger.entries)):
                 turn_log.step("Queued build receipt")
                 actions = Actions(bubbles=[Bubble(text=QUEUED_BUILD)])
@@ -819,7 +771,7 @@ async def run_turn(
                 # Malformed-answer recovery already withdrew the tools. Keep them withdrawn for this put-back.
                 nudge = completion_put_back(sentence, reply, tools_available=False)
                 try:
-                    fixed = _final(await complete([*turn_history, *nudge], WithheldTools(schemas), on_fallback=on_fallback, repair=True))
+                    fixed = _final(await complete([*turn_history, *nudge], WithheldTools(toolset.schemas), on_fallback=on_fallback, repair=True))
                 except (ModelCallSkipped, ChatBudgetExhausted):
                     raise
                 except Exception as exc:
@@ -854,7 +806,7 @@ async def run_turn(
         nudge = [*turn_history, {"role": "assistant", "content": (reply or {}).get("content") or ""},
                  {"role": "user", "content": request}]
         try:
-            fixed = _final(await complete(nudge, WithheldTools(schemas), on_fallback=on_fallback, repair=True))
+            fixed = _final(await complete(nudge, WithheldTools(toolset.schemas), on_fallback=on_fallback, repair=True))
         except (ModelCallSkipped, ChatBudgetExhausted):
             raise  # a spend or chat cap stops the turn, as it does in every other round
         except Exception as exc:  # the promise is a lesser fault than losing the reply
@@ -883,7 +835,7 @@ async def run_turn(
         nudge = [*messages, {"role": "assistant", "content": (reply or {}).get("content") or ""},
                  {"role": "user", "content": style_request(notes, actions)}]
         try:
-            fixed = _final(await complete(nudge, WithheldTools(schemas), repair=True))
+            fixed = _final(await complete(nudge, WithheldTools(toolset.schemas), repair=True))
         except (ModelCallSkipped, ChatBudgetExhausted):
             # the first answer is whole and already paid for: a cap reached by the optional rewording sends it as is
             log.info("style nudge stopped by a spend cap in chat %s; the first answer goes out", ctx.chat_id)
@@ -1092,18 +1044,12 @@ async def run_turn(
     if google := offered.keys() & {"calendar", "drive"}:
         from dom import google_pick
     for rounds_left in reversed(range(max_steps)):
-        round_tools = offered
-        if required_tool and required_tool[0] == "search" and "web_search" in offered:
-            round_tools = {key: tool for key, tool in offered.items() if key != "web_search"}
-        if repairing and required_tool and required_tool[0] in ("search", "task_mode") and required_tool_missing():
-            # Narrow both the model request and execution for this step only.
-            name = required_tool[0]
-            round_tools = {name: offered[name]}
-        round_schemas = schemas if round_tools is offered else [s for s in schemas if s["function"]["name"] in round_tools]
-        if revision is not None:
-            round_schemas = revision.schemas(round_schemas)
-        if pick is not None and pick.tool in round_tools:
-            round_schemas = [*round_schemas, pick.schema()]
+        # A repair that still needs its search or task mode narrows both the model request and execution for this step only.
+        only_required = bool(repairing and required_tool and required_tool[0] in ("search", "task_mode")
+                             and required_tool_missing())
+        round_tools, round_schemas = toolset.for_step(
+            required_tool, only_required=only_required, revision=revision, pick=pick,
+        )
         try:
             with response_metadata() as metadata:
                 reply = await complete(messages, round_schemas, repair=repairing)
@@ -1136,7 +1082,7 @@ async def run_turn(
                 if required_tool and required_tool[0] == "search":
                     round_tools = {key: tool for key, tool in round_tools.items() if key != "web_search"}
             batch_names = {c["function"]["name"] for c in calls}
-            if task_calls := batch_names & round_tools.keys() & task_tools:
+            if task_calls := batch_names & round_tools.keys() & TASK_TOOLS:
                 # Filter even a copied tool set, before executing the first parallel call.
                 await restrict_task_tools(plugin=bool(task_calls - {"start_desktop_task"}))
                 round_tools = {name: tool for name, tool in round_tools.items() if name in offered}
@@ -1211,7 +1157,7 @@ async def run_turn(
                     refusals[key] += 1
                     stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT
             if task_calls or "desktop_task_control" in batch_names or (offered.get("jobs") is JOBS_TOOL and ctx.job_selection.ref):
-                schemas = _turn_schemas(offered, ctx)
+                toolset.refresh()
             # After tool results the model tends to answer in prose, so say the format again here.
             format_note = "Tool outcomes in order: " + " / ".join(statuses) + ". " + TOOLS_DONE
             if ctx.tainted:
@@ -1313,7 +1259,7 @@ async def run_turn(
         return [*history, {"role": "user", "content": instruction}]
 
     messages = final_history(messages, request)
-    retry = await complete(messages, WithheldTools(schemas), repair=True)
+    retry = await complete(messages, WithheldTools(toolset.schemas), repair=True)
     if (actions := _final(retry)) is not None:
         return await settle(actions, retry, restyle=False, history=messages)
     trace.append("malformed")
@@ -1327,7 +1273,7 @@ async def run_turn(
         turn_log.step("fallback")
         fallback_history = final_history(settled, FINAL_REQUEST)
         try:
-            reply = await complete(fallback_history, WithheldTools(schemas), on_fallback=has_fallback, repair=True)
+            reply = await complete(fallback_history, WithheldTools(toolset.schemas), on_fallback=has_fallback, repair=True)
         except ModelCallSkipped:
             raise
         except Exception as exc:  # the last resort failing is reported below, not raised as a transport error
