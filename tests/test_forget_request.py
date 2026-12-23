@@ -357,6 +357,68 @@ async def test_nothing_is_filed_from_the_request_itself(make_app):
     assert facts(app) == {}
 
 
+@pytest.mark.parametrize("asked_before", [False, True])
+async def test_nothing_is_filed_from_a_request_the_owner_decides(make_app, asked_before):
+    app = await start(make_app)
+    fact = await told(app)  # no Jev, so the owner decides
+    if asked_before:
+        await ask(app, {"fact": fact}, msg=4)
+    await ask(app, {"fact": fact}, more=[
+        {"op": "add", "about": f"person:{FRIEND}", "text": "Fran cannot eat groundnuts", "voice": "said", "msg": 5}])
+    assert set(facts(app)) == {PEANUTS}
+    await service.forget_asked(app, card(app)["id"])
+    assert facts(app) == {}
+
+
+async def test_a_second_request_for_what_just_went_files_nothing(make_app):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    fact = await told(app)
+    await put(app, FRIEND, 4, "forget the peanuts")
+    await ask(app, {"fact": fact}, said="really, forget it", more=[
+        {"op": "forget", "msg": 4, "fact": fact},
+        {"op": "add", "about": f"person:{FRIEND}", "text": "Fran cannot eat groundnuts", "voice": "said", "msg": 5}])
+    assert facts(app) == {}
+
+
+@pytest.mark.parametrize("whose", ["anonymous", "forwarded"])
+async def test_taking_back_what_isnt_plainly_theirs_stops_nothing_else(make_app, whose):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    sender = GROUP if whose == "anonymous" else FRIEND
+    await put(app, GROUP, 1, "we meet on fridays", sender=sender, name="Study Group")
+    if whose == "forwarded":
+        app.store._conn.execute("UPDATE messages SET forwarded = 1 WHERE msg_id = 1")
+    await ask(app, {"told": 1}, GROUP, sender=sender, more=[
+        {"op": "add", "about": "group", "text": "Meets on Fridays", "voice": "said", "msg": 1}])
+    assert "Meets on Fridays" in facts(app) and excluded(app) == set()
+
+
+async def test_a_message_edited_while_jev_reads_it_stays_in_reach(make_app):
+    """What it said then isn't saved; what it says now was never asked about."""
+    app = await start(make_app)
+
+    class Slow(CorrectionJev):
+        async def decide(self, state, questions):
+            app.store._conn.execute("UPDATE messages SET text = 'I live in Oslo' WHERE msg_id = 1")
+            return await super().decide(state, questions)
+
+    app.dispatch.jev = Slow(**SURE)
+    await put(app, FRIEND, 1, "I got fired today")
+    await ask(app, {"told": 1}, said="forget I told you about the job", more=[
+        {"op": "add", "about": f"person:{FRIEND}", "text": "Fran lost their job", "voice": "said", "msg": 1}])
+    assert facts(app) == {} and excluded(app) == {5}
+
+
+async def test_a_message_taken_back_backs_no_other_fact(make_app):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    fact = await told(app)
+    await put(app, FRIEND, 3, "yes still peanuts")
+    await ask(app, {"told": 3}, more=[{"op": "still", "fact": fact, "msg": 3}])
+    assert len(db.sources(app.store._conn, fact)) == 1
+
+
 async def test_jev_reads_the_whole_request_or_the_owner_decides(make_app):
     app = await start(make_app)
     app.dispatch.jev = jev = CorrectionJev(**SURE)

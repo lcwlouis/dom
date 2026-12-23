@@ -251,18 +251,19 @@ def apply(
     # What someone asked to forget goes first, so nothing else in the batch builds on it or saves it again.
     for op in sorted(window.ops, key=lambda op: not forget_request.is_request(op)):
         seq = unit.seq
-        before = (set(out.forgotten), set(out.scrub), set(out.taken_back))
+        before = (set(out.forgotten), set(out.scrub), set(out.taken_back))  # for an op that breaks halfway
         conn.execute("SAVEPOINT memory_op")
         try:
             why = _one(conn, unit, owner_id, scope, chat_id, op, window, out)
         except engine.Refused as refused:
             why = f"refused ({refused.args[0] if refused.args else 'refused'})"
+            out.forgotten, out.scrub, out.taken_back = before
         except (ValueError, OverflowError, sqlite3.Error) as error:
             why = f"failed ({type(error).__name__})"
+            out.forgotten, out.scrub, out.taken_back = before
         if why:
             conn.execute("ROLLBACK TO memory_op")
             unit.seq = seq
-            out.forgotten, out.scrub, out.taken_back = before
         conn.execute("RELEASE memory_op")
         if why:
             out.refused.append(why)
@@ -292,7 +293,7 @@ def _one(
             return "repeats the owner's status"
     msg = model_id(op.get("msg"))
     row, sender = window.messages.get(msg, (None, None)) if msg is not None else (None, None)
-    if isinstance(text, str) and forget_request.repeats(text, row, sender, out):
+    if forget_request.repeats(text, row, sender, out):
         return "someone just asked to forget this"
     changes = model_id(op.get("fact")) if op["op"] != "add" else None
     if held := next((item for item in window.asked if item.holds_fact(changes, text, row)), None):

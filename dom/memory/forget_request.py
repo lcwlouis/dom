@@ -163,25 +163,28 @@ def apply(
     row, sender = window.messages.get(msg, (None, None))
     if row is None or sender is None or msg in window.relayed:
         return "a request to forget needs a person's own message"
-    now = conn.execute("SELECT text, is_deleted FROM messages WHERE id = ?", (row,)).fetchone()
-    if now is None or now[1]:
+    if (now := _text_now(conn, row)) is None:
         return "the request was deleted"
-    same = (now[0] or "") == window.texts.get(row, "")  # else edited while the model or Jev was reading it
+    same = now == window.texts.get(row, "")  # else edited while the model or Jev was reading it
     verdict = window.forgets.get(what, UNSURE)
     if verdict == NO:
         return "nobody asked to forget this"
     sure = verdict == YES and same
     if kind == "told":
+        out.taken_back.add(row)
         told, author = window.messages.get(thing, (None, None))
-        if told is None or author != sender:
+        if told is None or author != sender or sender < 0 or thing in window.relayed:
             return "only what the asker wrote can be taken back"
-        out.taken_back |= {told, row}  # not saved, even when it isn't sure: nothing is lost but a note
-        if sure and sender > 0 and thing not in window.relayed:
-            _leave_out(conn, {told, row})
-            out.forgotten.add((window.texts.get(told, ""), sender))
+        read = window.texts.get(told, "")
+        out.taken_back.add(told)  # not saved, even when it isn't sure: nothing is lost but a note
+        if sure:
+            # Edited since: what it said then still isn't saved, but what it says now is nobody's to hide.
+            _leave_out(conn, {told, row} if _text_now(conn, told) == read else {row})
+            out.forgotten.add((read, sender))
         return ""
     if thing not in window.shown:
         return "a fact this chat wasn't shown"
+    out.taken_back.add(row)  # whoever decides, and whenever: nothing is filed from the request itself
     fact = db.fact_row(conn, thing)
     if fact is None or fact["status"] not in LIVE:
         return "no such current fact"
@@ -190,10 +193,15 @@ def apply(
     label = f"{_name(conn, owner_id, sender, row)} asked Dom to forget something they told him"
     _, words = _erase(conn, [fact, *_earlier(conn, fact)], sender, row, actor="memory_pass", label=label,
                       chat_id=str(chat_id))
-    out.taken_back.add(row)
     out.forgotten |= {(text, sender) for text in words}
     out.scrub |= _unheld(conn, words)
     return ""
+
+
+def _text_now(conn: sqlite3.Connection, row: int) -> str | None:
+    """What a message says at this moment; None once it was deleted."""
+    now = conn.execute("SELECT text FROM messages WHERE id = ? AND is_deleted = 0", (row,)).fetchone()
+    return None if now is None else now[0] or ""
 
 
 def _owners_call(
@@ -357,10 +365,11 @@ def _leave_out(conn: sqlite3.Connection, rows: Iterable[int]) -> None:
             conn.execute("UPDATE cross_chat SET text = ?, reason = '' WHERE mind_id = ?", (engine.FORGOTTEN, item))
 
 
-def repeats(text: str, row: int | None, sender: int | None, out: Outcome) -> bool:
+def repeats(text: Any, row: int | None, sender: int | None, out: Outcome) -> bool:
     """Whether an op of the same pass would save again what was just forgotten: it rests on the request or a message
-    taken back, or it says all of a forgotten wording. Someone else saying the same is theirs to say."""
-    return row in out.taken_back or any(
+    taken back (with words of its own or none, as `still`), or it says all of a forgotten wording. Someone else saying
+    the same is theirs to say."""
+    return row in out.taken_back or isinstance(text, str) and any(
         sender in (None, asker) and fact_match.carries(words, text) for words, asker in out.forgotten
     )
 
