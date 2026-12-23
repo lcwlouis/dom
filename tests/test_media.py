@@ -486,6 +486,8 @@ async def test_voice_never_goes_to_the_chat_model():
 
 async def test_without_a_media_model_a_picture_still_reaches_the_chat_model_but_voice_does_not():
     class FailingStt:
+        resting = False
+
         async def transcribe(self, data, *, mime):
             raise httpx.ConnectError("down")
 

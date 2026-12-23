@@ -241,7 +241,7 @@ class MediaDescriber:
         factory: Callable[[], AsyncContextManager[None]], prompt: str, *, propagate_skip: bool,
         model_turn: AsyncContextManager[None],
     ) -> str | None:
-        if part_type == "input_audio" and self.stt is not None:
+        if part_type == "input_audio" and self._asks_stt():
             try:
                 async with factory():
                     transcript = await self.stt.transcribe(data, mime=mime)
@@ -263,7 +263,7 @@ class MediaDescriber:
         self, kind: str | None, part_type: str, mime: str, data: bytes, prompt: str, *, propagate_skip: bool,
         model_turn: AsyncContextManager[None],
     ) -> str | None:
-        if part_type == "input_audio" and self.stt is not None:
+        if part_type == "input_audio" and self._asks_stt():
             try:
                 transcript = await self.stt.transcribe(data, mime=mime)
                 return transcript if transcript else NO_SPEECH
@@ -290,6 +290,10 @@ class MediaDescriber:
 
     def _media_ready(self) -> bool:
         return self.client is not None and getattr(self.client, "available", True)
+
+    def _asks_stt(self) -> bool:
+        """Speech-to-text hears a voice first, unless it just never answered and the media model can hear it instead."""
+        return self.stt is not None and not (self.stt.resting and self._media_ready())
 
     def _can_describe(self, part_type: str) -> bool:
         return self._media_ready() or (part_type == "image_url" and self.image_reader is not None)

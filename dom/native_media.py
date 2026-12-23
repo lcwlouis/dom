@@ -622,7 +622,10 @@ class NativeMedia:
             return "not transcribed", None
         chat_hears = "audio" in await self.accepted()
         stt = getattr(self.d.app, "stt", None)
-        if not chat_hears and stt is not None:
+        describer = self.d.app.media_describer
+        media_client = describer.client if describer is not None else None
+        media_hears = media_client is not None and await self._hears(media_client)
+        if not chat_hears and stt is not None and not (stt.resting and media_hears):
             try:
                 async with self.d._media_request(chat_id, background=background, source=source):
                     text = await stt.transcribe(audio, mime="audio/mp4", filename="clip.m4a")
@@ -634,11 +637,7 @@ class NativeMedia:
                 return "not transcribed", None
             except Exception as exc:
                 log.warning("local STT failed for a clip in chat %s (%s); falling back", chat_id, type(exc).__name__)
-        describer = self.d.app.media_describer
-        media_client = describer.client if describer is not None else None
-        who = video.listener(
-            media_client is not None and await self._hears(media_client), chat_hears,
-        )
+        who = video.listener(media_hears, chat_hears)
         if who is None:
             return "not transcribed", None
         client = media_client if who == "media" else self.d.app.client

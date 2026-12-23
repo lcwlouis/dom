@@ -368,6 +368,7 @@ The studio isn't set up or didn't answer its health request. Run `dom setup <hom
 
 Speech-to-text is optional. Set `[stt] base_url` to a speech-to-text server on your network and Dom tries it first for
 voice notes, then falls back to `[models.media]`. [Configuration](../reference/configuration.md#speech-to-text).
+After a server takes a voice note and never answers, Dom uses the media model first for a minute.
 Install `ffmpeg` on the machine Dom runs on: Telegram sends voice notes as Ogg, and Dom converts them to MP3 for media models
 that refuse it. The nightly self-test warns when only the fallback works, and fails when nothing can hear a voice note.
 
