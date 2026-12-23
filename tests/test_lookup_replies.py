@@ -52,7 +52,7 @@ async def test_outside_text_keeps_the_original_prompt_order_and_requires_repair(
     note = calls[1]["request"]["messages"][-1]["content"]
     assert note.index(TOOLS_DONE) < note.index(OUTSIDE_RULE)
     assert len(calls) == 3 and "malformed" in out.steps and "plain lookup reply" not in out.steps
-    assert not calls[-1]["request"].get("tools")
+    assert calls[-1]["request"]["tool_choice"] == "none"  # the repair can call nothing
 
 
 ANSWER = "The slowest reply took 4.2 seconds."

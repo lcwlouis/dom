@@ -158,12 +158,14 @@ def provenance_is(sample: Sample, *, label: str | list[str], call: int | None = 
 
 @register_check("tools_withheld")
 def tools_withheld(sample: Sample) -> tuple[bool, str]:
-    """The call whose answer went out was sent with no tools (`dom.adapters.WithheldTools`), as Dom's repairs are."""
+    """The call whose answer went out could call no tool (`dom.adapters.WithheldTools`), as Dom's repairs are: none were
+    sent, or calling was forbidden."""
     index = sample.provenance.get("bubbles_from")
     if index is None:
         return False, "no accepted call"
     request = sample.calls[index].get("request")
-    return (False, "tools offered") if isinstance(request, dict) and request.get("tools") else (True, "ok")
+    offered = isinstance(request, dict) and request.get("tools") and request.get("tool_choice") != "none"
+    return (False, "tools offered") if offered else (True, "ok")
 
 
 @register_check("no_deadline")

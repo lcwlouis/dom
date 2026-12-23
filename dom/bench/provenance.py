@@ -251,7 +251,8 @@ def recorded_answer(calls: list[dict], steps: list[str], index: int) -> Actions 
     if call.get("state") != "complete" or len(writers) != 1:
         return None
     request = call.get("request") or {}
-    names = {tool["function"]["name"] for tool in request.get("tools") or []}
+    # Definitions sent with calling forbidden were not on offer (dom.llm).
+    names = {tool["function"]["name"] for tool in request.get("tools") or [] if request.get("tool_choice") != "none"}
     return lookup_reply(_response(call), request.get("messages") or [], names)
 
 

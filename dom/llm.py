@@ -19,7 +19,7 @@ import httpx
 
 from dom import modalities, turn_log
 from dom.acp import AcpError, acp_clients
-from dom.adapters import ListedModel, WireRequest, adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
+from dom.adapters import ListedModel, WireRequest, WithheldTools, adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
 from dom.config import ACP_ROLES, AUTO_EFFORT, Config, ModelRole, ProviderEndpoint, TruncatedToolCallsError
 from dom.plugins import draft_stream
 from dom.usage import (
@@ -223,6 +223,21 @@ def _effort_refused(response: httpx.Response) -> bool:
     except (httpx.ResponseNotRead, UnicodeDecodeError):
         return False
     return any(word in text for word in ("effort", "thinking", "reasoning"))
+
+
+# Home servers, as (address, model), that refused `tool_choice: "none"` or called a tool in spite of it: their requests
+# that must not call a tool leave the definitions out. Kept in memory only, like REFUSED_EFFORTS.
+IGNORES_NO_TOOLS: set[tuple[str, str]] = set()
+
+
+def _tools_refused(response: httpx.Response) -> bool:
+    """A 400 or 422 whose error names the tools or `tool_choice`."""
+    if response.status_code not in (400, 422):
+        return False
+    try:
+        return "tool" in response.text.lower()
+    except (httpx.ResponseNotRead, UnicodeDecodeError):
+        return False
 
 
 def first_byte_deadline(prompt_tokens: int) -> float:
@@ -447,6 +462,12 @@ class ChatClient:
         wire_request = self.adapter.request(
             self.endpoint.base_url, self.endpoint.model, effort, wire, tools, self.api_key, max_tokens,
         )
+        # A home server keeps the last prompt it read, and the tool definitions sit at its start: left out, the whole
+        # prompt is read again. So a request that must not call one still sends them, with calling forbidden.
+        forbidden = (self.streams and isinstance(tools, WithheldTools) and bool(tools)
+                     and (self.address, self.endpoint.model) not in IGNORES_NO_TOOLS)
+        if forbidden:
+            wire_request.body.update(tools=list(tools), tool_choice="none")
         if self.streams:
             wire_request = self.adapter.streamed(wire_request)
         url, headers, body = wire_request.url, wire_request.headers, wire_request.body
@@ -524,10 +545,20 @@ class ChatClient:
             raise ProviderBudgetError(response, refusal)
         if deepseek and response.status_code == 402:
             raise ProviderBudgetError(response, BudgetRefusal("deepseek_credits", None, None, None, None))
-        response.raise_for_status()
-        payload = response.json()
-        _capture_response_metadata(payload)
-        message = self.adapter.parse(payload, self.endpoint.model)
+        refused = forbidden and _tools_refused(response)
+        if not refused:
+            response.raise_for_status()
+            payload = response.json()
+            _capture_response_metadata(payload)
+            message = self.adapter.parse(payload, self.endpoint.model)
+        if refused or (forbidden and message.get("tool_calls")):
+            IGNORES_NO_TOOLS.add((self.address, self.endpoint.model))
+            log.warning("model %s does not honour tool_choice none; leaving the tools out instead", self.endpoint.model)
+            turn_log.step("tool_choice none refused")
+            if (timeout := deadline - monotonic()) > 0:
+                with turn_log.measure_phase("repair_retry"):
+                    return await self._send(messages, wire, tools, fallback, once, max_tokens, timeout, level, effort)
+            response.raise_for_status()
         if stream_draft:
             draft_stream.restore_pages(message)
         return message

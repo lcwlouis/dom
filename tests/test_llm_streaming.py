@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from dom import llm, turn_log
+from dom.adapters import WithheldTools
 from dom.config import ModelEndpoint
 from dom.llm import ChatClient, FallbackClient
 
@@ -49,6 +50,11 @@ def client(handler, name="home", usage=None, *, model=None, stream_draft_page=No
 
 async def _nosleep(_):
     return None
+
+
+@pytest.fixture(autouse=True)
+def every_server_starts_unknown(monkeypatch):
+    monkeypatch.setattr(llm, "IGNORES_NO_TOOLS", set())
 
 
 @pytest.fixture
@@ -605,7 +611,6 @@ async def test_invalid_streamed_page_cannot_become_a_no_page_build(text):
 
 
 async def test_page_translation_is_only_for_an_offered_local_draft_even_when_stream_is_ignored():
-    from dom.adapters import WithheldTools
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL
 
     draft = DRAFT_PLUGIN_TOOL.openai_schema()
@@ -624,7 +629,9 @@ async def test_page_translation_is_only_for_an_offered_local_draft_even_when_str
     assert requests[0]["tools"][0]["function"]["parameters"]["properties"]["page"]["type"] == "string"
     assert requests[1]["tools"] == [draft] and requests[1]["stream"] is True
     assert requests[2]["tools"] == [draft] and "stream" not in requests[2]
-    assert "tools" not in requests[3]
+    # Forbidden, but the same definitions: a home server then still knows the start of the prompt.
+    assert requests[3]["tools"] == requests[0]["tools"] and requests[3]["tool_choice"] == "none"
+    assert "tools" not in requests[4] and "tool_choice" not in requests[4]  # it called one all the same
     assert json.loads(local_qwen["tool_calls"][0]["function"]["arguments"]) == {"page": {"none": True}}
     assert local_qwen["tool_calls"][1]["function"]["arguments"] == args
     assert local_other["tool_calls"][0]["function"]["arguments"] == args
@@ -732,3 +739,60 @@ async def test_transport_read_timeout_keeps_its_original_failure_and_privacy(cap
             await client(handler).complete([], [], timeout=10, once=True)
     warning = next(record.message for record in caplog.records if "desktop stream timeout" in record.message)
     assert "(transport, phase=headers," in warning and "unlogged detail" not in warning
+
+
+TOOL = {"type": "function", "function": {"name": "search", "parameters": {"type": "object", "properties": {}}}}
+
+
+def answer(text="ok"):
+    return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": text}}]})
+
+
+async def test_a_home_server_gets_the_withheld_tools_with_calling_forbidden_and_a_hosted_one_gets_none():
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return answer()
+
+    home = client(handler)
+    await home.complete([], [TOOL])
+    await home.complete([], WithheldTools([TOOL]))
+    await home.complete([], WithheldTools())
+    await client(handler, "model.example.com").complete([], WithheldTools([TOOL]))
+    assert requests[0]["tools"] == requests[1]["tools"] == [TOOL]
+    assert "tool_choice" not in requests[0] and requests[1]["tool_choice"] == "none"
+    assert all("tools" not in r and "tool_choice" not in r for r in requests[2:])
+
+
+@pytest.mark.parametrize("refusal", ["400", "422", "calls"])
+async def test_a_home_server_that_does_not_honour_no_tools_is_asked_without_them_from_then_on(refusal):
+    requests = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if "tools" not in body:
+            return answer("without")
+        if refusal == "calls":
+            call = {"id": "c1", "type": "function", "function": {"name": "search", "arguments": "{}"}}
+            return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "tool_calls": [call]}}]})
+        return httpx.Response(int(refusal), json={"error": "tool_choice is not supported"})
+
+    home = client(handler)
+    for _ in range(2):
+        reply = await home.complete([], WithheldTools([TOOL]))
+        assert reply["content"] == "without" and not reply.get("tool_calls")
+    assert ["tools" in r for r in requests] == [True, False, False]  # tried once, then remembered
+
+
+async def test_another_bad_request_is_not_taken_for_a_refusal_of_the_tools():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(400, json={"error": "prompt is too long"})
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await client(handler).complete([], WithheldTools([TOOL]))
+    assert len(requests) == 1 and not llm.IGNORES_NO_TOOLS
