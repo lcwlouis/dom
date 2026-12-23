@@ -103,7 +103,7 @@ def _open_disputes(conn: sqlite3.Connection, target: int | None = None) -> Itera
     ):
         request = loads(payload) or {}
         if _dispute_matches(status, digest, request):
-            yield int(fact_id), "" if request.get("op") == "outdated" else str(text or "")
+            yield int(fact_id), "" if request.get("op") in ("outdated", "forget") else str(text or "")
 
 
 def waiting_changes(conn: sqlite3.Connection) -> dict[int, str]:

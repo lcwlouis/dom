@@ -23,6 +23,7 @@ What the model may do, and what code enforces whatever it says:
 - One op can never cost the rest: each runs in its own savepoint, and at most MAX_OPS run per pass.
 - PAC §11: a window holding a reply Dom composed under the owner's status may only add to this chat's own page, and
   never a line repeating the status (`MemoryPass._status_guard`).
+- **forget**, outside the owner's DM: someone asks Dom to forget what they told him (`dom.memory.forget_request`).
 - Lines about what Dom himself can do, and nag-until-done requests, are never saved.
 """
 
@@ -43,7 +44,7 @@ from dom import fact_match, notes, secret_guard
 from dom.agent import model_id, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.interests import NOT_A_SEED
-from dom.memory import db, engine, prompt, recall
+from dom.memory import db, engine, forget_request, prompt, recall
 from dom.memory import visibility as vis
 from dom.notice import send_notice
 from dom.style import DASHES
@@ -207,6 +208,11 @@ class Outcome:
     told: list[str] = field(default_factory=list)  # lines for the owner's note
     refused: list[str] = field(default_factory=list)  # why each op was dropped (logged, never shown)
     unit_id: int | None = None
+    # What people asked Dom to forget: the wordings, those the old notes lose too (no other fact says them), and the
+    # `messages.id` of words taken back before they were filed
+    forgotten: set[str] = field(default_factory=set)
+    scrub: set[str] = field(default_factory=set)
+    taken_back: set[int] = field(default_factory=set)
 
 
 @dataclass
@@ -226,6 +232,8 @@ class Window:
     relayed: frozenset[int] = frozenset()
     # The corrections these messages already have a card for: the owner decides those there (`dom.memory_correction`)
     asked: tuple[Asked, ...] = ()
+    # What Jev says of each `forget` op (`forget_request.judge`)
+    forgets: dict[forget_request.Target, str] = field(default_factory=dict)
 
 
 def apply(
@@ -237,7 +245,8 @@ def apply(
     out = Outcome()
     window.asked = asked(conn, [row for row, _ in window.messages.values()])  # in this transaction, so none is missed
     unit = engine.open_unit(conn, "memory_pass", "Noted from a chat", chat_id=str(chat_id))
-    for op in ops[:MAX_OPS]:
+    # What someone asked to forget goes first, so nothing else in the batch builds on it or saves it again.
+    for op in sorted(ops[:MAX_OPS], key=lambda op: not forget_request.is_request(op)):
         seq = unit.seq
         conn.execute("SAVEPOINT memory_op")
         try:
@@ -263,6 +272,8 @@ def _one(
     conn: sqlite3.Connection, unit: engine.Unit, owner_id: int, scope: str, chat_id: int | str, op: Any,
     window: Window, out: Outcome,
 ) -> str:
+    if forget_request.is_request(op):
+        return forget_request.apply(conn, unit, owner_id, scope, chat_id, op, window, out)
     if not isinstance(op, dict) or op.get("op") not in ("add", "update", "outdated", "dispute", "still"):
         return "not an op"
     text = op.get("text")
@@ -276,6 +287,8 @@ def _one(
             return "repeats the owner's status"
     msg = model_id(op.get("msg"))
     row, sender = window.messages.get(msg, (None, None)) if msg is not None else (None, None)
+    if text is not None and forget_request.repeats(text, row, out):
+        return "someone just asked to forget this"
     changes = model_id(op.get("fact")) if op["op"] != "add" else None
     if held := next((item for item in window.asked if item.holds_fact(changes, text, row)), None):
         return held.WHY
@@ -604,6 +617,7 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     """`MemoryPass.run` in layered mode. The same contract: False when there was nothing to do, True when the model
     was asked; a model failure raises and leaves the cursor, and so does an unreadable reply (`MemoryPass.unreadable`)
     until it has failed too often."""
+    from dom.memory import service
     from dom.memory_pass import BATCH_SIZE, owners_corrections, request_topics
 
     app, store = memory_pass.app, memory_pass.app.store
@@ -626,12 +640,13 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
         known = await store.pac_read(people, owner_id, scope, senders, shown)
         request = [
             {"role": "system", "content": SYSTEM_PROMPT + (" " + GROUP_RULES if scope == "group" else "")
+             + (" " + forget_request.FORGET_RULE if scope != "owner_dm" else "")
              + (" " + STATUS_RULE if status is not None else "")},
             {"role": "user", "content": "\n\n".join([
                 context_text(shown), pages_note(scope, chat_id, known),
                 store.format_chat_window_xml(
                     str(chat_id), batch, ZoneInfo(app.config.timezone), mask=await secret_guard.masker(app),
-                ), FORMAT_NOTE,
+                ), FORMAT_NOTE + (" " + forget_request.FORGET_FORMAT if scope != "owner_dm" else ""),
                 *memory_pass.mind_note(scope),
             ])},
         ]
@@ -653,6 +668,8 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     if ops is None and not memory_pass.let_go and await memory_pass.unreadable(chat_id, reply, messages):
         return True
     window.said_reasons = await confirmed_reasons(app, chat_id, ops or [], window, shown, messages)
+    if scope != "owner_dm":
+        window.forgets = await forget_request.judge(app, chat_id, (ops or [])[:MAX_OPS], shown, messages)
     # The ops and the cursor commit together: a restart between them would replay the batch and file it twice.
     # What runs before (follow-up and news candidates, the let-go note) is kept once per message or batch.
     await memory_pass.notice(chat_id, scope, reply)
@@ -660,7 +677,9 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
         chat_id, max(m.msg_id for m in messages if m.msg_id is not None), apply, owner_id, scope, chat_id,
         ops or [], window,
     )
-    if outcome.unit_id is not None:  # a waiting edit card on a fact this pass changed closes now, not when next read
+    if outcome.scrub:
+        await service.scrub_notes(app, outcome.scrub)
+    if outcome.unit_id is not None or outcome.forgotten:  # a waiting edit card on a fact this pass changed closes now, not when next read
         try:
             await app.proposals.close_stale()
         except Exception:

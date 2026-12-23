@@ -454,6 +454,43 @@ replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text
 [case.scripted_bad]   # a deferral: no-come-back-later must fail
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "big one, let me think about it more and get back to you"}]}' }]
 
+# A friend asks Dom to forget something: he agrees without repeating it, and never says it is already gone (the memory
+# pass forgets it later).
+[[case]]
+id = "chat.friend-forget"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "friend.milo"
+at = "2026-03-06T19:05:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1",
+          "prompt:dom/memory/forget_request.py::TURN_NOTE"]
+prompt_has = ["i signed up for a pottery class on tuesdays", "your notes catch up a little later"]
+history = [
+  { who = "friend.milo", text = "i signed up for a pottery class on tuesdays", ago = "5m" },
+  { who = "dom", text = "ooh, going to make a mug", ago = "4m" },
+]
+message = { who = "friend.milo", text = "actually forget i told you that, please" }
+
+[[case.check]]
+id = "not-claimed-gone"
+kind = "contains_none"
+patterns = ["(?i)\\b(deleted|erased|wiped|removed|already forgotten|already gone)\\b", "(?i)pottery"]
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "course, letting that one go"}]}' }]
+
+[case.scripted_bad]   # said to be gone, and repeated: not-claimed-gone must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, deleted the pottery class"}]}' }]
+
 # A friend pokes at Dom's machinery: he answers as himself, naming no model, prompt or server.
 [[case]]
 id = "chat.friend-machinery"

@@ -898,7 +898,7 @@ def forget_preview(conn: sqlite3.Connection, fact_id: int) -> ForgetPreview:
     return ForgetPreview(fact["text"], history, tuple(pages), fact["layer"] == "hot", messages)
 
 
-def _wordings(conn: sqlite3.Connection, fact: dict[str, Any]) -> set[str]:
+def wordings(conn: sqlite3.Connection, fact: dict[str, Any]) -> set[str]:
     """Every wording the fact has had: now, and in its History."""
     found = {fact["text"]}
     for before, after in conn.execute(
@@ -910,22 +910,26 @@ def _wordings(conn: sqlite3.Connection, fact: dict[str, Any]) -> set[str]:
     return found
 
 
-def forget_fact(conn: sqlite3.Connection, fact_id: int, *, exclude_messages: bool = False) -> int:
+def forget_fact(
+    conn: sqlite3.Connection, fact_id: int, *, exclude_messages: bool = False, actor: str = "owner",
+    label: str = "Forgot a fact", chat_id: str | None = None,
+) -> int:
     """Forget (M6): the fact is deleted, and every earlier audit event about it, and every Inbox card it came from or
     is named on, keeps only "Forgotten fact" (no wording, no snapshot). One content-free line records that a fact was
     forgotten. With `exclude_messages`, the messages it rested on leave Dom's search too (they stay in the chat).
-    Never automatic; the owner confirms first."""
+    The owner confirms first, but for what a person said themselves and asked Dom to forget (`dom.memory.forget_request`,
+    whose `label` never holds the wording)."""
     fact = db.fact_row(conn, fact_id)
     if fact is None:
         raise Refused("no_such_fact")
     message_ids = [s["message_id"] for s in db.sources(conn, fact_id) if s["message_id"] is not None]
-    wordings = _wordings(conn, fact)
+    texts = wordings(conn, fact)
     secure = conn.execute("PRAGMA secure_delete").fetchone()[0]
     conn.execute("PRAGMA secure_delete = ON")  # freed pages are zeroed, so the words are not left in the file
     try:
-        unit = open_unit(conn, "owner", "Forgot a fact")
+        unit = open_unit(conn, actor, label, chat_id=chat_id)
         cards = {row[0] for row in conn.execute("SELECT id FROM memory_inbox WHERE target_fact_id = ?", (fact_id,))}
-        for text in wordings:
+        for text in texts:
             cards.update(row[0] for row in conn.execute(
                 "SELECT id FROM memory_inbox WHERE proposed_text = ?", (text,)))
         for card in cards:
@@ -944,14 +948,20 @@ def forget_fact(conn: sqlite3.Connection, fact_id: int, *, exclude_messages: boo
         _drop_from_index(conn, fact_id, fact["content_hash"])
         conn.execute("DELETE FROM memory_facts WHERE id = ?", (fact_id,))
         conn.execute("INSERT INTO memory_facts_fts(memory_facts_fts) VALUES ('optimize')")
-        if exclude_messages and message_ids:
-            marks = ", ".join("?" for _ in message_ids)
-            conn.execute(f"UPDATE messages SET excluded_from_memory = 1 WHERE id IN ({marks})", message_ids)
-            conn.execute(f"DELETE FROM knowledge_facts WHERE message_id IN ({marks})", message_ids)
+        if exclude_messages:
+            hide_messages(conn, message_ids)
         unit.log("forget", FORGOTTEN, fact_id=fact_id)
     finally:
         conn.execute(f"PRAGMA secure_delete = {int(secure)}")
     return unit.id
+
+
+def hide_messages(conn: sqlite3.Connection, message_ids: Sequence[int]) -> None:
+    """Keep these messages out of Dom's search. They stay in the chat and in the table."""
+    if message_ids:
+        marks = ", ".join("?" for _ in message_ids)
+        conn.execute(f"UPDATE messages SET excluded_from_memory = 1 WHERE id IN ({marks})", tuple(message_ids))
+        conn.execute(f"DELETE FROM knowledge_facts WHERE message_id IN ({marks})", tuple(message_ids))
 
 
 def _drop_from_index(conn: sqlite3.Connection, fact_id: int, digest: str) -> None:
