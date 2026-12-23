@@ -324,7 +324,7 @@ def _self_work(config: Config, home: Path) -> Check:
         with closing(sqlite3.connect(f"{(home / 'state.db').as_uri()}?mode=ro", uri=True, timeout=2)) as db:
             row = db.execute("SELECT value FROM kv WHERE key = ?", (GUARD_KEY,)).fetchone()
         guard = json.loads(row[0]) if row else None
-        ok, at, detail = guard["ok"], guard["at"], guard["detail"]
+        ok, at = guard["ok"], guard["at"]
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
         guard = None
     if guard is None:

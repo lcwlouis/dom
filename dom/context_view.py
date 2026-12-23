@@ -142,7 +142,6 @@ def _note_name(key: str) -> str:
 async def _chat(app: App, row: dict, prefixes: _Prefixes, title: str) -> dict:
     chat_id = int(row["chat_id"])
     scope = app.store.scope_for(chat_id, "private" if chat_id > 0 else "group")
-    config = app.config
     memory, files, captured = app.dispatch.prompt_cache.loaded(chat_id, scope)
     blocks = await prefixes.blocks(scope, memory)
     prefix = "\n\n".join(text for _, text in blocks)

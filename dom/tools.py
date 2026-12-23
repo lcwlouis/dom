@@ -33,7 +33,6 @@ from dom.guard import check_local_private_text, check_url_private_text
 
 from dom.home import Home
 from dom.models import Scope, StoredMessage
-from dom.notice import shorten
 from dom.owner_time import day_label
 from dom.presence import Habits, Presence
 from dom.scheduled import JobSpec, job_validation_message, schedule_label

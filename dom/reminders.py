@@ -39,7 +39,7 @@ from dom.notice import send_notice, shorten
 from dom import owner_time
 from dom.owner_time import day_label
 from dom.prompt import build_messages
-from dom.telegram.executor import FloodBudget, send_chunk, send_text
+from dom.telegram.executor import FloodBudget, send_chunk
 from dom.telegram.format import TextChunk, format_delivery
 from dom.turn_ledger import UNSUPPORTED_NAG, clock_times
 from dom.usage import check_model_allowed, model_request

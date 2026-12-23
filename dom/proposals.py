@@ -40,7 +40,7 @@ from dom import memory_correction, notes
 from dom.home import MAX_SOUL, MAX_SOUL_EDIT, WORLD, Home, _foreign, limit_for
 from dom.llm import ChatBudgetExhausted
 from dom.notice import REVIEW_LABEL, link_button, send_notice, shorten
-from dom.reminders import HELD_SOURCE, REPEATS, _next_due, _parse_when, _text_key, import_proposal_detail, needs_review
+from dom.reminders import REPEATS, _next_due, _parse_when, _text_key, import_proposal_detail, needs_review
 from dom.scheduled import JobSpec, job_validation_message, parse_job_schedule, schedule_label, validate_job_fields
 from dom.store.store import CARD_AFTER_UNDO_SOURCE, UNDO_SENT_SOURCE
 from dom.skills import BODY_LIMIT, Skill, skill_diff, skill_text, write_skill

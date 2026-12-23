@@ -526,32 +526,6 @@ class ChatAuthorizationTests(StoreTestCase):
             await self.store.set_chat_auth_status("-100", "invalid")
 
 
-class PendingTurnsTests(StoreTestCase):
-    async def test_queue_bounds_failure_and_restart(self):
-        for msg_id in (None, 10, None, 17, 5, 5):
-            await self.store.enqueue_pending_turn("-100", msg_id)
-        self.assertEqual(await self.store.record_turn_failure("-100", "network timeout"), 1)
-        self.assertEqual(await self.store.record_turn_failure("-100", "still unavailable"), 2)
-        await self.store.enqueue_pending_turn("-100", 20)
-        self.assertEqual(await self.store.list_pending_turns(max_attempts=2), [])
-        other = Store(self.ws, owner_id=OWNER_ID)
-        self.addCleanup(other.close)
-        rows = await other.list_pending_turns()
-        self.assertEqual(len(rows), 1)
-        self.assertTrue(rows[0].pop("updated_at"))
-        self.assertEqual(rows[0], {
-            "chat_id": "-100", "first_queued_msg_id": 5, "last_queued_msg_id": 20,
-            "attempt_count": 2, "last_error": "still unavailable",
-        })
-        await other.complete_pending_turn("-100")
-        await other.complete_pending_turn("-100")
-        self.assertEqual(await other.record_turn_failure("-100", "late result"), 0)
-        self.assertEqual(await self.store.list_pending_turns(), [])
-        await other.enqueue_pending_turn("-100", None)
-        turn, = await self.store.list_pending_turns()
-        self.assertEqual((turn["first_queued_msg_id"], turn["last_queued_msg_id"], turn["attempt_count"]), (None, None, 0))
-
-
 class SearchSecurityTests(StoreTestCase):
     async def asyncSetUp(self):
         await self.store.record_new_message(msg("-100", 1, "banana public", scope="global_public"))

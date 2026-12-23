@@ -24,7 +24,7 @@ import struct
 import time
 import zlib
 from collections.abc import Awaitable, Callable, Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import httpx

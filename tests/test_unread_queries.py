@@ -275,12 +275,12 @@ def test_the_public_calls_answer_the_same(store):
         return (
             await store.get_unread(GROUP), await store.get_unread(GROUP, thread_id=1, filter_thread=True),
             await store.has_unread_human(GROUP), await store.get_unread_topics(GROUP),
-            await store.unread_human_texts(GROUP, 8, None), await store.get_unread_media_to_describe(GROUP, 5),
+            await store.unread_human_turn(GROUP, 8, None), await store.get_unread_media_to_describe(GROUP, 5),
         )
 
     (total, newest), (one, newest_one), human, topics, texts, media = asyncio.run(ask())
     assert (total, newest.msg_id, one, newest_one.msg_id, human) == (3, 8, 1, 7, True)
-    assert [(t, n) for t, n, _ in topics] == [(None, 2), (1, 1)] and texts == ["m6", "m8"] and media == []
+    assert [(t, n) for t, n, _ in topics] == [(None, 2), (1, 1)] and [item.text for item in texts] == ["m6", "m8"] and media == []
 
 
 # ---- one snapshot ------------------------------------------------------------------------------------------------

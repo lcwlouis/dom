@@ -867,57 +867,6 @@ class ChatsMixin:
         ).fetchall())
         return [(datetime.fromisoformat(row[0]), datetime.fromisoformat(row[1])) for row in rows]
 
-    async def enqueue_pending_turn(self, chat_id: str, msg_id: int | None) -> None:
-        await self._run(self._enqueue_pending_turn, str(chat_id), msg_id)
-
-    def _enqueue_pending_turn(self, chat_id: str, msg_id: int | None) -> None:
-        self._conn.execute(
-            """
-            INSERT INTO pending_turns (chat_id, first_queued_msg_id, last_queued_msg_id, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(chat_id) DO UPDATE SET
-                first_queued_msg_id = COALESCE(
-                    MIN(pending_turns.first_queued_msg_id, excluded.first_queued_msg_id),
-                    pending_turns.first_queued_msg_id, excluded.first_queued_msg_id
-                ),
-                last_queued_msg_id = COALESCE(
-                    MAX(pending_turns.last_queued_msg_id, excluded.last_queued_msg_id),
-                    pending_turns.last_queued_msg_id, excluded.last_queued_msg_id
-                ),
-                updated_at = excluded.updated_at
-            """,
-            (chat_id, msg_id, msg_id, _now()),
-        )
-
-    async def complete_pending_turn(self, chat_id: str) -> None:
-        await self._run(self._complete_pending_turn, str(chat_id))
-
-    def _complete_pending_turn(self, chat_id: str) -> None:
-        self._conn.execute("DELETE FROM pending_turns WHERE chat_id = ?", (chat_id,))
-
-    async def record_turn_failure(self, chat_id: str, error: str) -> int:
-        """Record a failed attempt. A missing or already completed turn returns zero."""
-        return await self._run(self._record_turn_failure, str(chat_id), error)
-
-    def _record_turn_failure(self, chat_id: str, error: str) -> int:
-        row = self._conn.execute(
-            "UPDATE pending_turns SET attempt_count = attempt_count + 1, last_error = ?, updated_at = ? "
-            "WHERE chat_id = ? RETURNING attempt_count",
-            (error, _now(), chat_id),
-        ).fetchone()
-        return row[0] if row is not None else 0
-
-    async def list_pending_turns(self, max_attempts: int = 5) -> list[dict[str, Any]]:
-        return await self._run(self._list_pending_turns, max_attempts)
-
-    def _list_pending_turns(self, max_attempts: int) -> list[dict[str, Any]]:
-        return [
-            dict(row) for row in self._conn.execute(
-                "SELECT * FROM pending_turns WHERE attempt_count < ? ORDER BY updated_at, chat_id",
-                (max_attempts,),
-            )
-        ]
-
     async def get_bot_depth(self, chat_id: int | str) -> int:
         return await self._run(self._get_bot_depth, str(chat_id))
 

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from dom import fsutil
 from dom.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -120,23 +121,23 @@ def test_the_min_human_rule_counts_people_only(tmp_path):
 
 def test_pull_refuses_a_git_work_tree(tmp_path):
     (tmp_path / "repo" / ".git").mkdir(parents=True)
-    with pytest.raises(pull.UnsafeTarget, match="git"):
-        pull.check_target(tmp_path / "repo" / "sets")
+    with pytest.raises(fsutil.UnsafeTarget, match="git"):
+        fsutil.check_target(tmp_path / "repo" / "sets")
 
 
 def test_pull_refuses_icloud_drive(tmp_path):
-    with pytest.raises(pull.UnsafeTarget, match="iCloud"):
-        pull.check_target(tmp_path / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "sets")
+    with pytest.raises(fsutil.UnsafeTarget, match="iCloud"):
+        fsutil.check_target(tmp_path / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "sets")
 
 
 def test_pull_refuses_a_folder_others_can_read(tmp_path):
     root = tmp_path / "sets"
     root.mkdir()
     os.chmod(root, 0o755)
-    with pytest.raises(pull.UnsafeTarget, match="readable"):
-        pull.check_target(root)
+    with pytest.raises(fsutil.UnsafeTarget, match="readable"):
+        fsutil.check_target(root)
     os.chmod(root, 0o700)
-    pull.check_target(root)
+    fsutil.check_target(root)
 
 
 def test_save_writes_private_files_and_a_counts_only_manifest(tmp_path):
@@ -195,10 +196,10 @@ def test_expiry_only_touches_dated_set_folders(tmp_path):
 def test_pull_refuses_folders_icloud_can_sync(tmp_path, monkeypatch):
     monkeypatch.setattr(pull.Path, "home", classmethod(lambda cls: tmp_path))
     for folder in ("Documents", "Desktop"):
-        with pytest.raises(pull.UnsafeTarget, match="iCloud"):
-            pull.check_target(tmp_path / folder / "sets")
-    with pytest.raises(pull.UnsafeTarget):
-        pull.check_target(tmp_path / "Library" / "CloudStorage" / "Dropbox" / "sets")
+        with pytest.raises(fsutil.UnsafeTarget, match="iCloud"):
+            fsutil.check_target(tmp_path / folder / "sets")
+    with pytest.raises(fsutil.UnsafeTarget):
+        fsutil.check_target(tmp_path / "Library" / "CloudStorage" / "Dropbox" / "sets")
 
 
 def test_a_mention_of_a_longer_username_is_not_dom(tmp_path):

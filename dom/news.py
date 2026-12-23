@@ -36,7 +36,7 @@ from dom.search import list_route
 from dom.style import DASHES
 from dom.traits import decode
 from dom.usage import ModelCallSkipped, model_request
-from dom.webread import HEADLINE_MAX, STEERS_BOTS, Result, _domain, _flat, _norm, _title, results, safe
+from dom.webread import HEADLINE_MAX, STEERS_BOTS, Result, _flat, _norm, _title, safe
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App

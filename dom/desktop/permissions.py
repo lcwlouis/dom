@@ -8,7 +8,7 @@ import hmac
 import logging
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import timezone
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
@@ -20,7 +20,7 @@ from dom import allowances
 from dom.review import CHANGED, Revision, ReviewChanged, permission_revision, policy_revision
 from dom.desktop import tools as desktop_tools
 from dom.desktop.sandbox import DEFAULT
-from dom.notice import REVIEW_LABEL, link_button, send_notice
+from dom.notice import REVIEW_LABEL, send_notice
 from dom.secrets import SECRET_VALUE_LIMIT, mask_username
 from dom.store.credentials import PolicyNever, policy_rows
 

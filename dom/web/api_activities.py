@@ -53,7 +53,7 @@ EVENT_WORDS = {
     "setup": "a level was set at turn-on", "mode": "the sharing mode changed", "clear_slot": "a line was cleared",
     "undo_pick": "an activity was undone", "undo_slot": "a line was undone", "undo_level": "a level was undone",
     "pause_pick": "the activity was cleared by Pause", "pause_slot": "a line was cleared by Pause",
-    "draft_skipped": "a draft was skipped (limits)", "chat_off": "a chat was turned off",
+    "draft_skipped": "a draft was skipped (limits)",
 }
 
 

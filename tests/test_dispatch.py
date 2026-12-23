@@ -1723,7 +1723,7 @@ async def test_a_burst_is_answered_as_one_for_the_style_gates(setup_dispatch):
     assert len(app.bot.of("send", FRIEND)) == 3  # two questions asked: more than two bubbles may go
 
 
-async def test_unread_human_texts_are_what_a_turn_answers(setup_dispatch):
+async def test_unread_human_turn_is_what_a_turn_answers(setup_dispatch):
     app, _, _ = await setup_dispatch(chat_id=GROUP)
     for msg_id, text, sender in ((1, "first", FRIEND), (2, "a bot line", 999), (3, "second", FRIEND), (4, "later", FRIEND)):
         await app.store.record_new_message(StoredMessage(
@@ -1731,7 +1731,7 @@ async def test_unread_human_texts_are_what_a_turn_answers(setup_dispatch):
             visibility_scope=f"chat:{GROUP}", created_at="2026-11-20T10:00:00+00:00",
         ))
     await app.store.mark_chat_read(GROUP, 1)
-    assert await app.store.unread_human_texts(GROUP, 3, None) == ["second"]
+    assert [item.text for item in await app.store.unread_human_turn(GROUP, 3, None)] == ["second"]
 
 
 async def test_a_catch_up_turn_answers_the_newest_burst_not_the_backlog(setup_dispatch):
@@ -1748,8 +1748,8 @@ async def test_a_catch_up_turn_answers_the_newest_burst_not_the_backlog(setup_di
             chat_id=str(GROUP), msg_id=msg_id, text=text, role="user", sender_user_id=sender,
             visibility_scope=f"chat:{GROUP}", created_at=f"2026-11-20T{at}:00+00:00",
         ))
-    assert await app.store.unread_human_texts(GROUP, 4, None) == ["hey", "you up"]  # 30 min gap ends the burst
-    assert await app.store.unread_human_texts(GROUP, 2, None) == ["and who is coming on saturday?"]  # another sender
+    assert [item.text for item in await app.store.unread_human_turn(GROUP, 4, None)] == ["hey", "you up"]  # 30 min gap ends the burst
+    assert [item.text for item in await app.store.unread_human_turn(GROUP, 2, None)] == ["and who is coming on saturday?"]  # another sender
 
 
 async def test_the_owner_asking_what_the_note_answers_is_not_length_put_back(setup_dispatch, monkeypatch):

@@ -94,11 +94,6 @@ def require_secret(config: Config, name: str) -> str:
     return value
 
 
-def model_api_key(config: Config, name: str = "chat") -> str | None:
-    endpoint = config.models[name]
-    return require_secret(config, endpoint.api_key_env) if endpoint.api_key_env else None
-
-
 def chat_client(
     config: Config, http: httpx.AsyncClient, usage: UsageRecorder | None = None,
 ) -> FallbackClient:

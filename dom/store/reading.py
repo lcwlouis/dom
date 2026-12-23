@@ -125,9 +125,6 @@ class ReadingMixin:
         ).fetchone()
         return (row["unread_count"], _row_to_message(row)) if row is not None else (0, None)
 
-    async def unread_human_texts(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[str]:
-        return [item.text for item in await self.unread_human_turn(chat_id, through_msg_id, thread_id)]
-
     async def unread_human_turn(self, chat_id: int | str, through_msg_id: int, thread_id: int | None) -> list[UnreadText]:
         """What a turn answers, oldest first: the newest unread human message in one topic (None for General or a chat
         without topics) up to `through_msg_id`, with the unread ones its sender sent just before it (no one else's in
