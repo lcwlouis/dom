@@ -13,6 +13,7 @@ from aiogram.types import BufferedInputFile, InputProfilePhotoStatic
 
 from dom.studio.client import LOST_AFTER
 from dom.studio.policy import SWITCH_KINDS, backups, local, outfits, unserved
+from dom.studio.refusals import tell_owner_if_refusing
 from dom.traits import vibe
 
 if TYPE_CHECKING:
@@ -33,6 +34,7 @@ async def maintain(app: App) -> None:
             if app.studio is not None and app.config.studio.enabled:
                 await app.studio.refresh()
                 await tell_owner_if_away(app)
+                await tell_owner_if_refusing(app)
                 await sync_profile(app)
         except Exception as error:
             log.warning("studio maintenance failed (%s)", type(error).__name__)

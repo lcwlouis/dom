@@ -47,6 +47,11 @@ request (low memory, a failed model, a full queue, a refused token and so on), w
 sends the studio nothing, and the refusal is kept only until Dom restarts or you save the studio. Every studio log line names the request
 (`health`, `voice`, ...).
 
+A studio can be on and still refuse everything, most often for lack of free memory. When every job has been refused for a
+day, and at least three were, Dom sends you one silent note with the last reason and what to try. Voice notes count too
+when `[stt] base_url` is on the studio. The first job that works ends it, and a later run of refusals gets its own note.
+A restart of Dom changes nothing.
+
 A failed, refused or limited generation leaves one short, rate-limited event in
 that chat's history; it never crosses into another chat.
 
