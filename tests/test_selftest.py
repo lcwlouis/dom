@@ -12,7 +12,7 @@ import httpx
 import pytest
 from tghelpers import OWNER
 
-from dom import cli, doctor, selftest
+from dom import cli, doctor, selftest, video
 from dom.config import Config, JobsConfig, MemoryConfig, ModelEndpoint, SelfTestConfig, SelfWorkConfig, SttConfig, WebConfig, validate_config
 from dom.home import init_home
 from dom.jobs import MAX_ATTEMPTS, RETRY_AFTER, Deferred, Unfinished
@@ -146,6 +146,27 @@ async def test_a_bundled_voice_clip_is_transcribed(tmp_path):
     silent = Net({("127.0.0.1", "/v1/audio/transcriptions"): {"text": ""}})
     assert (await check("voice", rig(config, tmp_path, silent))).status == "fail"
     assert (await check("voice", rig(config_for(tmp_path), tmp_path, Net()))).status == "skip"
+
+
+@pytest.mark.skipif(video.ffmpeg() is None, reason="ffmpeg is not installed")
+async def test_voice_notes_are_a_warning_while_the_media_model_hears_them(tmp_path):
+    """A refused speech-to-text server is a failure only when nothing takes over: Dom is told each turn what is broken."""
+    config = config_for(tmp_path, stt=SttConfig(base_url="http://127.0.0.1:8000/v1"))
+    refused = lambda request: httpx.Response(503, json={})  # noqa: E731
+    local, cloud = ("127.0.0.1", "/v1/audio/transcriptions"), ("media.test", "/v1/chat/completions")
+
+    net = Net({local: refused, cloud: say('A voice says "testing one, two, three".')})
+    result = await check("voice", rig(config, tmp_path, net))
+    assert result.status == "warn" and "HTTP 503" in result.detail and "media model hears them" in result.detail
+    [sent] = [part for part in json.loads(net.requests[-1].content)["messages"][0]["content"] if part["type"] == "input_audio"]
+    assert sent["input_audio"]["format"] == "mp3"  # it went the way a real voice note goes
+
+    deaf = await check("voice", rig(config, tmp_path, Net({local: refused, cloud: say("There is some noise.")})))
+    assert deaf.status == "fail" and "did not hear the words" in deaf.detail
+    down = await check("voice", rig(config, tmp_path, Net({local: refused, cloud: lambda _: httpx.Response(400, json={})})))
+    assert down.status == "fail" and "HTTP 503" in down.detail and "HTTP 400" in down.detail
+    alone = Config(home=tmp_path, owner_id=OWNER, models={"chat": config.models["chat"]}, stt=config.stt)
+    assert "no media model" in (await check("voice", rig(alone, tmp_path, Net({local: refused})))).detail
 
 
 async def test_a_web_search_must_find_the_capital_of_france(tmp_path):
