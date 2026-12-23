@@ -556,3 +556,23 @@ async def test_the_dashboard_lists_every_rated_one_and_the_newest_with_words(mak
     for msg_id in range(82, 97):
         await turned_down(app, FRIEND, "[sticker]", msg_id, verdict=None)  # nothing to rate
     assert [row["id"] for row in await app.store.started_log(1)] == [seen, liked]
+
+
+async def test_a_follow_up_on_what_someone_had_forgotten_is_no_topic_any_more(make_app):
+    from test_forget_request import SURE, ask, start, told
+    from test_memory_writer import CorrectionJev
+
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    fact = await told(app)
+    now = app.dispatch.now()
+    item_id = await app.store.add_follow_up(FRIEND, now, {
+        "source_scope": "friend_dm", "source_title": "Fran", "source_msg_id": 1, "said_by": FRIEND,
+        "gist": "ask about the peanuts allergy", "care": "plain", "target_chat_id": FRIEND, "due_at": now, "why": "",
+        "shadow": False, "expires_at": now + timedelta(hours=48),
+    })
+    await turned_down(app, FRIEND, "how is the peanuts thing?", 3, mind_id=item_id)
+    await turned_down(app, FRIEND, "how is the garden?", 4)
+    await ask(app, {"fact": fact})
+    assert await app.started.turned_down(FRIEND) == ["how is the garden?"]
+    assert ["peanuts" in row["text"] for row in await app.store.started_log(10)] == [False]
