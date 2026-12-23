@@ -49,6 +49,7 @@ from dom.escalation import MODEL_FAILURES, Escalation, EscalationTurn, RetryTask
 from dom.gifs import GIF_NOTE
 from dom.capabilities import live as live_capabilities, sheet as capability_sheet
 from dom.jev import JevClient, JevUnavailable
+from dom.late_voice import LateVoices
 from dom.jobs import DailyJobs
 from dom.effort import settle as settle_effort
 from dom.llm import ChatBudgetExhausted, current_effort, turn_effort
@@ -236,7 +237,9 @@ class TurnAttempt:
     think_more: bool = False  # ... and Jev chose now_then_more, so a deep second look follows (dom.think_more)
     escalation_retry: RetryTask | None = None
     retry_offer: EscalationTurn | None = None
-    late_document: str | None = None  # this turn answers a message whose document was still arriving; the note says where it is
+    late_note: str | None = None  # this turn goes back to a message whose document or voice note came in late: what to do
+    late_voices: list[int] = field(default_factory=list)  # rows of the late voice notes it answers (dom.late_voice)
+    voice_note: str | None = None  # what it is told of them, and of those it can't hear yet
     superseded_by: str | None = None  # who sent the message that cancelled this attempt: owner, person or bot
     pac_turn: PacTurn | None = None  # the activity-sharing view this recipient turn was composed with (PAC §6.6)
     repair_state: TurnRepairState = field(default_factory=TurnRepairState)
@@ -402,11 +405,12 @@ class _CutOff:
     pac: PacTurn | None  # the owner-status view it was composed with: a resend checks it again first (PAC §6.6)
     tell_effects: tuple[int, ...] = ()  # cut-off changes this tell message reports (shared MAX_TELL_ATTEMPTS budget)
     memory_uses: memory_recall.Uses | None = None  # counted if a resend records the reply's first message
+    late_voices: tuple[int, ...] = ()  # the late voice notes it answers
 
 
 def _reply_json(
     actions: Actions, *, pac_turn: PacTurn | None, follow_ups: list[int], memory_check: tuple[int, str] | None,
-    tell_effects: Sequence[int] = (), memory_uses: memory_recall.Uses | None = None,
+    tell_effects: Sequence[int] = (), memory_uses: memory_recall.Uses | None = None, late_voices: Sequence[int] = (),
 ) -> str:
     """What `_reconcile_send` needs of a reply whose send is cut off (see `_CutOff`)."""
     studio = (
@@ -423,6 +427,8 @@ def _reply_json(
         payload["tell_effects"] = list(tell_effects)
     if memory_uses is not None:
         payload["memory_uses"] = memory_uses.as_json()
+    if late_voices:
+        payload["late_voices"] = list(late_voices)
     return json.dumps(payload)
 
 
@@ -445,7 +451,7 @@ def _cut_off(chat_id: int, text: str) -> _CutOff:
             chat_id, View(chat_id, lines=tuple(pac["lines"])), pac["withdrawn_mark"], "",
         ),
         tell_effects=tuple(int(effect_id) for effect_id in (data.get("tell_effects") or ())),
-        memory_uses=uses,
+        memory_uses=uses, late_voices=tuple(int(row_id) for row_id in (data.get("late_voices") or ())),
     )
 
 
@@ -535,6 +541,7 @@ class Dispatcher:
         self.sleep, self.now = sleep, now
         self.usage = Usage(app.store, now)
         self.native = NativeMedia(self)
+        self.late_voices = LateVoices(self)
         self.provider_budget = ProviderBudgetNotices(app.store)
         self.jobs = DailyJobs(app, now)
         self.jobs.register("proposal-expiry", lambda local, habits: True, app.proposals.expire)
@@ -1124,7 +1131,7 @@ class Dispatcher:
                 )
                 await self._dispatch(
                     chat_id, habits, waits, "online", until, original.thread_id, 1, original, total_unread=1,
-                    late_document=note,
+                    late_note=note,
                 )
         except (ModelCallSkipped, ChatBudgetExhausted):
             pass
@@ -1281,6 +1288,8 @@ class Dispatcher:
             if description:  # a key shown in a screenshot or read out in a voice note is masked as a pasted one is
                 description, _ = await secret_guard.masked(self.app, description)
             await self.app.store.set_media_description(chat_id, msg_id, description, media=media)
+            if description:
+                self.late_voices.landed(chat_id, media)
         except Exception:
             log.exception("could not record media description in chat %s", chat_id)
         return result
@@ -1527,6 +1536,10 @@ class Dispatcher:
     async def _poll_chats(self) -> list[asyncio.Task]:
         if self.app.owner_id is None:
             return []
+        try:
+            await self.late_voices.tick()
+        except Exception:
+            log.exception("could not check the late voice notes")
         tasks = []
         for row in await self.app.store.list_chats("approved"):
             if not row.get("reachable", True) or row.get("hidden", False):
@@ -2186,7 +2199,7 @@ class Dispatcher:
     async def _saved_drafts(
         self, attempt: TurnAttempt, newest: StoredMessage, window: list[StoredMessage],
     ) -> list[artifact_receipts.SavedRequest]:
-        if newest.chat_id != str(self.app.owner_id) or attempt.late_document:  # a late document's message was answered
+        if newest.chat_id != str(self.app.owner_id) or attempt.late_note:  # a late document's message was answered
             return []
         said = [row for row in window if row.role == "user" and not row.is_deleted and row.thread_id == newest.thread_id]
         return await self._saves_of(said[-attempt.unread:] if attempt.unread > 1 else [newest])
@@ -2379,6 +2392,7 @@ class Dispatcher:
         ]
         if cut.tell_effects:
             hooks.append(store.effects_told(cut.tell_effects))
+        hooks.append(self.late_voices.answered(cut.late_voices))
         settles = _both(*hooks)
         try:
             with self.protect_send() as commit:
@@ -2539,7 +2553,7 @@ class Dispatcher:
         self, chat_id: int, habits: Habits, waits: QueueWaits,
         state: State, until: datetime | None, topic_thread_id: int | None, count: int, newest: StoredMessage,
         *, total_unread: int, background: bool = False, catch_up: bool = False,
-        escalation_retry: RetryTask | None = None, late_document: str | None = None,
+        escalation_retry: RetryTask | None = None, late_note: str | None = None,
     ) -> TopicResult:
         """Dispatch one topic (General uses `topic_thread_id=None`)."""
         store = self.app.store
@@ -2561,7 +2575,7 @@ class Dispatcher:
 
         # If ingress got ahead of our unread snapshot in the same topic, the newer dispatch already owns these messages.
         if (
-            escalation_retry is None and late_document is None and not catch_up
+            escalation_retry is None and late_note is None and not catch_up
             and (latest := self._latest.get(chat_id)) is not None
             and latest.thread_id == topic_thread_id and latest.msg_id > newest.msg_id
         ):
@@ -2575,7 +2589,7 @@ class Dispatcher:
         attempt = self._active[chat_id] = TurnAttempt(
             asyncio.current_task(), newest.msg_id, trace, waits.start, thread_id=topic_thread_id,
         )
-        attempt.late_document = late_document
+        attempt.late_note = late_note
         attempt.draft_saves, attempt.unread = self._draft_saves, count
         resumed = escalation_retry is not None
         if escalation_retry is not None:
@@ -2870,7 +2884,7 @@ class Dispatcher:
         live = latest if latest is not None and latest.msg_id == newest.msg_id else None
         chat_type = live.chat_type if live else ("group" if chat_id < 0 else "private")
         scope = store.scope_for(chat_id, chat_type)
-        window = await self._window(chat_id, newest)
+        window = await self._window(chat_id, newest, late=bool(attempt.late_note))
         count_wakes = state == "offline" and total_unread >= habits.wake_after_messages
         resume_wake = resumed and catch_up
         # A message whose draft was saved was chosen for an answer then: it is not judged again and left without one.
@@ -2884,7 +2898,7 @@ class Dispatcher:
         # the unread messages past the original batch deadline.
         # A follow-up, or a restart of an answer already chosen, is not judged again.
         judged = not resume_wake and (
-            state != "online" or (not catch_up and not followup and not resumed and not final_bot_turn and not attempt.late_document)
+            state != "online" or (not catch_up and not followup and not resumed and not final_bot_turn and not attempt.late_note)
         )
         if judged and arrival is not None and arrival.task is not None and not arrival.task.done():
             with turn_log.timed("triage"):
@@ -2925,7 +2939,7 @@ class Dispatcher:
                 wake = triage is not None and triage.kapoh is not None and triage.kapoh >= habits.kapoh_wake
             if not wake:
                 return TopicResult(False, until)
-        elif not catch_up and not followup and not resumed and not final_bot_turn and not attempt.late_document and self.jev is not None:
+        elif not catch_up and not followup and not resumed and not final_bot_turn and not attempt.late_note and self.jev is not None:
             if use_arrival:
                 triage = arrival.verdict
             else:
@@ -2957,7 +2971,7 @@ class Dispatcher:
                     return TopicResult(True, until)
                 if scope == "group" and (held := self._held_back(triage, newest, window)) is not None:
                     triage = held  # over his share and not addressed: a reaction or nothing (room style §4.3)
-                if (scope == "owner_dm" and arrival and arrival.desktop_targets and not attempt.late_document
+                if (scope == "owner_dm" and arrival and arrival.desktop_targets and not attempt.late_note
                         and triage.confident and triage.action in ("ignore", "react")):
                     with model_request("triage", chat_id, partial(self.turn_allowed, chat_id, scope)):
                         attempt.correction = await revisions.detect(self.app, self.jev, newest, arrival.desktop_targets)
@@ -2998,12 +3012,12 @@ class Dispatcher:
         await check_model_allowed()
         if catch_up:
             await self._describe_unread_media(chat_id)
-            window = await self._window(chat_id, newest)
+            window = await self._window(chat_id, newest, late=bool(attempt.late_note))
             await check_model_allowed()
         if bot_depth is not None and not await store.advance_bot_depth(chat_id, newest.id, bot_depth):
             return TopicResult(True, until)
         tier = attempt.tier
-        if (followup or attempt.late_document) and bot_depth is None:
+        if (followup or attempt.late_note) and bot_depth is None:
             tier = "next"
         elif not (catch_up or background or bot_depth is not None):
             verdict = arrival.verdict if arrival is not None else triage
@@ -3012,6 +3026,7 @@ class Dispatcher:
             ):
                 tier = "next"
         attempt.tier = tier
+        await self.late_voices.for_turn(scope, window, attempt)
         # One reasoning level for the whole turn (adaptive effort §3.2): Jev's choice when this turn was judged, else light.
         with model_request("chat", chat_id, partial(self.model_allowed, chat_id)), \
                 turn_effort(settle_effort(triage, group=scope == "group")) as level:
@@ -3028,6 +3043,8 @@ class Dispatcher:
             )
         attempt.commit()
         attempt.delivered |= result.answered
+        if not result.flood_limited:  # also when he chose to say nothing, or answered with media alone
+            await self.late_voices.clear(attempt.late_voices)
         # Once the bubbles are out Jev decides whether Dom stays longer (see _stay_check); the dispatch starts it only
         # when this attempt finishes, so a cancelled and restarted attempt never starts it, and the last one does.
         attempt.stay_check = result.answered and not result.flood_limited and not final_bot_turn and bot_depth is None
@@ -3046,12 +3063,18 @@ class Dispatcher:
             await self._persist_catch_up_pending(chat_id, topic_thread_id, True)
         return TopicResult(True, until, flood_limited=result.flood_limited)
 
-    async def _window(self, chat_id: int, newest: StoredMessage | None = None) -> list[StoredMessage]:
-        """The messages for this turn's prompt (see dom.window). A trim that would drop notes-unread messages waits
+    async def _window(
+        self, chat_id: int, newest: StoredMessage | None = None, *, late: bool = False,
+    ) -> list[StoredMessage]:
+        """The messages for this turn's prompt (see dom.window). A `late` turn goes back to a message he answered before:
+        it also sees what people wrote after that one and he answered since. A trim that would drop notes-unread messages waits
         for a memory pass, so the pass and the trim reach the prompt cache in the same turn."""
+        through = newest.id if newest is not None else None
+        if late and through is not None:
+            through = max(through, await self.app.store.last_answer_id(chat_id, newest.thread_id) or 0)
         window = await chat_window.load(
             self.app.store, chat_id, self.app.config,
-            through_id=newest.id if newest is not None else None,
+            through_id=through,
             thread_id=newest.thread_id if newest is not None else None,
         )
         trimmed = window.trim_seq != self._trim_seq.get(chat_id, window.trim_seq)
@@ -3297,7 +3320,7 @@ class Dispatcher:
                             told, whole = await self._confirm_saves(attempt, newest)
                             correction = attempt.correction
                             if (not correction and not whole and scope == "owner_dm" and app.desktop_worker is not None
-                                    and not attempt.late_document):
+                                    and not attempt.late_note):
                                 with model_request("triage", chat_id, partial(self.turn_allowed, chat_id, scope)):
                                     correction = await revisions.detect(
                                         app, self.jev, newest, arrival.desktop_targets if arrival else None,
@@ -3430,6 +3453,7 @@ class Dispatcher:
             commit_with = _both(
                 read, _counts_uses(app.config.owner_id, chat_id, thread_id, attempt.memory_uses),
                 contextual.marks_reply(chat_id, thread_id, newest.msg_id) if scope == "owner_dm" else None,
+                self.late_voices.answered(attempt.late_voices),
                 app.store.send_progress(chat_id, thread_id),
             ) if tracked else read
             try:
@@ -3438,6 +3462,7 @@ class Dispatcher:
                         chat_id, thread_id, newest.msg_id, at=self.now(), reply_json=_reply_json(
                             actions, pac_turn=attempt.pac_turn, follow_ups=weaves(actions),
                             memory_check=attempt.memory_check, memory_uses=attempt.memory_uses,
+                            late_voices=attempt.late_voices,
                         ),
                     ))
                     if replaced is not None:  # every path settles the last one first: never lost without a word
@@ -4206,8 +4231,10 @@ class Dispatcher:
                 self._landing_missed.update((chat_id, msg_id) for msg_id in pending_files)
             else:  # whatever a restarted turn finds already saved is not a late one
                 self._landing_missed -= {key for key in self._landing_missed if key[0] == chat_id}
-        if attempt is not None and attempt.late_document:
-            note += f"\n{attempt.late_document}"
+        if attempt is not None and attempt.late_note:
+            note += f"\n{attempt.late_note}"
+        if attempt is not None and attempt.voice_note:
+            note += f"\n{attempt.voice_note}"
         if extra_note:
             note += f"\n{extra_note}"
         # A side thread reads the main chat's latest lines; the main chat reads where its side threads stand. Both from
@@ -4326,7 +4353,7 @@ class Dispatcher:
                     moment = good_moment(
                         newest, answered, window, self.now(), self.presence.tz, opener=opener,
                         busy=task is not None or skill is not None or bool(pending_files) or bool(
-                            attempt is not None and attempt.late_document),
+                            attempt is not None and attempt.late_note),
                         private_offered=self._ephemeral_recipient(scope, newest) is not None,
                         last_media=max((stamp for _, stamp in delivered), default=None),
                     )

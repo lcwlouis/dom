@@ -147,7 +147,9 @@ incoming media and Dom's own most recent generated media, at most
 `media_input_video` clips per prompt, each up to `media_input_max_mb`. They come
 only from the chat's own window, and ride after the prompt text, so the cached
 prefix is unchanged. Older media stays as its `<media>` tag, with a description
-only if one was already made.
+only if one was already made. For a voice note of yours that Dom answered before
+it was text, `state.db` keeps the message's ids, the time and the number of tries
+until he has answered it, for at most 6 hours, never its words.
 
 What a model accepts comes from `input = ["text", "image"]` on its route in
 `config.toml`, else from the provider's model list (OpenRouter lists each model's

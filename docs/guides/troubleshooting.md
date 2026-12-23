@@ -371,6 +371,10 @@ voice notes, then falls back to `[models.media]`. [Configuration](../reference/c
 Install `ffmpeg` on the machine Dom runs on: Telegram sends voice notes as Ogg, and Dom converts them to MP3 for media models
 that refuse it. The nightly self-test warns when only the fallback works, and fails when nothing can hear a voice note.
 
+If your voice note isn't text yet when Dom answers in your DM, he says he can't listen to it yet. Once the words are in he
+answers them in a message of their own, or in his reply to whatever you wrote since. He keeps this through a restart. If
+the words still don't come after two more tries, about five minutes apart, he tells you once and asks you to type it.
+
 <a id="t3"></a>
 
 ## t3
