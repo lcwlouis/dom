@@ -428,7 +428,7 @@ async def test_fill_saved_login_refuses_http_wrong_host_and_unfocused_password(m
     assert not vnc_called
     assert "https:// page on app.example.org" in json.dumps(app.client.requests)
 
-    # Case 2: Hostile / False is_top_level_password_focused -> aborts before sending password over VNC.
+    # Case 2: a hostile answer about the focused field -> aborts before sending password over VNC.
     def hostile_eval(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/browser/tabs":
             return httpx.Response(200, json={"success": True, "data": [{"url": "https://app.example.org/login", "is_active": True}]})

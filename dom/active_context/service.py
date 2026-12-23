@@ -8,15 +8,13 @@ model call: every database change is one short `store.pac_tx` transaction after 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import sqlite3
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from time import monotonic
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from dom.active_context import db, picker, plan as planning, reading, render
 from dom.active_context.seeds import BUSY

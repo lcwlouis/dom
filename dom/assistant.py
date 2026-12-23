@@ -39,7 +39,7 @@ from dom.google import GoogleError
 from dom.models import Scope
 from dom.owner_time import day_label
 from dom.presence import read_habits
-from dom.scheduled_send import WINDOW, compose_and_deliver, latest_slot, scheduled
+from dom.scheduled_send import WINDOW, compose_and_deliver, latest_slot
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:

@@ -18,7 +18,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from dom.fsutil import UnsafeTarget, check_target, exclude_from_backups, prepare, write_private
+from dom.fsutil import UnsafeTarget, exclude_from_backups, prepare, write_private
 
 DEFAULT_ROOT = Path("~/.local/share/dom-room-style")
 EXPORT = Path(__file__).resolve().with_name("room_set_export.py")

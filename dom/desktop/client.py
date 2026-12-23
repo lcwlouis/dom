@@ -75,13 +75,6 @@ _PASSWORD_FOCUS_JS = (
 )
 # Top-level-only focus helpers for R5 saved-login fill. Zero secrets ever appear in these scripts:
 # they only locate a visible top-level input (never inside an iframe) and return a strict boolean.
-_TOP_PASSWORD_FOCUS_JS = (
-    "(() => {"
-    " const el = document.activeElement;"
-    " return Boolean(el && String(el.tagName || '').toUpperCase() === 'INPUT'"
-    " && String(el.type || '').toLowerCase() === 'password' && !el.disabled && !el.readOnly);"
-    "})()"
-)
 _FOCUS_PASSWORD_AUTO_JS = (
     "(() => {"
     " const visible = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.disabled && !e.readOnly; };"
@@ -451,10 +444,6 @@ class SandboxClient:
         Treats the sandbox response as hostile input: only a literal JSON true returns True."""
         return await self._eval_bool(_PASSWORD_FOCUS_JS, timeout=timeout)
 
-    async def is_top_level_password_focused(self, *, timeout: int = 5) -> bool:
-        """Whether the top-level document (not an iframe) currently focuses an active input[type=password]."""
-        return await self._eval_bool(_TOP_PASSWORD_FOCUS_JS, timeout=timeout)
-
     async def focus_login_field(self, kind: str, selector: str | None = None, *, timeout: int = 5) -> bool:
         """Focus a top-level username or password input without ever sending any secret in the JS expression."""
         if kind not in ("username", "password"):
@@ -600,9 +589,6 @@ class SandboxClient:
 
     async def screenshot(self) -> bytes:
         return await self._bytes("browser/screenshot", max_bytes=SCREENSHOT_LIMIT)
-
-    async def captcha_detect(self) -> Any:
-        return await self._json("browser/captcha/detect")
 
     async def bash(self, command: str) -> dict | None:
         return await self._json("bash/exec", {"command": command}, timeout=120)

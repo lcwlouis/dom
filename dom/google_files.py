@@ -85,7 +85,7 @@ def file_ids_in(text: str) -> list[str]:
     found: list[str] = []
     for link in _LINK.findall(text or ""):
         parts = urlsplit(link.rstrip(".,;:!?"))
-        if (host := (parts.hostname or "").lower()) not in ("docs.google.com", "drive.google.com", "sheets.google.com", "slides.google.com"):
+        if (parts.hostname or "").lower() not in ("docs.google.com", "drive.google.com", "sheets.google.com", "slides.google.com"):
             continue
         match = _PATH_ID.search(parts.path)
         candidate = match.group(1) if match else (parse_qs(parts.query).get("id") or [""])[0]

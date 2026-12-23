@@ -69,7 +69,6 @@ from dom.config import (
     StudioFallback,
     _replace_file,
     fold_legacy_fallback,
-    set_dotenv,
     set_dotenv_many,
     validate_config,
 )

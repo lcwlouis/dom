@@ -361,7 +361,6 @@ def test_desktop_start_timeout_loads_from_toml_and_must_be_positive(tmp_path):
     ("type", ("hi",), "POST", "browser/page/type", {"text": "hi"}, 30),
     ("press_key", ("Enter",), "POST", "browser/page/press_key", {"key": "Enter"}, 30),
     ("scroll", ("down",), "POST", "browser/page/scroll", {"direction": "down"}, 30),
-    ("captcha_detect", (), "GET", "browser/captcha/detect", None, 30),
     ("bash", ("printf hi",), "POST", "bash/exec", {"command": "printf hi"}, 120),
     ("read_file", ("/tmp/example",), "POST", "file/read", {"file": "/tmp/example"}, 30),
     ("write_file", ("/tmp/example", "hi"), "POST", "file/write", {"file": "/tmp/example", "content": "hi"}, 30),

@@ -29,7 +29,6 @@ import asyncio
 import logging
 import re
 from datetime import date, timedelta
-from functools import partial
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo

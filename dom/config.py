@@ -1202,7 +1202,6 @@ GEMINI_VOICES = frozenset((
 ))
 DEFAULT_VOICE = "Achird"
 StudioProvider = Literal["openrouter_image", "openrouter_tts", "gemini_tts", "openrouter_video"]
-STUDIO_PROVIDERS = get_args(StudioProvider)
 
 
 class StudioFallback(BaseModel):

@@ -30,7 +30,6 @@ import html
 import json
 import logging
 import re
-import shutil
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable

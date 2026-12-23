@@ -85,7 +85,7 @@ def test_build_app_reads_secrets_from_dotenv(home, monkeypatch):
     (home / ".env").write_text("OPENROUTER_API_KEY=sk-test\nTELEGRAM_BOT_TOKEN=123:abc\n")
     config = load_config(home)
     assert cli.require_secret(config, "TELEGRAM_BOT_TOKEN") == "123:abc"
-    assert cli.model_api_key(config) == "sk-test"
+    assert cli.require_secret(config, config.models["chat"].api_key_env) == "sk-test"
     with pytest.raises(SystemExit):
         cli.require_secret(config, "NOT_SET_ANYWHERE")
 

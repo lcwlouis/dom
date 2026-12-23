@@ -22,7 +22,6 @@ import re
 import sqlite3
 from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta, timezone
-from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
