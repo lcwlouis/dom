@@ -314,3 +314,12 @@ ids = [
 [[exempt]]
 reason = "not prompt text: reads a note file for the memory doctor"
 ids = ["prompt:dom/memory_edit.py::read_regular_note"]
+
+[[exempt]]
+reason = "said only when a voice note's words come after the reply (dom.late_voice), which the bench's worlds, with no media route, never reach; one is tried on the test bot"
+ids = [
+  "prompt:dom/late_voice.py::WAITING_NOTE",
+  "prompt:dom/late_voice.py::HEARD_NOTE",
+  "prompt:dom/late_voice.py::SILENT_NOTE",
+  "prompt:dom/late_voice.py::UNHEARD_NOTE",
+]

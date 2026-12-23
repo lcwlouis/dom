@@ -227,6 +227,13 @@ class ReadingMixin:
             found.append((row["msg_id"], media))
         return found
 
+    async def last_answer_id(self, chat_id: int | str, thread_id: int | None = None) -> int | None:
+        """The row of Dom's newest message in this topic: he has seen what people wrote before it."""
+        return await self._run(lambda: self._conn.execute(
+            "SELECT MAX(id) FROM messages WHERE chat_id = ? AND role = 'assistant' AND thread_id IS ?",
+            (str(chat_id), thread_id),
+        ).fetchone()[0])
+
     async def latest_chat_message(self, chat_id: int | str) -> tuple[int, str] | None:
         """Latest visible Telegram message id and timestamp, excluding owner events."""
         return await self._run(self._latest_chat_message, str(chat_id))

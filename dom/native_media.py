@@ -110,6 +110,7 @@ class DescriptionResult(Enum):
     FINISHED = auto()  # including a failed provider call, which the waiting turn must not repeat
     CHAT_LIMIT = auto()
     BACKGROUND_REFUSED = auto()
+    PAUSED = auto()  # a caller's own check refused it before anything was tried
 
 
 class NativeMedia:
