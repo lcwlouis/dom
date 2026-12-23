@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable
 
 from dom.models import StoredMessage
+from dom.store.started import LIVE as STARTED_LIVE
 from dom.store.store import (
     _MESSAGE_COLUMNS,
     _iso,
@@ -619,4 +620,9 @@ class MindMixin:
         return await self._run(select)
 
     async def prune_mind(self, before: datetime) -> None:
-        await self._run(self._conn.execute, "DELETE FROM mind WHERE created_at < ?", (_iso(before),))
+        """Old items go, except a follow-up he sent that can still be rated: its gist is the topic, and what says whose
+        message it rests on, should they ask Dom to forget that (dom.started). It goes once that row has."""
+        await self._run(
+            self._conn.execute, "DELETE FROM mind WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM started_messages s "
+            f"WHERE s.mind_id = mind.id AND {STARTED_LIVE})", (_iso(before),),
+        )

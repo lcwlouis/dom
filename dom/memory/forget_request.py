@@ -363,6 +363,8 @@ def _leave_out(conn: sqlite3.Connection, rows: Iterable[int]) -> None:
                 f"AND status IN {_OPEN_DELIVERY}", (engine.FORGOTTEN, now, item),
             )
             conn.execute("UPDATE cross_chat SET text = ?, reason = '' WHERE mind_id = ?", (engine.FORGOTTEN, item))
+            # A follow-up he did send on it is no topic to rate or stay off any more: its words would be the topic.
+            conn.execute("DELETE FROM started_messages WHERE mind_id = ?", (item,))
 
 
 def repeats(text: Any, row: int | None, sender: int | None, out: Outcome) -> bool:

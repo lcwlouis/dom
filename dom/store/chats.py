@@ -62,6 +62,7 @@ CHAT_COLUMNS: dict[tuple[str, str], _Move | str] = {
     ("reminders", "chat_id"): _Move(where="status = 'active'"),  # what already fired stays with its history
     ("scheduled_jobs", "target_chat_id"): _Move(),
     ("scheduled_jobs", "visibility_scope"): _Move(key=True),
+    ("started_messages", "chat_id"): _Move(),  # what may not be started on there holds for the group it became
     ("video_fetches", "chat_id"): _Move(),  # today's limit follows the group
     ("video_watched", "chat_id"): _Move(),
     # Re-keyed by dedicated code.
@@ -624,6 +625,11 @@ class ChatsMixin:
             return False
         with self._tx() as conn:
             aliases = sorted(self._chat_ids_merged_into(chat_id))
+            # Its online times point at its row, so they go first (or the delete below is refused).
+            conn.execute(
+                "DELETE FROM online_sessions WHERE chat_id = ? AND EXISTS (SELECT 1 FROM chats c WHERE "
+                "c.chat_id = online_sessions.chat_id AND (c.reachable = 0 OR c.authorization_status = 'left'))", (chat_id,),
+            )
             cur = conn.execute(
                 "DELETE FROM chats WHERE chat_id = ? AND (reachable = 0 OR authorization_status = 'left')", (chat_id,),
             )
@@ -653,6 +659,7 @@ class ChatsMixin:
                 conn.execute(  # what Dom noted about the chat, or meant to carry into it, goes with it
                     f"DELETE FROM mind WHERE source_chat_id IN ({marks}) OR target_chat_id IN ({marks})", (*ids, *ids),
                 )
+                self.forget_started(conn, ids)
                 conn.execute(f"DELETE FROM pac_views WHERE chat_id IN ({marks})", ids)
                 conn.execute(f"DELETE FROM pac_evidence WHERE chat_id IN ({marks})", ids)
                 conn.execute(f"DELETE FROM pac_card_state WHERE chat_id IN ({marks})", ids)

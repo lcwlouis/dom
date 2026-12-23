@@ -134,6 +134,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (84, "0083_desktop_revisions.sql"),
     (85, "0084_private_artifacts.sql"),
     (86, "0085_thread_messages.sql"),
+    (87, "0086_started_messages.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -330,6 +331,7 @@ def _forget_owner_cards(conn: sqlite3.Connection, now: str) -> None:
     conn.execute("UPDATE secret_requests SET status = 'expired', resolved_at = ? WHERE status = 'pending'", (now,))
     conn.execute("UPDATE secret_requests SET card_message_id = NULL")
     conn.execute("UPDATE noticings SET opener_msg_id = NULL")
+    conn.execute("UPDATE started_messages SET buttons_msg_id = NULL")
     conn.execute("DELETE FROM artifact_cards")
     conn.execute("DELETE FROM artifact_selections")
 
@@ -855,6 +857,7 @@ from dom.store.activity import ActivityMixin  # noqa: E402
 from dom.store.tasks import TasksMixin  # noqa: E402
 from dom.store.proposals import ProposalsMixin  # noqa: E402
 from dom.store.mind import MindMixin  # noqa: E402
+from dom.store.started import StartedMixin  # noqa: E402
 from dom.store.memory import MemoryMixin  # noqa: E402
 from dom.store.jobs import JobsMixin  # noqa: E402
 from dom.store.goals import GoalsMixin  # noqa: E402
@@ -869,6 +872,7 @@ class Store(
     TasksMixin,
     ProposalsMixin,
     MindMixin,
+    StartedMixin,
     MemoryMixin,
     JobsMixin,
     GoalsMixin,

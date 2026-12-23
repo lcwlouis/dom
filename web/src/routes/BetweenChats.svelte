@@ -3,7 +3,7 @@
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
   import { onMount } from "svelte";
-  import { getJSON, type BetweenChatsData, type BetweenItem, type BetweenPage } from "$lib/api";
+  import { getJSON, type BetweenChatsData, type BetweenItem, type BetweenPage, type StartedMessage } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -71,6 +71,12 @@
   };
   const chats = $derived(page.data?.chats ?? []);
   const rules = $derived(page.data?.rules ?? []);
+  const started = $derived(page.data?.started ?? []);
+  const STARTED: Record<StartedMessage["kind"], string> = {
+    opener: "Texted first",
+    checkin: "Checked in on a goal",
+    follow_up: "Checked back",
+  };
 </script>
 
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb} />
@@ -102,6 +108,39 @@
             >
               Remove
             </Button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+  {#if started.length > 0}
+    <section class="mb-4" aria-labelledby="between-started">
+      <h2 id="between-started" class="text-sm font-medium">Messages Dom started</h2>
+      <p class="mb-2 text-sm text-muted-foreground">
+        <b class="font-medium">Not this</b> keeps him from starting on that topic in that chat again. He keeps to the last 30 you turned down there, and still talks about one if someone brings it up. Only you see this.
+      </p>
+      <ul class="grid gap-2">
+        {#each started as message (message.id)}
+          <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm">
+            <div class="min-w-0 flex-1 basis-60">
+              <p class="break-words">{message.text}</p>
+              <p class="mt-1 break-words text-muted-foreground">
+                {STARTED[message.kind]} in {message.chat} <span class="font-mono">{message.at}</span>
+              </p>
+            </div>
+            <div class="flex gap-2" role="group" aria-label={`What you thought of: ${message.text.slice(0, 80)}`}>
+              {#each [["good", "Good"], ["not_this", "Not this"]] as const as [verdict, label] (verdict)}
+                <Button
+                  variant={message.verdict === verdict ? "default" : "outline"}
+                  size="sm"
+                  aria-pressed={message.verdict === verdict}
+                  disabled={page.busy}
+                  onclick={() => write("/api/between-chats/started", { id: message.id, verdict: message.verdict === verdict ? null : verdict })}
+                >
+                  {label}
+                </Button>
+              {/each}
+            </div>
           </li>
         {/each}
       </ul>

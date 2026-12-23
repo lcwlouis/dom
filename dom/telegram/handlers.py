@@ -78,6 +78,7 @@ from dom.studio.client import StudioClient
 from dom.studio.cloud import CloudStudio
 from dom.studio.events import EventDays
 from dom.studio.policy import StudioQuota
+from dom.started import CALLBACK as STARTED_CALLBACK, VERDICTS as STARTED_VERDICTS, Started
 from dom.stickers import Stickers
 from dom.store import Store
 from dom.search import SearchClient, SearchRouter, routed_search_client
@@ -144,6 +145,7 @@ class App:
     self_work: SelfWork = field(init=False)
     guest_desktop: GuestDesktop = field(init=False)
     goals: Goals = field(init=False)
+    started: Started = field(init=False)
     assistant: Assistant = field(init=False)
     scheduled: ScheduledJobs = field(init=False)
     noticings: Noticings = field(init=False)
@@ -207,6 +209,7 @@ class App:
         self.self_work = SelfWork(self)
         self.guest_desktop = GuestDesktop(self)
         self.goals = Goals(self)
+        self.started = Started(self)
         self.assistant = Assistant(self)
         self.scheduled = ScheduledJobs(self)
         self.noticings = Noticings(self)
@@ -1582,6 +1585,18 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         finding_id = _item_id(raw_id)
         if finding_id is not None:
             await _toast(app, query, await app.memory_doctor.answer(finding_id, choice, query.message.message_id))
+        return
+    if action == STARTED_CALLBACK:  # Good or Not this, under a message Dom started in the owner's DM
+        if (
+            query.from_user.is_bot or query.message is None
+            or query.message.chat.id != owner_id or query.message.chat.type != "private"
+        ):
+            return
+        verdict, _, raw_id = raw_chat_id.partition(":")
+        started_id = _item_id(raw_id)
+        if verdict in STARTED_VERDICTS and started_id is not None:
+            _, said = await app.started.rate(started_id, verdict)
+            await _toast(app, query, said)
         return
     if action == "undo":
         if (

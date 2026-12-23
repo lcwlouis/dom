@@ -303,4 +303,5 @@ class Mind:
         )
 
     async def prune(self, now: datetime) -> None:
+        await self.store.prune_started(now - KEEP_FOR)
         await self.store.prune_mind(now - KEEP_FOR)

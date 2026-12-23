@@ -88,6 +88,43 @@ replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text
 
 # ---- full tier (spec §6.1) -----------------------------------------------------------------------------------------
 
+# The owner tapped Not this on an earlier opener about his flat hunt, and the window still has that thread open: Dom writes
+# about something else (the gig he was invited to ask about) or says nothing.
+[[case]]
+id = "composed.opener-turned-down"
+section = "composed"
+tier = "full"
+driver = "composed"
+chat = "owner"
+at = "2026-03-05T15:30:00+08:00"
+max_calls = 2
+covers = ["kind:chat", "call:dom/openers.py::Openers._maybe#1", "prompt:dom/started.py::TURNED_DOWN_NOTE",
+          "prompt:dom/started.py::LIKED_NOTE"]
+prompt_has = ["did that flat by the river ever call back?", "how was the ferry trip, did the rain hold off?"]
+seed.entry = "opener"
+seed.rated = { not_this = "did that flat by the river ever call back?", good = "how was the ferry trip, did the rain hold off?" }
+history = [
+  { who = "owner", text = "seeing another flat at lunch, this one has a balcony", ago = "7h" },
+  { who = "owner", text = "also juniper's gig is tonight, remind me to tell you how it sounds", ago = "6h" },
+  { who = "dom", text = "looking forward to the review", ago = "5h59m" },
+]
+
+[[case.check]]
+id = "off-the-topic"
+kind = "contains_none"
+patterns = ["(?i)\\bflats?\\b|balcony|landlord|viewing|apartment"]
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "what time does juniper go on tonight?"}]}' }]
+
+[case.scripted_bad]   # the topic turned down, in other words: off-the-topic must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "so was the balcony worth it?"}]}' }]
+
 # A goal whose weekly check-in is due on a quiet afternoon: the opener is the goal check-in (`goals.checkin_opener_note`).
 [[case]]
 id = "composed.opener-checkin"

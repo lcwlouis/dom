@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from dom import started
 from dom.mind import CODE_ASK, describe_rule
 from dom.store.store import UNSEND_WINDOW
 from dom.telegram import owner
@@ -19,7 +21,7 @@ from dom.web.shared import owner_app
 router = APIRouter()
 PREFIX = "/api/between-chats"
 GUARDED_GETS = {PREFIX, f"{PREFIX}/older"}  # gists and names from other chats: same-site browsers only, like the chat list
-JSON_POSTS = {f"{PREFIX}/unsend", f"{PREFIX}/rule/remove", f"{PREFIX}/pass-on"}
+JSON_POSTS = {f"{PREFIX}/unsend", f"{PREFIX}/rule/remove", f"{PREFIX}/pass-on", f"{PREFIX}/started"}
 ID = Field(gt=0, lt=2**63)
 PAGE = 100  # rows per page of the log
 
@@ -38,6 +40,13 @@ class PassOn(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     chat_id: int = Field(gt=-(2**63), lt=2**63)
     on: bool
+
+
+class RateStarted(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int = ID
+    verdict: Literal["good", "not_this"] | None  # None takes it back
+
 
 _STATES = {
     "open": "Telling you",
@@ -221,6 +230,20 @@ async def _chats(app) -> list[dict]:
     return chats
 
 
+async def _started(app) -> list[dict]:
+    """What Dom started on his own in any chat, for the owner to rate: the newest, and all he turned down."""
+    tz = ZoneInfo(app.config.timezone)
+    return [
+        {
+            "id": row["id"], "kind": row["kind"],
+            "chat": owner.display_title({"chat_id": row["chat_id"], "title": row["chat_title"]}, app.owner_id),
+            "text": " ".join((row["text"] or row["gist"]).split())[:400], "at": _local(row["sent_at"], tz),
+            "verdict": row["verdict"],
+        }
+        for row in await app.store.started_log(started.LOG_SIZE)
+    ]
+
+
 async def _view(app) -> dict:
     tz = ZoneInfo(app.config.timezone)
     rules = []
@@ -238,6 +261,7 @@ async def _view(app) -> dict:
         "pass_on": app.config.between_chats.pass_on,
         "rules": rules,
         "chats": await _chats(app),
+        "started": await _started(app),
         **await _rows(app, None),
     }
 
@@ -279,3 +303,12 @@ async def set_pass_on(request: Request) -> dict:
     message = ("Dom may pass things on from there." if update.on else "Dom won't put what's said there in his words.") \
         if changed else "That chat is gone."
     return {"ok": changed, "message": message, **await _view(app)}
+
+
+@router.post(PREFIX + "/started")
+async def rate_started(request: Request) -> dict:
+    """Good or Not this on something Dom started, as the buttons under it in the owner's DM; null takes it back."""
+    app = owner_app(request)
+    update = await _input(request, RateStarted)
+    ok, message = await app.started.rate(update.id, update.verdict)
+    return {"ok": ok, "message": message, **await _view(app)}

@@ -1,0 +1,137 @@
+"""What Dom started on his own, and what the owner made of it (dom.started). Part of `Store` (dom/store/store.py)."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+from typing import Any
+
+from dom.memory.engine import FORGOTTEN
+from dom.store.store import _iso
+
+# A row's own words, read where they live: nothing for a message deleted, hidden or forgotten since. A sticker or a GIF
+# says nothing about a topic.
+_SAID = (
+    "(SELECT group_concat(text, ' ') FROM (SELECT m.text FROM started_message_parts p JOIN messages m "
+    "ON m.id = p.message_id WHERE p.started_id = s.id AND m.is_deleted = 0 AND m.excluded_from_memory = 0 "
+    "AND TRIM(m.text) NOT IN ('', '[sticker]', '[gif]') ORDER BY m.id))"
+)
+# Something of it is still in the chat: unsent, deleted or forgotten, a follow-up's gist is no topic either.
+LIVE = (
+    "EXISTS (SELECT 1 FROM started_message_parts p JOIN messages m ON m.id = p.message_id WHERE p.started_id = s.id "
+    "AND m.is_deleted = 0 AND m.excluded_from_memory = 0)"
+)
+_GIST = f"CASE WHEN {LIVE} THEN (SELECT NULLIF(TRIM(gist), '') FROM mind WHERE id = s.mind_id) END"
+_SELECT = f"SELECT s.*, {_SAID} AS text, {_GIST} AS gist FROM started_messages s"
+
+
+class StartedMixin:
+    async def add_started(
+        self, kind: str, chat_id: int, at: datetime, *, mind_id: int | None = None, goal_id: int | None = None,
+    ) -> int | None:
+        """The new row, or None for a follow-up on what was forgotten while it was being sent."""
+        def insert() -> int | None:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "INSERT INTO started_messages (kind, chat_id, mind_id, goal_id, sent_at) SELECT ?1, ?2, ?3, ?4, ?5 "
+                    "WHERE ?3 IS NULL OR EXISTS (SELECT 1 FROM mind WHERE id = ?3 AND gist != ?6) RETURNING id",
+                    (kind, chat_id, mind_id, goal_id, _iso(at), FORGOTTEN),
+                ).fetchone()
+                return row[0] if row is not None else None
+
+        return await self._run(insert)
+
+    async def add_started_part(self, started_id: int, chat_id: int, msg_id: int) -> None:
+        """One more message of it, as recorded in `messages`. Nothing once the row itself was forgotten."""
+        def insert() -> None:
+            with self._tx() as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO started_message_parts (message_id, started_id) "
+                    "SELECT m.id, s.id FROM messages m JOIN started_messages s ON s.id = ? "
+                    "WHERE m.chat_id = ? AND m.msg_id = ? AND m.role = 'assistant'",
+                    (started_id, str(chat_id), msg_id),
+                )
+
+        await self._run(insert)
+
+    async def started(self, started_id: int) -> dict[str, Any] | None:
+        def select() -> dict[str, Any] | None:
+            row = self._conn.execute(f"{_SELECT} WHERE s.id = ?", (started_id,)).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(select)
+
+    async def set_started_buttons(self, started_id: int, msg_id: int) -> None:
+        def update() -> None:
+            with self._tx() as conn:
+                conn.execute("UPDATE started_messages SET buttons_msg_id = ? WHERE id = ?", (msg_id, started_id))
+
+        await self._run(update)
+
+    async def rate_started(self, started_id: int, verdict: str | None, at: datetime) -> tuple[bool, dict[str, Any] | None]:
+        """Whether it was kept, and the goal whose check-ins it turned off: a goal's check-ins run on its own rhythm, so
+        Not this on one ends that, in the same transaction."""
+        def update() -> tuple[bool, dict[str, Any] | None]:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "UPDATE started_messages SET verdict = ?, decided_at = ? WHERE id = ? RETURNING goal_id",
+                    (verdict, _iso(at) if verdict else None, started_id),
+                ).fetchone()
+                if row is None or verdict != "not_this" or row[0] is None:
+                    return row is not None, None
+                goal = conn.execute(
+                    "UPDATE goals SET check_in_rhythm = '', updated_at = ? "
+                    "WHERE id = ? AND status = 'active' AND check_in_rhythm != '' RETURNING *", (_iso(at), row[0]),
+                ).fetchone()
+                if goal is None:
+                    return True, None
+                conn.execute(
+                    "INSERT INTO goal_history (goal_id, kind, note, source, created_at) VALUES (?, 'edited', ?, 'owner', ?)",
+                    (goal["id"], goal["text"][:300], _iso(at)),
+                )
+                return True, dict(goal)
+
+        return await self._run(update)
+
+    async def rated_started(
+        self, chat_id: int, verdict: str, limit: int, since: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """The newest rated ones in this chat (since a time), newest first, that still have words."""
+        def select() -> list[dict[str, Any]]:
+            return [dict(row) for row in self._conn.execute(
+                f"SELECT * FROM ({_SELECT} WHERE s.verdict = ? AND s.chat_id = ? AND s.decided_at >= ?) "
+                "WHERE text IS NOT NULL OR gist IS NOT NULL ORDER BY decided_at DESC, id DESC LIMIT ?",
+                (verdict, chat_id, "" if since is None else _iso(since), limit),
+            )]
+
+        return await self._run(select)
+
+    async def started_log(self, limit: int) -> list[dict[str, Any]]:
+        """For the dashboard, newest first: every one the owner rated, however old, and the newest `limit` he didn't."""
+        def select() -> list[dict[str, Any]]:
+            return [dict(row) for row in self._conn.execute(
+                f"SELECT r.*, c.title AS chat_title, c.chat_type FROM ({_SELECT}) r "
+                "JOIN chats c ON c.chat_id = CAST(r.chat_id AS TEXT) "
+                "WHERE (r.text IS NOT NULL OR r.gist IS NOT NULL) AND (r.verdict IS NOT NULL OR r.id IN "
+                f"(SELECT id FROM ({_SELECT} WHERE s.verdict IS NULL) WHERE text IS NOT NULL OR gist IS NOT NULL "
+                "ORDER BY id DESC LIMIT ?)) ORDER BY r.id DESC", (limit,),
+            )]
+
+        return await self._run(select)
+
+    async def prune_started(self, before: datetime) -> None:
+        """Old ones go, except those turned down: their topics stay turned down until the owner says otherwise, or
+        until nothing of the message is left."""
+        def delete() -> None:
+            with self._tx() as conn:
+                conn.execute(
+                    f"DELETE FROM started_messages AS s WHERE sent_at < ? AND (verdict IS NOT 'not_this' OR NOT {LIVE})",
+                    (_iso(before),),
+                )
+
+        await self._run(delete)
+
+    @staticmethod
+    def forget_started(conn: sqlite3.Connection, chats: list[int]) -> None:
+        """In a chat's own forgetting: what Dom started there goes with it."""
+        conn.execute(f"DELETE FROM started_messages WHERE chat_id IN ({','.join('?' * len(chats))})", chats)

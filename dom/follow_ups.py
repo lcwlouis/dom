@@ -47,6 +47,7 @@ from dom.models import Scope
 from dom.telegram import executor
 from dom.notice import send_notice
 from dom.openers import GROUP_QUIET_PERIOD, LAST_MESSAGE, QUIET_PERIOD, SENT_COUNT, STARTED, _timestamp as _stamp
+from dom.started import UNCHECKED
 from dom.presence import read_habits
 from dom.store.store import CrossChatFull
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -630,6 +631,16 @@ class FollowUps:
         if gone is not None:
             await store.settle_follow_up(item["id"], at, state="dropped", why=gone, drop_reason=gone, care=care)
             return None
+        # Not this (dom.started) counts in the chat it was tapped for, so only once it is known where this one goes:
+        # what the owner turned down in someone's DM is never read beside a group's.
+        started = self.app.started
+        why = await started.against(target, [item["gist"]], await started.turned_down(target), self.jev())
+        if why == UNCHECKED:
+            await store.settle_follow_up(item["id"], at, state="open", why=why, due_at=at + UNANSWERED)
+            return None
+        if why is not None:
+            await store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why, care=care)
+            return None
         await store.settle_follow_up(item["id"], at, state="acting", why=verdict.why, care=care, target_chat_id=target)
         return {**moved, "state": "acting", "care": care, "updated_at": at.isoformat()}
 
@@ -661,7 +672,9 @@ class FollowUps:
         outcome = await self._send(item)
         if outcome == "filed":  # shown to the owner first: its delivery settles it
             return
-        if outcome is None:  # held (the model cap, a moment that closed, the chat moved on): it waited, not late
+        if outcome == UNCHECKED:
+            await self._back_off(item, UNCHECKED)
+        elif outcome is None:  # held (the model cap, a moment that closed, the chat moved on): it waited, not late
             await self.store.follow_up_waited(item["id"], self.now())
         elif outcome != "sent":  # he looked at it and chose not to, or it was held: no second try
             await self.store.settle_follow_up(item["id"], self.now(), state="dropped", why=outcome, drop_reason=outcome)
@@ -680,15 +693,21 @@ class FollowUps:
 
     async def _current(self, item: dict) -> dict | None:
         """The decided item as it stands now, or None when it is no longer to be acted on: hours late is skipped (§6),
-        and if a person has written in its chat since it was decided, Jev decides again over what they said (§3.2)."""
+        and if a person has written in its chat since it was decided, or the owner turned a topic down there, Jev decides
+        again (§3.2)."""
         at = self.now()
         if await self._late(item, at):
             why = LATE_WHY
             await self.store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None
-        if await self.store.person_message_times(item["target_chat_id"], _stamp(item["updated_at"]), 1):
+        if (await self.store.person_message_times(item["target_chat_id"], _stamp(item["updated_at"]), 1)
+                or await self._rated_since(item)):
             return await self._decide(item)
         return item
+
+    async def _rated_since(self, item: dict) -> bool:
+        """Whether the owner turned a topic down where it goes since it was decided (Not this)."""
+        return bool(await self.app.started.turned_down(item["target_chat_id"], _stamp(item["updated_at"])))
 
     async def _send(self, item: dict) -> str | None:
         """Compose and send the follow-up in its chat, as an opener with a reason: Dom's own words, a reply to the
@@ -729,6 +748,14 @@ class FollowUps:
                     return "Dom chose not to ask after all"
                 if scope == "group" and actions.private:
                     return "Dom chose not to ask after all"
+                # The gist was clear of what the owner turned down here (`_decide`); what he wrote may still stray into it.
+                if await self._rated_since(item):
+                    return None  # it is decided again first, against the new one
+                said = [bubble.text for bubble in actions.bubbles if bubble.text]
+                why = await app.started.against(chat, said, await app.started.turned_down(chat), self.jev())
+                if why is not None:
+                    turn_log.outcome(f"Held back: {why}")
+                    return why
                 if elsewhere:
                     return await self._file_for_preview(item, actions, latest)
                 bubbles = [bubble.model_copy(update={"reply_to": None}) for bubble in actions.bubbles]
@@ -743,11 +770,13 @@ class FollowUps:
                         return await self._not_live_why()
                     if (gone := await self._gone(item)) is not None:  # a rule saved, say, while he wrote it
                         return f"not sent: {gone}"
-                    if await store.latest_chat_message(chat) != latest or await self.wait_reason(item, self.now()):
+                    if (await store.latest_chat_message(chat) != latest or await self.wait_reason(item, self.now())
+                            or await self._rated_since(item)):
                         return None
                     await dispatch.presence.go_online(chat, habits, minutes)
                     first = True
                     expected = latest[0] if latest else None
+                    sending = app.started.sending("follow_up", chat, mind_id=item["id"])
                     stopped: list[str | None] = []
 
                     async def authorize_message() -> None:
@@ -757,6 +786,8 @@ class FollowUps:
                             stopped.append(await self._not_live_why())
                         elif (gone := await self._gone(item)) is not None:
                             stopped.append(f"not sent: {gone}")
+                        elif await self._rated_since(item):
+                            stopped.append(None)  # it waits, and Jev looks at it against that topic
                         else:
                             current = await store.latest_chat_message(chat)
                             if (current[0] if current else None) == expected:
@@ -768,6 +799,7 @@ class FollowUps:
                         nonlocal first, expected
                         expected = msg_id
                         first = False
+                        await sending.sent(msg_id)
 
                     # Settled with the first bubble's record, so a crash after it can never send it twice.
                     settle = store.follow_up_sent(
@@ -784,6 +816,7 @@ class FollowUps:
                             turn_log.outcome("Held back: things changed while he wrote it")
                             return stopped[-1] if stopped else None
                         sent = [expected]  # the first went out, and settled it: the rest are left unsaid
+                    await sending.offer()
                 if not sent:
                     return "the message did not go out"
                 turn_log.outcome("Checked back")
@@ -819,7 +852,8 @@ class FollowUps:
             return await self._not_live_why()
         if (gone := await self._gone(item)) is not None:
             return f"not sent: {gone}"
-        if await store.latest_chat_message(chat) != latest or await self.wait_reason(item, self.now()):
+        if (await store.latest_chat_message(chat) != latest or await self.wait_reason(item, self.now())
+                or await self._rated_since(item)):
             return None
         cross = self.dispatch.cross_chat
         try:

@@ -21,6 +21,7 @@ from dom.noticings import card_markup, format_card
 from dom.presence import Habits, read_habits
 from dom.secrets import redact_secrets
 from dom.social import opener_cue, unanswered_opener
+from dom.started import ABOUT, TURNED_DOWN, UNCHECKED, opener_block, raised, topics_block
 from dom.stickers import resolve_sticker
 from dom.store.proposals import OpenerTally
 from dom.telegram import executor
@@ -72,7 +73,6 @@ SUBSTANCE = {
         ),
     },
 }
-
 
 def _timestamp(value: str) -> datetime:
     instant = datetime.fromisoformat(value)
@@ -311,9 +311,20 @@ class Openers:
             return await dispatch.turn_allowed(chat_id, scope)
 
         if owner_dm and goal_checkin is not None:
+            turned_down: list[str] = []  # a goal's rhythm is the owner's own setting: Not this on one turns that off
             opener_note = checkin_opener_note(goal_checkin)
         else:
-            opener_note = NOTE + opener_cue(chat_id, scope, window, now)
+            turned_down = await app.started.turned_down(chat_id)
+            opener_note = NOTE + opener_cue(chat_id, scope, window, now) + await app.started.opener_note(chat_id, turned_down)
+
+        async def rated_since() -> bool:
+            """The owner turned a topic down here (or this goal's check-ins off) since it was begun: this draft was never
+            held against that, so nothing more of it goes."""
+            if goal_checkin is not None:
+                goal = await store.get_goal(goal_checkin["id"])
+                return goal is None or goal["check_in_rhythm"] != goal_checkin["check_in_rhythm"]
+            return bool(set(await app.started.turned_down(chat_id)) - set(turned_down))
+
         # Under Ask first the card shows exactly what goes, so the opener is text only (K2 §10, Q2).
         level = None if owner_dm else self._level(scope)
         proactive = app.config.studio.proactive and level != "ask"
@@ -343,12 +354,15 @@ class Openers:
             return
         if scope == "group" and actions.private:
             return
-        if goal_checkin is None and await self._says_nothing(chat_id, window, actions, allowed):
-            turn_log.step(NOTHING_REAL)  # the outcome stays "Stayed quiet", as for an opener that answered no_response
+        if goal_checkin is None and (dropped := await self._not_worth_it(chat_id, window, actions, allowed, turned_down)):
+            turn_log.step(dropped)  # the outcome stays "Stayed quiet", as for an opener that answered no_response
             return
         leak = "off" if owner_dm else await dispatch._leak_verdict(chat_id, scope, actions, "")
         if leak == "held":
             turn_log.outcome("Held back: possible leak")
+            return
+        if await rated_since():
+            turn_log.step(f"Opener dropped: {TURNED_DOWN}")
             return
         if not owner_dm and self._level(scope) != level:  # switched while it was written: not this time
             return
@@ -374,7 +388,7 @@ class Openers:
             expected_id = latest[0] if latest else None
 
             async def still_on() -> None:
-                if not self._still_on(chat_id, scope):
+                if await rated_since() or not self._still_on(chat_id, scope):
                     raise ModelCallSkipped
 
             async def authorize_message() -> None:
@@ -393,6 +407,10 @@ class Openers:
                     raise ModelCallSkipped
 
             checkin_due = owner_dm and goal_checkin is not None
+            sending = app.started.sending(
+                "opener" if goal_checkin is None else "checkin", chat_id,
+                goal_id=goal_checkin["id"] if goal_checkin is not None else None,
+            )
 
             async def on_sent(msg_id: int) -> None:
                 nonlocal first, expected_id, checkin_due
@@ -410,11 +428,12 @@ class Openers:
                 await store.kv_set_many(values)
                 expected_id = msg_id
                 first = False
+                await sending.sent(msg_id)
 
             async def still_wanted() -> bool:
                 # Media is made after the dispatch slot is released: before each send it is checked again like a
                 # bubble (the group can still be written to, Dom is still around, nobody wrote meanwhile), and the
-                # chat's openers and proactive media must still be on.
+                # chat's openers and proactive media must still be on, with nothing turned down here since.
                 if not self._still_on(chat_id, scope) or not app.config.studio.proactive:
                     return False
                 try:
@@ -424,7 +443,7 @@ class Openers:
                 return True
 
             async def owner_media_wanted() -> bool:
-                return app.config.studio.proactive and self._still_on(chat_id, scope)
+                return not await rated_since() and app.config.studio.proactive and self._still_on(chat_id, scope)
 
             queue_studio = None
             queued = False
@@ -433,52 +452,70 @@ class Openers:
                     nonlocal queued
                     if not dispatch._closing and app.config.studio.proactive:
                         queued = True
-                        dispatch._spawn(executor.deliver_studio(
-                            app, chat_id, scope, None, None, actions, on_sent,
-                            owner_media_wanted if owner_dm else still_wanted,
-                        ))
+                        dispatch._spawn(deliver_media())
 
-            sent_ids = await executor.perform(
-                app.bot, store, chat_id, None, actions, sleep=app.sleep, now=dispatch.now, on_sent=on_sent,
-                stickers=app.stickers.sendable(), gifs=app.gifs, before_send=commit,
-                sticker_description=app.stickers.known_description,
-                authorize_message=still_on if owner_dm else authorize_message, queue_studio=queue_studio,
-            )
+            async def deliver_media() -> None:
+                await executor.deliver_studio(
+                    app, chat_id, scope, None, None, actions, on_sent, owner_media_wanted if owner_dm else still_wanted,
+                )
+                await sending.offer()  # when no words went out before it
+
+            try:
+                sent_ids = await executor.perform(
+                    app.bot, store, chat_id, None, actions, sleep=app.sleep, now=dispatch.now, on_sent=on_sent,
+                    stickers=app.stickers.sendable(), gifs=app.gifs, before_send=commit,
+                    sticker_description=app.stickers.known_description,
+                    authorize_message=still_on if owner_dm else authorize_message, queue_studio=queue_studio,
+                )
+            except Exception:  # stopped between bubbles, say: what did go out can still be rated
+                await sending.offer()
+                raise
+            await sending.offer()
             if sent_ids and not (owner_dm and goal_checkin is not None):
                 turn_log.outcome("Texted first")
             elif queued and not sent_ids:
                 turn_log.outcome("Queued media to send first")  # booked when it lands (on_sent), not now
 
-    async def _says_nothing(
+    async def _not_worth_it(
         self, chat_id: int, window: list[StoredMessage], actions, allowed: Callable[[], Awaitable[bool]],
-    ) -> bool:
-        """Whether Jev is sure the composed opener is a content-free check-in (SUBSTANCE). A media-only opener has no
-        words to judge; Jev down or unsure keeps it."""
+        turned_down: list[str],
+    ) -> str | None:
+        """Why the composed opener is dropped, by Jev, or None: he is sure it is a content-free check-in (SUBSTANCE; down
+        or unsure keeps it), or not sure it stays off the topics the owner turned down here (dom.started's ABOUT; down
+        drops it). Only its words say whether it is empty; what a photo or video shows can be a topic too."""
         jev = self.app.dispatch.jev
         said = [bubble.text for bubble in actions.bubbles if bubble.text.strip()]
         said += [text for text in (actions.voice, actions.video_note.text if actions.video_note else None) if text]
-        if jev is None or not said:
-            return False
+        scenes = [text for text in (actions.image, actions.video_note.scene if actions.video_note else None) if text]
+        questions = {**({"substance": SUBSTANCE} if said else {}),
+                     **({"about": ABOUT} if turned_down and (said or scenes) else {})}
+        if jev is None or not questions:
+            return None
+        failed = f"Opener dropped: {UNCHECKED}" if "about" in questions else None
         earlier = [row for row in window if row.role in ("user", "assistant") and not row.prompt_hidden]
         state = redact_secrets("\n".join([
             "<earlier>",
             *(f'<msg from="{"dom" if row.role == "assistant" else "them"}">{escape(row.text[:EARLIER_CHARS])}</msg>'
               for row in earlier[-EARLIER_MESSAGES:]),
             "</earlier>",
-            "<opener>",
-            *(f"<bubble>{escape(text)}</bubble>" for text in said),
-            "</opener>",
+            *opener_block(said, scenes),
+            *(topics_block(turned_down) if turned_down else []),
         ]), self.app.config)
         try:
             with model_request("triage", chat_id, allowed, unprompted=True):
-                answers = await jev.decide(state, {"substance": SUBSTANCE})
+                answers = await jev.decide(state, questions)
         except (JevUnavailable, ModelCallSkipped):
-            return False
+            return failed
         except Exception as error:
             log.warning("could not read whether an opener says something in chat %s (%s)", chat_id,
                         type(error).__name__)
-            return False
-        return confident(answers.get("substance") if isinstance(answers, dict) else None, "empty", EMPTY_MIN)
+            return failed
+        answers = answers if isinstance(answers, dict) else {}
+        if confident(answers.get("substance"), "empty", EMPTY_MIN):
+            return NOTHING_REAL
+        if "about" in questions and (why := raised(answers)) is not None:
+            return f"Opener dropped: {why}"
+        return None
 
     async def _ask_owner(
         self, chat_id: int, scope: Scope, latest: tuple[int, str], actions, count_key: str, message_key: str,
