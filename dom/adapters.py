@@ -68,8 +68,8 @@ class ListedModel:
 
 class WithheldTools(list):
     """The tool definitions of a request that must not call any. A provider whose signed thinking is bound to the
-    request prefix (Anthropic) still gets them, with calling forbidden; every other provider gets none. dom.acp drops
-    them from its prompt too."""
+    request prefix (Anthropic) still gets them, with calling forbidden, and so does a home server, which keeps the
+    prompt it read last (dom.llm.ChatClient). Every other provider gets none. dom.acp drops them from its prompt too."""
 
 
 @dataclass(frozen=True)
