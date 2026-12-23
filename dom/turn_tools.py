@@ -1,0 +1,112 @@
+"""Which tools one turn offers the model: the scoped tools it may run, the schemas it reads, and what one step narrows.
+
+The schema of a tool can say more than the tool does (the jobs to pick from, a pinned draft). A call always runs as the
+original scoped tool, so nothing here widens what a turn may do."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from time import monotonic
+from typing import TYPE_CHECKING, Any
+
+from dom import contextual
+from dom.tools import DESKTOP_TASK_CONTROL, JOBS_TOOL, Tool, TurnCtx
+from dom.turn_ledger import reminder_management_requested
+
+if TYPE_CHECKING:
+    from dom.actions import RequestedAction
+
+TASK_TOOLS = {"draft_plugin", "page_capabilities", "start_desktop_task"}
+
+
+def turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
+    """Only change what the model reads. Execution always uses the original scoped tools."""
+    overrides = {}
+    if offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
+        overrides["desktop_task_control"] = ctx.task_cancel.schema(ctx, DESKTOP_TASK_CONTROL)
+    if offered.get("jobs") is JOBS_TOOL:
+        overrides["jobs"] = ctx.job_selection.schema(ctx, JOBS_TOOL)
+    # A contextual tool is only a schema: its call runs as the tool it is pinned to (`Action.pinned`).
+    if ctx.date_only:
+        for name in ("remind", "goals"):
+            if name in offered:
+                overrides[name] = contextual.list_schema(name)
+    pointed = [item.schema for item in ctx.contextual if item.tool in offered]
+    if "draft_plugin" in offered and "page_capabilities" in offered:
+        from dom.plugins.tools import DRAFT_PLUGIN_TOOL, PAGE_CAPABILITIES_TOOL, checked_draft_schema, draft_before_page_check
+
+        check = ctx.page_preflight
+        if offered["draft_plugin"] is DRAFT_PLUGIN_TOOL and offered["page_capabilities"] is PAGE_CAPABILITIES_TOOL:
+            draft = (checked_draft_schema(*check.needs[1:], money_total=check.money_total)
+                     if check.needs and check.matches(ctx, monotonic())
+                     else draft_before_page_check())
+            overrides["draft_plugin"] = draft
+    return [overrides.get(t.name) or t.openai_schema() for t in offered.values()] + pointed
+
+
+class TurnTools:
+    """The tools of one turn. `offered` only ever shrinks; `schemas` is what the model reads of them."""
+
+    def __init__(self, tools: list[Tool], ctx: TurnCtx):
+        self.ctx = ctx
+        self.offered: dict[str, Tool] = {t.name: t for t in tools if ctx.scope in t.scopes}
+        self.withdrawn: set[str] = set()
+        self.schemas: list[dict] = []
+
+    def refresh(self) -> None:
+        self.schemas = turn_schemas(self.offered, self.ctx)
+
+    async def open(self) -> None:
+        """Look up what the schemas name (jobs, running tasks), then write them."""
+        if self.offered.get("jobs") is JOBS_TOOL:
+            await self.ctx.job_selection.select(self.ctx)
+        if self.offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
+            await self.ctx.task_cancel.select(self.ctx)
+        self.refresh()
+
+    async def restrict_for_task(
+        self, *, plugin: bool, note_request: bool, resolve: Callable[[], Awaitable[None]],
+        wanted: Callable[[], tuple[tuple[RequestedAction, ...], tuple[str, str] | None]],
+    ) -> None:
+        """Starting a task does not ask for reminders or changes to cross-chat rules. `resolve` settles the same owner
+        intent the action verifier uses before any sibling can run; `wanted` is what was asked for by then, and the
+        required tool."""
+        candidates = {"remind", "between_chats"} if self.ctx.is_owner_dm() else set()
+        if plugin:
+            candidates.add("message_chat")
+            if not note_request:
+                candidates.add("propose_memory_edit")
+        candidates.intersection_update(self.offered)
+        if candidates - {"propose_memory_edit"}:
+            await resolve()
+        requested, required_tool = wanted()
+        kinds = {action.kind for action in requested}
+        if required_tool:
+            candidates.discard(required_tool[0])
+        if "remind" in candidates and ("reminder" in kinds or reminder_management_requested(self.ctx)):
+            candidates.discard("remind")
+        if "rule" in kinds:
+            candidates.discard("between_chats")
+        if "send" in kinds:
+            candidates.discard("message_chat")
+        for name in candidates:
+            self.offered.pop(name)
+            self.withdrawn.add(name)
+
+    def for_step(
+        self, required_tool: tuple[str, str] | None, *, only_required: bool, revision: Any = None, pick: Any = None,
+    ) -> tuple[dict[str, Tool], list[dict]]:
+        """The tools one step may run, and the schemas it reads. `only_required` narrows both to the required tool, for
+        this step only. `revision` and `pick` add the one draft, or the one Google item, this turn may change."""
+        tools, schemas = self.offered, self.schemas
+        if required_tool and required_tool[0] == "search" and "web_search" in self.offered:
+            tools = {key: tool for key, tool in self.offered.items() if key != "web_search"}
+        if only_required and required_tool:
+            tools = {required_tool[0]: self.offered[required_tool[0]]}
+        if tools is not self.offered:
+            schemas = [s for s in schemas if s["function"]["name"] in tools]
+        if revision is not None:
+            schemas = revision.schemas(schemas)
+        if pick is not None and pick.tool in tools:
+            schemas = [*schemas, pick.schema()]
+        return tools, schemas

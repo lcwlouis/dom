@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from dom.agent import _turn_schemas
+from dom.turn_tools import turn_schemas
 from dom.plugins import draft_stream, tools
 from test_artifact_journey import request_turn
 from test_desktop_worker import worker_for
@@ -42,7 +42,7 @@ async def test_edited_page_request_stops_after_check_before_queuing_a_build(make
 
 def parameters(ctx):
     draft, check = tools.DRAFT_PLUGIN_TOOL, tools.PAGE_CAPABILITIES_TOOL
-    schema = _turn_schemas({draft.name: draft, check.name: check}, ctx)[0]
+    schema = turn_schemas({draft.name: draft, check.name: check}, ctx)[0]
     return schema["function"]["parameters"]
 
 
