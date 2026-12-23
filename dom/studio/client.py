@@ -14,6 +14,7 @@ from typing import Callable, Literal, NamedTuple
 import httpx
 
 from dom.config import StudioConfig
+from dom.studio.refusals import JobRun
 
 log = logging.getLogger(__name__)
 HEALTH_TTL = 60
@@ -32,6 +33,10 @@ VersionState = Literal["reported", "unreported", "waiting", "away"]
 RENDER_REASONS: dict[str, RefusalReason] = {
     "low-memory": "low_memory", "worker-failed": "worker_failed", "busy": "busy"}
 STATUS_REASONS: dict[int, RefusalReason] = {401: "token", 403: "not_allowed", 502: "unavailable", 503: "unavailable", 504: "timeout"}
+
+
+def status_reason(status: int) -> RefusalReason:
+    return STATUS_REASONS.get(status) or ("invalid_request" if 400 <= status < 500 else "other")
 
 
 class Refusal(NamedTuple):
@@ -91,6 +96,7 @@ class StudioClient:
         self._busy_until = 0.0
         self._queue_full_until = 0.0
         self._paused_until: dict[str, float] = {}
+        self.jobs = JobRun()  # what came of its jobs, for the owner's note (dom.studio.refusals)
         self.last_refusal: Refusal | None = None  # for the owner's diagnostics only: nothing is decided from it
 
     @property
@@ -171,6 +177,8 @@ class StudioClient:
                                 self._queue_full_until = self._busy_until
                     if not response.is_success:
                         self._note_refusal(reason, response.status_code, kind or ("health" if name == "health" else "portrait"))
+                        if kind:
+                            self.jobs.refused(self.last_refusal.reason)
                     response.raise_for_status()
                     if response.headers.get("content-type", "").split(";")[0].strip().lower() != mime:
                         raise ValueError("unexpected content type")
@@ -182,6 +190,8 @@ class StudioClient:
                         data.extend(chunk)
                     if not data:
                         raise ValueError("empty response")
+                    if kind:
+                        self.jobs.done()
                     return bytes(data)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             # A request that cannot reach the studio finds it away at once. Health is judged by `refresh`, which waits
@@ -197,7 +207,7 @@ class StudioClient:
         return None
 
     def _note_refusal(self, reason: RefusalReason | None, status: int, request: RequestKind) -> None:
-        reason = reason or STATUS_REASONS.get(status) or ("invalid_request" if 400 <= status < 500 else "other")
+        reason = reason or status_reason(status)
         self.last_refusal = Refusal(reason, request, datetime.now(timezone.utc))
 
     def _log_failure(self, name: str, what: str, error: BaseException | str) -> None:

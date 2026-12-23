@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from dom.llm import CONNECT_TIMEOUT_SECONDS
+from dom.studio.client import RENDER_REASONS, status_reason
+from dom.studio.refusals import JobRun
 from dom.usage import UsageRecorder, on_own_network
 
 if TYPE_CHECKING:
@@ -52,6 +54,16 @@ def transcriptions_url(base_url: str) -> str:
     return f"{clean}/audio/transcriptions"
 
 
+def _refusal(response: httpx.Response) -> str:
+    """Why a server said no, in the studio's words when it is one."""
+    try:
+        said = response.json()
+    except ValueError:
+        said = None
+    return next((reason for error, reason in RENDER_REASONS.items() if said == {"error": error}), None) or status_reason(
+        response.status_code)
+
+
 class SttClient:
     """POST audio bytes to an OpenAI-compatible `/audio/transcriptions` endpoint."""
 
@@ -75,6 +87,7 @@ class SttClient:
         self.language = language.strip()
         self.usage = usage
         self.timeout = timeout
+        self.jobs = JobRun()  # what came of its jobs, should the studio be the server (dom.studio.refusals)
 
     async def transcribe(self, audio: bytes, *, mime: str = "audio/ogg", filename: str | None = None) -> str:
         """Transcribe `audio` and return the text (empty string when the server hears no speech).
@@ -94,6 +107,8 @@ class SttClient:
             # A server that is off or asleep is given up on fast; one that answered keeps the time to transcribe.
             timeout=httpx.Timeout(self.timeout, connect=min(self.timeout, CONNECT_TIMEOUT_SECONDS)),
         )
+        if not response.is_success:
+            self.jobs.refused(_refusal(response))
         response.raise_for_status()
         content_type = response.headers.get("content-type", "").lower()
         if "json" in content_type or response.text.lstrip().startswith("{"):
@@ -103,6 +118,7 @@ class SttClient:
             text = payload["text"].strip()
         else:
             text = response.text.strip()
+        self.jobs.done()
         if self.usage is not None and not on_own_network(self.host):
             try:
                 await self.usage.record_response(response, "media", self.model, self.host)
