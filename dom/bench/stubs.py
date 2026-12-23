@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from dom import projects
 from dom.desktop.fleet import DesktopFleet
 from dom.search import SearchOutcome
 
@@ -18,7 +19,8 @@ FIRST_TASK_ID = 9001  # the synthetic ids StubFleet hands out; no desktop_tasks 
 
 class StubFleet(DesktopFleet):
     """The deployed desktop fleet, except that nothing starts. `enqueue` keeps `{chat_id, brief, container, build}` in
-    `started` and returns a synthetic task id; `owner_task_unavailable` always says the desktop is free."""
+    `started` and returns a synthetic task id; `owner_task_unavailable` always says the desktop is free. A second build of a
+    project is refused, as the worker refuses it: here the first one never ends."""
 
     def __init__(self, app: Any):
         super().__init__(app)
@@ -28,6 +30,11 @@ class StubFleet(DesktopFleet):
         self, chat_id: int, brief: str, container: str | None = None, *,
         claim: Callable[[], Awaitable[str | None]] | None = None, build: dict | None = None,
     ) -> int:
+        if build is not None:
+            project = projects.rel(build["kind"], build["name"])
+            if any(projects.rel(task["build"]["kind"], task["build"]["name"]) == project
+                   for task in self.started if task["build"]):
+                raise ValueError(f"a build on {project} is already queued or running; one build at a time")
         self.started.append({"chat_id": chat_id, "brief": brief, "container": container, "build": build})
         return FIRST_TASK_ID + len(self.started) - 1
 

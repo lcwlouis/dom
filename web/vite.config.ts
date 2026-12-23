@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
-import { PREVIEW_PORT, PREVIEW_TOKEN } from "./screens/preview";
+import { PREVIEW_PORT, PREVIEW_TOKEN } from "./screens/preview.ts";
 
 // The build goes to dom/web/static/app, ignored on main; scripts/release_bundle.py commits it onto each release tag,
 // so `/update` and the Pi never run Node. Dom serves it at /app; its files at /static/app/.

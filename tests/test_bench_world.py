@@ -147,6 +147,18 @@ async def test_capability_sheet_reads_as_deployed(world):
     assert not built.http._transport.violations
 
 
+async def test_a_second_build_of_one_project_is_refused_as_the_worker_refuses_it(world):
+    """A model that sends one draft_plugin call several times queues one build in production, so also here."""
+    fleet = (await world()).app.desktop_worker
+    build = {"kind": "owner", "name": "plugin-picnic"}
+    await fleet.enqueue(1, "make it", build=build)
+    with pytest.raises(ValueError, match="one build at a time"):
+        await fleet.enqueue(1, "make it", build=dict(build))
+    await fleet.enqueue(1, "make another", build=build | {"name": "plugin-chores"})
+    await fleet.enqueue(1, "look something up")
+    assert len(fleet.started) == 3
+
+
 def wall_clock_at(monkeypatch, wall: datetime) -> None:
     """Every `from datetime import datetime` in Dom reads `wall` as the real time."""
 

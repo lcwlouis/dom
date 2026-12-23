@@ -41,6 +41,12 @@ EXTRA_CALLS = {
 QUIET_STEPS = {
     "Opener dropped: nothing real": "opener dropped by Jev: nothing real to say",
 }
+# The step names Dom writes when the last check cuts something from an answer, and how this report calls them.
+CUT_STEPS = {
+    "Unsupported action claim blocked": "claimed something no tool did",
+    "Unrecorded revision promise blocked": "promised a change nothing recorded",
+    "media promise cut": "promised media it did not carry",
+}
 JEV_KINDS = ("triage", "guard")
 MODEL_TIMINGS = ("model", "fallback_model")
 TIMING = re.compile(r"^([a-z_]+)@(\d+)$")
@@ -164,6 +170,7 @@ def build_report(conn: sqlite3.Connection, *, days: int, now: datetime, all_chat
         out.extend(_first_useful(turns, has_calls=has_calls))
         out.extend(_effort(replied))
         out.extend(_extra_calls(replied))
+        out.extend(_cuts(replied))
         out.extend(_quiet([turn for turn in turns if not turn.replied]))
     out.extend(_database(conn, missing))
     out.extend(f"\nnote: {line}" for line in dict.fromkeys(missing))
@@ -431,6 +438,16 @@ def _extra_calls(replied: list[Turn]) -> list[str]:
     for label in dict.fromkeys(EXTRA_CALLS.values()):
         steps = {step for step, name in EXTRA_CALLS.items() if name == label}
         count = sum(1 for turn in replied if steps & turn.steps)
+        lines.append(f"  {label}: {count} of {plural(len(replied), 'turn')} ({count / len(replied):.0%})")
+    return lines
+
+
+def _cuts(replied: list[Turn]) -> list[str]:
+    if not replied:
+        return []
+    lines = ["", "Cut from the answer before it went out"]
+    for step, label in CUT_STEPS.items():
+        count = sum(1 for turn in replied if step in turn.steps)
         lines.append(f"  {label}: {count} of {plural(len(replied), 'turn')} ({count / len(replied):.0%})")
     return lines
 
