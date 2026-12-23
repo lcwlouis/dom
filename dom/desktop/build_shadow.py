@@ -1,7 +1,6 @@
 """Attempt-local shadow evaluation for owner builds. No decisions or model calls.
 
-Like the offline supervisor replay, look for short repeating paths. Here we
-have real check transitions, but no fixture's ground truth or page snapshots.
+Look for short repeating paths in real check transitions, with no ground truth or page snapshots.
 Keep only opaque equality fingerprints and fixed check labels, and report the
 first suspected detour between passes. No signal enters the prompt.
 """

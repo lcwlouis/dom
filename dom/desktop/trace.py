@@ -1,4 +1,4 @@
-"""Shared navigation trace format for R4 sandbox-navigation tests and R5 Jev supervisor replay.
+"""Navigation trace format of the sandbox-navigation tests (tests/desktop_nav_harness.py).
 
 A navigation run is captured as a :class:`NavigationTrace` containing run-level metrics and an ordered list of
 :class:`TraceStep` records. All types are plain dataclasses with lossless JSON round-trip via
