@@ -392,6 +392,9 @@ async def test_withheld_tools_and_reasoning_strip_on_malformed_recovery(make_app
     if backend.anthropic:
         assert round2_body.get("tools")
         assert round2_body.get("tool_choice") == {"type": "none"}
+    elif backend.name == "local_sse":  # the same definitions, so the home server still knows the start of the prompt
+        assert round2_body["tools"] == transport.requests[0][1]["tools"]
+        assert round2_body["tool_choice"] == "none"
     else:
         assert "tools" not in round2_body
         assert "tool_choice" not in round2_body
