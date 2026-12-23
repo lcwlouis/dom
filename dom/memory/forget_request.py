@@ -54,8 +54,9 @@ FORGET_FORMAT = (
 )
 # In the turn itself: the pass that forgets runs later, and may have to ask the owner.
 TURN_NOTE = (
-    "If someone here asks you to forget something they told you, say you heard them and leave the subject alone, without "
-    "repeating it. Don't say it is deleted or promise it will be: that is settled a little later."
+    "If someone here asks you to forget or delete something they told you, you don't know yet whether it will go: that is "
+    "settled a little later. So don't agree to do it (no \"sure\", \"done\" or \"I'll forget it\"). Say the way you'd text "
+    "a friend that you heard them and you'll see what you can do, without repeating the thing, then leave the subject alone."
 )
 CONFIDENT = 0.8  # deleting can't be undone
 MAX_READ = 4096  # Jev reads the request and the thing whole, or doesn't judge them: a cut could drop "but keep ..."
