@@ -54,6 +54,7 @@ from dom.effort import settle as settle_effort
 from dom.llm import ChatBudgetExhausted, current_effort, turn_effort
 from dom.model_lists import attach as attach_listed
 from dom.memory import prompt as memory_prompt, recall as memory_recall
+from dom.memory.forget_request import TURN_NOTE as FORGET_TURN_NOTE
 from dom.memory_pass import BATCH_SIZE as MEMORY_BATCH_SIZE
 from dom.memory_pass import MemoryPass
 from dom.notice import shorten
@@ -4367,6 +4368,8 @@ class Dispatcher:
         if attempt is not None:
             if scope != "owner_dm":
                 note += f"\n{FACT_INSTRUCTION}"
+                if layered is not None:  # the memory pass handles the request (dom.memory.forget_request)
+                    note += f"\n{FORGET_TURN_NOTE}"
             if elsewhere := self.attention.elsewhere(chat_id, scope, self.now()):
                 note += f"\n{elsewhere}"
             check_back = await self.follow_ups.offer(chat_id, scope, newest) if not final_bot_turn else []

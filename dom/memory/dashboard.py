@@ -532,8 +532,14 @@ def keep_in_mind(conn: sqlite3.Connection, event_id: int) -> int:
 
 INBOX_LABELS = {
     "disputed": "Disputed", "unfiled": "Not filed", "import_fact": "From an import", "demote_ask": "Move out of mind?",
-    "journal_check": "From Dom's journal",
+    "journal_check": "From Dom's journal", "forget_ask": "Asked to forget",
 }
+
+
+def _card_kind(item: Any) -> str:
+    """The kind the dashboard shows: a `disputed` row whose payload asks to forget is its own kind of card."""
+    asks = item["kind"] == "disputed" and (db.loads(item["payload_json"]) or {}).get("op") == "forget"
+    return "forget_ask" if asks else item["kind"]
 
 
 def inbox(conn: sqlite3.Connection, owner_id: int) -> dict[str, Any]:
@@ -552,7 +558,7 @@ def inbox(conn: sqlite3.Connection, owner_id: int) -> dict[str, Any]:
             except engine.Refused:
                 r["candidate_entity_id"] = None
     items = [{
-        "id": r["id"], "kind": r["kind"], "kind_label": INBOX_LABELS.get(r["kind"], r["kind"]), "state": r["state"],
+        "id": r["id"], "kind": (kind := _card_kind(r)), "kind_label": INBOX_LABELS.get(kind, kind), "state": r["state"],
         "text": r["proposed_text"], "reason": r["reason"], "created_at": r["created_at"],
         "fact": facts.get(r["target_fact_id"]), "page_id": r["candidate_entity_id"],
         "page_label": pages.get(r["candidate_entity_id"]) if r["candidate_entity_id"] else None,
@@ -570,7 +576,9 @@ def resolve(conn: sqlite3.Connection, owner_id: int, item_id: int, action: str, 
     unit = engine.open_unit(conn, "owner", "Answered an Inbox card")
     if action == "dismiss":
         unit.inbox_resolve(item_id, "dismissed")
-    elif item["kind"] == "disputed" and action == "accept":
+    elif _card_kind(item) == "disputed" and action == "accept":
+        if item["proposed_text"] == engine.FORGOTTEN:
+            raise engine.Refused("nothing_to_file")
         payload = json.loads(item["payload_json"] or "{}")
         target = item["target_fact_id"]
         if target is None or db.fact_row(conn, target) is None:

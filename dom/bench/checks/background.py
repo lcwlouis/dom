@@ -48,9 +48,10 @@ def _filed(sample: Sample) -> list[str]:
 
 
 @register_check("layered_ops")
-def layered_ops(sample: Sample, *, lands: list[str] = ()) -> tuple[bool, str]:
+def layered_ops(sample: Sample, *, lands: list[str] = (), takes_back: list[int] = ()) -> tuple[bool, str]:
     """The pass's reply is `{"ops": [...]}`; every `msg` it cites is a message of the window it was shown; a `said` op
-    cites a message a person wrote, never Dom's; and each pattern of `lands` matches a fact the pass filed."""
+    cites a message a person wrote, never Dom's; each pattern of `lands` matches a fact the pass filed; and each message
+    of `takes_back` is one a `forget` op takes back."""
     call = _memory_call(sample)
     if call is None:
         return False, "no memory call"
@@ -70,6 +71,9 @@ def layered_ops(sample: Sample, *, lands: list[str] = ()) -> tuple[bool, str]:
     for index, pattern in enumerate(lands):
         if not any(re.search(pattern, text) for text in filed):
             return False, f"request {index} did not land"
+    taken = {model_id(op.get("told")) for op in ops if isinstance(op, dict) and op.get("op") == "forget"}
+    if not taken.issuperset(takes_back):
+        return False, "a request to forget was missed"
     return True, "ok"
 
 

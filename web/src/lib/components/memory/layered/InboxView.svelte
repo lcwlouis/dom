@@ -29,7 +29,7 @@
   } = $props();
 
   const CARDS: { id: InboxItem["kind"]; label: string }[] = [
-    { id: "disputed", label: "Disputed" }, { id: "unfiled", label: "Not filed" }, { id: "demote_ask", label: "Move out of mind?" },
+    { id: "disputed", label: "Disputed" }, { id: "forget_ask", label: "Asked to forget" }, { id: "unfiled", label: "Not filed" }, { id: "demote_ask", label: "Move out of mind?" },
     { id: "journal_check", label: "From Dom's journal" },
   ];
   const count = (kind: string) => data.items.filter((item) => item.kind === kind).length;
@@ -101,6 +101,9 @@
               {:else if item.kind === "disputed"}
                 <Button size="sm" disabled={busy} onclick={() => answer(item.id, "accept", "Changed.")}>Use the new one</Button>
                 <Button size="sm" variant="outline" disabled={busy} onclick={() => answer(item.id, "dismiss", "Kept as it was.")}>Keep what's there</Button>
+              {:else if item.kind === "forget_ask"}
+                <Button size="sm" variant="destructive" disabled={busy} onclick={() => answer(item.id, "forget", "Forgotten.")}>Forget for good</Button>
+                <Button size="sm" variant="outline" disabled={busy} onclick={() => answer(item.id, "dismiss", "Kept.")}>Keep it</Button>
               {:else if item.state !== "refused" && item.kind !== "journal_check"}
                 <div class="grid gap-1">
                   <Label for={`inbox-page-${item.id}`} class="text-meta">File on</Label>
