@@ -40,6 +40,21 @@ def pytest_runtest_protocol(item, nextitem):
             timer.cancel()
 
 
+def pytest_terminal_summary(terminalreporter):
+    """On CI, name the files this run spent the most time in: the numbers `scripts/test_parts.py` balances its parts with."""
+    if not os.environ.get("CI"):
+        return
+    spent: dict[str, float] = {}
+    for reports in terminalreporter.stats.values():
+        for report in reports:
+            if isinstance(report, pytest.TestReport):
+                name = report.nodeid.partition("::")[0]
+                spent[name] = spent.get(name, 0) + report.duration
+    terminalreporter.section("slowest test files")
+    for name, seconds in sorted(spent.items(), key=lambda item: -item[1])[:25]:
+        terminalreporter.write_line(f"{seconds:7.1f}s  {name}")
+
+
 @pytest.fixture(scope="session")
 def migrated_template(tmp_path_factory):
     """One database migrated to the current version, once per session. A fresh `Store` runs every migration (about
