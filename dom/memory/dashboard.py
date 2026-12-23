@@ -577,6 +577,8 @@ def resolve(conn: sqlite3.Connection, owner_id: int, item_id: int, action: str, 
     if action == "dismiss":
         unit.inbox_resolve(item_id, "dismissed")
     elif _card_kind(item) == "disputed" and action == "accept":
+        if item["proposed_text"] == engine.FORGOTTEN:
+            raise engine.Refused("nothing_to_file")
         payload = json.loads(item["payload_json"] or "{}")
         target = item["target_fact_id"]
         if target is None or db.fact_row(conn, target) is None:

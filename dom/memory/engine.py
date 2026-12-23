@@ -14,6 +14,7 @@ Forget is the one hard delete: the fact goes, and its earlier audit events keep 
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections.abc import Iterable, Sequence
@@ -929,9 +930,13 @@ def forget_fact(
     try:
         unit = open_unit(conn, actor, label, chat_id=chat_id)
         cards = {row[0] for row in conn.execute("SELECT id FROM memory_inbox WHERE target_fact_id = ?", (fact_id,))}
+        # The same words on a card about another fact, or another page, are not this fact's: they stay as they are.
         for text in texts:
             cards.update(row[0] for row in conn.execute(
-                "SELECT id FROM memory_inbox WHERE proposed_text = ?", (text,)))
+                "SELECT id FROM memory_inbox WHERE proposed_text = ? AND (target_fact_id IN "
+                "(SELECT id FROM memory_facts WHERE superseded_by_fact_id = ?) OR (target_fact_id IS NULL "
+                "AND (candidate_entity_id IS NULL OR candidate_entity_id = ?)))",
+                (text, fact_id, fact["about_entity_id"])))
         for card in cards:
             conn.execute(
                 "UPDATE memory_inbox SET proposed_text = ?, payload_json = '{}', reason = ?, updated_at = ?, "
@@ -945,6 +950,7 @@ def forget_fact(
             f"WHERE fact_id = ?{f' OR inbox_id IN ({marks})' if cards else ''}",
             (FORGOTTEN, fact_id, *cards),
         )
+        _blank_edits(conn, fact_id)
         _drop_from_index(conn, fact_id, fact["content_hash"])
         conn.execute("DELETE FROM memory_facts WHERE id = ?", (fact_id,))
         conn.execute("INSERT INTO memory_facts_fts(memory_facts_fts) VALUES ('optimize')")
@@ -954,6 +960,22 @@ def forget_fact(
     finally:
         conn.execute(f"PRAGMA secure_delete = {int(secure)}")
     return unit.id
+
+
+def _blank_edits(conn: sqlite3.Connection, fact_id: int) -> None:
+    """Take the wording out of every memory-edit card on this fact. One still waiting can't be approved any more (the
+    fact is gone), so `Proposals.close_stale` closes it."""
+    for row_id, title, raw in conn.execute(
+        "SELECT id, title, body_json FROM proposals WHERE kind = 'memory_edit' AND json_valid(body_json) "
+        "AND (json_extract(body_json, '$.fact') = ?1 OR json_extract(body_json, '$.into') = ?1)", (fact_id,),
+    ).fetchall():
+        body = json.loads(raw)
+        kept = {key: body[key] for key in ("op", "page", "fact", "into", "version", "file", "closed") if key in body}
+        conn.execute(
+            "UPDATE proposals SET title = ?, body_json = ? WHERE id = ?",
+            (f"{body.get('file') or 'Memory'}: {FORGOTTEN}",
+             json.dumps(kept | {"old": FORGOTTEN, "new": FORGOTTEN, "diff": "", "reason": FORGOTTEN}), row_id),
+        )
 
 
 def hide_messages(conn: sqlite3.Connection, message_ids: Sequence[int]) -> None:

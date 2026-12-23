@@ -122,8 +122,13 @@ async def forget_asked(app: App, item_id: int) -> int:
     """The owner chose Forget on the card someone's request made (`forget_request.answer`), everywhere as `forget`."""
     from dom.memory import forget_request
 
-    unit_id, wordings = await app.store.pac_tx(forget_request.answer, item_id)
+    owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
+    unit_id, wordings = await app.store.pac_tx(forget_request.answer, owner_id, item_id)
     await scrub_notes(app, wordings)
+    try:
+        await app.proposals.close_stale()
+    except Exception:
+        log.exception("could not close the edit cards on a forgotten fact")
     return unit_id
 
 

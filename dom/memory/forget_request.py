@@ -3,15 +3,18 @@
 The memory pass proposes `forget` ops; this module decides what each one does, whatever the model says:
 
 - Only a person's own message asks: never Dom's, a bot's or a forwarded one. Jev reads that message with the thing it
-  is said to mean, and says whether its sender asks Dom to forget exactly that (`judge`).
-- A fact goes for good, without asking the owner, only when Jev is sure and the fact is the asker's own: they said it,
-  every message it rests on is theirs, the owner never confirmed it, and it reads as it did when the model saw it.
-  Its earlier wordings go too when they were as much the asker's, and so do the messages it rested on from Dom's
-  search, with any follow-up or news he had planned from them.
-- Anything else (someone else said it too, it is Dom's own guess, Jev is unsure or doesn't answer) changes nothing:
-  the owner gets one card with Forget and Keep. When Jev is sure nobody asked, nothing happens at all.
+  is said to mean, and says whether its sender asks Dom to forget exactly that (`judge`). The answer holds only while
+  the message still says what Jev read.
+- A fact goes for good, without asking the owner, only when Jev is sure and the fact is the asker's own (`theirs`):
+  they said it in their own words, every message it rests on is theirs, the same is true of every fact it replaced or
+  took in, the owner confirmed none of them, nobody else says it in this batch, and it reads as it did when the model
+  saw it. An anonymous group admin has no identity to check, so theirs never go this way.
+- What goes: the fact and the earlier versions of it, the messages they rested on and the request from Dom's search
+  and nightly reading, and what he planned to bring up or pass on from them.
+- Anything else changes nothing: the owner gets one card with Forget and Keep. When Jev is sure nobody asked, nothing
+  happens at all.
 - Words they wrote in the same batch and took back, which no fact holds yet, are never filed, and when Jev is sure
-  they leave Dom's search too.
+  they leave Dom's search too. Nothing is filed from the request itself either.
 
 A window under the owner's status (PAC §11) handles these as any other: forgetting writes nothing down.
 
@@ -51,10 +54,11 @@ FORGET_FORMAT = (
 )
 # In the turn itself: the pass that forgets runs later, and may have to ask the owner.
 TURN_NOTE = (
-    "If someone here asks you to forget something they told you, agree to let it go and stop bringing it up, without "
-    "repeating it. Don't say it is already deleted: your notes catch up a little later."
+    "If someone here asks you to forget something they told you, say you heard them and leave the subject alone, without "
+    "repeating it. Don't say it is deleted or promise it will be: that is settled a little later."
 )
 CONFIDENT = 0.8  # deleting can't be undone
+MAX_READ = 4096  # Jev reads the request and the thing whole, or doesn't judge them: a cut could drop "but keep ..."
 CONTEXT = 6  # earlier messages Jev reads with each request
 YES, NO, UNSURE = "yes", "no", "unsure"
 QUESTION = {
@@ -70,6 +74,10 @@ QUESTION = {
               "forgetting).",
     },
 }
+
+LIVE = ("current", "disputed")
+_OPEN_ITEM = "('open', 'acting', 'waiting')"
+_OPEN_DELIVERY = "('awaiting_approval', 'queued', 'sending')"
 
 Target = tuple[int, str, int]  # (msg id of the request, "fact" or "told", fact id or msg id)
 
@@ -95,13 +103,16 @@ async def judge(
     texts = {fact["id"]: fact["text"] for fact in shown}
     place = {m.msg_id: index for index, m in enumerate(messages) if m.msg_id is not None}
     asked: dict[str, Target] = {}
+    unread: list[Target] = []
     blocks = []
     for op in ops:
         if not is_request(op) or (what := target(op)) is None or what in asked.values() or what[0] not in place:
             continue
         msg, kind, thing = what
         text = texts.get(thing) if kind == "fact" else messages[place[thing]].text if thing in place else None
-        if not text:
+        request = messages[place[msg]].text or ""
+        if not text or len(text) > MAX_READ or len(request) > MAX_READ:
+            unread.append(what)
             continue
         key = f"f{len(asked) + 1}"
         asked[key] = what
@@ -112,10 +123,10 @@ async def judge(
             for m in messages[max(0, at - CONTEXT):at] if m.role != "event"
         )
         blocks.append(
-            f'<candidate id="{key}">\n<thing>{escape(" ".join(text.split())[:600])}</thing>\n<earlier>\n{earlier}\n'
-            f"</earlier>\n<request>{escape(' '.join((messages[at].text or '').split())[:600])}</request>\n</candidate>"
+            f'<candidate id="{key}">\n<thing>{escape(" ".join(text.split()))}</thing>\n<earlier>\n{earlier}\n'
+            f"</earlier>\n<request>{escape(' '.join(request.split()))}</request>\n</candidate>"
         )
-    verdicts = dict.fromkeys(asked.values(), UNSURE)
+    verdicts = dict.fromkeys([*asked.values(), *unread], UNSURE)
     jev = getattr(app.dispatch, "jev", None)
     if jev is None or not asked:
         return verdicts
@@ -152,64 +163,109 @@ def apply(
     row, sender = window.messages.get(msg, (None, None))
     if row is None or sender is None or msg in window.relayed:
         return "a request to forget needs a person's own message"
+    now = conn.execute("SELECT text, is_deleted FROM messages WHERE id = ?", (row,)).fetchone()
+    if now is None or now[1]:
+        return "the request was deleted"
+    same = (now[0] or "") == window.texts.get(row, "")  # else edited while the model or Jev was reading it
     verdict = window.forgets.get(what, UNSURE)
     if verdict == NO:
         return "nobody asked to forget this"
+    sure = verdict == YES and same
     if kind == "told":
         told, author = window.messages.get(thing, (None, None))
         if told is None or author != sender:
             return "only what the asker wrote can be taken back"
-        out.taken_back.add(told)  # not saved, even when Jev is unsure: nothing is lost but a note
-        if verdict != YES:
-            return "not sure they meant this message, so it is only left unsaved"
-        words = conn.execute("SELECT text FROM messages WHERE id = ?", (told,)).fetchone()
-        _leave_out(conn, {told, row})
-        if words and words[0]:
-            out.forgotten.add(words[0])
+        out.taken_back |= {told, row}  # not saved, even when it isn't sure: nothing is lost but a note
+        if sure and sender > 0 and thing not in window.relayed:
+            _leave_out(conn, {told, row})
+            out.forgotten.add((window.texts.get(told, ""), sender))
         return ""
     if thing not in window.shown:
         return "a fact this chat wasn't shown"
     fact = db.fact_row(conn, thing)
-    if fact is None or fact["status"] not in ("current", "disputed"):
+    if fact is None or fact["status"] not in LIVE:
         return "no such current fact"
-    if why := _owners_call(conn, owner_id, sender, fact, verdict, db.revision(fact) == window.shown[thing]):
+    if why := _owners_call(conn, owner_id, sender, fact, window, sure, same):
         return _ask(conn, unit, owner_id, sender, fact, why, row, chat_id)
-    _erase(conn, owner_id, sender, fact, row, chat_id, out)
+    label = f"{_name(conn, owner_id, sender, row)} asked Dom to forget something they told him"
+    _, words = _erase(conn, [fact, *_earlier(conn, fact)], sender, row, actor="memory_pass", label=label,
+                      chat_id=str(chat_id))
+    out.taken_back.add(row)
+    out.forgotten |= {(text, sender) for text in words}
+    out.scrub |= _unheld(conn, words)
     return ""
 
 
 def _owners_call(
-    conn: sqlite3.Connection, owner_id: int, sender: int, fact: dict[str, Any], verdict: str, unchanged: bool,
+    conn: sqlite3.Connection, owner_id: int, sender: int, fact: dict[str, Any], window: Window, sure: bool, same: bool,
 ) -> str:
     """Why the owner decides on this one, as the card says it; "" when the asker's word is enough."""
     if sender == owner_id:
         return "Forgetting is for good, so confirm it here."
+    if sender < 0:
+        return "They wrote as the group or a channel, so Dom can't tell who asked."
     if fact["confirmed_by_owner"]:
         return "You confirmed this fact, so it's your call."
-    if not theirs(conn, sender, fact):
+    if not theirs(conn, sender, fact) or _others_say(conn, sender, fact, window):
         return "It didn't come only from them, so it's your call."
-    if verdict != YES:
+    if not all(theirs(conn, sender, old) and not old["confirmed_by_owner"] for old in _earlier(conn, fact)):
+        return "An earlier version of it didn't come only from them, so it's your call."
+    if not same:
+        return "They edited their message while Dom was reading it."
+    if not sure:
         return "Dom isn't sure this is what they meant."
-    return "" if unchanged else "It changed while Dom was reading their message."
+    return "" if db.revision(fact) == window.shown[fact["id"]] else "It changed while Dom was reading their message."
 
 
 def theirs(conn: sqlite3.Connection, sender: int, fact: dict[str, Any]) -> bool:
-    """Whether the fact is this person's own: they said it, and every source it has is a message they wrote."""
-    page = db.entities_for_users(conn, [sender]).get(sender)
+    """Whether the fact is this person's own: they said it, and every source it has is a message they wrote themselves
+    (nothing forwarded)."""
+    page = db.entities_for_users(conn, [sender]).get(sender) if sender > 0 else None
     if page is None or fact["voice"] != "said" or fact["said_by_entity_id"] != page:
         return False
     rows = conn.execute(
-        "SELECT m.sender_user_id, m.role, m.is_bot FROM memory_fact_sources s "
+        "SELECT m.sender_user_id, m.role, m.is_bot, m.forwarded FROM memory_fact_sources s "
         "LEFT JOIN messages m ON m.id = s.message_id WHERE s.fact_id = ?", (fact["id"],),
     ).fetchall()
-    return bool(rows) and all(r[0] == sender and r[1] == "user" and not r[2] for r in rows)
+    return bool(rows) and all(r[0] == sender and r[1] == "user" and not r[2] and not r[3] for r in rows)
+
+
+def _earlier(conn: sqlite3.Connection, fact: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every fact this one replaced or took in by a merge, and theirs in turn, newest first."""
+    found, seen, waiting = [], {fact["id"]}, [fact["id"]]
+    while waiting:
+        for (old_id,) in conn.execute(
+            "SELECT id FROM memory_facts WHERE superseded_by_fact_id = ? ORDER BY id DESC", (waiting.pop(0),),
+        ).fetchall():
+            if old_id not in seen and (old := db.fact_row(conn, old_id)) is not None:
+                seen.add(old_id)
+                waiting.append(old_id)
+                found.append(old)
+    return found
+
+
+def _others_say(conn: sqlite3.Connection, sender: int, fact: dict[str, Any], window: Window) -> bool:
+    """Whether another op of this batch has someone else saying the same: it counts even though it isn't filed yet."""
+    words = engine.wordings(conn, fact)
+    for op in window.ops:
+        if not isinstance(op, dict) or is_request(op) or (msg := model_id(op.get("msg"))) is None:
+            continue
+        _, by = window.messages.get(msg, (None, None))
+        if by is None or by == sender:
+            continue
+        text = op.get("text")
+        if model_id(op.get("fact")) == fact["id"] or (
+            isinstance(text, str) and any(fact_match.carries(said, text) for said in words)
+        ):
+            return True
+    return False
 
 
 def _name(conn: sqlite3.Connection, owner_id: int, sender: int, row: int) -> str:
     """Who asked, as their page is called, or as their message was signed while the page has only a number."""
     if sender == owner_id:
         return "You"
-    entity = db.entity_row(conn, db.person_entity(conn, owner_id, sender))
+    entity = db.entity_row(conn, db.person_entity(conn, owner_id, sender)) if sender > 0 else None
     if entity is not None and entity["label"] != f"Person {sender}":
         return entity["label"]
     signed = conn.execute("SELECT sender_name FROM messages WHERE id = ?", (row,)).fetchone()
@@ -228,67 +284,90 @@ def _ask(
         "AND state IN ('needs_owner', 'waiting')", (fact["id"],),
     )):
         return "already asked whether to forget this"
+    also = " Forgetting it also removes the earlier versions they told him." if _own_earlier(conn, sender, fact) else ""
     unit.inbox_create(
-        "disputed", fact["text"], f"{_name(conn, owner_id, sender, row)} asked Dom to forget this. {why}",
+        "disputed", fact["text"], f"{_name(conn, owner_id, sender, row)} asked Dom to forget this. {why}{also}",
         target_fact_id=fact["id"], candidate_entity_id=fact["about_entity_id"],
         payload=json.dumps({"op": "forget", "message_id": row, "asked_by": sender, "chat_id": str(chat_id)}),
     )
     return ""
 
 
+def _own_earlier(conn: sqlite3.Connection, sender: int, fact: dict[str, Any]) -> list[dict[str, Any]]:
+    return [old for old in _earlier(conn, fact) if theirs(conn, sender, old) and not old["confirmed_by_owner"]]
+
+
 def _erase(
-    conn: sqlite3.Connection, owner_id: int, sender: int, fact: dict[str, Any], row: int, chat_id: int | str, out: Outcome,
-) -> None:
-    going, seen = [fact], {fact["id"]}
-    for newer in going:  # grows as earlier wordings of theirs are found
-        for (old_id,) in conn.execute(
-            "SELECT id FROM memory_facts WHERE superseded_by_fact_id = ? ORDER BY id", (newer["id"],),
-        ).fetchall():
-            old = db.fact_row(conn, old_id)
-            if old is not None and old_id not in seen and not old["confirmed_by_owner"] and theirs(conn, sender, old):
-                seen.add(old_id)
-                going.append(old)
-    label = f"{_name(conn, owner_id, sender, row)} asked Dom to forget something they told him"
-    rows, words = {row}, set()
+    conn: sqlite3.Connection, going: list[dict[str, Any]], sender: int | None, row: int | None, **unit: Any,
+) -> tuple[int, set[str]]:
+    """Forget these facts, the newest first. Only the asker's messages, the request among them, leave Dom's search.
+    Returns the newest one's unit and every wording that went."""
+    rows, words, units = {row} - {None}, set(), []
     for gone in going:
-        rows.update(s["message_id"] for s in db.sources(conn, gone["id"]) if s["message_id"] is not None)
+        rows.update(found for (found,) in conn.execute(
+            "SELECT s.message_id FROM memory_fact_sources s JOIN messages m ON m.id = s.message_id "
+            "WHERE s.fact_id = ? AND m.sender_user_id = ?", (gone["id"], sender),
+        ))
         words |= engine.wordings(conn, gone)
-        engine.forget_fact(conn, gone["id"], actor="memory_pass", label=label, chat_id=str(chat_id))
+        units.append(engine.forget_fact(conn, gone["id"], **unit))
     _leave_out(conn, rows)
-    out.forgotten |= words
-    out.scrub |= _unheld(conn, words)
+    return units[0], words
 
 
 def _unheld(conn: sqlite3.Connection, words: set[str]) -> set[str]:
-    """The wordings no remaining fact holds: the owner's own copy of the same words keeps its line in the old notes."""
-    return {text for text in words
-            if not conn.execute("SELECT 1 FROM memory_facts WHERE content_hash = ?", (db.content_hash(text),)).fetchone()}
+    """The wordings no remaining fact holds, compared as `migrate.scrub_notes` compares them: the owner's own copy of
+    the same words keeps its line in the old notes."""
+    held = {db.normalise_text(text).casefold() for (text,) in conn.execute("SELECT text FROM memory_facts")}
+    return {text for text in words if db.normalise_text(text).casefold() not in held}
 
 
 def _leave_out(conn: sqlite3.Connection, rows: Iterable[int]) -> None:
-    """Keep these messages out of Dom's search, and drop what he meant to bring up or pass on because of them."""
+    """Keep these messages out of Dom's search and nightly reading, and drop what he meant to bring up or pass on
+    because of them, words and all: the item, its delivery and its card."""
     rows = sorted(set(rows))
     engine.hide_messages(conn, rows)
+    now = db.now()
     for message_id in rows:
-        conn.execute(
-            "UPDATE mind SET gist = ?, updated_at = ?, "
-            "drop_reason = CASE WHEN state IN ('open', 'acting', 'waiting') THEN 'asked to forget' ELSE drop_reason END, "
-            "state = CASE WHEN state IN ('open', 'acting', 'waiting') THEN 'dropped' ELSE state END "
-            "WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = ? AND m.msg_id = mind.source_msg_id "
-            "AND CAST(m.chat_id AS INTEGER) = COALESCE(mind.source_msg_chat_id, mind.source_chat_id))",
-            (engine.FORGOTTEN, db.now(), message_id),
-        )
+        items = [item for (item,) in conn.execute(
+            "WITH RECURSIVE told(id) AS (SELECT mind.id FROM mind JOIN messages m ON m.id = ? "
+            "AND m.msg_id = mind.source_msg_id "
+            "AND CAST(m.chat_id AS INTEGER) = COALESCE(mind.source_msg_chat_id, mind.source_chat_id) "
+            "UNION SELECT c.id FROM mind c JOIN told ON c.parent_id = told.id) SELECT id FROM told", (message_id,),
+        )]
+        for item in items:
+            conn.execute(
+                "UPDATE mind SET gist = ?, updated_at = ?, "
+                f"drop_reason = CASE WHEN state IN {_OPEN_ITEM} THEN 'asked to forget' ELSE drop_reason END, "
+                f"state = CASE WHEN state IN {_OPEN_ITEM} THEN 'dropped' ELSE state END WHERE id = ?",
+                (engine.FORGOTTEN, now, item),
+            )
+            conn.execute(
+                "UPDATE proposals SET status = CASE WHEN status = 'pending' THEN 'expired' ELSE status END, "
+                "decided_at = COALESCE(decided_at, ?1), "
+                "body_json = json_set(body_json, '$.text', ?2, '$.reason', ?2) WHERE json_valid(body_json) "
+                "AND id IN (SELECT proposal_id FROM cross_chat WHERE mind_id = ?3)", (now, engine.FORGOTTEN, item),
+            )
+            # One still on its way ends as dropped, so whatever is sending it finds it over (as when a chat is forgotten).
+            conn.execute(
+                "UPDATE cross_chat SET text = ?1, reason = '', updated_at = ?2, "
+                "status_history = json_insert(status_history, '$[#]', json_object('status', 'dropped', 'at', ?2)), "
+                f"drop_reason = 'asked to forget', send_after = NULL, status = 'dropped' WHERE mind_id = ?3 "
+                f"AND status IN {_OPEN_DELIVERY}", (engine.FORGOTTEN, now, item),
+            )
+            conn.execute("UPDATE cross_chat SET text = ?, reason = '' WHERE mind_id = ?", (engine.FORGOTTEN, item))
 
 
-def repeats(text: str, row: int | None, out: Outcome) -> bool:
-    """Whether an op of the same pass would save again what was just forgotten: it rests on a message taken back, or
-    says all of a forgotten wording."""
-    return row in out.taken_back or any(fact_match.carries(words, text) for words in out.forgotten)
+def repeats(text: str, row: int | None, sender: int | None, out: Outcome) -> bool:
+    """Whether an op of the same pass would save again what was just forgotten: it rests on the request or a message
+    taken back, or it says all of a forgotten wording. Someone else saying the same is theirs to say."""
+    return row in out.taken_back or any(
+        sender in (None, asker) and fact_match.carries(words, text) for words, asker in out.forgotten
+    )
 
 
-def answer(conn: sqlite3.Connection, item_id: int) -> tuple[int, set[str]]:
-    """The owner chose Forget on a card (`_ask`): the forget unit's id, and the fact's wordings for the old notes. Only
-    the asker's own messages leave Dom's search; anyone else's stay findable."""
+def answer(conn: sqlite3.Connection, owner_id: int, item_id: int) -> tuple[int, set[str]]:
+    """The owner chose Forget on a card (`_ask`): the forget unit's id, and the wordings for the old notes. The fact goes
+    with the earlier versions that were the asker's own. Only the asker's messages leave Dom's search."""
     item = db.inbox_row(conn, item_id)
     if item is None or item["state"] not in ("needs_owner", "waiting"):
         raise engine.Refused("not_open")
@@ -298,16 +377,14 @@ def answer(conn: sqlite3.Connection, item_id: int) -> tuple[int, set[str]]:
     fact = db.fact_row(conn, item["target_fact_id"]) if item["target_fact_id"] is not None else None
     if fact is None:
         raise engine.Refused("no_such_fact")
-    if payload.get("version", fact["content_hash"]) != fact["content_hash"]:
-        raise engine.Refused("not_open")
-    asker = payload.get("asked_by")
-    rows = {row for (row,) in conn.execute(
-        "SELECT s.message_id FROM memory_fact_sources s JOIN messages m ON m.id = s.message_id "
-        "WHERE s.fact_id = ? AND m.sender_user_id = ?", (fact["id"], asker),
-    )}
-    if isinstance(payload.get("message_id"), int):
-        rows.add(payload["message_id"])
-    words = engine.wordings(conn, fact)
-    unit_id = engine.forget_fact(conn, fact["id"])
-    _leave_out(conn, rows)
+    if not db.live_dispute(conn, fact["id"], payload):  # reworded, replaced or no longer true since the card was made
+        raise engine.Refused("fact_changed")
+    asker, row = payload.get("asked_by"), payload.get("message_id")
+    asker, row = (value if type(value) is int else None for value in (asker, row))
+    label = "Forgot a fact"
+    if asker is not None and row is not None:
+        name = _name(conn, owner_id, asker, row)
+        label = "Forgot a fact, as you asked" if asker == owner_id else f"Forgot a fact, as {name} asked and you agreed"
+    earlier = _own_earlier(conn, asker, fact) if asker is not None else []
+    unit_id, words = _erase(conn, [fact, *earlier], asker, row, label=label)
     return unit_id, _unheld(conn, words)

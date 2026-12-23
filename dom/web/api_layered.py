@@ -30,6 +30,7 @@ REFUSALS = {
     "widen_needs_owner": "Only you can let more chats see this.",
     "no_such_fact": "That fact is gone.", "no_such_page": "That page is gone.", "not_open": "That card is settled.",
     "nothing_to_file": "There's nothing to file on this card.",
+    "fact_changed": "That fact changed since they asked. Keep it here, or open the new version and forget it there.",
     "bad_text": "Write the fact in a line or two (up to 1,000 characters).",
     "same_page": "That's this page.", "different_kinds": "Only pages of the same kind can be merged.",
     "not_mergeable": "You and your groups each have one page; they can't be merged.",

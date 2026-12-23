@@ -218,3 +218,214 @@ async def test_the_owners_dm_is_not_offered_it(make_app):
     assert await MemoryPass(app).run(OWNER)
     assert "Allergic to peanuts" in facts(app)
     assert "op\\\": \\\"forget" not in json.dumps(app.script.requests[-1]["messages"])
+
+
+# ---- the independent review of PR 507 ----------------------------------------------------------------------------
+
+
+def card(app):
+    [item] = [i for i in dashboard.inbox(app.store._conn, OWNER)["items"] if i["kind"] == "forget_ask"]
+    return item
+
+
+PEANUTS = "Fran is allergic to peanuts"
+
+
+async def test_one_anonymous_admin_cannot_forget_anothers_words(make_app):
+    """Everyone who writes as the group shares its id, so it is nobody's word in particular."""
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    await put(app, GROUP, 1, "we meet on fridays", sender=GROUP, name="Study Group")
+    app.script.contents.append(ops({"op": "add", "about": "group", "text": "Meets on Fridays", "voice": "said", "msg": 1}))
+    assert await MemoryPass(app).run(GROUP)
+    await ask(app, {"fact": facts(app)["Meets on Fridays"]["id"]}, GROUP, sender=GROUP)
+    assert "Meets on Fridays" in facts(app)
+    assert "Dom can't tell who asked" in card(app)["reason"]
+    await put(app, GROUP, 6, "the code is on the door", sender=GROUP)
+    await ask(app, {"told": 6}, GROUP, msg=7, sender=GROUP)
+    assert excluded(app) == set()
+
+
+async def test_what_they_only_forwarded_is_not_their_own_word(make_app):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    await put(app, FRIEND, 1, "Bob is moving to Oslo")
+    app.store._conn.execute("UPDATE messages SET forwarded = 1 WHERE msg_id = 1")
+    app.script.contents.append(ops(
+        {"op": "add", "about": f"person:{FRIEND}", "text": "Bob is moving to Oslo", "voice": "said", "msg": 1}))
+    assert await MemoryPass(app).run(FRIEND)
+    await ask(app, {"fact": facts(app)["Bob is moving to Oslo"]["id"]})
+    assert "Bob is moving to Oslo" in facts(app) and card(app)
+
+
+@pytest.mark.parametrize("how", ["merge", "replace"])
+async def test_a_fact_that_took_in_the_owners_own_waits_for_the_owner(make_app, how):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    fact = await told(app)
+    mine = seed(app, "friend", "Fran can't have peanuts", confirmed=True)
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "one fact")
+        unit.merge(fact, [mine]) if how == "merge" else unit.replace(mine, fact)
+    await ask(app, {"fact": fact})
+    assert PEANUTS in facts(app) and "An earlier version" in card(app)["reason"]
+
+
+@pytest.mark.parametrize("change", ["text = 'actually keep it'", "is_deleted = 1"])
+async def test_a_request_changed_while_jev_reads_it_deletes_nothing(make_app, change):
+    app = await start(make_app)
+    fact = await told(app)
+
+    class Slow(CorrectionJev):
+        async def decide(self, state, questions):
+            app.store._conn.execute(f"UPDATE messages SET {change} WHERE msg_id = 5")
+            return await super().decide(state, questions)
+
+    app.dispatch.jev = Slow(**SURE)
+    await ask(app, {"fact": fact})
+    assert PEANUTS in facts(app)
+    assert len(inbox(app)) == (0 if "deleted" in change else 1)
+
+
+async def test_the_same_words_on_someone_elses_card_and_note_are_left_alone(make_app, monkeypatch):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    fact = await told(app)
+    other = seed(app, "owner", "Allergic to nothing")
+    seed(app, "owner", PEANUTS.upper(), confirmed=True)  # the owner's copy, in other capitals
+    with app.store._tx() as conn:
+        waiting = engine.open_unit(conn, "memory_pass", "x").inbox_create(
+            "disputed", PEANUTS, "why", target_fact_id=other, payload='{"op": "update"}')
+    scrubbed = []
+
+    async def scrub(_app, words):
+        scrubbed.append(words)
+
+    monkeypatch.setattr(service, "scrub_notes", scrub)
+    await ask(app, {"fact": fact})
+    assert PEANUTS not in facts(app) and scrubbed == []
+    row = db.inbox_row(app.store._conn, waiting)
+    assert (row["proposed_text"], row["state"]) == (PEANUTS, "needs_owner")
+
+
+async def test_a_blanked_card_can_never_be_accepted(make_app):
+    app = await start(make_app)
+    fact = seed(app, "owner", "Lives in Oslo")
+    with app.store._tx() as conn:
+        blank = engine.open_unit(conn, "memory_pass", "x").inbox_create(
+            "disputed", engine.FORGOTTEN, "why", target_fact_id=fact, payload='{"op": "update"}')
+    with pytest.raises(engine.Refused):
+        await app.store.pac_tx(dashboard.resolve, OWNER, blank, "accept", None, app.dispatch.now())
+    assert facts(app)["Lives in Oslo"]["status"] == "current"
+
+
+async def test_dom_no_longer_finds_or_rereads_the_messages(make_app):
+    from datetime import datetime, timezone
+
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    fact = await told(app, GROUP)
+    since, until = datetime(2025, 1, 1, tzinfo=timezone.utc), datetime(2027, 1, 1, tzinfo=timezone.utc)
+
+    async def reads():
+        found = [await app.store.search_chat_history("peanuts", str(chat)) for chat in (GROUP, OWNER)]
+        nightly = await app.store.reflection_messages(since, until, private=False)
+        _, suggestions = await app.store.noticing_messages_since(since, until)
+        return [bool(f) for f in found] + ["peanuts" in nightly, "peanuts" in str(suggestions)]
+
+    assert await reads() == [True] * 4
+    await ask(app, {"fact": fact}, GROUP)
+    assert await reads() == [False] * 4
+
+
+async def test_someone_else_saying_it_in_the_same_batch_counts(make_app):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    fact = await told(app, GROUP)
+    await put(app, GROUP, 4, "Fran is allergic to peanuts, careful", sender=BOB, name="Bob")
+    await ask(app, {"fact": fact}, GROUP, more=[
+        {"op": "add", "about": f"person:{FRIEND}", "text": PEANUTS, "voice": "said", "msg": 4}])
+    assert len(db.sources(app.store._conn, fact)) == 2 and card(app)
+
+
+async def test_nothing_is_filed_from_the_request_itself(make_app):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    fact = await told(app)
+    await ask(app, {"fact": fact}, more=[
+        {"op": "add", "about": f"person:{FRIEND}", "text": "Fran cannot eat groundnuts", "voice": "said", "msg": 5}])
+    assert facts(app) == {}
+
+
+async def test_jev_reads_the_whole_request_or_the_owner_decides(make_app):
+    app = await start(make_app)
+    app.dispatch.jev = jev = CorrectionJev(**SURE)
+    fact = await told(app)
+    await ask(app, {"fact": fact}, said="forget the peanuts " + "la " * 300 + "no wait, keep it")
+    assert "no wait, keep it" in jev.asked[-1][0]
+    fact = await told(app, text="Fran likes tea", said="I like tea", msg=6)
+    await ask(app, {"fact": fact}, msg=7, said="forget the tea " + "la " * 2000 + "no wait, keep it")
+    assert "Fran likes tea" in facts(app) and card(app)["text"] == "Fran likes tea"
+
+
+async def test_the_owners_forget_takes_the_askers_earlier_version_and_only_a_live_fact(make_app):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(choice="unclear")
+    fact = await told(app)
+    await put(app, FRIEND, 2, "it's cashews actually")
+    app.script.contents.append(ops({"op": "update", "fact": fact, "text": "Fran is allergic to cashews", "msg": 2}))
+    assert await MemoryPass(app).run(FRIEND)
+    await ask(app, {"fact": facts(app)["Fran is allergic to cashews"]["id"]}, said="forget that")
+    assert "earlier versions" in card(app)["reason"]
+    await service.forget_asked(app, card(app)["id"])
+    assert facts(app) == {} and everywhere(app, "peanuts") == everywhere(app, "cashews") == []
+    assert app.store._conn.execute("SELECT 1 FROM memory_change_units WHERE label = "
+                                   "'Forgot a fact, as Fran asked and you agreed'").fetchone()
+
+    fact = await told(app, msg=6)
+    await ask(app, {"fact": fact}, msg=7)
+    waiting = card(app)["id"]
+    with app.store._tx() as conn:
+        unit = engine.open_unit(conn, "owner", "x")
+        unit.replace(fact, unit.add(db.owner_entity(conn, OWNER), "Fran eats anything", voice="said", source_kind="owner"))
+    with pytest.raises(engine.Refused, match="fact_changed"):
+        await service.forget_asked(app, waiting)
+
+
+async def test_a_planned_message_and_an_edit_card_lose_the_words_too(make_app):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    fact, conn = await told(app), app.store._conn
+    at = "2026-01-01T00:00:00+00:00"
+    conn.execute("INSERT INTO mind (id, kind, source_chat_id, source_msg_chat_id, source_scope, source_msg_id, gist, state, "
+                 "created_at, updated_at, expires_at) VALUES (9, 'news', ?, ?, 'friend_dm', 1, 'the peanuts', 'waiting', ?, ?, '9')",
+                 (FRIEND, FRIEND, at, at))
+    for number, kind, body in ((1, "cross_chat", {"text": "Fran and peanuts", "reason": "peanuts"}),
+                               (2, "memory_edit", {"op": "correct", "page": 1, "fact": fact, "version": "x", "file": "Fran's page",
+                                                   "old": PEANUTS, "new": "peanuts!", "diff": "peanuts", "reason": "peanuts"})):
+        conn.execute("INSERT INTO proposals (id, kind, title, body_json, created_at, source) VALUES (?, ?, 'x: peanuts', ?, ?, 'chat')"
+                     if number == 2 else
+                     "INSERT INTO proposals (id, kind, title, body_json, created_at, source) VALUES (?, ?, 'Send a message', ?, ?, 'chat')",
+                     (number, kind, json.dumps(body), at))
+    conn.execute("INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, status, proposal_id, created_at, updated_at, "
+                 "mind_id) VALUES ('message', ?, ?, 'Fran and peanuts', 'awaiting_approval', 1, ?, ?, 9)", (FRIEND, OWNER, at, at))
+    await ask(app, {"fact": fact})
+    for table in ("mind", "cross_chat", "proposals"):
+        assert not any("peanuts" in str(tuple(row)) for row in conn.execute(f"SELECT * FROM {table}")), table
+    assert tuple(conn.execute("SELECT status, drop_reason FROM cross_chat").fetchone()) == ("dropped", "asked to forget")
+    assert {r[0] for r in conn.execute("SELECT status FROM proposals")} == {"expired"}
+
+
+async def test_a_failed_op_leaves_nothing_behind_and_a_malformed_one_stops_nothing(make_app, monkeypatch):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    fact = await told(app)
+    await put(app, FRIEND, 3, "I moved to Oslo")
+    real = forget_request._leave_out
+    monkeypatch.setattr(forget_request, "_leave_out", lambda *a: (_ for _ in ()).throw(engine.Refused("broken")))
+    oslo = {"op": "add", "about": f"person:{FRIEND}", "text": "Fran lives in Oslo", "voice": "said", "msg": 3}
+    await ask(app, {"told": 3}, msg=4, more=[oslo])
+    assert "Fran lives in Oslo" in facts(app)
+    monkeypatch.setattr(forget_request, "_leave_out", real)
+    await ask(app, {"fact": fact}, more=[{"op": "still", "fact": fact, "msg": 5, "text": 7}])
+    assert PEANUTS not in facts(app) and await app.store.get_memory_cursor(FRIEND) == 5

@@ -208,9 +208,9 @@ class Outcome:
     told: list[str] = field(default_factory=list)  # lines for the owner's note
     refused: list[str] = field(default_factory=list)  # why each op was dropped (logged, never shown)
     unit_id: int | None = None
-    # What people asked Dom to forget: the wordings, those the old notes lose too (no other fact says them), and the
-    # `messages.id` of words taken back before they were filed
-    forgotten: set[str] = field(default_factory=set)
+    # What people asked Dom to forget: each wording with who asked, the wordings the old notes lose too (no other fact
+    # says them), and the `messages.id` of what this pass may save nothing from (the request, and words taken back)
+    forgotten: set[tuple[str, int]] = field(default_factory=set)
     scrub: set[str] = field(default_factory=set)
     taken_back: set[int] = field(default_factory=set)
 
@@ -234,6 +234,8 @@ class Window:
     asked: tuple[Asked, ...] = ()
     # What Jev says of each `forget` op (`forget_request.judge`)
     forgets: dict[forget_request.Target, str] = field(default_factory=dict)
+    texts: dict[int, str] = field(default_factory=dict)  # `messages.id` -> its text as the model and Jev read it
+    ops: list[Any] = field(default_factory=list)  # every op of the batch, for what others in it say (`forget_request`)
 
 
 def apply(
@@ -244,10 +246,12 @@ def apply(
 
     out = Outcome()
     window.asked = asked(conn, [row for row, _ in window.messages.values()])  # in this transaction, so none is missed
+    window.ops = ops[:MAX_OPS]
     unit = engine.open_unit(conn, "memory_pass", "Noted from a chat", chat_id=str(chat_id))
     # What someone asked to forget goes first, so nothing else in the batch builds on it or saves it again.
-    for op in sorted(ops[:MAX_OPS], key=lambda op: not forget_request.is_request(op)):
+    for op in sorted(window.ops, key=lambda op: not forget_request.is_request(op)):
         seq = unit.seq
+        before = (set(out.forgotten), set(out.scrub), set(out.taken_back))
         conn.execute("SAVEPOINT memory_op")
         try:
             why = _one(conn, unit, owner_id, scope, chat_id, op, window, out)
@@ -258,6 +262,7 @@ def apply(
         if why:
             conn.execute("ROLLBACK TO memory_op")
             unit.seq = seq
+            out.forgotten, out.scrub, out.taken_back = before
         conn.execute("RELEASE memory_op")
         if why:
             out.refused.append(why)
@@ -287,7 +292,7 @@ def _one(
             return "repeats the owner's status"
     msg = model_id(op.get("msg"))
     row, sender = window.messages.get(msg, (None, None)) if msg is not None else (None, None)
-    if text is not None and forget_request.repeats(text, row, out):
+    if isinstance(text, str) and forget_request.repeats(text, row, sender, out):
         return "someone just asked to forget this"
     changes = model_id(op.get("fact")) if op["op"] != "add" else None
     if held := next((item for item in window.asked if item.holds_fact(changes, text, row)), None):
@@ -663,6 +668,7 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
         "\n".join(m.text or "" for m in messages if m.role == "user" and not m.is_bot),
         relayed=frozenset(m.msg_id for m in messages if m.msg_id is not None and (
             m.forwarded or (m.sender_user_id == owner_id and not m.authored))),
+        texts={m.id: m.text or "" for m in messages if m.id is not None},
     )
     ops = _parse(reply)
     if ops is None and not memory_pass.let_go and await memory_pass.unreadable(chat_id, reply, messages):
