@@ -450,3 +450,144 @@ async def test_a_late_documents_turn_answers_no_voice_note(ears):
         _, until = await dispatch.presence.state(OWNER, habits)
         await dispatch._dispatch(OWNER, habits, waits, "online", until, None, 1, row, total_unread=1, late_note="the file is in")
     assert sent(app)[-1] == "read it" and len(await ledger(app)) == 1
+
+
+@pytest.mark.parametrize("when", ["before the window is read", "while he writes"])
+async def test_a_note_deleted_during_its_own_turn_is_not_answered(ears, monkeypatch, when):
+    app, heard = await answered_blind(ears, "twice a day")
+    name = "_dispatch" if when.startswith("before") else "_compose_turn"
+    run = getattr(app.dispatch, name)
+
+    async def deleting(*args, **kwargs):
+        if name == "_dispatch":
+            await app.store.record_message_delete(OWNER, [1])
+            return await run(*args, **kwargs)
+        actions = await run(*args, **kwargs)
+        await app.store.record_message_delete(OWNER, [1])
+        return actions
+
+    monkeypatch.setattr(app.dispatch, name, deleting)
+    asked = len(turn_requests(app))
+    heard.hear()
+    await drain_dispatch(app.dispatch)
+    assert len(sent(app)) == 1 and await ledger(app) == {}
+    assert len(turn_requests(app)) == asked + (name == "_compose_turn")
+
+
+@pytest.mark.parametrize("gone", ["old", "deleted", "neither"])
+async def test_a_cut_off_answer_is_not_sent_again_once_its_note_is_gone_or_too_old(ears, gone):
+    app, heard = await answered_blind(ears)
+    row, entry = next(iter((await ledger(app)).items()))
+    app.dispatch.now.advance(hours=5, minutes=59)
+    until = (app.dispatch.now() + timedelta(minutes=1 if gone == "old" else 9)).isoformat()
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="twice a day")]), late_voices=[int(row)],
+                  late_turn=[{"id": int(row), "msg": 1, "until": until}])
+    app.dispatch.now.advance(minutes=2)
+    await online(app, OWNER)
+    if gone == "deleted":
+        await app.store.record_message_delete(OWNER, [1])
+    await app.dispatch._reconcile_sends(OWNER)
+    assert sent(app)[1:] == (["twice a day"] if gone == "neither" else [])
+    assert await app.store.pending_sends(OWNER) == []
+
+
+async def test_a_turn_of_its_own_carries_its_deadline_into_what_a_resend_reads(ears, monkeypatch):
+    app, heard = await answered_blind(ears, "twice a day")
+    kept = []
+    begin = app.store.begin_send
+
+    async def beginning(*args, **kwargs):
+        kept.append(json.loads(kwargs["reply_json"]))
+        return await begin(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "begin_send", beginning)
+    row, entry = next(iter((await ledger(app)).items()))
+    heard.hear()
+    await drain_dispatch(app.dispatch)
+    [turn] = kept[0]["late_turn"]
+    assert (turn["id"], turn["msg"]) == (int(row), 1) and turn["until"] > entry["at"]
+    await handlers.handle_message(app, owner_message(app, 6000, "thanks"))
+    await drain_dispatch(app.dispatch)
+    assert "late_turn" not in kept[1]
+
+
+@pytest.mark.parametrize("own_turn", [True, False])
+async def test_a_clip_that_comes_after_its_replacement_is_not_sent(ears, studio_server, monkeypatch, own_turn):  # noqa: F811
+    app, heard = await answered_blind(ears, json.dumps({"voice": "twice a day"}), "twice a day")
+    await studio_owner(app, studio_server)
+    deliver = dispatch_module.executor.deliver_studio
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def held(*args, **kwargs):
+        reached.set()
+        await release.wait()
+        await deliver(*args, **kwargs)
+
+    monkeypatch.setattr(dispatch_module.executor, "deliver_studio", held)
+    if own_turn:
+        heard.hear()
+    else:
+        has_words(app)
+        await handlers.handle_message(app, owner_message(app, 6000, "tell me out loud"))
+    await asyncio.wait_for(reached.wait(), timeout=5)
+    await app.dispatch._wait_for_turns(OWNER)
+    app.bot._next_id = 6100
+    app.dispatch.now.advance(minutes=21)
+    await online(app, OWNER)
+    await app.dispatch.late_voices.answer()
+    release.set()
+    if not own_turn:
+        heard.hear("something else")
+    await drain_dispatch(app.dispatch)
+    assert delivered_kinds(app) == ["send", "send"] and await ledger(app) == {}
+
+
+@pytest.mark.parametrize("change", ["asleep", "deleted", "paused"])
+async def test_a_clip_is_not_sent_once_its_answer_is_unwanted(ears, studio_server, monkeypatch, change):  # noqa: F811
+    app, heard = await answered_blind(ears, json.dumps({"voice": "twice a day"}))
+    await studio_owner(app, studio_server)
+    deliver = dispatch_module.executor.deliver_studio
+
+    async def later(*args, **kwargs):
+        now = app.dispatch.now()
+        if change == "asleep":
+            await app.store.set_presence(
+                OWNER, observed_at=now, is_sleeping=True, sleep_until=(now + timedelta(hours=1)).isoformat())
+        elif change == "deleted":
+            await app.store.record_message_delete(OWNER, [1])
+        else:
+            async def paused(chat_id):
+                return False
+
+            monkeypatch.setattr(app.dispatch, "model_allowed", paused)
+        await deliver(*args, **kwargs)
+
+    monkeypatch.setattr(dispatch_module.executor, "deliver_studio", later)
+    heard.hear()
+    await drain_dispatch(app.dispatch)
+    assert delivered_kinds(app) == ["send"]
+    assert len(await ledger(app)) == 1  # a later look drops the deleted one and answers the others
+
+
+async def test_a_pause_that_comes_before_the_words_are_asked_for_costs_no_try(ears, monkeypatch):
+    app, heard = await answered_blind(ears)
+    heard.hear(None)
+    await settle(app, heard)
+    checks, asked = iter([True, False]), []
+
+    async def allowed(chat_id):
+        return next(checks)
+
+    async def describe(media, *, request):  # as dom.media does: refused on the way in is no words
+        try:
+            async with request:
+                asked.append(media)
+        except ModelCallSkipped:
+            pass
+
+    monkeypatch.setattr(app.dispatch, "model_allowed", allowed)
+    monkeypatch.setattr(heard, "describe", describe)
+    await app.dispatch.late_voices.tick()
+    await drain_dispatch(app.dispatch)
+    entry = next(iter((await ledger(app)).values()))
+    assert entry["asks"] == 0 and "ask_at" in entry and asked == []

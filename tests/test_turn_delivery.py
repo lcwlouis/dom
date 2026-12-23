@@ -827,11 +827,12 @@ async def user_message(app, chat_id, msg_id, text="where is he?"):
     ))
 
 
-async def cut_off(app, chat_id, trigger, actions, *, pac_turn=None, follow_ups=(), memory_check=None, late_voices=()):
+async def cut_off(app, chat_id, trigger, actions, *, pac_turn=None, follow_ups=(), memory_check=None, late_voices=(),
+                  late_turn=()):
     """A reply noted before its send and never settled, as a crash right after `begin_send` leaves it."""
     await app.store.begin_send(chat_id, None, trigger, at=app.dispatch.now(), reply_json=dispatch_module._reply_json(
         actions, pac_turn=pac_turn, follow_ups=list(follow_ups), memory_check=memory_check,
-        late_voices=late_voices,
+        late_voices=late_voices, late_turn=late_turn,
     ))
 
 

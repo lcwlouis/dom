@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from dom.llm import ChatBudgetExhausted
 from dom.media import NO_SPEECH
@@ -101,6 +102,10 @@ def _due(entry: dict, when: str, now: datetime) -> bool:
     return when not in entry or datetime.fromisoformat(entry[when]) <= now
 
 
+def _deadline(entry: dict) -> datetime:
+    return datetime.fromisoformat(entry["at"]) + EXPIRES
+
+
 def _ready(row: StoredMessage, entry: dict, now: datetime) -> bool:
     """There is something to answer: its words, or that they can't be had. Not while a clip answering it is on its way."""
     return ((voice(row) or {}).get("description") is not None or "failed" in entry) and _due(entry, "sending", now)
@@ -110,15 +115,16 @@ class LateVoices:
     def __init__(self, dispatch: Dispatcher):
         self.dispatch = dispatch
         self.app = dispatch.app
+        self._making: dict[int, str] = {}  # by row: the one answer in voice or video that may still go out for it
 
     async def _live(self) -> list[tuple[StoredMessage, dict]]:
         """Each voice note still owed an answer, with its entry. One that is gone, too old or out of tries is dropped."""
         now, live, gone = self.dispatch.now(), [], []
         for key, entry in _parse(await self.app.store.kv_get(KEY)).items():
             row = await self.app.store.get_message(self.app.owner_id, entry["msg"])
-            spent = entry["turns"] >= MAX_TURNS and _due(entry, "turn_at", now)  # not while its last turn may be running
-            if (row is None or str(row.id) != key or voice(row) is None or spent
-                    or now - datetime.fromisoformat(entry["at"]) > EXPIRES):
+            # out of tries, but not while the last one may still be running or its clip being made
+            spent = entry["turns"] >= MAX_TURNS and _due(entry, "turn_at", now) and _due(entry, "sending", now)
+            if row is None or str(row.id) != key or voice(row) is None or spent or now > _deadline(entry):
                 gone.append(int(key))
             else:
                 live.append((row, entry))
@@ -144,12 +150,35 @@ class LateVoices:
         if gone := {str(row_id) for row_id in row_ids}:
             await self._change(lambda entries: [entries.pop(row_id, None) for row_id in gone] and None)
 
-    async def sending(self, row_ids: Iterable[int]) -> None:
+    async def still_due(self, turn: Sequence[dict]) -> bool:
+        """Whether what a turn of its own answers (`TurnAttempt.late_turn`) is still there, and not too old by now."""
+        now = self.dispatch.now()
+        for item in turn:
+            row = await self.app.store.get_message(self.app.owner_id, item["msg"])
+            if row is not None and row.id == item["id"] and now <= datetime.fromisoformat(item["until"]):
+                return True
+        return False
+
+    async def sending(self, row_ids: Sequence[int], turn: Sequence[dict]) -> Callable[[], Awaitable[bool]]:
         """A voice message or clip is the whole answer and still has to be made. `answered` settles these when it is
-        sent; if it never is, they get another turn."""
-        until = (self.dispatch.now() + SENDING).isoformat()
+        sent; if that takes too long they get another turn, and this one is not sent any more. Returns whether it may
+        still go, asked up to the send. An answer to nothing else (`turn`) also needs Dom awake, his calls allowed and
+        the voice note still there."""
+        job, until = uuid4().hex, (self.dispatch.now() + SENDING).isoformat()
         for row_id in row_ids:
+            self._making[row_id] = job
             await self._set(row_id, sending=until)
+
+        async def wanted() -> bool:
+            if not any(self._making.get(row_id) == job for row_id in row_ids):
+                return False
+            if not turn:
+                return True
+            dispatch, owner = self.dispatch, self.app.owner_id
+            state, _ = await dispatch.presence.state(owner, await dispatch._load_habits())
+            return state != "asleep" and await dispatch.model_allowed(owner) and await self.still_due(turn)
+
+        return wanted
 
     def answered(self, row_ids: Iterable[int]) -> Callable[[Any, StoredMessage], None] | None:
         """For `commit_with`: these are answered once the reply's first message is recorded."""
@@ -165,22 +194,33 @@ class LateVoices:
 
         return run
 
-    async def for_turn(self, scope: Scope, window: list[StoredMessage], attempt: TurnAttempt) -> None:
+    async def for_turn(self, scope: Scope, window: list[StoredMessage], attempt: TurnAttempt) -> bool:
         """Before a reply in the owner's DM is written: note which of the voice notes it answers have no words yet, and
         which earlier ones it can answer now. The reply settles those only once they are in its prompt, so one sent
-        without the model (a saved draft's confirmation, say) leaves them waiting. Never fails the reply."""
-        attempt.late_voices, attempt.voices_ready, attempt.voice_note = [], [], None
+        without the model (a saved draft's confirmation, say) leaves them waiting. Never fails the reply. False only for
+        a turn of their own with nothing left to answer: it has no reason to run."""
+        attempt.late_voices, attempt.voices_ready, attempt.voice_note, attempt.late_turn = [], [], None, []
         if scope != "owner_dm":
-            return
+            return True
         try:
             await self._for_turn([row for row in window if row.role == "user" and not row.prompt_hidden], attempt)
         except Exception:
             log.exception("could not look for late voice notes")
+        for row_id in attempt.voices_ready:
+            self._making.pop(row_id, None)  # this turn answers it now, not the clip that never came
+        return not attempt.late_rows or bool(attempt.voices_ready)
 
     async def _for_turn(self, said: list[StoredMessage], attempt: TurnAttempt) -> None:
         if attempt.late_note:  # a turn of its own names its rows; a late document's answers no voice note
-            wanted = {row.id for row in attempt.late_rows} & {row.id for row in said}
-            attempt.voices_ready = [row.id for row, _ in await self._live() if row.id in wanted]
+            wanted, now = {row.id for row in attempt.late_rows}, self.dispatch.now()
+            owed = {row.id: entry for row, entry in await self._live() if row.id in wanted}
+            rows = [row for row in said if row.id in owed and _ready(row, owed[row.id], now)]
+            if rows:  # said again of what is left: one may have been deleted since the turn was decided
+                attempt.late_note = _note(rows)
+            attempt.voices_ready = [row.id for row in rows]
+            attempt.late_turn = [
+                {"id": row.id, "msg": row.msg_id, "until": _deadline(owed[row.id]).isoformat()} for row in rows
+            ]
             return
         new = said[-attempt.unread:] if attempt.unread > 0 else []
         missed = [row for row in new if await self._unheard(row)]
@@ -230,7 +270,7 @@ class LateVoices:
             self.dispatch._spawn(self.answer())
 
     async def _ask(self, row: StoredMessage, asks: int) -> None:
-        """One more try at the words. It counts only if it was made: the chat's media limit may have refused it."""
+        """One more try at the words. It counts only if it was made: a limit may have refused it."""
         if await self.dispatch._describe(self.app.owner_id, row.msg_id, voice(row)):
             await self._set(row.id, asks=asks)
 

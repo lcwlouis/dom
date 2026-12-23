@@ -242,6 +242,7 @@ class TurnAttempt:
     late_rows: list[StoredMessage] = field(default_factory=list)  # ... and the voice notes that turn answers
     voices_ready: list[int] = field(default_factory=list)  # rows of the late voice notes it can answer (dom.late_voice)
     late_voices: list[int] = field(default_factory=list)  # ... and does, once they are in its prompt
+    late_turn: list[dict] = field(default_factory=list)  # for a turn of their own: each one's row, message and deadline
     voices_sending: bool = False  # its whole answer is a voice message or clip that is still being made
     voice_note: str | None = None  # what it is told of them, and of those it can't hear yet
     superseded_by: str | None = None  # who sent the message that cancelled this attempt: owner, person or bot
@@ -410,11 +411,13 @@ class _CutOff:
     tell_effects: tuple[int, ...] = ()  # cut-off changes this tell message reports (shared MAX_TELL_ATTEMPTS budget)
     memory_uses: memory_recall.Uses | None = None  # counted if a resend records the reply's first message
     late_voices: tuple[int, ...] = ()  # the late voice notes it answers
+    late_turn: tuple[dict, ...] = ()  # ... when it answers nothing else: a resend checks they are still due
 
 
 def _reply_json(
     actions: Actions, *, pac_turn: PacTurn | None, follow_ups: list[int], memory_check: tuple[int, str] | None,
     tell_effects: Sequence[int] = (), memory_uses: memory_recall.Uses | None = None, late_voices: Sequence[int] = (),
+    late_turn: Sequence[dict] = (),
 ) -> str:
     """What `_reconcile_send` needs of a reply whose send is cut off (see `_CutOff`)."""
     studio = (
@@ -433,6 +436,8 @@ def _reply_json(
         payload["memory_uses"] = memory_uses.as_json()
     if late_voices:
         payload["late_voices"] = list(late_voices)
+    if late_turn:
+        payload["late_turn"] = list(late_turn)
     return json.dumps(payload)
 
 
@@ -456,6 +461,7 @@ def _cut_off(chat_id: int, text: str) -> _CutOff:
         ),
         tell_effects=tuple(int(effect_id) for effect_id in (data.get("tell_effects") or ())),
         memory_uses=uses, late_voices=tuple(int(row_id) for row_id in (data.get("late_voices") or ())),
+        late_turn=tuple(data.get("late_turn") or ()),
     )
 
 
@@ -1197,7 +1203,7 @@ class Dispatcher:
     @asynccontextmanager
     async def _media_request(
         self, chat_id: int, *, background: bool = False, source: tuple[int, dict] | None = None,
-        on_background_refusal: Callable[[], None] | None = None,
+        on_refusal: Callable[[], None] | None = None,
     ) -> AsyncIterator[None]:
         """A media model call for a chat. Work Dom does on his own (aged media, the memory pass, the look before a send)
         passes `background`, so the monthly cap and area limits apply to it even in the owner DM; the daily cap does not."""
@@ -1207,22 +1213,22 @@ class Dispatcher:
             if source is not None and not await self.app.store.holds_media(chat_id, *source):
                 return False
             permitted = await (self.background_allowed if background else self.model_allowed)(chat_id)
-            if background and not permitted and on_background_refusal is not None:
-                on_background_refusal()
+            if not permitted and on_refusal is not None:
+                on_refusal()
             return permitted
 
         with model_request("media", chat_id, allowed):
             await check_model_allowed()
             # Only a refusal before entering the request can safely be retried.
             # A later check (e.g. at a fallback provider) may follow a paid call.
-            on_background_refusal = None
+            on_refusal = None
             yield
 
     async def _describe(self, chat_id: int, msg_id: int, media: dict, *, background: bool = False) -> bool:
         """Describe one file, or wait for the job already describing it: whoever wants it (arrival, triage, a catch-up,
         the memory pass) shares one paid call. A caller that stops waiting leaves the job running, never cancelled and
-        never followed by another. False only when the chat's description budget was used up and nothing was tried, so
-        a caller that can wait may try again once the window resets."""
+        never followed by another. False only when nothing was tried, because the chat's description budget was used up
+        or its calls are paused, so a caller that can wait may try again later."""
         if self.app.media_describer is None:
             return True
         while not self._closing:
@@ -1236,6 +1242,8 @@ class Dispatcher:
                 return True
             result = job.result()
             if result is DescriptionResult.CHAT_LIMIT:
+                return False
+            if result is DescriptionResult.PAUSED and not background:
                 return False
             if background or result is not DescriptionResult.BACKGROUND_REFUSED:
                 return True
@@ -1277,7 +1285,7 @@ class Dispatcher:
 
         def refused() -> None:
             nonlocal result
-            result = DescriptionResult.BACKGROUND_REFUSED
+            result = DescriptionResult.BACKGROUND_REFUSED if background else DescriptionResult.PAUSED
 
         try:
             if not await self.app.store.holds_media(chat_id, msg_id, media, undescribed=True):
@@ -1286,7 +1294,7 @@ class Dispatcher:
                 return DescriptionResult.CHAT_LIMIT
             # a clip shown as frame strips is described from them, else the media model describes the file whole
             request = self._media_request(
-                chat_id, background=background, source=(msg_id, media), on_background_refusal=refused,
+                chat_id, background=background, source=(msg_id, media), on_refusal=refused,
             )
             description = await self.native.describe(chat_id, msg_id, media, request)
             if description:  # a key shown in a screenshot or read out in a voice note is masked as a pasted one is
@@ -2373,6 +2381,9 @@ class Dispatcher:
             memory_recall.still_valid, cut.memory_uses, app.config.owner_id, chat_id, scope,
         ):
             why = "the memory behind the reply changed or is no longer available to this chat"
+        unstarted = not (pending["sent"] or pending["sticker_sent"] or pending["gif_sent"])
+        if why is None and cut.late_turn and unstarted and not await self.late_voices.still_due(cut.late_turn):
+            why = "the voice note it answers is gone, or too old by now"
         if why is not None:
             await self._give_up_send(chat_id, pending, cut, why)
             return False
@@ -3030,7 +3041,10 @@ class Dispatcher:
             ):
                 tier = "next"
         attempt.tier = tier
-        await self.late_voices.for_turn(scope, window, attempt)
+        if not await self.late_voices.for_turn(scope, window, attempt):
+            attempt.commit()
+            turn_log.outcome("Nothing left to answer: the voice note is gone")
+            return TopicResult(True, until)
         # One reasoning level for the whole turn (adaptive effort §3.2): Jev's choice when this turn was judged, else light.
         with model_request("chat", chat_id, partial(self.model_allowed, chat_id)), \
                 turn_effort(settle_effort(triage, group=scope == "group")) as level:
@@ -3047,9 +3061,7 @@ class Dispatcher:
             )
         attempt.commit()
         attempt.delivered |= result.answered
-        if attempt.voices_sending:
-            await self.late_voices.sending(attempt.late_voices)
-        elif not result.flood_limited:  # also when he chose to say nothing
+        if not result.flood_limited and not attempt.voices_sending:  # also when he chose to say nothing
             await self.late_voices.clear(attempt.late_voices)
         # Once the bubbles are out Jev decides whether Dom stays longer (see _stay_check); the dispatch starts it only
         # when this attempt finishes, so a cancelled and restarted attempt never starts it, and the last one does.
@@ -3095,7 +3107,8 @@ class Dispatcher:
         if window.blocked:
             self.request_memory_pass(chat_id)
         shown = {row.id for row in window.rows}
-        return [*(row for row in rows if row.id not in shown), *window.rows]
+        past = [await self.app.store.get_message(chat_id, row.msg_id) for row in rows if row.id not in shown]
+        return [*(row for row in past if row is not None), *window.rows]  # one deleted since is not there any more
 
     async def _rescue(
         self, chat_id: int, scope: Scope, window: list[StoredMessage], names: set[str], text: str | None,
@@ -3356,6 +3369,9 @@ class Dispatcher:
                             ):
                                 turn_log.outcome("Held back: possible leak")
                                 return TurnResult(answered=False)
+                            if attempt.late_turn and not await self.late_voices.still_due(attempt.late_turn):
+                                turn_log.outcome("Not sent: the voice note was deleted, or is too old by now")
+                                return TurnResult(answered=False)
                             if attempt.pac_turn is not None and not await app.active_context.still_valid(attempt.pac_turn):
                                 # A composed line is gone, or a withdrawal landed meanwhile: compose once more (§6.6).
                                 turn_log.step("Recomposed: what this chat may know changed")
@@ -3415,12 +3431,13 @@ class Dispatcher:
 
             if self._beat_reactions.get(chat_id) == newest.msg_id and actions.react:
                 actions = actions.model_copy(update={"react": None})  # one reaction on the message: the beat's
-            queue_studio = None
+            queue_studio = media_wanted = None
             if actions.voice or actions.video_note or actions.image:
                 def queue_studio() -> None:
                     if not self._closing:
                         self._spawn(executor.deliver_studio(
-                            app, chat_id, scope, thread_id, newest.msg_id, actions, on_sent, pac_turn=attempt.pac_turn,
+                            app, chat_id, scope, thread_id, newest.msg_id, actions, on_sent, media_wanted,
+                            pac_turn=attempt.pac_turn,
                             # its words, when it has any, count the reply's memory uses (`_counts_uses`)
                             commit_with=read if tracked or private_in_group else _both(read, _counts_once(
                                 app.config.owner_id, chat_id, attempt.memory_uses,
@@ -3458,7 +3475,9 @@ class Dispatcher:
             tracked = not actions.no_response and not private_in_group and bool(
                 actions.bubbles or actions.sticker or actions.gif
             )
-            attempt.voices_sending = queue_studio is not None and not tracked and not actions.no_response
+            if attempt.late_voices and queue_studio is not None and not tracked and not actions.no_response:
+                attempt.voices_sending = True
+                media_wanted = await self.late_voices.sending(attempt.late_voices, attempt.late_turn)
             commit_with = _both(
                 read, _counts_uses(app.config.owner_id, chat_id, thread_id, attempt.memory_uses),
                 contextual.marks_reply(chat_id, thread_id, newest.msg_id) if scope == "owner_dm" else None,
@@ -3471,7 +3490,7 @@ class Dispatcher:
                         chat_id, thread_id, newest.msg_id, at=self.now(), reply_json=_reply_json(
                             actions, pac_turn=attempt.pac_turn, follow_ups=weaves(actions),
                             memory_check=attempt.memory_check, memory_uses=attempt.memory_uses,
-                            late_voices=attempt.late_voices,
+                            late_voices=attempt.late_voices, late_turn=attempt.late_turn,
                         ),
                     ))
                     if replaced is not None:  # every path settles the last one first: never lost without a word
