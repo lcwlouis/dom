@@ -13,10 +13,10 @@ from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta, timezone
 from time import monotonic
-from collections.abc import AsyncIterator, Coroutine, Iterator, Sequence
+from collections.abc import AsyncIterator, Collection, Coroutine, Iterator, Sequence
 from types import SimpleNamespace
 from xml.sax.saxutils import escape, quoteattr
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, get_args
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -64,12 +64,9 @@ from dom.native_media import DescriptionResult, NativeMedia
 from dom.openers import Openers
 from dom.think_more import NOW_NOTE as THINK_NOW_NOTE, ThinkMore
 from dom.provider_budget import ProviderBudgetNotices
-from dom.studio.cloud import keyed_kinds
-from dom.studio.moments import NudgeGate, good_moment
-from dom.studio.policy import (
-    Kind as StudioKind, NUDGE_NAMES, UNAVAILABLE_NOTE as STUDIO_UNAVAILABLE, enabled as studio_enabled, nudge_line, outfits,
-    turn_note as studio_turn_note,
-)
+from dom.studio.moments import NudgeGate
+from dom.studio.offer import NOTHING, media_offer
+from dom.studio.policy import enabled as studio_enabled, outfits
 from dom.studio.profile import maintain as maintain_studio
 from dom.presence import Habits, Presence, State, read_habits
 from dom.prompt import PromptCache, build_messages, online_window_note, report_messages
@@ -143,10 +140,34 @@ GROUP_NO_ANSWER_COOLDOWN = timedelta(minutes=30)
 SPEND_CAP_LINE = "gotta head off for the rest of the day, catch you later!"
 OWNER_SLEEP_UNTIL_KEY = "owner_sleep_until:"
 SPEND_CAP_LINE_KEY = "spend_cap_line:"
-# What the turn note calls each studio kind; both video kinds are round videos to Dom.
-MEDIA_LABELS = {"voice": "voice notes", "video_note": "round videos", "special": "round videos", "photo": "photos"}
+MAYBE_CUT_OFF = "My reply may have been cut off. I can't verify the result. Want me to check?"
 # The final-answer field each studio kind is sent through.
 MEDIA_FIELD_OF_KIND = {"photo": "image", "voice": "voice", "video_note": "video_note", "special": "video_note"}
+
+
+def only_text(actions: Actions) -> bool:
+    """Lasting text bubbles and nothing else: no media, no private answer, no bubble that deletes itself."""
+    if not actions.bubbles or actions.no_response or any(b.delete_after is not None for b in actions.bubbles):
+        return False
+    return not any((actions.private, actions.voice, actions.video_note, actions.image, actions.gif, actions.sticker))
+
+
+def finished(actions: Actions, offered: Collection[str], wardrobe: Sequence[str], *, final_bot_turn: bool) -> Actions:
+    """The model's answer as the turn may send it: only media that was on offer, in an outfit Dom owns, and one line
+    when this is his last word to a bot."""
+    inferred_kind = {"image": "photo", "voice": "voice", "video_note": "video_note"}.get(actions.inferred_media or "")
+    if inferred_kind is not None and inferred_kind not in offered:  # written as text when it wasn't on offer
+        actions = actions.without_inferred_media()
+    if actions.image or actions.video_note:
+        outfit = wardrobe[0] if wardrobe else None
+        actions = actions.model_copy(update={"outfit": actions.outfit if actions.outfit in wardrobe else outfit})
+    if final_bot_turn:
+        bubbles = actions.bubbles[:1] if not actions.no_response else []
+        actions = Actions(
+            bubbles=bubbles or [Bubble(text="I'll leave it there for now.")], elsewhere=actions.elsewhere,
+            side_summary=actions.side_summary,
+        )
+    return actions
 
 
 @dataclass
@@ -4341,60 +4362,16 @@ class Dispatcher:
             )
             if pointed.note:
                 note += f"\n{pointed.note}"
-        nudge = ""  # the good-moment nudge, when this turn is one (v0.9.5)
-        media_offered: set[str] = set()  # media kinds this turn's note offers
-        if not final_bot_turn and not tool_free and (app.studio is not None or app.cloud_studio is not None):
-            config = app.config
-            # Kinds switched on for this scope that something could serve: the local studio once set up, else a
-            # backup whose key holds a value (the key lookup reads .env). With none, media never comes up.
-            switched_on = {kind for kind in get_args(StudioKind) if studio_enabled(config.studio, scope, kind)}
-            local_kinds = {kind for kind in switched_on if app.studio is not None and app.studio.can(kind)}
-            needs_backup = switched_on - local_kinds
-            keyed = await asyncio.to_thread(
-                keyed_kinds, config, needs_backup, app.running_chat_keys(),
-            ) if needs_backup and app.cloud_studio is not None else set()
-            usable = switched_on if app.studio is not None else keyed
-            if usable:
-                media_allowed = allow_media and (not opener or config.studio.proactive)
-                remaining = {}
-                if media_allowed and (local_kinds or keyed):
-                    remaining = await app.studio_quota.remaining(config.studio, scope, chat_id, self.now())
-                    remaining = {kind: count for kind, count in remaining.items() if kind in local_kinds or kind in keyed}
-                media_offered = set(remaining)
-                if media_allowed and app.studio is not None and not app.studio.ready and app.studio.away_since and usable - keyed:
-                    # Away, so the kinds only the studio makes are not offered and nothing would ever ask for them,
-                    # which is what reaches the executor's early probe. Look in the background instead, so the
-                    # reply waits for nothing (the client probes at most once every EARLY_PROBE_GAP).
-                    self._spawn(app.studio.probe_early())
-                if sendable := [label for kind, label in MEDIA_LABELS.items() if kind in media_offered]:
-                    note += f"\ncan send: {', '.join(dict.fromkeys(sendable))}"
-                # Without a note, Dom sees his past media in the window and may imitate it in text: say it's not now.
-                event = await app.event_days.today(self.now()) if remaining else None
-                event_note = ""
-                if event:  # the title was declared in the owner DM: only that chat hears it, the rest a generic line
-                    what = f" you declared ({event['title']})" if scope == "owner_dm" else ""
-                    event_note = (
-                        f"Today is an event day{what}: your media limits are raised, so a few more than usual are fine."
-                    )
-                # When `studio.proactive` is on, code marks a good moment at any pace and the note says so plainly,
-                # only for kinds already on offer, spaced and drawn by pace (dom.studio.policy.NUDGE_PACE).
-                if config.studio.proactive and (nudgeable := media_offered & NUDGE_NAMES.keys()):
-                    _, delivered = await app.store.studio_usage(chat_id, self.now())
-                    moment = good_moment(
-                        newest, answered, window, self.now(), self.presence.tz, opener=opener,
-                        busy=task is not None or skill is not None or bool(pending_files) or bool(
-                            attempt is not None and attempt.late_note),
-                        private_offered=self._ephemeral_recipient(scope, newest) is not None,
-                        last_media=max((stamp for _, stamp in delivered), default=None),
-                    )
-                    # The claim starts the chat's spacing before the note carries the nudge (NudgeGate.claim).
-                    if moment is not None and await self.media_nudges.claim(
-                        chat_id, scope, self.now(), config.studio.spontaneity,
-                    ):
-                        nudge = nudge_line(moment, nudgeable)
-                        turn_log.step("Media nudge")
-                        turn_log.event("media_nudge", moment=moment, kinds=sorted(nudgeable))
-                note += f"\n{studio_turn_note(remaining, outfits(config.studio, preset), event_note, config.studio.spontaneity, nudge) or STUDIO_UNAVAILABLE}"
+        media = NOTHING
+        if not final_bot_turn and not tool_free:
+            media = await media_offer(
+                app, chat_id, scope, newest, window, answered, preset, self.now, self.presence.tz, self.media_nudges,
+                self._spawn, opener=opener, allow_media=allow_media,
+                busy=task is not None or skill is not None or bool(pending_files) or bool(
+                    attempt is not None and attempt.late_note),
+                private_offered=self._ephemeral_recipient(scope, newest) is not None,
+            )
+            note += media.note
         if attempt is not None:
             attempt.assistant = preset is not None and preset.name == ASSISTANT
         if newest is not None and self.now() - datetime.fromisoformat(newest.created_at) > LATE_REPLY:
@@ -4514,7 +4491,7 @@ class Dispatcher:
         rescue = None if self.jev is None or tool_free else partial(self._rescue, chat_id, scope, window, {t.name for t in tools})
         # The media fields this turn offers, so a promise of media that isn't set can be put back to the model once.
         offered_fields = None if final_bot_turn or tool_free else frozenset(
-            MEDIA_FIELD_OF_KIND[kind] for kind in media_offered if kind in MEDIA_FIELD_OF_KIND) | chat_media
+            MEDIA_FIELD_OF_KIND[kind] for kind in media.kinds if kind in MEDIA_FIELD_OF_KIND) | chat_media
         media_requested = newest is not None and not newest.is_bot and asks_for_media(newest.text or "")
         # A sticker or GIF asked for: "here you go" with neither set is a promise nothing keeps (live R2-4).
         media_asked = asked_media(newest.text or "") if newest is not None and not newest.is_bot else frozenset()
@@ -4554,14 +4531,16 @@ class Dispatcher:
             turn_intent = self._turn_intent(
                 chat_id, scope, window, unread, newest, "remind" in offered, repair_state, lookup_gap,
             )
+        # What every attempt at this turn is held to, on whichever model it runs.
+        asked = dict(
+            rescue=rescue, media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool, style=style,
+            media_nudge=bool(media.nudge), media_requested=media_requested, media_asked=media_asked, intent=turn_intent,
+            stickers=stickers,
+        )
         turn_log.event("prompt_built", ms=round((monotonic() - prompt_started) * 1000))  # the note and the messages
         try:
             if attempt is None:
-                actions = await run_turn(
-                    app.client, messages, tools, ctx, rescue=rescue, media_offered=offered_fields, keep_word=keep_word,
-                    required_tool=required_tool, style=style, media_nudge=bool(nudge), media_requested=media_requested,
-                    media_asked=media_asked, intent=turn_intent, stickers=stickers,
-                )
+                actions = await run_turn(app.client, messages, tools, ctx, **asked)
             elif (retry := attempt.escalation_retry) is not None:
                 with (
                     model_request("escalation", chat_id, partial(self.turn_allowed, chat_id, scope)),
@@ -4569,11 +4548,7 @@ class Dispatcher:
                 ):
                     try:
                         actions = await run_turn(
-                            retry.provider, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool,
-                            media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
-                            style=style, media_nudge=bool(nudge), media_requested=media_requested,
-                            media_asked=media_asked, repair_state=repair_state, intent=turn_intent,
-                            stickers=stickers,
+                            retry.provider, messages, tools, ctx, run_tool=attempt.run_tool, repair_state=repair_state, **asked,
                         )
                     except MODEL_FAILURES as exc:
                         raise NoFinalAnswer(type(exc).__name__) from exc
@@ -4584,11 +4559,8 @@ class Dispatcher:
                         escalation.requested = True
                     try:
                         actions = await run_turn(
-                            app.client, messages, tools, ctx, rescue=rescue, run_tool=attempt.run_tool, escalation=escalation,
-                            media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool,
-                            style=style, media_nudge=bool(nudge), media_requested=media_requested,
-                            media_asked=media_asked, repair_state=repair_state, intent=turn_intent,
-                            stickers=stickers,
+                            app.client, messages, tools, ctx, run_tool=attempt.run_tool, repair_state=repair_state,
+                            escalation=escalation, **asked,
                         )
                     except NoFinalAnswer:
                         if escalation is None or newest is None or not escalation.prepare_retry(
@@ -4632,26 +4604,9 @@ class Dispatcher:
         # A lost reply is evidence about delivery only. For a bare lookup nudge
         # without a fresh tool result, give uncertainty instead of guessing.
         if (lookup_gap and turn_intent is not None and turn_intent.lookup_nudge and attempt is not None
-                and not attempt.tool_results and all(b.delete_after is None for b in actions.bubbles)
-                and actions.bubbles and not actions.no_response
-                and not any((actions.private, actions.voice, actions.video_note, actions.image, actions.gif, actions.sticker))):
-            actions = Actions(bubbles=[Bubble(
-                text="My reply may have been cut off. I can't verify the result. Want me to check?",
-            )])
-        inferred_kind = {"image": "photo", "voice": "voice", "video_note": "video_note"}.get(actions.inferred_media or "")
-        if inferred_kind is not None and inferred_kind not in media_offered:  # written as text when it wasn't on offer
-            actions = actions.without_inferred_media()
-        if actions.image or actions.video_note:
-            wardrobe = outfits(app.config.studio, preset)
-            outfit = wardrobe[0] if wardrobe else None
-            actions = actions.model_copy(update={"outfit": actions.outfit if actions.outfit in wardrobe else outfit})
-        if final_bot_turn:
-            bubbles = actions.bubbles[:1] if not actions.no_response else []
-            actions = Actions(
-                bubbles=bubbles or [Bubble(text="I'll leave it there for now.")], elsewhere=actions.elsewhere,
-                side_summary=actions.side_summary,
-            )
-        return actions
+                and not attempt.tool_results and only_text(actions)):
+            actions = Actions(bubbles=[Bubble(text=MAYBE_CUT_OFF)])
+        return finished(actions, media.kinds, outfits(app.config.studio, preset), final_bot_turn=final_bot_turn)
 
     async def _send_coding_notice(self, chat_id: int, notes: list[str]) -> None:
         try:
