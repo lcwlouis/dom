@@ -231,6 +231,8 @@ PHOTO = {"kind": "photo", "file_id": "p1", "file_size": 100, "mime": "image/jpeg
 class HeldStt:
     """A server that says nothing until the test sets `answer`; with `error`, it fails then."""
 
+    resting = False
+
     def __init__(self, error: Exception | None = None):
         self.error = error
         self.started, self.answer = asyncio.Event(), asyncio.Event()
@@ -308,6 +310,55 @@ async def test_an_unreachable_stt_server_is_asked_again_for_the_next_voice():
         assert await describer.describe(VOICE) == "cloud transcript"
         assert await describer.describe(VOICE) == "local transcript"
     assert len(tried) == 2 and len(cloud.calls) == 1
+
+
+async def test_a_stt_server_that_never_answers_rests_a_minute_while_the_media_model_hears(monkeypatch):
+    now, tried, silent = [1000.0], [], True
+    monkeypatch.setattr("dom.stt.time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def handler(request):
+        tried.append(request)
+        if silent:
+            raise httpx.ReadTimeout("no answer", request=request)
+        return httpx.Response(200, json={"text": "local transcript"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        stt, cloud = SttClient(http, "http://127.0.0.1:8000/v1"), FakeMediaClient("cloud transcript")
+        describer = MediaDescriber(cloud, FakeDownload(), stt=stt)
+        assert [await describer.describe(VOICE) for _ in range(3)] == ["cloud transcript"] * 3
+        assert len(tried) == 1  # the next two voices waited for nothing
+        # With no media model to hear it, the server is all there is: asked every time.
+        assert await MediaDescriber(None, FakeDownload(), stt=stt).describe(VOICE) is None
+        assert len(tried) == 2
+        silent = False
+        now[0] += 61
+        assert await describer.describe(VOICE) == "local transcript"
+        assert not stt.resting and len(cloud.calls) == 3
+
+
+async def test_a_clip_skips_a_resting_stt_server_only_when_the_media_model_hears(make_app):
+    app = make_app()
+    await app.store.set_chat_auth_status(-1001, "approved")
+    tried = []
+
+    def stt_handler(request):
+        tried.append(request)
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    def cloud_handler(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "cloud clip transcript"}}]})
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(stt_handler)) as http,
+        httpx.AsyncClient(transport=httpx.MockTransport(cloud_handler)) as cloud_http,
+    ):
+        app.stt = SttClient(http, "http://127.0.0.1:8000/v1")
+        for takes, asked in (("audio", 1), ("audio", 1), ("image", 2)):
+            endpoint = ProviderEndpoint(base_url="https://openrouter.ai/api/v1", model=f"media-{takes}", input=[takes])
+            app.media_describer = MediaDescriber(ChatClient(endpoint, "fake-key", cloud_http), FakeDownload())
+            heard = await app.dispatch.native.hear(-1001, b"m4a-bytes", background=False)
+            assert heard == (("heard", "cloud clip transcript") if takes == "audio" else ("not transcribed", None))
+            assert len(tried) == asked
 
 
 @pytest.mark.parametrize("picture", ["photo", "sticker", "desktop"])

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import struct
+import time
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -18,6 +19,8 @@ if TYPE_CHECKING:
     from dom.config import Config
 
 log = logging.getLogger("dom.stt")
+
+REST_SECONDS = 60.0  # a server that took a voice and never answered isn't asked first again for this long
 
 _EXTENSIONS = {
     "audio/ogg": ".ogg",
@@ -87,7 +90,14 @@ class SttClient:
         self.language = language.strip()
         self.usage = usage
         self.timeout = timeout
+        self._rests_until = 0.0  # time.monotonic()
         self.jobs = JobRun()  # what came of its jobs, should the studio be the server (dom.studio.refusals)
+
+    @property
+    def resting(self) -> bool:
+        """It just took a voice and never answered, so a caller with a media model should ask that one straight away.
+        Only a hint: `transcribe` still tries, for a caller with nothing else."""
+        return time.monotonic() < self._rests_until
 
     async def transcribe(self, audio: bytes, *, mime: str = "audio/ogg", filename: str | None = None) -> str:
         """Transcribe `audio` and return the text (empty string when the server hears no speech).
@@ -99,14 +109,20 @@ class SttClient:
         data: dict[str, str] = {"model": self.model}
         if self.language:
             data["language"] = self.language
-        response = await self.http.post(
-            self.url,
-            headers=headers,
-            data=data,
-            files={"file": (name, audio, clean_mime)},
-            # A server that is off or asleep is given up on fast; one that answered keeps the time to transcribe.
-            timeout=httpx.Timeout(self.timeout, connect=min(self.timeout, CONNECT_TIMEOUT_SECONDS)),
-        )
+        try:
+            response = await self.http.post(
+                self.url,
+                headers=headers,
+                data=data,
+                files={"file": (name, audio, clean_mime)},
+                # A server that is off or asleep is given up on fast; one that answered keeps the time to transcribe.
+                timeout=httpx.Timeout(self.timeout, connect=min(self.timeout, CONNECT_TIMEOUT_SECONDS)),
+            )
+        except (httpx.ReadTimeout, httpx.WriteTimeout):
+            # The whole wait was spent. One that can't be reached fails in seconds, so it is simply asked again next time.
+            self._rests_until = time.monotonic() + REST_SECONDS
+            raise
+        self._rests_until = 0.0  # it answers, even when it refuses this one
         if not response.is_success:
             self.jobs.refused(_refusal(response))
         response.raise_for_status()
