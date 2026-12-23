@@ -40,6 +40,25 @@ def pytest_runtest_protocol(item, nextitem):
             timer.cancel()
 
 
+# Files whose tests are slow and share nothing: their tests go to any free worker, one by one. Every other file stays on one
+# worker (`--dist loadfile`), which would leave these running alone long after the rest.
+SPREAD = frozenset({"tests/test_plugin_acceptance.py"})
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_make_scheduler(config, log):
+    if config.getoption("dist", "no") != "loadfile":
+        return None
+    from xdist.scheduler import LoadFileScheduling
+
+    class Scheduler(LoadFileScheduling):
+        def _split_scope(self, nodeid: str) -> str:
+            name = super()._split_scope(nodeid)
+            return nodeid if name in SPREAD else name
+
+    return Scheduler(config, log)
+
+
 def pytest_terminal_summary(terminalreporter):
     """On CI, name the files this run spent the most time in: the numbers `scripts/test_parts.py` balances its parts with."""
     if not os.environ.get("CI"):

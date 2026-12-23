@@ -37,3 +37,23 @@ def test_ci_runs_every_part():
 def test_a_part_that_does_not_exist_is_an_error():
     ran = subprocess.run([sys.executable, str(SCRIPT), "5", "4"], capture_output=True, text=True)
     assert ran.returncode and not ran.stdout
+
+
+def test_a_spread_file_shares_its_tests_between_workers_and_others_stay_whole(pytestconfig):
+    from conftest import SPREAD, pytest_xdist_make_scheduler
+
+    assert all((ROOT / name).is_file() for name in SPREAD)
+
+    class Config:
+        option = pytestconfig.option
+
+        def getoption(self, name, default=None):
+            return "loadfile" if name == "dist" else default
+
+        def getvalue(self, name):
+            return ["popen"]
+
+    scheduler = pytest_xdist_make_scheduler(Config(), None)
+    spread = min(SPREAD)
+    assert scheduler._split_scope(f"{spread}::test_a") != scheduler._split_scope(f"{spread}::test_b")
+    assert scheduler._split_scope("tests/test_store.py::test_a") == scheduler._split_scope("tests/test_store.py::test_b")
