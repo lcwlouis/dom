@@ -4,6 +4,31 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.17.0] - 2026-12-23
+
+**Before upgrading, back up your Dom home.** Schema 87 stores which messages Dom started and how you rated them. To roll
+back, restore the matching backup with the previous release. This discards changes made since the backup.
+
+- **Friends can ask Dom to forget something.** With layered memory on, when a friend or group member asks Dom to forget
+  something they told him, he deletes it for good. If someone else said it too, you confirmed it, or it isn't clear what
+  they meant, an **Asked to forget** card in the memory Inbox lets you choose. The line in *Recent changes*
+  says who asked, not what it was.
+- **Forgotten messages stay out of Dom's reading.** When you forget a fact and keep its messages out of Dom's search,
+  his chat history search, nightly journal and nightly suggestions now skip them too. Memory edit cards about a forgotten
+  fact lose its wording.
+- **Dom comes back to a voice note he couldn't hear in time.** When speech-to-text is slow in your DM, he says he can't
+  listen to it yet and answers once the words are in, for up to six hours and also after a restart. If they never come, or
+  there are none on it, he tells you and asks you to type it. Before, he only saw the words the next time you wrote.
+- **A late document's answer sees the whole chat.** When a file arrives after Dom has replied, his second look at it now
+  also shows what you wrote in the meantime.
+- **Tell Dom what you thought of a message he started.** When he texts you first, checks back or checks in on a goal, two
+  small buttons sit under it: **Good** and **Not this**. *Not this* keeps him from starting on that topic in that chat
+  again. He still talks about it when you bring it up, and his daily limits stay the same. On a goal check-in it turns
+  that goal's check-ins off. What he started in groups and friends' DMs is under **Messages Dom started** on Today →
+  Between chats, where you can also take a rating back. Nobody else sees the buttons.
+- **Forgetting a chat Dom left recently works.** Before, *Forget* on a chat could fail if Dom had been online there not long
+  ago.
+
 ## [0.16.1] - 2026-12-23
 
 - **Voice notes when your speech-to-text server is busy.** Dom now converts a voice note or a clip's sound to MP3
