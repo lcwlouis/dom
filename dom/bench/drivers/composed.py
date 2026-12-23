@@ -48,9 +48,24 @@ async def _opener(world) -> None:
     app = world.app
     openers = app.dispatch.openers
     openers.rng = _Hit()
+    for index, (verdict, text) in enumerate(world.case.seed.get("rated", {}).items()):
+        await _rated(world, 40 + index, verdict, text)
     scope = app.store.scope_for(world.chat_id, "group" if world.chat_id < 0 else "private")
     with app.dispatch.protect_send() as commit:
         await openers._maybe(world.chat_id, scope, app.dispatch.now(), commit, lambda: None)
+
+
+async def _rated(world, msg_id: int, verdict: str, text: str) -> None:
+    """`seed.rated = {not_this, good}`: an earlier opener here, the button the owner tapped on it by its text."""
+    app, chat = world.app, world.chat_id
+    sent_at = app.dispatch.now() - timedelta(days=3)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(chat), msg_id=msg_id, role="assistant", is_bot=True, visibility_scope=app.store.visibility_for(chat),
+        text=text, created_at=sent_at.isoformat(),
+    ))
+    started_id = await app.store.add_started("opener", chat, sent_at)
+    await app.store.add_started_part(started_id, chat, msg_id)
+    await app.store.rate_started(started_id, verdict, sent_at)
 
 
 async def _morning(world) -> None:

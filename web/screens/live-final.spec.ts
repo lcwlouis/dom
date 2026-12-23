@@ -154,3 +154,29 @@ test.describe("layered memory", () => {
     await expect(main(page)).not.toContainText("mugs's");
   });
 });
+
+test("0.17: what Dom started is rated, and taken back, on Between chats", async ({ page }) => {
+  const message = { id: 7, kind: "opener", chat: '"Book club"', text: "who picked the last one again?", at: "11 Dec 07:55", verdict: null as string | null };
+  type Between = { started: (typeof message)[] };
+  await patch<Between>(page, "/api/between-chats", (data) => {
+    data.started = [message];
+  });
+  const sent: unknown[] = [];
+  await page.route("**/api/between-chats/started", async (route) => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    message.verdict = body.verdict;
+    const view = await (await page.request.get("/api/between-chats")).json();
+    await route.fulfill({ json: { ok: true, message: "Kept.", ...view, started: [message] } });
+  });
+  await page.goto("/app/today/between");
+  const section = main(page).getByRole("region", { name: "Messages Dom started" });
+  await expect(section).toContainText("who picked the last one again?");
+  const notThis = section.getByRole("button", { name: "Not this" });
+  await expect(notThis).toHaveAttribute("aria-pressed", "false");
+  await notThis.click();
+  await expect(notThis).toHaveAttribute("aria-pressed", "true");
+  await notThis.click();
+  await expect(notThis).toHaveAttribute("aria-pressed", "false");
+  expect(sent).toEqual([{ id: 7, verdict: "not_this" }, { id: 7, verdict: null }]);
+});

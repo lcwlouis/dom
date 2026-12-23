@@ -591,6 +591,9 @@ class FollowUps:
             return None
         lessons = [rule["description"] for rule in await store.mind_rules() if rule["description"] and rule["effect"] ==
                    "never" and rule_applies(rule, "follow_up", item["source_chat_id"], item["said_by"], item["target_chat_id"])]
+        # what the owner turned down where it was said or may go (Not this, dom.started)
+        lessons += [f'Don\'t bring this up again: "{topic}"' for topic in await self.app.started.turned_down(
+            item["source_chat_id"], item["target_chat_id"], await self._dm_of(item["said_by"]))]
         verdict = judge(await self._ask_jev(item, lessons), bool(lessons))
         if verdict.unanswered:
             await store.settle_follow_up(item["id"], at, state="open", why=verdict.why, due_at=at + UNANSWERED)
@@ -680,13 +683,16 @@ class FollowUps:
 
     async def _current(self, item: dict) -> dict | None:
         """The decided item as it stands now, or None when it is no longer to be acted on: hours late is skipped (§6),
-        and if a person has written in its chat since it was decided, Jev decides again over what they said (§3.2)."""
+        and if a person has written in its chat since it was decided, or the owner turned a topic down there, Jev decides
+        again (§3.2)."""
         at = self.now()
         if await self._late(item, at):
             why = LATE_WHY
             await self.store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None
-        if await self.store.person_message_times(item["target_chat_id"], _stamp(item["updated_at"]), 1):
+        since = _stamp(item["updated_at"])
+        if await self.store.person_message_times(item["target_chat_id"], since, 1) or await self.store.turned_down_since(
+                (item["source_chat_id"], item["target_chat_id"]), since):
             return await self._decide(item)
         return item
 
@@ -748,6 +754,7 @@ class FollowUps:
                     await dispatch.presence.go_online(chat, habits, minutes)
                     first = True
                     expected = latest[0] if latest else None
+                    sending = app.started.sending("follow_up", chat, mind_id=item["id"])
                     stopped: list[str | None] = []
 
                     async def authorize_message() -> None:
@@ -768,6 +775,7 @@ class FollowUps:
                         nonlocal first, expected
                         expected = msg_id
                         first = False
+                        await sending.sent(msg_id)
 
                     # Settled with the first bubble's record, so a crash after it can never send it twice.
                     settle = store.follow_up_sent(
@@ -784,6 +792,7 @@ class FollowUps:
                             turn_log.outcome("Held back: things changed while he wrote it")
                             return stopped[-1] if stopped else None
                         sent = [expected]  # the first went out, and settled it: the rest are left unsaid
+                    await sending.offer()
                 if not sent:
                     return "the message did not go out"
                 turn_log.outcome("Checked back")

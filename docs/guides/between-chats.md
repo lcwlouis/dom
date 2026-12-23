@@ -109,6 +109,22 @@ the follow-up would go (the same chat, their DM, or nowhere), and for plain thin
 call them more careful than they are. After an upgrade, a run of failed checks left by the older version clears on its
 own after the next passing check.
 
+## Tell Dom what you thought of a message he started
+
+When Dom texts you first, checks back with you or checks in on a goal, two small buttons sit under his message:
+
+- **Good**: he sees his last few openers you liked in that chat as examples when he next thinks of texting first there.
+- **Not this**: he doesn't start on that topic in that chat again. He still talks about it when you or someone there
+  brings it up. It changes no limit and no switch, and it stops nothing else. On a goal check-in, it turns that goal's
+  check-ins off, which you can undo on the Goals page.
+
+What he started in a group or a friend's DM is listed with the same two buttons on **Today → Between chats**, under
+**Messages Dom started**. Only you see them. Tap a chosen button there again to take it back. Topics you turned down
+stay on that list until you do, or until you forget the chat. The list holds the newest 12 besides those.
+
+Jev checks each opener and follow-up against the 30 topics you turned down last in that chat. When he can't be reached,
+or isn't sure, Dom doesn't send it. Without Jev set up, openers only have Dom's own instruction to stay off them.
+
 ## Passing news on
 
 When Dom reads a group after it goes quiet, he may note at most two things said there that someone not following it

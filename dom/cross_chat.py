@@ -1334,6 +1334,11 @@ class CrossChat:
                         on_sent = partial(self.dispatch.follow_ups.delivered, item) if follow_up else None
                         if opener is not None:
                             on_sent = partial(self.dispatch.openers.delivered, target)
+                        if on_sent is not None:  # Dom started it: the owner can rate it on the dashboard
+                            on_sent = self.app.started.sending(
+                                "opener" if opener is not None else "follow_up", target,
+                                mind_id=item["id"] if follow_up else None,
+                            ).after(on_sent)
                         sent = await executor.perform(
                             self.app.bot, self.store, target, None, Actions(bubbles=bubbles),
                             sleep=self.app.sleep, now=self.now, record=row["kind"] != "alert",
