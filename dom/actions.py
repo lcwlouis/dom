@@ -556,6 +556,10 @@ TEXT_REPLY = '{"bubbles":["message text"]}'
 NOTHING_LEFT = "Can't send that right now."
 
 
+# A line that starts with the name of a private field, as the field is spelled.
+NOTE_LINE = re.compile(r"""^[ \t]*["'`*]*(elsewhere|side_summary)["'`*]*[ \t]*:""", re.MULTILINE)
+
+
 class Actions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -585,6 +589,28 @@ class Actions(BaseModel):
         """The elsewhere and side-summary lines are optional: a wrongly typed one is dropped instead of costing the reply
         a repair round."""
         return value if isinstance(value, str) or value is None else None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _notes_written_as_text(cls, data: object) -> object:
+        """Models write their private note as chat text ("elsewhere: Fran asked about...") instead of in its field. It is
+        never sent: such a line, with whatever follows it in that bubble, moves to the field when that is empty."""
+        if not isinstance(data, dict) or not isinstance(data.get("bubbles"), (list, tuple)):
+            return data
+        kept, notes = [], {}
+        for bubble in data["bubbles"]:
+            text = bubble.get("text") if isinstance(bubble, dict) else getattr(bubble, "text", bubble)
+            match = NOTE_LINE.search(text) if isinstance(text, str) else None
+            if match is None:
+                kept.append(bubble)
+                continue
+            notes.setdefault(match.group(1), text[match.end():].strip())
+            if said := text[:match.start()].strip():
+                kept.append({**bubble, "text": said} if isinstance(bubble, dict)
+                            else said if isinstance(bubble, str) else bubble.model_copy(update={"text": said}))
+        if not notes:
+            return data
+        return {**data, "bubbles": kept, **{name: note for name, note in notes.items() if note and not data.get(name)}}
 
     @field_validator("gif", "sticker", "voice", "image", "outfit", mode="before")
     @classmethod
