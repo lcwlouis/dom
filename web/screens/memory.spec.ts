@@ -119,6 +119,27 @@ test.describe("layered memory", () => {
     await expect(page.getByText("Check weekend times too.")).toHaveCount(0);
   });
 
+  test("a request to forget is one card, forgotten or kept in place", async ({ page }) => {
+    const card = { id: 91, kind: "forget_ask", kind_label: "Asked to forget", state: "needs_owner", text: "Has a grey cat called Pixel",
+      reason: "Alex asked Dom to forget this. It didn't come only from them, so it's your call.", created_at: "2026-11-21T09:00:00+00:00",
+      fact: null, page_id: null, page_label: null };
+    let sent: unknown = null;
+    await page.route("**/api/memory/layered/inbox", async (route) => {
+      if (route.request().method() === "POST") {
+        sent = route.request().postDataJSON();
+        return route.fulfill({ json: { unit: 1 } });
+      }
+      return route.fulfill({ json: { pages: [], items: sent ? [] : [card] } });
+    });
+    await page.goto("/app/memory/inbox");
+    const forget = page.getByRole("group", { name: /^Asked to forget/ });
+    await expect(forget.getByRole("button", { name: "Keep it" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Asked to forget\s*1$/ })).toBeVisible();
+    await forget.getByRole("button", { name: "Forget for good" }).click();
+    await expect(forget).toHaveCount(0);
+    expect(sent).toMatchObject({ id: 91, action: "forget" });
+  });
+
   test("the search box finds a page and a fact, and a fact's hit opens its drawer", async ({ page }) => {
     await page.goto("/app/search?q=grey%20cat");
     await page.getByRole("main").getByRole("link", { name: /Has a grey cat called Pixel/ }).click();

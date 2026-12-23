@@ -871,7 +871,7 @@ def run(home: Path, store: Any, owner_id: int, *, today: date, hot_budget: int) 
 def wordings_for(conn: sqlite3.Connection, fact_id: int) -> set[str]:
     """Every wording a fact has had, read before Forget deletes it, for `scrub_notes`."""
     fact = db.fact_row(conn, fact_id)
-    return engine._wordings(conn, fact) if fact is not None else set()
+    return engine.wordings(conn, fact) if fact is not None else set()
 
 
 def scrub_notes(home: Path, wordings: set[str], *, today: date | None = None) -> int:
