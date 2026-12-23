@@ -56,7 +56,7 @@ def seed(path: Path) -> Path:
         call("chat", status=429, duration=60000),  # a refusal: no call of the turn
     ], duration=10000, first=8000)
     # B: a reply that was reworded, with a changed system block and a 3 s typing pause after the model.
-    turn(timedelta(hours=1), ["Style put back", "debounce@500", "model@6000", "typing@3000", "send@200", "after_reply@5000"], [
+    turn(timedelta(hours=1), ["Style put back", "Unsupported action claim blocked", "debounce@500", "model@6000", "typing@3000", "send@200", "after_reply@5000"], [
         call("chat", system="s2", input=22000, cached=1000, output=140, duration=6000),
     ], duration=11000, first=9000)
     # C: no reply, on another model.
@@ -151,6 +151,17 @@ def test_extra_calls_count_the_fixed_step_names(report):
     assert "style put back: 1 of 2 turns" in text
     assert "malformed answer, asked again: 1 of 2 turns" in text
     assert "fallback model asked: 0 of 2 turns" in text
+
+
+def test_answers_that_lost_a_claim_are_counted(report):
+    text = report()
+    assert "claimed something no tool did: 1 of 2 turns (50%)" in text
+    assert "promised media it did not carry: 0 of 2 turns" in text
+
+
+def test_every_cut_the_report_counts_is_a_step_dom_writes():
+    source = "".join((ROOT / "dom" / name).read_text() for name in ("agent.py", "turn_ledger.py"))
+    assert all(f'turn_log.step("{step}")' in source for step in turn_report.CUT_STEPS)
 
 
 def test_an_opener_dropped_for_saying_nothing_is_counted_among_quiet_turns(tmp_path):
