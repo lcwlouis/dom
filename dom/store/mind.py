@@ -620,8 +620,9 @@ class MindMixin:
         return await self._run(select)
 
     async def prune_mind(self, before: datetime) -> None:
-        """Old items go, except a follow-up the owner turned down: its gist is the topic (dom.started)."""
+        """Old items go, except a follow-up he sent that can still be rated: its gist is the topic, and what says whose
+        message it rests on, should they ask Dom to forget that (dom.started). It goes once that row has."""
         await self._run(
             self._conn.execute, "DELETE FROM mind WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM started_messages s "
-            f"WHERE s.mind_id = mind.id AND s.verdict = 'not_this' AND {STARTED_LIVE})", (_iso(before),),
+            f"WHERE s.mind_id = mind.id AND {STARTED_LIVE})", (_iso(before),),
         )

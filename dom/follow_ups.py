@@ -672,7 +672,9 @@ class FollowUps:
         outcome = await self._send(item)
         if outcome == "filed":  # shown to the owner first: its delivery settles it
             return
-        if outcome is None:  # held (the model cap, a moment that closed, the chat moved on): it waited, not late
+        if outcome == UNCHECKED:
+            await self._back_off(item, UNCHECKED)
+        elif outcome is None:  # held (the model cap, a moment that closed, the chat moved on): it waited, not late
             await self.store.follow_up_waited(item["id"], self.now())
         elif outcome != "sent":  # he looked at it and chose not to, or it was held: no second try
             await self.store.settle_follow_up(item["id"], self.now(), state="dropped", why=outcome, drop_reason=outcome)
@@ -746,6 +748,14 @@ class FollowUps:
                     return "Dom chose not to ask after all"
                 if scope == "group" and actions.private:
                     return "Dom chose not to ask after all"
+                # The gist was clear of what the owner turned down here (`_decide`); what he wrote may still stray into it.
+                if await self._rated_since(item):
+                    return None  # it is decided again first, against the new one
+                said = [bubble.text for bubble in actions.bubbles if bubble.text]
+                why = await app.started.against(chat, said, await app.started.turned_down(chat), self.jev())
+                if why is not None:
+                    turn_log.outcome(f"Held back: {why}")
+                    return why
                 if elsewhere:
                     return await self._file_for_preview(item, actions, latest)
                 bubbles = [bubble.model_copy(update={"reply_to": None}) for bubble in actions.bubbles]

@@ -489,6 +489,66 @@ async def test_a_direct_follow_up_waits_when_a_topic_is_turned_down_while_he_wri
     assert app.bot.of("send", GROUP) == [] and items(app)[0]["state"] == "acting"
 
 
+async def test_a_topic_turned_down_while_jev_looks_at_another_still_counts(make_app, monkeypatch):
+    from test_cross_chat import process_ready
+    from test_cross_chat_undo import DELAY
+    from test_follow_ups import ASKED_DM, previewed
+
+    app = make_app(contents=[ASKED_DM])
+    await previewed(app)
+    await turned_down(app, FRIEND, "flowers", 90)
+    later = await turned_down(app, FRIEND, "job interviews", 91, verdict=None)
+    jev = app.dispatch.follow_ups.jev()
+    decide = jev.decide
+
+    async def deciding(state, questions):
+        if "about" in questions:
+            jev.answers["about"] = "yes" if "job interviews" in state else "no"
+            app.dispatch.now.advance(seconds=1)
+            await app.started.rate(later, "not_this")
+        return await decide(state, questions)
+
+    monkeypatch.setattr(jev, "decide", deciding)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    assert app.bot.of("send", FRIEND) == [] and items(app)[0]["state"] == "dropped"
+
+
+@pytest.mark.parametrize("carried", [False, True])
+@pytest.mark.parametrize("answer, state", [("yes", "dropped"), (None, "open"), ("no", None)])
+async def test_a_follow_up_is_checked_as_he_wrote_it_too(make_app, monkeypatch, carried, answer, state):
+    """Its gist was clear of the topic turned down there; the message he made of it brings it in."""
+    from test_follow_ups import INTERVIEW, INTERVIEW_GIST, LeakJev
+
+    app = make_app(contents=[json.dumps({"bubbles": ["how did it go?", "and how is your garden?"]})])
+    monkeypatch.setattr(type(app.dispatch.openers), "_group_can_send", lambda self, chat: _true())
+    chat, jev = (FRIEND, FollowJev(care="delicate")) if carried else (GROUP, FollowJev())
+    app.dispatch.jev = LeakJev(0.05)
+    await setup(app, jev, mode="on")
+    await noted(app, **({"text": INTERVIEW, "gist": INTERVIEW_GIST} if carried else {}))
+    await turned_down(app, chat, "the garden", 90)
+    decide = jev.decide
+
+    async def deciding(state, questions):
+        if "about" in questions:
+            if "how is your garden" not in state:
+                jev.answers["about"] = "no"
+            elif answer is None:
+                raise JevUnavailable("down")
+            else:
+                jev.answers["about"] = answer
+        return await decide(state, questions)
+
+    monkeypatch.setattr(jev, "decide", deciding)
+    await tick_at(app, at("2026-01-03T18:00"))
+    [item] = items(app)
+    if state is None:
+        assert item["state"] == ("waiting" if carried else "done")
+        return
+    assert item["state"] == state and app.bot.of("send", chat) == [] and await app.store.cross_chat_items() == []
+    assert item["why"].endswith(TURNED_DOWN if answer else UNCHECKED)
+
+
 # ---- photos, the buttons, the dashboard ---------------------------------------------------------------------------
 
 
@@ -558,8 +618,9 @@ async def test_the_dashboard_lists_every_rated_one_and_the_newest_with_words(mak
     assert [row["id"] for row in await app.store.started_log(1)] == [seen, liked]
 
 
-async def test_a_follow_up_on_what_someone_had_forgotten_is_no_topic_any_more(make_app):
-    from test_forget_request import SURE, ask, start, told
+async def peanuts_follow_up(make_app):
+    """Fran told Dom of an allergy, and he has checked back on it: the app, the fact, and the follow-up."""
+    from test_forget_request import SURE, start, told
     from test_memory_writer import CorrectionJev
 
     app = await start(make_app)
@@ -571,8 +632,60 @@ async def test_a_follow_up_on_what_someone_had_forgotten_is_no_topic_any_more(ma
         "gist": "ask about the peanuts allergy", "care": "plain", "target_chat_id": FRIEND, "due_at": now, "why": "",
         "shadow": False, "expires_at": now + timedelta(hours=48),
     })
+    await app.store.settle_follow_up(item_id, now, state="done", why="sent")
+    return app, fact, item_id
+
+
+async def test_a_follow_up_on_what_someone_had_forgotten_is_no_topic_any_more(make_app):
+    from test_forget_request import ask
+
+    app, fact, item_id = await peanuts_follow_up(make_app)
     await turned_down(app, FRIEND, "how is the peanuts thing?", 3, mind_id=item_id)
     await turned_down(app, FRIEND, "how is the garden?", 4)
     await ask(app, {"fact": fact})
     assert await app.started.turned_down(FRIEND) == ["how is the garden?"]
     assert ["peanuts" in row["text"] for row in await app.store.started_log(10)] == [False]
+
+
+async def test_an_old_follow_up_still_there_to_rate_can_still_be_forgotten(make_app):
+    from test_forget_request import ask
+
+    app, fact, item_id = await peanuts_follow_up(make_app)
+    noted_at = app.dispatch.now()
+    app.dispatch.now.advance(hours=24)  # sent a day after it was noted: its row outlives the note's own 30 days
+    started_id = await turned_down(app, FRIEND, "how is the peanuts thing?", 3, verdict=None, mind_id=item_id)
+    before = noted_at + timedelta(hours=12)
+    await app.store.prune_started(before)
+    await app.store.prune_mind(before)
+    await app.started.rate(started_id, "not_this")
+    assert await app.started.turned_down(FRIEND) == ["ask about the peanuts allergy"]
+    await ask(app, {"fact": fact})
+    assert await app.started.turned_down(FRIEND) == [] and await app.store.started_log(10) == []
+
+
+@pytest.mark.parametrize("parts_first", [0, 1])
+async def test_one_forgotten_while_it_goes_out_is_not_noted_again(make_app, parts_first):
+    from test_forget_request import ask
+
+    app, fact, item_id = await peanuts_follow_up(make_app)
+    sending = app.started.sending("follow_up", FRIEND, mind_id=item_id)
+    for msg_id in (3, 4):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(FRIEND), msg_id=msg_id, role="assistant", is_bot=True, text="how is the peanuts thing?",
+            visibility_scope=app.store.visibility_for(FRIEND), created_at=app.dispatch.now().isoformat(),
+        ))
+    for msg_id in (3, 4)[:parts_first]:
+        await sending.sent(msg_id)
+    await ask(app, {"fact": fact})
+    for msg_id in (3, 4)[parts_first:]:
+        await sending.sent(msg_id)
+    assert rows(app) == [] and await app.store.started_log(10) == []
+    assert app.store._conn.execute("SELECT COUNT(*) FROM started_message_parts").fetchone()[0] == 0
+
+
+async def test_forgetting_and_pruning_find_a_follow_ups_row_by_index(make_app):
+    app = make_app()
+    plan = app.store._conn.execute(
+        "EXPLAIN QUERY PLAN DELETE FROM mind WHERE NOT EXISTS (SELECT 1 FROM started_messages s WHERE s.mind_id = mind.id)"
+    ).fetchall()
+    assert any("idx_started_messages_mind" in row["detail"] for row in plan)

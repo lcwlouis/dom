@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS started_messages (
     decided_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_started_messages_chat ON started_messages (chat_id, verdict);
+CREATE INDEX IF NOT EXISTS idx_started_messages_mind ON started_messages (mind_id);
 CREATE TABLE IF NOT EXISTS started_message_parts (
     message_id INTEGER PRIMARY KEY,  -- messages.id, which stays the same when a chat is upgraded or changes bot
     started_id INTEGER NOT NULL REFERENCES started_messages (id) ON DELETE CASCADE

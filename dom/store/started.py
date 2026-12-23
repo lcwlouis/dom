@@ -6,6 +6,7 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
+from dom.memory.engine import FORGOTTEN
 from dom.store.store import _iso
 
 # A row's own words, read where they live: nothing for a message deleted, hidden or forgotten since. A sticker or a GIF
@@ -27,23 +28,27 @@ _SELECT = f"SELECT s.*, {_SAID} AS text, {_GIST} AS gist FROM started_messages s
 class StartedMixin:
     async def add_started(
         self, kind: str, chat_id: int, at: datetime, *, mind_id: int | None = None, goal_id: int | None = None,
-    ) -> int:
-        def insert() -> int:
+    ) -> int | None:
+        """The new row, or None for a follow-up on what was forgotten while it was being sent."""
+        def insert() -> int | None:
             with self._tx() as conn:
-                return conn.execute(
-                    "INSERT INTO started_messages (kind, chat_id, mind_id, goal_id, sent_at) VALUES (?, ?, ?, ?, ?) "
-                    "RETURNING id", (kind, chat_id, mind_id, goal_id, _iso(at)),
-                ).fetchone()[0]
+                row = conn.execute(
+                    "INSERT INTO started_messages (kind, chat_id, mind_id, goal_id, sent_at) SELECT ?1, ?2, ?3, ?4, ?5 "
+                    "WHERE ?3 IS NULL OR EXISTS (SELECT 1 FROM mind WHERE id = ?3 AND gist != ?6) RETURNING id",
+                    (kind, chat_id, mind_id, goal_id, _iso(at), FORGOTTEN),
+                ).fetchone()
+                return row[0] if row is not None else None
 
         return await self._run(insert)
 
     async def add_started_part(self, started_id: int, chat_id: int, msg_id: int) -> None:
-        """One more message of it, as recorded in `messages`."""
+        """One more message of it, as recorded in `messages`. Nothing once the row itself was forgotten."""
         def insert() -> None:
             with self._tx() as conn:
                 conn.execute(
                     "INSERT OR IGNORE INTO started_message_parts (message_id, started_id) "
-                    "SELECT id, ? FROM messages WHERE chat_id = ? AND msg_id = ? AND role = 'assistant'",
+                    "SELECT m.id, s.id FROM messages m JOIN started_messages s ON s.id = ? "
+                    "WHERE m.chat_id = ? AND m.msg_id = ? AND m.role = 'assistant'",
                     (started_id, str(chat_id), msg_id),
                 )
 

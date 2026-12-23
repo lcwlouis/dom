@@ -1272,13 +1272,13 @@ class CrossChat:
 
                 async def authorize_message() -> None:
                     if opener is not None or follow_up:  # a topic turned down since this was written (Not this)
-                        topics = [text for text in await self.app.started.turned_down(target, turned_down_since)
-                                  if text not in cleared]
                         jev = self.dispatch.follow_ups.jev() if follow_up else self.dispatch.jev
-                        why = await self.app.started.against(target, [row["text"]], topics, jev)
-                        if why is not None:
-                            raise (DeliveryHeld if follow_up and why == UNCHECKED else DeliveryRefused)(why)
-                        cleared.update(topics)
+                        while topics := [text for text in await self.app.started.turned_down(target, turned_down_since)
+                                         if text not in cleared]:  # looked at again: one more may be, while Jev is asked
+                            why = await self.app.started.against(target, [row["text"]], topics, jev)
+                            if why is not None:
+                                raise (DeliveryHeld if follow_up and why == UNCHECKED else DeliveryRefused)(why)
+                            cleared.update(topics)
                     if self.expired(row):
                         raise DeliveryRefused("expired")
                     if not await self.store.is_chat_approved(target):

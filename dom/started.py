@@ -102,6 +102,8 @@ class Sending:
                 self._id = await store.add_started(
                     self._kind, self._chat, self._started.now(), mind_id=self._mind, goal_id=self._goal,
                 )
+            if self._id is None:
+                return
             await store.add_started_part(self._id, self._chat, msg_id)
             self._last = msg_id
         except Exception:

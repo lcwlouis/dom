@@ -123,8 +123,8 @@ What he started in a group or a friend's DM is listed with the same two buttons 
 chosen button there again to take it back. Topics you turned down stay on the list until you do, or until the message is
 deleted or the chat forgotten; the others go after 30 days.
 
-Jev checks each opener and follow-up, and what its photo or video shows, against the topics you turned down in the chat
-it goes to. When he can't be reached, or isn't sure, Dom doesn't send it. A message already waiting to go is checked
+Jev checks each opener and follow-up as written, and what its photo or video shows, against the topics you turned down in
+the chat it goes to. When he can't be reached, or isn't sure, Dom doesn't send it. A message already waiting to go is checked
 again if you turn a topic down there meanwhile, unless you approve it after that. Without Jev set up, openers only have
 Dom's own instruction to stay off them.
 

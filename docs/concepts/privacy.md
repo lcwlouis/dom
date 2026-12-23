@@ -750,7 +750,8 @@ beyond the models listed above.
   same chat, never for another chat. Nobody but you sees the buttons or the
   ratings. Ratings go with the other Between chats entries, except topics you
   turned down, which stay until you take them back, the message is deleted, or
-  you forget the chat.
+  you forget the chat. A follow-up Dom sent stays noted as long as its rating.
+  When a friend has Dom forget what it rested on, the rating and its words go.
 - **Passing news on.** With `[between_chats] pass_on` in shadow (the default),
   the memory pass that already reads a group may name at most two things said
   there that someone in another approved chat would want to hear, each with
