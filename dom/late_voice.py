@@ -2,8 +2,9 @@
 words are in (or can't be had), he gets one more turn to answer them, also after a restart.
 
 What waits is a small ledger in `kv`: each entry goes in before the reply is written and leaves in the transaction that
-records the first message answering it, so nothing is answered twice or forgotten. Nothing here keeps the words: they
-live in the message, as every description does."""
+records the first message answering it. A reply settles only the ones its own prompt named, and an entry with no more turn
+to get (`_live`) is dropped wherever it is met. Nothing here keeps the words: they live in the message, as every
+description does."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from dom.llm import ChatBudgetExhausted
+from dom.media import NO_SPEECH
 from dom.models import Scope, StoredMessage
 from dom.usage import ModelCallSkipped
 
@@ -26,6 +28,7 @@ EXPIRES = timedelta(hours=6)  # an answer later than this no longer belongs to a
 AGAIN = timedelta(minutes=5)  # between two tries at the words, or at the turn
 MAX_ASKS = 2  # more tries at the words, after the one the message itself got
 MAX_TURNS = 3
+SENDING = timedelta(minutes=20)  # what a voice message or clip that is the whole answer gets to be made and sent
 WAITING_NOTE = (
     "You have not heard the voice note in message {ids} yet: it is still being turned into text, so you don't know what "
     "it says. Never guess. If you write, say briefly that you can't listen to it just yet. You get a turn to answer it "
@@ -42,6 +45,13 @@ UNHEARD_NOTE = (
     "was dealt with since, choose no_response."
 )
 
+SILENT_NOTE = (
+    "The voice note in message {ids} could not be heard when you answered it. It has been listened to since, and there are "
+    "no words on it. Never guess what was meant. Tell them once that you heard nothing on it, and ask them to type it or "
+    "send it again. If it was dealt with since, choose no_response."
+)
+_TIMES = ("ask_at", "turn_at", "sending")
+
 
 def voice(row: StoredMessage) -> dict[str, Any] | None:
     """A person's voice note as stored, or None for any other message."""
@@ -55,9 +65,45 @@ def _ids(rows: Iterable[StoredMessage]) -> str:
 
 def _note(rows: list[StoredMessage]) -> str:
     """What a turn is told of the late ones it can answer now."""
-    heard = [row for row in rows if (voice(row) or {}).get("description") is not None]
-    unheard = [row for row in rows if row not in heard]
-    return "\n".join(note.format(ids=_ids(some)) for note, some in ((HEARD_NOTE, heard), (UNHEARD_NOTE, unheard)) if some)
+    found: dict[str, list[StoredMessage]] = {HEARD_NOTE: [], SILENT_NOTE: [], UNHEARD_NOTE: []}
+    for row in rows:
+        words = (voice(row) or {}).get("description")
+        found[UNHEARD_NOTE if words is None else SILENT_NOTE if words == NO_SPEECH else HEARD_NOTE].append(row)
+    return "\n".join(note.format(ids=_ids(some)) for note, some in found.items() if some)
+
+
+def _time(value: str) -> str:
+    if datetime.fromisoformat(value).tzinfo is None:
+        raise ValueError("a time without its zone")
+    return value
+
+
+def _parse(text: str | None) -> dict[str, dict]:
+    """The ledger as stored, less whatever can't be read in it: a damaged entry never costs a reply."""
+    try:
+        stored = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    entries = {}
+    for key, entry in stored.items() if isinstance(stored, dict) else ():
+        try:
+            entries[str(int(key))] = {
+                "msg": int(entry["msg"]), "at": _time(entry["at"]), "asks": int(entry["asks"]), "turns": int(entry["turns"]),
+                **{when: _time(entry[when]) for when in _TIMES if when in entry},
+                **({"failed": True} if entry.get("failed") else {}),
+            }
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return entries
+
+
+def _due(entry: dict, when: str, now: datetime) -> bool:
+    return when not in entry or datetime.fromisoformat(entry[when]) <= now
+
+
+def _ready(row: StoredMessage, entry: dict, now: datetime) -> bool:
+    """There is something to answer: its words, or that they can't be had. Not while a clip answering it is on its way."""
+    return ((voice(row) or {}).get("description") is not None or "failed" in entry) and _due(entry, "sending", now)
 
 
 class LateVoices:
@@ -65,12 +111,23 @@ class LateVoices:
         self.dispatch = dispatch
         self.app = dispatch.app
 
-    async def _entries(self) -> dict[str, dict]:
-        return json.loads(await self.app.store.kv_get(KEY) or "{}")
+    async def _live(self) -> list[tuple[StoredMessage, dict]]:
+        """Each voice note still owed an answer, with its entry. One that is gone, too old or out of tries is dropped."""
+        now, live, gone = self.dispatch.now(), [], []
+        for key, entry in _parse(await self.app.store.kv_get(KEY)).items():
+            row = await self.app.store.get_message(self.app.owner_id, entry["msg"])
+            spent = entry["turns"] >= MAX_TURNS and _due(entry, "turn_at", now)  # not while its last turn may be running
+            if (row is None or str(row.id) != key or voice(row) is None or spent
+                    or now - datetime.fromisoformat(entry["at"]) > EXPIRES):
+                gone.append(int(key))
+            else:
+                live.append((row, entry))
+        await self.clear(gone)
+        return live
 
     async def _change(self, change: Callable[[dict[str, dict]], None]) -> None:
         def changed(values: dict[str, str | None]) -> dict[str, str]:
-            entries = json.loads(values.get(KEY) or "{}")
+            entries = _parse(values.get(KEY))
             change(entries)
             return {KEY: json.dumps(entries)}
 
@@ -87,6 +144,13 @@ class LateVoices:
         if gone := {str(row_id) for row_id in row_ids}:
             await self._change(lambda entries: [entries.pop(row_id, None) for row_id in gone] and None)
 
+    async def sending(self, row_ids: Iterable[int]) -> None:
+        """A voice message or clip is the whole answer and still has to be made. `answered` settles these when it is
+        sent; if it never is, they get another turn."""
+        until = (self.dispatch.now() + SENDING).isoformat()
+        for row_id in row_ids:
+            await self._set(row_id, sending=until)
+
     def answered(self, row_ids: Iterable[int]) -> Callable[[Any, StoredMessage], None] | None:
         """For `commit_with`: these are answered once the reply's first message is recorded."""
         gone = [str(row_id) for row_id in row_ids]
@@ -95,45 +159,49 @@ class LateVoices:
 
         def run(conn: Any, _msg: StoredMessage) -> None:
             for row_id in gone:
-                conn.execute("UPDATE kv SET value = json_remove(value, ?) WHERE key = ?", (f'$."{row_id}"', KEY))
+                conn.execute(
+                    "UPDATE kv SET value = json_remove(value, ?) WHERE key = ? AND json_valid(value)", (f'$."{row_id}"', KEY),
+                )
 
         return run
 
     async def for_turn(self, scope: Scope, window: list[StoredMessage], attempt: TurnAttempt) -> None:
         """Before a reply in the owner's DM is written: note which of the voice notes it answers have no words yet, and
-        which earlier ones it can answer now."""
-        attempt.late_voices, attempt.voice_note = [], None
+        which earlier ones it can answer now. The reply settles those only once they are in its prompt, so one sent
+        without the model (a saved draft's confirmation, say) leaves them waiting. Never fails the reply."""
+        attempt.late_voices, attempt.voices_ready, attempt.voice_note = [], [], None
         if scope != "owner_dm":
             return
-        said = [row for row in window if row.role == "user" and row.id is not None]
-        new = [] if attempt.late_note else said[-attempt.unread:] if attempt.unread > 0 else []
+        try:
+            await self._for_turn([row for row in window if row.role == "user" and not row.prompt_hidden], attempt)
+        except Exception:
+            log.exception("could not look for late voice notes")
+
+    async def _for_turn(self, said: list[StoredMessage], attempt: TurnAttempt) -> None:
+        if attempt.late_note:  # a turn of its own names its rows; a late document's answers no voice note
+            wanted = {row.id for row in attempt.late_rows} & {row.id for row in said}
+            attempt.voices_ready = [row.id for row, _ in await self._live() if row.id in wanted]
+            return
+        new = said[-attempt.unread:] if attempt.unread > 0 else []
         missed = [row for row in new if await self._unheard(row)]
         if missed:
             at = self.dispatch.now().isoformat()
             await self._change(lambda entries: [
                 entries.setdefault(str(row.id), {"msg": row.msg_id, "at": at, "asks": 0, "turns": 0}) for row in missed
             ] and None)
-        entries = await self._entries()
-        ready = [row for row in said if str(row.id) in entries and row not in missed and self._ready(row, entries[str(row.id)])]
-        attempt.late_voices = [row.id for row in ready]
-        if attempt.late_note:  # its own, should the window have been trimmed past it
-            attempt.late_voices += [int(key) for key, entry in entries.items()
-                                    if entry["msg"] == attempt.msg_id and int(key) not in attempt.late_voices]
+        now, owed = self.dispatch.now(), {row.id: entry for row, entry in await self._live()}
+        # by the rows this prompt shows: words may have landed in the store since it was read
+        ready = [row for row in said if row.id in owed and row not in missed and _ready(row, owed[row.id], now)]
         notes = [WAITING_NOTE.format(ids=_ids(missed))] if missed else []
         # one of this turn's own that landed after all needs no word: it reads as any voice note does
-        if not attempt.late_note and (earlier := [row for row in ready if row not in new]):
+        if earlier := [row for row in ready if row not in new]:
             notes.append(_note(earlier))
-        attempt.voice_note = "\n".join(notes) or None
+        attempt.voices_ready, attempt.voice_note = [row.id for row in ready], "\n".join(notes) or None
 
     async def _unheard(self, row: StoredMessage) -> bool:
         media = voice(row)
         return (media is not None and media.get("description") is None and self.app.media_describer is not None
                 and not await self.dispatch.native.takes(media))
-
-    @staticmethod
-    def _ready(row: StoredMessage, entry: dict) -> bool:
-        media = voice(row)
-        return media is not None and (media.get("description") is not None or bool(entry.get("failed")))
 
     def landed(self, chat_id: int, media: dict) -> None:
         """A voice note's words were just stored."""
@@ -143,63 +211,63 @@ class LateVoices:
     async def tick(self) -> None:
         """Every minute: try again for words that never came, and for a turn that didn't get through."""
         owner = self.app.owner_id
-        if owner is None or not (entries := await self._entries()):
+        if owner is None:
             return
         now, due = self.dispatch.now(), False
-        for key, entry in entries.items():
-            row = await self.app.store.get_message(owner, entry["msg"])
-            media = voice(row) if row is not None and str(row.id) == key else None
-            if media is None or now - datetime.fromisoformat(entry["at"]) > EXPIRES or entry["turns"] >= MAX_TURNS:
-                await self.clear([int(key)])
-            elif self._ready(row, entry):
-                due = due or self._due(entry, "turn_at", now)
-            elif self.dispatch.native.describing(owner, entry["msg"], media) is None and self._due(entry, "ask_at", now):
+        for row, entry in await self._live():
+            if _ready(row, entry, now):
+                due = due or _due(entry, "turn_at", now)
+            elif ("failed" not in entry and self.dispatch.native.describing(owner, row.msg_id, voice(row)) is None
+                    and _due(entry, "ask_at", now)):
                 if entry["asks"] >= MAX_ASKS:
                     log.info("a voice note in the owner's DM could not be turned into text")
-                    await self._set(int(key), failed=True)
+                    await self._set(row.id, failed=True)
                     due = True
-                else:
-                    await self._set(int(key), asks=entry["asks"] + 1, ask_at=(now + AGAIN).isoformat())
-                    self.dispatch._spawn(self.dispatch._describe(owner, entry["msg"], media))
+                elif await self.dispatch.model_allowed(owner):  # while spending is paused nothing is tried, or counted
+                    await self._set(row.id, ask_at=(now + AGAIN).isoformat())
+                    self.dispatch._spawn(self._ask(row, entry["asks"] + 1))
         if due:
             self.dispatch._spawn(self.answer())
 
-    @staticmethod
-    def _due(entry: dict, when: str, now: datetime) -> bool:
-        return entry.get(when) is None or datetime.fromisoformat(entry[when]) <= now
+    async def _ask(self, row: StoredMessage, asks: int) -> None:
+        """One more try at the words. It counts only if it was made: the chat's media limit may have refused it."""
+        if await self.dispatch._describe(self.app.owner_id, row.msg_id, voice(row)):
+            await self._set(row.id, asks=asks)
 
     async def answer(self) -> None:
         """One turn on the voice notes whose words came after Dom's reply, once whatever runs in the chat is done. A
         newer message of the owner's has its own turn, which is told of them (`for_turn`)."""
         dispatch, store, owner = self.dispatch, self.app.store, self.app.owner_id
-        if owner is None or not await self._entries():
-            return
         try:
+            if owner is None or not await self._live():
+                return
             async with dispatch._dispatch_slot(owner, wait_media=False, interruptible=True) as waits:
-                if dispatch._closing or not await dispatch._approved(owner) or (await store.get_unread(owner))[0]:
+                if dispatch._closing or not await dispatch.model_allowed(owner):
+                    return  # the next tick looks again, here and below
+                habits = await dispatch._load_habits()
+                state, until = await dispatch.presence.state(owner, habits)
+                # A cut-off answer goes out first: it may be the answer to one of these, so they are read after it.
+                if state == "asleep" or await dispatch._reconcile_sends(owner) or (await store.get_unread(owner))[0]:
                     return
-                now, ready = dispatch.now(), []
-                for entry in (await self._entries()).values():
-                    row = await store.get_message(owner, entry["msg"])
-                    if row is not None and self._ready(row, entry) and self._due(entry, "turn_at", now):
-                        ready.append((row, entry))
+                now = dispatch.now()
+                ready = [(row, entry) for row, entry in await self._live()
+                         if _ready(row, entry, now) and _due(entry, "turn_at", now)]
                 if not ready:
                     return  # a turn that ran while this waited had them
                 newest = ready[-1][0]
                 ready = [(row, entry) for row, entry in ready if row.thread_id == newest.thread_id]
-                habits = await dispatch._load_habits()
-                state, until = await dispatch.presence.state(owner, habits)
-                if state == "asleep" or await dispatch._reconcile_sends(owner):
-                    return  # the next tick looks again
+                rows = [row for row, _ in ready]
                 for row, entry in ready:
                     await self._set(row.id, turns=entry["turns"] + 1, turn_at=(now + AGAIN).isoformat())
                 if state != "online" or until is None:
                     until = await dispatch.presence.go_online(owner, habits)
-                await dispatch._dispatch(
-                    owner, habits, waits, "online", until, newest.thread_id, 1, newest, total_unread=1,
-                    late_note=_note([row for row, _ in ready]),
-                )
-        except (ModelCallSkipped, ChatBudgetExhausted):
-            pass
+                try:
+                    await dispatch._dispatch(
+                        owner, habits, waits, "online", until, newest.thread_id, 1, newest, total_unread=1,
+                        late_note=_note(rows), late_rows=rows,
+                    )
+                except (ModelCallSkipped, ChatBudgetExhausted):  # refused, not tried: it waits, and doesn't count
+                    for row, entry in ready:
+                        await self._set(row.id, turns=entry["turns"])
         except Exception as error:
             log.warning("could not answer a late voice note (%s)", type(error).__name__)

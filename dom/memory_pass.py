@@ -29,6 +29,7 @@ from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.interests import NOT_A_SEED
 from dom.memory import service as memory_service, writer as memory_writer
 from dom.home import PrivateAccessError, limit_for
+from dom.media import NO_SPEECH
 from dom.models import Scope, StoredMessage
 from dom.llm import ProviderBudgetError, fallback_worthy
 from dom.notice import send_notice, shorten
@@ -225,7 +226,7 @@ def _said(message: StoredMessage) -> list[str]:
     kind = media.get("kind")
     said = [] if kind and message.text == f"[{kind}]" else [message.text or ""]  # a bare placeholder says nothing
     heard = media.get("description")
-    if kind in _SPOKEN and isinstance(heard, str) and heard != "(no speech)":
+    if kind in _SPOKEN and isinstance(heard, str) and heard != NO_SPEECH:
         # The media model may label or quote the transcript and add a line on tone.
         heard = re.split(r"\bTone:", heard)[0]
         said.append(re.sub(r"[\"“”]|\btranscript:", "\n", heard, flags=re.I))

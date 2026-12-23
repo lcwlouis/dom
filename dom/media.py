@@ -31,6 +31,7 @@ MAX_BYTES = {
     "photo": 10_000_000, "sticker": 10_000_000, "voice": 10_000_000, "audio": 10_000_000,
     "video": 8_000_000, "animation": 8_000_000, "video_note": 8_000_000,
 }
+NO_SPEECH = "(no speech)"  # the description of a recording with no words on it
 PROMPT = (
     "Describe this for a friend reading a group chat: what it shows/says, any text, the vibe. "
     "Voice/audio: transcribe, then one line on tone. Max 80 words."
@@ -244,7 +245,7 @@ class MediaDescriber:
             try:
                 async with factory():
                     transcript = await self.stt.transcribe(data, mime=mime)
-                return transcript if transcript else "(no speech)"
+                return transcript if transcript else NO_SPEECH
             except ModelCallSkipped:
                 if propagate_skip:
                     raise
@@ -265,7 +266,7 @@ class MediaDescriber:
         if part_type == "input_audio" and self.stt is not None:
             try:
                 transcript = await self.stt.transcribe(data, mime=mime)
-                return transcript if transcript else "(no speech)"
+                return transcript if transcript else NO_SPEECH
             except ModelCallSkipped:
                 if propagate_skip:
                     raise

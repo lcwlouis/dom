@@ -238,7 +238,10 @@ class TurnAttempt:
     escalation_retry: RetryTask | None = None
     retry_offer: EscalationTurn | None = None
     late_note: str | None = None  # this turn goes back to a message whose document or voice note came in late: what to do
-    late_voices: list[int] = field(default_factory=list)  # rows of the late voice notes it answers (dom.late_voice)
+    late_rows: list[StoredMessage] = field(default_factory=list)  # ... and the voice notes that turn answers
+    voices_ready: list[int] = field(default_factory=list)  # rows of the late voice notes it can answer (dom.late_voice)
+    late_voices: list[int] = field(default_factory=list)  # ... and does, once they are in its prompt
+    voices_sending: bool = False  # its whole answer is a voice message or clip that is still being made
     voice_note: str | None = None  # what it is told of them, and of those it can't hear yet
     superseded_by: str | None = None  # who sent the message that cancelled this attempt: owner, person or bot
     pac_turn: PacTurn | None = None  # the activity-sharing view this recipient turn was composed with (PAC §6.6)
@@ -2553,7 +2556,7 @@ class Dispatcher:
         self, chat_id: int, habits: Habits, waits: QueueWaits,
         state: State, until: datetime | None, topic_thread_id: int | None, count: int, newest: StoredMessage,
         *, total_unread: int, background: bool = False, catch_up: bool = False,
-        escalation_retry: RetryTask | None = None, late_note: str | None = None,
+        escalation_retry: RetryTask | None = None, late_note: str | None = None, late_rows: Sequence[StoredMessage] = (),
     ) -> TopicResult:
         """Dispatch one topic (General uses `topic_thread_id=None`)."""
         store = self.app.store
@@ -2589,7 +2592,7 @@ class Dispatcher:
         attempt = self._active[chat_id] = TurnAttempt(
             asyncio.current_task(), newest.msg_id, trace, waits.start, thread_id=topic_thread_id,
         )
-        attempt.late_note = late_note
+        attempt.late_note, attempt.late_rows = late_note, list(late_rows)
         attempt.draft_saves, attempt.unread = self._draft_saves, count
         resumed = escalation_retry is not None
         if escalation_retry is not None:
@@ -2884,7 +2887,7 @@ class Dispatcher:
         live = latest if latest is not None and latest.msg_id == newest.msg_id else None
         chat_type = live.chat_type if live else ("group" if chat_id < 0 else "private")
         scope = store.scope_for(chat_id, chat_type)
-        window = await self._window(chat_id, newest, late=bool(attempt.late_note))
+        window = await self._window(chat_id, newest, late=bool(attempt.late_note), rows=attempt.late_rows)
         count_wakes = state == "offline" and total_unread >= habits.wake_after_messages
         resume_wake = resumed and catch_up
         # A message whose draft was saved was chosen for an answer then: it is not judged again and left without one.
@@ -3012,7 +3015,7 @@ class Dispatcher:
         await check_model_allowed()
         if catch_up:
             await self._describe_unread_media(chat_id)
-            window = await self._window(chat_id, newest, late=bool(attempt.late_note))
+            window = await self._window(chat_id, newest, late=bool(attempt.late_note), rows=attempt.late_rows)
             await check_model_allowed()
         if bot_depth is not None and not await store.advance_bot_depth(chat_id, newest.id, bot_depth):
             return TopicResult(True, until)
@@ -3043,7 +3046,9 @@ class Dispatcher:
             )
         attempt.commit()
         attempt.delivered |= result.answered
-        if not result.flood_limited:  # also when he chose to say nothing, or answered with media alone
+        if attempt.voices_sending:
+            await self.late_voices.sending(attempt.late_voices)
+        elif not result.flood_limited:  # also when he chose to say nothing
             await self.late_voices.clear(attempt.late_voices)
         # Once the bubbles are out Jev decides whether Dom stays longer (see _stay_check); the dispatch starts it only
         # when this attempt finishes, so a cancelled and restarted attempt never starts it, and the last one does.
@@ -3064,11 +3069,12 @@ class Dispatcher:
         return TopicResult(True, until, flood_limited=result.flood_limited)
 
     async def _window(
-        self, chat_id: int, newest: StoredMessage | None = None, *, late: bool = False,
+        self, chat_id: int, newest: StoredMessage | None = None, *, late: bool = False, rows: Sequence[StoredMessage] = (),
     ) -> list[StoredMessage]:
         """The messages for this turn's prompt (see dom.window). A `late` turn goes back to a message he answered before:
-        it also sees what people wrote after that one and he answered since. A trim that would drop notes-unread messages waits
-        for a memory pass, so the pass and the trim reach the prompt cache in the same turn."""
+        it also sees what people wrote after that one and he answered since, and the messages it answers (`rows`) even
+        when the window has moved past them. A trim that would drop notes-unread messages waits for a memory pass, so the
+        pass and the trim reach the prompt cache in the same turn."""
         through = newest.id if newest is not None else None
         if late and through is not None:
             through = max(through, await self.app.store.last_answer_id(chat_id, newest.thread_id) or 0)
@@ -3087,7 +3093,8 @@ class Dispatcher:
         )
         if window.blocked:
             self.request_memory_pass(chat_id)
-        return window.rows
+        shown = {row.id for row in window.rows}
+        return [*(row for row in rows if row.id not in shown), *window.rows]
 
     async def _rescue(
         self, chat_id: int, scope: Scope, window: list[StoredMessage], names: set[str], text: str | None,
@@ -3416,7 +3423,7 @@ class Dispatcher:
                             # its words, when it has any, count the reply's memory uses (`_counts_uses`)
                             commit_with=read if tracked or private_in_group else _both(read, _counts_once(
                                 app.config.owner_id, chat_id, attempt.memory_uses,
-                            )),
+                            ), self.late_voices.answered(attempt.late_voices)),
                         ))
 
             sticker_cooldown = app.config.dispatch.sticker_cooldown_seconds
@@ -3450,6 +3457,7 @@ class Dispatcher:
             tracked = not actions.no_response and not private_in_group and bool(
                 actions.bubbles or actions.sticker or actions.gif
             )
+            attempt.voices_sending = queue_studio is not None and not tracked and not actions.no_response
             commit_with = _both(
                 read, _counts_uses(app.config.owner_id, chat_id, thread_id, attempt.memory_uses),
                 contextual.marks_reply(chat_id, thread_id, newest.msg_id) if scope == "owner_dm" else None,
@@ -4233,8 +4241,10 @@ class Dispatcher:
                 self._landing_missed -= {key for key in self._landing_missed if key[0] == chat_id}
         if attempt is not None and attempt.late_note:
             note += f"\n{attempt.late_note}"
-        if attempt is not None and attempt.voice_note:
-            note += f"\n{attempt.voice_note}"
+        if attempt is not None:
+            attempt.late_voices = attempt.voices_ready
+            if attempt.voice_note:
+                note += f"\n{attempt.voice_note}"
         if extra_note:
             note += f"\n{extra_note}"
         # A side thread reads the main chat's latest lines; the main chat reads where its side threads stand. Both from

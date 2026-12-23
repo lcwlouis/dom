@@ -320,5 +320,6 @@ reason = "said only when a voice note's words come after the reply (dom.late_voi
 ids = [
   "prompt:dom/late_voice.py::WAITING_NOTE",
   "prompt:dom/late_voice.py::HEARD_NOTE",
+  "prompt:dom/late_voice.py::SILENT_NOTE",
   "prompt:dom/late_voice.py::UNHEARD_NOTE",
 ]
