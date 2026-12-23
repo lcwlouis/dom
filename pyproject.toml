@@ -49,6 +49,7 @@ dom = [
     "plugins/vendor/*",
     "store/migrations/*.sql",
     "follow_up_canary.json",
+    "selftest_clip.ogg",
     "selftest_clip.wav",
     "active_context/*.json",
     "active_context/*.txt",

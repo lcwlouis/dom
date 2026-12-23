@@ -548,7 +548,30 @@ async def _pictures(rig: Rig) -> str:
     return f"“{shorten(description, 80)}”"
 
 
-async def _voice(rig: Rig) -> str:
+def _counted(heard: str) -> bool:
+    """Whether at least two of the clip's three numbers were heard in "testing one, two, three"."""
+    spoken = set(re.findall(r"[a-z0-9]+", heard.lower()))
+    return sum(bool(spoken & {words, digit}) for words, digit in (("one", "1"), ("two", "2"), ("three", "3"))) >= 2
+
+
+async def _voice_backup(rig: Rig) -> str:
+    """Why a voice note can't be heard on the media model, which takes over when speech-to-text fails; "" when it can.
+    The clip is Ogg Opus, as Telegram sends voice notes: a WAV can pass where every real one is refused."""
+    try:
+        media = routed_client(rig.config, "media", rig.http, rig.usage)
+    except (ValueError, KeyError):
+        media = None
+    if media is None or not media.available:
+        return "there is no media model to fall back to"
+    clip = files("dom").joinpath("selftest_clip.ogg").read_bytes()
+    try:
+        heard = await MediaDescriber(Single(media), None).hear_on_media_model("audio/ogg", clip)
+    except Exception as exc:
+        return f"the media model could not take over ({_why(exc)})"
+    return "" if heard and _counted(heard) else "the media model took over but did not hear the words"
+
+
+async def _voice(rig: Rig) -> str | list[Result]:
     stt = stt_client(rig.config, rig.http, rig.usage)
     if stt is None:
         raise Skip("no speech-to-text is set up")
@@ -556,9 +579,11 @@ async def _voice(rig: Rig) -> str:
     try:
         heard = await stt.transcribe(clip, mime="audio/wav", filename="selftest.wav")
     except Exception as exc:
-        raise Broken(f"the transcription failed ({_why(exc)})") from None
-    spoken = set(re.findall(r"[a-z0-9]+", heard.lower()))
-    if sum(bool(spoken & {words, digit}) for words, digit in (("one", "1"), ("two", "2"), ("three", "3"))) < 2:
+        why = f"the transcription failed ({_why(exc)})"
+        if backup := await _voice_backup(rig):
+            raise Broken(f"{why}, and {backup}") from None
+        return [Result("voice", "voice", "Voice notes", "warn", f"{why}, so the media model hears them for now")]
+    if not _counted(heard):
         raise Broken(f"it heard “{shorten(heard, 60)}” from a clip of “testing one, two, three”")
     return f"It heard “{shorten(heard, 60)}”."
 

@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, AsyncContextManager
 
+from dom import video
 from dom.llm import ChatClient, FallbackClient
 from dom.usage import ModelCallSkipped
 
@@ -252,6 +253,8 @@ class MediaDescriber:
                 log.warning("local STT failed for %s (%s); falling back to media model", kind, type(exc).__name__)
         if not self._can_describe(part_type):
             return None
+        if part_type == "input_audio":  # before the media model's turn, which other chats' pictures wait for
+            mime, data = await video.as_mp3(mime, data)
         async with model_turn, factory():
             return await self._describe_with_client(part_type, mime, data, prompt)
 
@@ -271,8 +274,18 @@ class MediaDescriber:
                 log.warning("local STT failed for %s (%s); falling back to media model", kind, type(exc).__name__)
         if not self._can_describe(part_type):
             return None
+        if part_type == "input_audio":  # before the media model's turn, which other chats' pictures wait for
+            mime, data = await video.as_mp3(mime, data)
         async with model_turn:
             return await self._describe_with_client(part_type, mime, data, prompt)
+
+    async def hear_on_media_model(self, mime: str, data: bytes) -> str | None:
+        """What the media model alone hears in a voice note, the way `describe` asks it when speech-to-text fails. For the
+        nightly self-test. None without a media route; raises when the model can't be asked."""
+        if not self._media_ready():
+            return None
+        mime, data = await video.as_mp3(mime, data)
+        return await self._describe_with_client("input_audio", mime, data, PROMPT)
 
     def _media_ready(self) -> bool:
         return self.client is not None and getattr(self.client, "available", True)

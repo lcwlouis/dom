@@ -641,9 +641,11 @@ class NativeMedia:
         if who is None:
             return "not transcribed", None
         client = media_client if who == "media" else self.d.app.client
+        mime, audio = await video.as_mp3("audio/mp4", audio)
+        sound_format = "mp3" if mime == "audio/mpeg" else "m4a"
         messages = [{"role": "user", "content": [
             {"type": "text", "text": TRANSCRIBE_PROMPT},
-            {"type": "input_audio", "input_audio": {"data": base64.b64encode(audio).decode("ascii"), "format": "m4a"}},
+            {"type": "input_audio", "input_audio": {"data": base64.b64encode(audio).decode("ascii"), "format": sound_format}},
         ]}]
         try:
             async with self.d._media_request(chat_id, background=background, source=source):

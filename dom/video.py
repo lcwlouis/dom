@@ -262,6 +262,37 @@ async def _audio(binary: str, source: Path, target: Path, seconds: float) -> byt
     return data or None
 
 
+# The containers Telegram sends sound in, by mime subtype, and the ffmpeg reader each is opened with. The reader is named
+# so a stranger's file is never guessed to be something else (a playlist, say, which can point at other files).
+_SOUND_READERS = {"ogg": "ogg", "opus": "ogg", "mp4": "mov", "m4a": "mov", "x-m4a": "mov", "aac": "aac", "webm": "matroska"}
+
+
+async def as_mp3(mime: str, data: bytes) -> tuple[str, bytes]:
+    """The sound as MP3 when it is in a container that model APIs often refuse (a Telegram voice note is Ogg, a clip's
+    sound M4A): OpenAI's audio input takes only WAV and MP3, and others follow it. Given back as it came when it is not
+    one of those, when there is no ffmpeg, or when it can't be converted: some models do take Ogg, so it is still sent."""
+    reader = _SOUND_READERS.get(mime.partition("/")[2].partition(";")[0].strip().lower())
+    binary = ffmpeg()
+    if reader is None or binary is None:
+        return mime, data
+    try:
+        with tempfile.TemporaryDirectory(prefix="dom-sound-") as folder:
+            source, target = Path(folder, "sound"), Path(folder, "sound.mp3")
+            await asyncio.to_thread(source.write_bytes, data)
+            code, _ = await _run(
+                binary, "-v", "error", "-protocol_whitelist", "file", "-f", reader, "-i", str(source), "-vn", "-ac", "1",
+                "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k", "-y", str(target),
+            )
+            sound = await asyncio.to_thread(target.read_bytes) if code == 0 else b""
+    except (TimeoutError, OSError) as exc:
+        log.warning("could not convert %s sound to MP3 (%s); sending it as it is", reader, type(exc).__name__)
+        return mime, data
+    if not sound:
+        log.warning("could not convert %s sound to MP3; sending it as it is", reader)
+        return mime, data
+    return "audio/mpeg", sound
+
+
 async def watch(clip: bytes | Path, known_duration: float | None = None) -> Watched:
     """Strips and the sound of a clip, given as its bytes or as a file that is read where it is (so a downloaded one is
     never held in memory). `known_duration` (Telegram's own figure) is used when ffmpeg can't tell.

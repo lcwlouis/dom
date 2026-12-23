@@ -1,13 +1,17 @@
 import asyncio
+import base64
 import io
+import json
 import tomllib
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
+from importlib.resources import files
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from dom import video
 from dom.config import ProviderEndpoint, load_config
 from dom.llm import ChatClient
 from dom.media import MediaDescriber
@@ -444,3 +448,95 @@ async def test_a_voice_withdrawn_while_it_waits_to_fall_back_is_not_sent_to_the_
             assert await voice is None and not sent
         finally:
             await stop(voice, photo)
+
+
+# --- sound the media model can read ----------------------------------------------------------------------------------
+
+CLIPS = files("dom")
+needs_ffmpeg = pytest.mark.skipif(video.ffmpeg() is None, reason="ffmpeg is not installed")
+
+
+def sent_audio(messages):
+    [part] = [part["input_audio"] for part in messages[0]["content"] if part["type"] == "input_audio"]
+    return part["format"], base64.b64decode(part["data"])
+
+
+def is_mp3(data: bytes) -> bool:
+    return data[:3] == b"ID3" or data[0] == 0xFF and data[1] & 0xE0 == 0xE0
+
+
+@needs_ffmpeg
+async def test_a_telegram_voice_note_reaches_the_media_model_as_mp3():
+    """The production failure: speech-to-text refused, then the media model answered 400 to every Ogg voice note."""
+    ogg = CLIPS.joinpath("selftest_clip.ogg").read_bytes()
+    media = FakeMediaClient("cloud transcript")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(503, json={}))) as http:
+        describer = MediaDescriber(media, FakeDownload(ogg), stt=SttClient(http, "http://127.0.0.1:8000/v1"))
+        assert await describer.describe(VOICE) == "cloud transcript"
+        assert await describer.describe(VOICE, request=lambda: nullcontext()) == "cloud transcript"
+    assert len(media.calls) == 2
+    for call in media.calls:
+        kind, data = sent_audio(call)
+        assert kind == "mp3" and is_mp3(data)
+
+
+@needs_ffmpeg
+async def test_speech_to_text_still_gets_the_voice_note_as_it_came():
+    ogg, bodies = CLIPS.joinpath("selftest_clip.ogg").read_bytes(), []
+
+    def heard(request):
+        bodies.append(request.content)
+        return httpx.Response(200, json={"text": "testing"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(heard)) as http:
+        describer = MediaDescriber(FakeMediaClient(), FakeDownload(ogg), stt=SttClient(http, "http://127.0.0.1:8000/v1"))
+        assert await describer.describe(VOICE) == "testing"
+    assert ogg in bodies[0]
+
+
+@needs_ffmpeg
+async def test_a_clips_sound_reaches_the_media_model_as_mp3(make_app, tmp_path):
+    clip = tmp_path / "clip.m4a"
+    wav = tmp_path / "clip.wav"
+    wav.write_bytes(CLIPS.joinpath("selftest_clip.wav").read_bytes())
+    assert (await video._run(video.ffmpeg(), "-i", str(wav), "-c:a", "aac", str(clip)))[0] == 0
+    app = make_app()
+    await app.store.set_chat_auth_status(-1001, "approved")
+    seen = []
+
+    def cloud(request):
+        seen.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "testing one two three"}}]})
+
+    endpoint = ProviderEndpoint(base_url="https://openrouter.ai/api/v1", model="media-audio", input=["audio"])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(cloud)) as http:
+        app.media_describer = MediaDescriber(ChatClient(endpoint, "fake-key", http), FakeDownload())
+        assert await app.dispatch.native.hear(-1001, clip.read_bytes(), background=False) == ("heard", "testing one two three")
+    kind, data = sent_audio(seen[0])
+    assert kind == "mp3" and is_mp3(data)
+
+
+async def test_sound_is_sent_as_it_came_when_it_cannot_be_converted(monkeypatch):
+    assert await video.as_mp3("audio/ogg", b"not audio at all") == ("audio/ogg", b"not audio at all")
+    ogg = CLIPS.joinpath("selftest_clip.ogg").read_bytes()
+    monkeypatch.setattr(video, "ffmpeg", lambda: None)
+    assert await video.as_mp3("audio/ogg", ogg) == ("audio/ogg", ogg)
+
+
+async def test_sound_models_already_take_is_left_alone(monkeypatch):
+    async def never(*args, **kwargs):
+        raise AssertionError("ffmpeg must not run")
+
+    monkeypatch.setattr(video, "_run", never)
+    for mime in ("audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "audio/flac", "audio/amr"):
+        assert await video.as_mp3(mime, b"sound") == (mime, b"sound")
+
+
+@needs_ffmpeg
+async def test_a_playlist_sent_as_a_voice_note_is_not_followed(tmp_path):
+    """The file's reader is fixed, so a stranger's playlist can't make ffmpeg open another file on this machine."""
+    other = tmp_path / "private.wav"
+    other.write_bytes(CLIPS.joinpath("selftest_clip.wav").read_bytes())
+    for body in (f"ffconcat version 1.0\nfile '{other}'\n", f"#EXTM3U\n#EXTINF:1,\nfile://{other}\n#EXT-X-ENDLIST\n"):
+        for mime in ("audio/ogg", "audio/mp4", "audio/webm"):
+            assert await video.as_mp3(mime, body.encode()) == (mime, body.encode())
