@@ -689,6 +689,8 @@ async def test_a_media_only_opener_is_sent_through_the_studio_queue_not_dropped(
     await _open(app)
     assert not app.bot.of("send") and len(app.bot.of("photo")) == 1
     assert studio_server[2][-1] == ("/v1/image", {"scene": "A rainy street"})
+    [(_, _, rated, _)] = app.bot.of("markup")  # Good and Not this under the photo: nothing else went out
+    assert rated == (await app.store.latest_chat_message(OWNER))[0]
     _, rows = await app.store.studio_usage(OWNER, app.dispatch.now())
     assert [row[0] for row in rows] == ["photo"]
     # It counts as the day's opener and as Dom's last message, so nothing opens again over it.
@@ -700,7 +702,8 @@ async def test_an_opener_with_text_and_voice_sends_both(make_app, studio_server)
     app = make_app(contents=('{"bubbles":["morning"],"voice":"Good morning"}',))
     await connect(app, studio_server)
     await _open(app)
-    assert [call[0] for call in app.bot.calls if call[0] != "action"] == ["send", "voice"]
+    # Good and Not this go under the words, once, not under the voice note that follows.
+    assert [call[0] for call in app.bot.calls if call[0] != "action"] == ["send", "markup", "voice"]
 
 
 async def test_opener_media_obeys_the_same_limits_as_a_reply(make_app, studio_server):

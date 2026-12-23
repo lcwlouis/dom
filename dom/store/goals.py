@@ -377,8 +377,8 @@ class GoalsMixin:
             owner = str(self.owner_id)
             start_s, end_s = start.isoformat(), end.isoformat()
             bounds = (  # like reflection, never a reply composed under a status (PAC §6.5)
-                "m.is_deleted = 0 AND m.is_command = 0 AND m.pac_seen = 0 AND julianday(m.created_at) > julianday(?) "
-                "AND julianday(m.created_at) <= julianday(?)"
+                "m.is_deleted = 0 AND m.is_command = 0 AND m.pac_seen = 0 AND m.excluded_from_memory = 0 "
+                "AND julianday(m.created_at) > julianday(?) AND julianday(m.created_at) <= julianday(?)"
             )
             owner_rows = [
                 dict(r) for r in self._conn.execute(

@@ -22,6 +22,7 @@ from dom.mind import CODE_ASK, ask_gist, asks_first, describe_rule, message_chat
 from dom.notice import shorten
 from dom.store.proposals import OpenerTally
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
+from dom.started import UNCHECKED
 from dom.style import scrub_dashes
 from dom.turn_ledger import HELD_RESULT, UNDO_PREVIEW
 from dom.telegram import executor
@@ -89,6 +90,16 @@ class DeliveryRefused(Exception):
 class DeliveryHeld(DeliveryRefused):
     """The send is not wanted yet, not never: a follow-up's moment closed while the owner's preview ran. Its delivery is
     dropped and the follow-up goes back to waiting for its moment, to be written and shown again then."""
+
+
+def _agreed_at(row: dict) -> datetime:
+    """From when a topic turned down still counts against this message: since the owner approved it, else since it was
+    written (a minute early, so nothing falls between its last check and its filing)."""
+    history = json.loads(row["status_history"] or "[]")
+    for before, after in reversed(list(zip(history, history[1:]))):
+        if (before["status"], after["status"]) == ("awaiting_approval", "queued"):
+            return datetime.fromisoformat(after["at"])
+    return datetime.fromisoformat(row["created_at"]) - timedelta(minutes=1)
 
 
 def validate_text(text: object, reason: object) -> tuple[str, str]:
@@ -1256,7 +1267,18 @@ class CrossChat:
                         body = {}
                 opener = body.get("opener") if row["kind"] == "message" and isinstance(body.get("opener"), dict) else None
 
+                turned_down_since = _agreed_at(row)
+                cleared: set[str] = set()  # topics Jev is sure it stays off
+
                 async def authorize_message() -> None:
+                    if opener is not None or follow_up:  # a topic turned down since this was written (Not this)
+                        jev = self.dispatch.follow_ups.jev() if follow_up else self.dispatch.jev
+                        while topics := [text for text in await self.app.started.turned_down(target, turned_down_since)
+                                         if text not in cleared]:  # looked at again: one more may be, while Jev is asked
+                            why = await self.app.started.against(target, [row["text"]], topics, jev)
+                            if why is not None:
+                                raise (DeliveryHeld if follow_up and why == UNCHECKED else DeliveryRefused)(why)
+                            cleared.update(topics)
                     if self.expired(row):
                         raise DeliveryRefused("expired")
                     if not await self.store.is_chat_approved(target):
@@ -1334,6 +1356,11 @@ class CrossChat:
                         on_sent = partial(self.dispatch.follow_ups.delivered, item) if follow_up else None
                         if opener is not None:
                             on_sent = partial(self.dispatch.openers.delivered, target)
+                        if on_sent is not None:  # Dom started it: the owner can rate it on the dashboard
+                            on_sent = self.app.started.sending(
+                                "opener" if opener is not None else "follow_up", target,
+                                mind_id=item["id"] if follow_up else None,
+                            ).after(on_sent)
                         sent = await executor.perform(
                             self.app.bot, self.store, target, None, Actions(bubbles=bubbles),
                             sleep=self.app.sleep, now=self.now, record=row["kind"] != "alert",
@@ -1350,6 +1377,8 @@ class CrossChat:
                         item_id, "sending", "dropped", self.now().isoformat(),
                         reason=f"held back: {error}" if held else str(error), held=held,
                     )
+                    if held and str(error) == UNCHECKED:  # decided again, against the topics turned down by then
+                        await self.dispatch.follow_ups._back_off(item, UNCHECKED)
                     settle = str(error) == "expired" or row.get("mind_id") is not None
                 except Exception as error:
                     gone = isinstance(error, TelegramForbiddenError) or (

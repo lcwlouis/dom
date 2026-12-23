@@ -633,7 +633,7 @@ class ReadingMixin:
     def _reflection_messages(self, start: str, end: str, private: bool, events: bool = True) -> str:
         owner = str(self.owner_id)
         bounds = (  # a reply composed under a status never reaches reflection, in either scope (PAC §6.5)
-            "m.is_deleted = 0 AND m.is_command = 0 AND m.pac_seen = 0 "
+            "m.is_deleted = 0 AND m.is_command = 0 AND m.pac_seen = 0 AND m.excluded_from_memory = 0 "
             "AND julianday(m.created_at) > julianday(?) AND julianday(m.created_at) <= julianday(?)"
         )
         if private:

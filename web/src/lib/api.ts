@@ -914,12 +914,22 @@ export type BetweenRule = { id: number; text: string; source: "words" | "button"
 export type BetweenChat = { chat_id: number; title: string; scope: "group" | "friend_dm"; pass_on: boolean };
 /** One page of the log, newest first; `next_before` is the page's last row when older ones remain (null otherwise). */
 export type BetweenPage = { items: BetweenItem[]; next_before: number | null };
+/** Something Dom started on his own, and what you made of it: `not_this` keeps him off that topic in that chat. */
+export type StartedMessage = {
+  id: number;
+  kind: "opener" | "checkin" | "follow_up";
+  chat: string;
+  text: string;
+  at: string;
+  verdict: "good" | "not_this" | null;
+};
 export type BetweenChatsData = BetweenPage & {
   pings: "off" | "shadow" | "on";
   follow_ups: FollowUpsMode;
   pass_on: PassOnMode;
   rules: BetweenRule[];
   chats: BetweenChat[];
+  started: StartedMessage[];
 };
 export type JobRunState =
   | "generating"

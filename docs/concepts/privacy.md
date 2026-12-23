@@ -745,6 +745,16 @@ beyond the models listed above.
   until a run passes again, nothing is offered or sent, what was waiting is
   settled as not sent (as it is when you switch follow-ups back to shadow or
   off), and what he notices meanwhile is logged as in shadow.
+- **Good and Not this.** For each message Dom starts on his own, `state.db`
+  (table `started_messages`) keeps the chat, the time and your rating, and
+  points at the message; its words are not copied, so deleting, unsending or
+  forgetting the message takes the topic with it. A topic you turned down goes
+  to the chat model and to Jev only when Dom means to start a message in that
+  same chat, never for another chat. Nobody but you sees the buttons or the
+  ratings. Ratings go with the other Between chats entries, except topics you
+  turned down, which stay until you take them back, the message is deleted, or
+  you forget the chat. A follow-up Dom sent stays noted as long as its rating.
+  When a friend has Dom forget what it rested on, the rating and its words go.
 - **Passing news on.** With `[between_chats] pass_on` in shadow (the default),
   the memory pass that already reads a group may name at most two things said
   there that someone in another approved chat would want to hear, each with

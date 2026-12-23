@@ -288,7 +288,7 @@ class MemoryMixin:
             "SELECT m.id, m.chat_id, m.msg_id, m.sender_handle, m.sender_name, m.role, "
             "m.visibility_scope, m.text, m.created_at, m.media_json, m.pac_seen "
             "FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid "
-            "WHERE messages_fts MATCH ? AND m.is_deleted = 0 AND m.is_command = 0"
+            "WHERE messages_fts MATCH ? AND m.is_deleted = 0 AND m.is_command = 0 AND m.excluded_from_memory = 0"
         )
         params: list[Any] = [match]
         # PAC §6.5: the filter keys on who asks. A reply composed under a status stays in its own chat's search

@@ -110,6 +110,24 @@ async def test_forget_removes_the_fact(make_app, browser):
     assert "Oslo" not in str([tuple(r) for r in app.store._conn.execute("SELECT summary, before_json, after_json FROM memory_events")])
 
 
+async def test_a_request_to_forget_is_answered_by_the_owner(make_app, browser):
+    app = await layered(make_app)
+    ids = seed(app)
+    with app.store._tx() as conn:
+        card = engine.open_unit(conn, "memory_pass", "t").inbox_create(
+            "disputed", "Moving to Oslo", "Fran asked Dom to forget this.", target_fact_id=ids["oslo"],
+            payload='{"op": "forget"}')
+    async with browser(app) as client:
+        [item] = (await client.get(f"{P}/inbox")).json()["items"]
+        assert (item["kind"], item["kind_label"], item["fact"]["id"]) == ("forget_ask", "Asked to forget", ids["oslo"])
+        for wrong in ("accept", "file"):
+            assert (await client.post(f"{P}/inbox", json={"id": card, "action": wrong}, headers=JSON)).status_code == 422
+        assert (await client.post(f"{P}/inbox", json={"id": card, "action": "forget"}, headers=JSON)).status_code == 200
+        assert (await client.get(f"{P}/inbox")).json()["items"] == []
+        assert (await client.post(f"{P}/inbox", json={"id": card, "action": "forget"}, headers=JSON)).status_code == 422
+    assert db.fact_row(app.store._conn, ids["oslo"]) is None
+
+
 async def test_inbox_cards_are_answered(make_app, browser):
     app = await layered(make_app)
     ids = seed(app)

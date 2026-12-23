@@ -396,6 +396,11 @@ async def test_no_nudge_when_no_kind_is_on_offer(make_app, studio_server):  # no
 
 # --- the dispatch: openers --------------------------------------------------------------------------------------
 
+def messages(app):
+    """The kinds of message sent, without the typing or the Good and Not this buttons put under an opener."""
+    return [c[0] for c in app.bot.calls if c[0] not in ("action", "markup")]
+
+
 async def _open(app):
     openers, now = always_try(app)
     await openers.maybe(now())
@@ -411,7 +416,7 @@ async def test_an_opener_nudges_and_sends_media_at_every_pace_when_proactive_is_
     often(app, level, proactive=True)
     await _open(app)
     assert "you're texting first, so you can open with one of what you're up to" in studio_note(app)
-    assert [c[0] for c in app.bot.calls if c[0] != "action"] == ["send", "voice"]
+    assert messages(app) == ["send", "voice"]
     assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is not None
 
 
@@ -427,7 +432,7 @@ async def test_an_opener_sends_no_media_or_nudge_when_proactive_is_off(
     note = studio_note(app)
     assert "can send:" not in note and "This is a good moment" not in note
     assert "You can't send voice notes" in note
-    assert [c[0] for c in app.bot.calls if c[0] != "action"] == ["send"]
+    assert messages(app) == ["send"]
     assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is None
 
 
@@ -442,7 +447,7 @@ async def test_openers_turned_off_while_the_media_is_made_drop_it(make_app, stud
     await openers.maybe(now())
     app.config = app.config.model_copy(update={"openers": OpenersConfig(enabled=False)})
     await drain_dispatch(app.dispatch)
-    assert [c[0] for c in app.bot.calls if c[0] != "action"] == ["send"]
+    assert messages(app) == ["send"]
 
 
 async def test_a_media_only_opener_sends_nothing_when_proactive_is_off(make_app, studio_server):  # noqa: F811
@@ -450,7 +455,7 @@ async def test_a_media_only_opener_sends_nothing_when_proactive_is_off(make_app,
     await connect(app, studio_server)
     often(app, "often", proactive=False)
     await _open(app)
-    assert [c[0] for c in app.bot.calls if c[0] != "action"] == []
+    assert messages(app) == []
 
 
 async def test_a_goal_check_in_opener_sends_no_media_when_proactive_is_off(make_app, studio_server):  # noqa: F811
@@ -465,7 +470,7 @@ async def test_a_goal_check_in_opener_sends_no_media_when_proactive_is_off(make_
     await drain_dispatch(app.dispatch)
     note = studio_note(app)
     assert "<goal_checkin>" in note and "can send:" not in note and "This is a good moment" not in note
-    assert [c[0] for c in app.bot.calls if c[0] != "action"] == ["send"]
+    assert messages(app) == ["send"]
 
 
 async def test_an_opener_offers_media_only_when_the_studio_can_serve_it(make_app, studio_server):  # noqa: F811

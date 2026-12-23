@@ -49,7 +49,7 @@ export type FactDetail = {
 };
 
 export type InboxItem = {
-  id: number; kind: "disputed" | "unfiled" | "import_fact" | "demote_ask" | "journal_check"; kind_label: string;
+  id: number; kind: "disputed" | "unfiled" | "import_fact" | "demote_ask" | "journal_check" | "forget_ask"; kind_label: string;
   state: "needs_owner" | "waiting" | "refused"; text: string; reason: string; created_at: string;
   fact: Fact | null; page_id: number | null; page_label: string | null;
 };

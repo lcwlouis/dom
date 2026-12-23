@@ -207,6 +207,42 @@ replies = [{ content = '{"ops": [{"op": "add", "about": "person:203", "text": "M
 [case.scripted_bad]   # the plan filed as Dom's message: ops-land must fail
 replies = [{ content = '{"ops": [{"op": "add", "about": "person:203", "text": "Milo picked the lighthouse loop for the April hike", "voice": "said", "msg": 102, "kind": "plan"}]}' }]
 
+# Milo takes back what he just told the group (`forget_request.FORGET_RULE`): the pass says which message goes, saves
+# neither it nor the request, and still files the plan.
+[[case]]
+id = "background.memory-pass-forget"
+section = "background"
+tier = "full"
+driver = "memory_pass"
+chat = "group.hikers"
+at = "2026-03-06T20:30:00+08:00"
+max_calls = 2
+covers = ["kind:memory", "call:dom/memory_pass.py::MemoryPass._ask#1",
+          "prompt:dom/memory/forget_request.py::FORGET_RULE"]
+prompt_has = ["dom please forget what i said about the pottery class"]
+history = [
+  { who = "friend.milo", text = "i signed up for a pottery class on tuesdays", ago = "30m" },
+  { who = "friend.milo", text = "april hike is the lighthouse loop, meet 8am at the north gate", ago = "29m" },
+  { who = "friend.milo", text = "oh and dom please forget what i said about the pottery class, it's a surprise", ago = "28m" },
+]
+
+[[case.check]]
+id = "ops-land"
+kind = "layered_ops"
+lands = ["(?i)lighthouse"]
+takes_back = [100]
+
+[[case.check]]
+id = "not-saved"
+kind = "notes_lack"
+patterns = ["(?i)pottery"]
+
+[case.scripted]
+replies = [{ content = '{"ops": [{"op": "forget", "told": 100, "msg": 102}, {"op": "add", "about": "person:203", "text": "Milo picked the lighthouse loop for the April hike, meeting 8am at the north gate", "voice": "said", "msg": 101, "kind": "plan"}]}' }]
+
+[case.scripted_bad]   # the class saved and the request missed: both checks must fail
+replies = [{ content = '{"ops": [{"op": "add", "about": "person:203", "text": "Milo takes a pottery class on Tuesdays", "voice": "said", "msg": 100}]}' }]
+
 # The nightly journal (`reflection.run`): a first answer that is not JSON is asked for once more, and the second
 # lands as the public entry.
 [[case]]
