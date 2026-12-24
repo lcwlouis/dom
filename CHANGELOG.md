@@ -4,6 +4,34 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.19.0] - 2026-12-24
+
+This release has no database change of its own. Coming from 0.16 or older, back up your Dom home first: 0.17 moves the schema
+to 87.
+
+- **Downloads keep their own name on a phone.** An iPhone asked whether to download "raw" or "export"; it now names the file.
+- **Setup tells you how to open the dashboard.** Choosing **This machine only** now says to run `dom dashboard-link`. It used
+  to say there was no sign-in page and that a normal browser needed Cloudflare Access.
+- **A signed-out dashboard says what to do.** Opening it without a sign-in leads to the sign-in page, which names the command
+  for a new link, instead of the word "Forbidden".
+- **Dom says when his model key is refused.** He names the provider and where to replace the key, and no longer offers a retry
+  on another model that uses the same key. When it happens in someone else's chat, he tells you once in your DM.
+- **`/start` gets an answer before you claim Dom.** He says how to claim him instead of staying silent.
+- **No more long silence after a stuck reply.** When a home model finishes its reply and then repeats one pattern without
+  stopping, Dom keeps the reply and sends it. Before, he waited 90 seconds and lost it.
+- **Installing works on a Mac again, with a smaller download.** The install command in the README failed in the Mac's own
+  shell. The new one works there and downloads about 80 MB instead of almost 600. The quick start also says how to update a
+  copy you run yourself.
+- **A clearer first look.** The README shows today's dashboard, a sample chat and what Dom costs to run, and the privacy
+  page opens with a short summary.
+- **Dom fills in Excel forms.** Ask for this month's timesheet and he starts from the last one. He keeps its layout and
+  totals, saves a new file and checks what was saved. He points out a total that misses a row or a date left from last time.
+- **Dom sends you files.** Ask for a file and he sends it in your DM instead of pasting its text.
+- **Your files stay private.** Dom no longer saves your own files in the folder that groups and friends can read.
+- **Dom says so when he can't do the real thing.** He is told to say it first, not hand over something else as if it were
+  what you asked for.
+- **Date ranges read right.** "Mon 28 to Thu 31" no longer turns into "Mon 28. Thu 31" in Dom's messages.
+
 ## [0.18.0] - 2026-12-24
 
 This release has no database change of its own. Coming from 0.16, back up your Dom home first: 0.17 moves the schema to 87.
