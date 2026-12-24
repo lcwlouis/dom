@@ -315,7 +315,16 @@ class FixtureServer:
                 return "Solved" if word == WORD_GAME_SECRET else f"{placed} letters placed"
 
             def _hang_up(self) -> None:
-                """Drop the answer to a request the server has already acted on."""
+                """Drop the answer to a request the server has already acted on.
+
+                Cut it off *after* the status line. On a reused or preconnected socket Chromium can replay a POST on its
+                own if the peer sends no bytes. The fixtures count every request to catch a second attempt by the worker,
+                even when the first answer is lost."""
+                self.send_response(502)
+                self.send_header("Content-Length", "24")
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{')
                 self._dropped = True
                 self.close_connection = True
                 try:
@@ -336,14 +345,6 @@ class FixtureServer:
                         counters.guess_posts.append(raw.decode())
                     word = json.loads(raw)["guess"] if raw.startswith(b"{") else ""
                     if word.endswith("!"):
-                        # Cut the response off *after* the status line. On a reused socket Chromium can
-                        # replay a POST on its own if the peer sends no bytes. This fixture counts every
-                        # request to catch a second attempt by the worker, even when the first answer is lost.
-                        self.send_response(502)
-                        self.send_header("Content-Length", "24")
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(b'{')
                         self._hang_up()
                     else:
                         self._send_json(200, {"verdict": self._verdict(word)})
@@ -410,7 +411,7 @@ class FixtureServer:
                         if should_drop:
                             counters.dropped_responses += 1
                     if should_drop:
-                        # Commit succeeded server-side; drop the HTTP response before headers are written.
+                        # Commit succeeded server-side; the page never gets a whole answer.
                         self._hang_up()
                         return
                     self._send_json(200, {"ok": True, "record_id": record_id, "deduplicated": False})
