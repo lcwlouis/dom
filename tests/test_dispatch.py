@@ -691,7 +691,8 @@ async def test_sender_done_can_skip_the_debounce(setup_dispatch, gated_sleep, co
     assert f"Jev done=yes confidence={confidence}" in trace
     assert row["first_bubble_ms"] == (0 if confidence >= 0.70 else 3000)
     assert turn_log.visits_in(trace)[0]["reason"] == "next"
-    assert not any(step.startswith("queue_wait@") for step in trace)
+    # Measured in real time: a busy machine can take a few milliseconds here, never the debounce's 3 seconds.
+    assert all(int(step.partition("@")[2]) < 1000 for step in trace if step.startswith("queue_wait@"))
     timings = {item.partition("@")[0] for item in trace if "@" in item}
     # Waiting on Jev's verdict is triage time; only a debounce that really ran out is debounce time.
     assert ("triage" in timings, "debounce" in timings) == (confidence >= 0.70, confidence < 0.70)
