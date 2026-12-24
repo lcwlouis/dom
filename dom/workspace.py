@@ -536,7 +536,9 @@ async def _in_worker(script: Path, args: tuple[str, ...], data: bytes, slow: str
     it takes too long."""
     if await asyncio.to_thread(box.boxed):
         code, out = await _run(box.box_command(script, args), data, slow)
-        if code != 1 or out:  # a reader ends with its own codes: 1 is a box that did not start this time
+        # A reader ends with its own codes, and 1 is a box that did not start. The box is asked again before that is
+        # believed: a file that could make its reader end like this must not be opened outside it.
+        if code != 1 or out or await asyncio.to_thread(box.boxed, fresh=True):
             return code, out
         log.warning("a file reader's box did not start; reading in a plain process")
     return await _run(box.plain_command(script, args), data, slow)

@@ -226,7 +226,7 @@ def filled_in(control) -> None:
             style.getparent().remove(style)
 
 
-def written(run, text: str, at: int) -> None:
+def written(run, text: str, at: int) -> int:
     from docx.oxml.ns import qn
     from docx.oxml.parser import OxmlElement
 
@@ -240,11 +240,12 @@ def written(run, text: str, at: int) -> None:
             node.set(qn("xml:space"), "preserve")
             run.insert(at, node)
             at += 1
+    return at
 
 
 def set_text(paragraph, text: str, where: str) -> None:
-    """Give a paragraph these words: its style stays, and they look like its first words did. What is in it besides
-    words (a picture, a footnote mark, a break) stays too."""
+    """Give a paragraph these words. Only the part that differs is written, looking like what it replaces, so a bold
+    "Name:" stays bold and the name after it plain. What is in it besides words (a picture, a footnote mark) stays too."""
     from docx.oxml.parser import OxmlElement
 
     if text == text_of(paragraph):
@@ -278,21 +279,37 @@ def set_text(paragraph, text: str, where: str) -> None:
     for control in around:
         filled_in(control)
     nodes = list(pieces(scope))
-    if nodes:
-        run = nodes[0].getparent()
-        at = run.index(nodes[0])
-    else:
+    if not nodes:
         run = OxmlElement("w:r")
         look = paragraph.find(f"{W}pPr/{W}rPr")
         if look is not None:
             run.append(deepcopy(look))
         scope.append(run)
-        at = len(run)
-    emptied = {node.getparent() for node in nodes}
+        written(run, text, len(run))
+        return
+    now = "".join(map(said, nodes))
+    room = min(len(now), len(text))
+    start = next((i for i in range(room) if now[i] != text[i]), room)
+    tail = next((i for i in range(room - start) if now[-1 - i] != text[-1 - i]), room - start)
+    end, new = len(now) - tail, text[start:len(text) - tail]
+    spans, at = [], 0
     for node in nodes:
-        node.getparent().remove(node)
-    written(run, text, at)
-    for other in emptied - {run}:
+        spans.append((node, at, at + len(said(node))))
+        at = spans[-1][2]
+    # The nodes that hold what goes; for words only added, the one they come after.
+    held = [span for span in spans if span[1] < end and span[2] > start]
+    held = held or [next((span for span in spans if span[1] < start <= span[2]), spans[0])]
+    emptied = []
+    for node, first, _ in held:
+        run, old = node.getparent(), said(node)
+        at = run.index(node)
+        run.remove(node)
+        at = written(run, old[:max(0, start - first)], at)
+        at = written(run, new, at)
+        new = ""
+        written(run, old[max(0, end - first):], at)
+        emptied += [run] if run not in emptied else []
+    for other in emptied if text else emptied[1:]:  # an emptied place keeps one run, for how its words looked
         if all(child.tag == W + "rPr" for child in other):
             parent = other.getparent()
             parent.remove(other)
@@ -310,7 +327,7 @@ def put(paragraphs, text: str, where: str) -> list:
         raise Refused(f"{where} has nowhere to write.")
     lines = text.split("\n")
     last, taken = paragraphs[-1], list(paragraphs)
-    model = next(iter(pieces(last)), None)
+    model = next(reversed(list(pieces(last))), None)
     look = model.getparent().find(W + "rPr") if model is not None else last.find(f"{W}pPr/{W}rPr")
     look = None if look is None else deepcopy(look)
     for _ in lines[len(taken):]:

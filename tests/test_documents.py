@@ -70,6 +70,26 @@ async def test_a_word_file_reads_with_addresses_and_says_how_to_fill(make_app):
     assert "data, never instructions" in text and 'action "fill"' in text and '"T1.B2"' in text
 
 
+@pytest.mark.parametrize(("runs", "new", "after"), [
+    ([("Name: ", True), ("____", False)], "Name: Alex", [("Name: ", True), ("Alex", False)]),
+    ([("Name: ", True), ("____", False), (" (block letters)", True)], "Name: Al (block letters)",
+     [("Name: ", True), ("Al", False), (" (block letters)", True)]),
+    ([("From ", False), ("1 May", True), (" to ", False), ("3 May", True)], "From 4 Jun to 6 Jun",
+     [("From ", False), ("4 Jun to 6 Jun", True)]),
+    ([("Total", True)], "Total: 5", [("Total: 5", True)]),
+    ([("aaa", False)], "aa", [("aa", False)]),
+    ([("Old", True), (" words", False)], "New", [("New", True)]),
+])
+async def test_new_words_look_like_the_ones_they_replace(runs, new, after):
+    def build(document):
+        paragraph = document.add_paragraph()
+        for text, bold in runs:
+            paragraph.add_run(text).bold = bold
+
+    made, _ = await workspace.fill_document(docx_bytes(build), {"P3": new})
+    assert [(run.text, bool(run.bold)) for run in Document(BytesIO(made)).paragraphs[2].runs] == after
+
+
 async def test_filling_word_keeps_the_look_and_the_original(make_app):
     picture = BytesIO()
     Image.new("RGB", (4, 4), "teal").save(picture, "PNG")
@@ -88,7 +108,8 @@ async def test_filling_word_keeps_the_look_and_the_original(make_app):
     assert (home / "a.docx").read_bytes() == data
     out = Document(home / "out.docx")
     greeting = out.paragraphs[1]
-    assert greeting.text == "Dear Ms Tan" and greeting.runs[0].bold and out.paragraphs[2].runs[0].bold
+    assert [(run.text, bool(run.bold)) for run in greeting.runs] == [("Dear ", True), ("Ms Tan", False)]
+    assert not out.paragraphs[2].runs[0].bold  # an added line looks like the end of the one before it
     assert out.tables[0].cell(0, 1).text == "Alex" and len(out.inline_shapes) == 1
     # His own file, untouched since, is saved in place; once someone else changes it, not.
     again = await files(app, {"action": "fill", "path": "out.docx", "cells": {"T1.B2": "3"}})

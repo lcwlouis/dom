@@ -65,9 +65,10 @@ def box_command(script: Path, args: tuple[str, ...], *, bwrap: str = BWRAP) -> l
     ]
 
 
-def boxed(bwrap: str = BWRAP) -> bool:
-    """Whether readers can run in the box here, tried once. Blocks: call it through a thread from the event loop."""
-    if (known := _boxed.get(bwrap)) is not None:
+def boxed(bwrap: str = BWRAP, *, fresh: bool = False) -> bool:
+    """Whether readers can run in the box here, tried once, or again with `fresh`. Blocks: call it through a thread from
+    the event loop."""
+    if (known := _boxed.get(bwrap)) is not None and not fresh:
         return known
     works = False
     if sys.platform == "linux" and Path(bwrap).is_file():

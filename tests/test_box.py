@@ -51,12 +51,17 @@ def test_a_box_that_cannot_start_is_found_once(monkeypatch, tmp_path):
     assert not box.boxed(str(tmp_path / "missing"))
 
 
-async def test_a_file_is_still_read_when_the_box_fails_to_start(tmp_path, monkeypatch):
-    monkeypatch.setattr(box, "boxed", lambda: True)
+@pytest.mark.parametrize("works", [False, True])
+async def test_a_file_leaves_the_box_only_when_the_box_itself_fails(tmp_path, monkeypatch, works):
+    monkeypatch.setattr(box, "boxed", lambda fresh=False: works or not fresh)
     monkeypatch.setattr(box, "box_command", lambda script, args: [sys.executable, "-c", "raise SystemExit(1)"])
     tree = workspace.workspace(tmp_path)
     (tree.root / "a.pdf").write_bytes(make_pdf())
-    assert "Quarterly figures" in (await workspace.read_document(tree, "a.pdf"))["text"]
+    if works:  # the box is fine, so it was this file that ended its reader
+        with pytest.raises(workspace.WorkspaceError):
+            await workspace.read_document(tree, "a.pdf")
+    else:
+        assert "Quarterly figures" in (await workspace.read_document(tree, "a.pdf"))["text"]
 
 
 def _need_box() -> None:

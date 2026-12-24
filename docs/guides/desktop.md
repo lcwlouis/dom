@@ -430,7 +430,7 @@ container and a remote desktop host never do. The browser profile stays outside 
   been opened in a spreadsheet app. Workbooks go up to 5 MB and are read in a separate process, like PDFs, with
   [`openpyxl`](https://pypi.org/project/openpyxl/).
 - **Word documents.** Dom reads a `.docx` as numbered paragraphs (`P3`) and table cells (`T1.B2`), and fills one in by
-  those addresses: the paragraph keeps its style and the look of its first words. Your original is never replaced. A
+  those addresses: the paragraph keeps its style, and new words look like the ones they replace. Your original is never replaced. A
   document with macros, a signature or tracked changes is refused, and so is a place that holds a field Word works out
   itself, a drop-down, a date picker or a tick box of Word's own. Headers, footers and text boxes are read but not
   filled.
