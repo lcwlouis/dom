@@ -922,6 +922,8 @@ export type StartedMessage = {
   text: string;
   at: string;
   verdict: "good" | "not_this" | null;
+  /** What someone in the chat wrote to make him drop it; empty when you pressed the button. */
+  asked: string;
 };
 export type BetweenChatsData = BetweenPage & {
   pings: "off" | "shadow" | "on";

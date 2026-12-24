@@ -123,6 +123,10 @@ What he started in a group or a friend's DM is listed with the same two buttons 
 chosen button there again to take it back. Topics you turned down stay on the list until you do, or until the message is
 deleted or the chat forgotten; the others go after 30 days.
 
+You can also just say it. For a week after Dom starts something, Jev checks each new message in that chat for someone
+telling him to drop it, such as "enough with the weather". A clear yes counts as **Not this** for that chat, whoever said
+it. The list shows their words, and you can take it back there. This needs Jev.
+
 Jev checks each opener and follow-up as written, and what its photo or video shows, against the topics you turned down in
 the chat it goes to. When he can't be reached, or isn't sure, Dom doesn't send it. A message already waiting to go is checked
 again if you turn a topic down there meanwhile, unless you approve it after that. Without Jev set up, openers only have

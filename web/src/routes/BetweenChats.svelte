@@ -117,7 +117,7 @@
     <section class="mb-4" aria-labelledby="between-started">
       <h2 id="between-started" class="text-sm font-medium">Messages Dom started</h2>
       <p class="mb-2 text-sm text-muted-foreground">
-        <b class="font-medium">Not this</b> keeps him from starting on that topic in that chat again. He keeps to the last 30 you turned down there, and still talks about one if someone brings it up. Only you see this.
+        <b class="font-medium">Not this</b> keeps him from starting on that topic in that chat again. Telling him to drop it in the chat does the same, whoever says it. He keeps to the last 30 you turned down there, and still talks about one if someone brings it up. Only you see this.
       </p>
       <ul class="grid gap-2">
         {#each started as message (message.id)}
@@ -127,6 +127,9 @@
               <p class="mt-1 break-words text-muted-foreground">
                 {STARTED[message.kind]} in {message.chat} <span class="font-mono">{message.at}</span>
               </p>
+              {#if message.asked}
+                <p class="mt-1 break-words text-muted-foreground">Asked to drop it: “{message.asked}”</p>
+              {/if}
             </div>
             <div class="flex gap-2" role="group" aria-label={`What you thought of: ${message.text.slice(0, 80)}`}>
               {#each [["good", "Good"], ["not_this", "Not this"]] as const as [verdict, label] (verdict)}

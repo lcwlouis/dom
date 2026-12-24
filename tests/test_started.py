@@ -15,7 +15,8 @@ from test_follow_ups import ASKED, Jev as FollowJev, _true, at, items, noted, sa
 from test_goals import opener_record
 from test_openers import Jev, always_try, ready_chat, substance
 from test_web_auth import POST_HEADERS
-from tghelpers import FINAL, FRIEND, GROUP, OWNER, drain_dispatch, turn_requests
+from dom.telegram import handlers
+from tghelpers import FINAL, FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
 
 FLAT = json.dumps({"bubbles": [{"text": "hey"}, {"text": "did the flat by the river call back?"}]})
 GIG = json.dumps({"bubbles": [{"text": "what time is the gig tonight?"}]})
@@ -689,3 +690,85 @@ async def test_forgetting_and_pruning_find_a_follow_ups_row_by_index(make_app):
         "EXPLAIN QUERY PLAN DELETE FROM mind WHERE NOT EXISTS (SELECT 1 FROM started_messages s WHERE s.mind_id = mind.id)"
     ).fetchall()
     assert any("idx_started_messages_mind" in row["detail"] for row in plan)
+
+
+# ---- asked to drop it, in words ----------------------------------------------------------------------------------------------
+
+RAIN = "rain's coming in tonight, bring a brolly"
+
+
+def asked(choice, confidence=0.9):
+    return Jev(asked_off={"type": "choice", "choice": choice, "confidence": confidence})
+
+
+async def told(app, chat, sender, text, msg_id, **more):
+    """Someone writes in `chat`, and `heard` looks at it."""
+    msg = tg(chat, sender, text=text, msg_id=msg_id, **more)
+    await handlers.handle_message(app, msg)
+    await drain_dispatch(app.dispatch)
+    return msg
+
+
+def asked_calls(jev):
+    return [state for state, questions in jev.calls if "asked_off" in questions]
+
+
+async def test_telling_him_to_drop_it_is_a_not_this_for_that_chat(make_app, browser):
+    """The owner told him to stop with the weather, and the next opener was about the weather: words were kept nowhere."""
+    app = make_app(contents=(FINAL,))
+    await ready_chat(app, GROUP)
+    app.dispatch.jev = jev = asked("1")
+    await turned_down(app, GROUP, "did the band find a drummer", 40, verdict=None)
+    await turned_down(app, GROUP, RAIN, 41, verdict=None)
+    await turned_down(app, FRIEND, "umbrella weather again", 42, verdict=None)
+    await told(app, GROUP, FRIEND, "enough with the weather already", 50)
+
+    [state] = asked_calls(jev)
+    assert f'<topic n="1">{RAIN}</topic>' in state and "umbrella" not in state
+    assert [row["verdict"] for row in rows(app)] == [None, "not_this", None]
+    assert await app.started.turned_down(GROUP) == [f"{RAIN} (then told: enough with the weather already)"]
+    assert await app.started.turned_down(FRIEND) == []
+    async with browser(app) as web:
+        shown = {row["text"]: row for row in (await web.get("/api/between-chats")).json()["started"]}
+        assert shown[RAIN]["asked"] == "enough with the weather already" and shown["did the band find a drummer"]["asked"] == ""
+        await web.post("/api/between-chats/started", json={"id": shown[RAIN]["id"], "verdict": None}, headers=POST_HEADERS)
+    assert await app.started.turned_down(GROUP) == []
+
+
+@pytest.mark.parametrize("answer", [asked("none"), asked("1", 0.6), asked("7"), Jev(), None])
+async def test_only_a_sure_yes_drops_a_topic(make_app, answer):
+    app = make_app(contents=(FINAL,))
+    await ready_chat(app, GROUP)
+    app.dispatch.jev = answer
+    await turned_down(app, GROUP, RAIN, 41, verdict=None)
+    await told(app, GROUP, FRIEND, "lol it never rains here", 50)
+    assert rows(app)[0]["verdict"] is None
+
+
+async def test_nothing_is_asked_where_nothing_was_started_lately_or_about_a_bot(make_app):
+    app = make_app(contents=(FINAL,))
+    await ready_chat(app, GROUP)
+    app.dispatch.jev = jev = asked("1")
+    old = await turned_down(app, GROUP, RAIN, 41, verdict=None)
+    app.store._conn.execute("UPDATE started_messages SET sent_at = ? WHERE id = ?",
+                            ((app.dispatch.now() - timedelta(days=8)).isoformat(), old))
+    app.store._conn.commit()
+    await told(app, GROUP, FRIEND, "stop with the weather", 50)
+    await turned_down(app, GROUP, "how was the hike", 51)  # already turned down
+    await told(app, GROUP, FRIEND, "stop with the hike", 52)
+    assert not asked_calls(jev)
+
+
+async def test_words_deleted_since_are_no_longer_shown_and_go_with_their_row(make_app):
+    app = make_app(contents=(FINAL,))
+    await ready_chat(app, GROUP)
+    app.dispatch.jev = asked("1")
+    await turned_down(app, GROUP, RAIN, 41, verdict=None)
+    await told(app, GROUP, FRIEND, "enough with the weather already", 50)
+    app.store._conn.execute("UPDATE messages SET is_deleted = 1 WHERE msg_id = 50")
+    app.store._conn.commit()
+    assert await app.started.turned_down(GROUP) == [RAIN]  # still turned down
+    app.store._conn.execute("UPDATE messages SET is_deleted = 1 WHERE msg_id = 41")
+    app.store._conn.commit()
+    await app.store.prune_started(app.dispatch.now() + timedelta(days=1))
+    assert not app.store._conn.execute("SELECT 1 FROM kv WHERE key LIKE 'started:asked:%'").fetchall()
