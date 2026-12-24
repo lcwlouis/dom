@@ -664,6 +664,9 @@ class GoogleIntegration:
         if credentials is None:
             raise GoogleError("Google is not configured.")
         connection = tokens.get("connection")
+        latest = await self._tokens()
+        if latest and latest.get("connection") == connection and latest.get("access_token") != tokens.get("access_token"):
+            return latest["access_token"]  # another caller's refresh ended after `tokens` was read: its result is the new one
         try:
             data = await self._token_call({
                 "grant_type": "refresh_token", "refresh_token": tokens["refresh_token"],

@@ -8,3 +8,6 @@
   several files in one. Making one from words or an Office file needs Docker on the computer that runs Dom.
 - **Files are read behind a closed door.** On Linux with Bubblewrap, the process that opens a file has no network and can't
   see your files or keys. `dom doctor` says whether that is so on your machine.
+- **Letters say only what you said.** Ask for a cover letter, a complaint or minutes and Dom writes a Word or PDF file and sends
+  it to you, with [brackets] where something is missing. He checks each one for
+  things you never told him. Read it before you pass it on.

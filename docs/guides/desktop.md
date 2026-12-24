@@ -436,8 +436,10 @@ container and a remote desktop host never do. The browser profile stays outside 
   filled.
 - **PDF forms.** Dom can fill in the text boxes, tick boxes, radio buttons and lists of a PDF form and save a copy. A
   signed or password-protected PDF is refused. A PDF without form fields can't be edited; ask for a new document.
-- **New documents.** Ask for a Word document, a PDF or a spreadsheet and Dom writes one. A workbook may hold only simple
-  formulas (totals, averages, counts, `IF`, `ROUND` and arithmetic), none that reach outside the file.
+- **New documents.** Ask for a Word document, a PDF or a spreadsheet and Dom writes one. A letter, minutes or anything
+  else you will pass on comes as a file, says only what you told him, and has [brackets] where something is missing. A
+  workbook may hold only simple formulas (totals, averages, counts, `IF`, `ROUND` and arithmetic), none that reach
+  outside the file.
 - **PDFs from other files.** Dom can turn a Word, Excel or PowerPoint file into a PDF, and put pages of several files
   into one. Your originals stay as they are. Making a PDF from words or an Office file needs Docker on the computer that
   runs Dom, and happens in the same shut-in container that draws
