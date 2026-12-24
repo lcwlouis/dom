@@ -320,6 +320,20 @@ def formula(spot, text, sheets) -> None:
         raise Refused(f"{spot}: that formula is cut short. In CSV, put a formula that has a comma in double quotes.")
 
 
+def add_up(sheet) -> None:
+    """Make the numbers in a last row called a total real sums, where they are the sum of what is above. The home model
+    works totals out and types them, and such a number stays as it was when the owner changes a cost."""
+    end = sheet.max_row
+    if not any(isinstance(cell.value, str) and "total" in cell.value.casefold() for cell in sheet[end]):
+        return  # 2, 3 and 5 may just be three things
+    for cell in sheet[end]:
+        above = [sheet.cell(number, cell.column).value for number in range(2, end)]
+        if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in (cell.value, *above)):
+            continue
+        if len(above) > 1 and abs(sum(above) - cell.value) < 0.005 and any(above):
+            cell.value = f"=SUM({cell.column_letter}2:{cell.column_letter}{end - 1})"
+
+
 def make(text):
     """A new workbook from CSV. The header row is bold and stays in view; dates and numbers are stored as such."""
     from openpyxl import Workbook
@@ -371,6 +385,7 @@ def make(text):
                     cell.font = Font(bold=True)
                 if not value.startswith("="):
                     widths[column] = max(widths.get(column, 0), len(value))
+        add_up(sheet)
         for column, width in widths.items():
             sheet.column_dimensions[get_column_letter(column)].width = min(max(width + 3, 9), 60)
         sheet.freeze_panes = "A2"

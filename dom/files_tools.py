@@ -388,13 +388,27 @@ async def _write_office(app: App, tree: Tree, path: str, content: object) -> str
     return _read_back(line, report["rows"], MADE_CHECK)
 
 
+def _whereabouts(tree: Tree, path: str) -> str:
+    """`path`, or where the one file of that bare name is: a name off a list the model read comes without its folder."""
+    if "/" in path or not path or _entry_identity(tree, path) is not None:
+        return path
+    found = [each for each in tree.text_paths() if PurePosixPath(each).name == path]
+    return found[0] if len(found) == 1 else path
+
+
 async def _combine(app: App, tree: Tree, args: dict) -> str:
     """One new PDF from pages of others: joined, or split."""
     parts, target = args.get("parts"), args.get("to")
-    if not (isinstance(parts, list) and 0 < len(parts) <= 20 and all(isinstance(part, str) for part in parts)
-            and isinstance(target, str) and target):
-        return 'error: combine needs "parts", like ["a.pdf", "b.pdf:1-3,5"], and "to", the new PDF.'
+    if not (isinstance(parts, list) and 0 < len(parts) <= 20 and all(isinstance(part, str) for part in parts)):
+        return 'error: combine needs "parts", like ["inbox/a.pdf", "inbox/b.pdf:1-3,5"], and "to", the new PDF.'
     named = [PAGE_PART.fullmatch(part.strip()).groups() for part in parts]
+    named = [(await asyncio.to_thread(_whereabouts, tree, path), pages) for path, pages in named]
+    if not (isinstance(target, str) and target):
+        # The home model leaves the name out more often than not. A new file beside the first one harms nothing.
+        first, pages = PurePosixPath(named[0][0]), (named[0][1] or "").replace(" ", "").replace(",", "_")
+        ending = f"pages_{pages}" if len(named) == 1 and pages else "combined"
+        folder = PurePosixPath(workspace.INBOX_DIR) if _in_shared(named[0][0]) else first.parent  # others read shared/
+        target = (folder / f"{first.stem}_{ending}.pdf").as_posix()
     if any(_suffix(path) in OFFICE_SUFFIXES for path, _ in named):
         return NO_CONVERTER
     if any(_suffix(path) != PDF_SUFFIX for path in (target, *(path for path, _ in named))):

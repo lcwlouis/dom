@@ -818,7 +818,7 @@ TROUBLESHOOTING = "docs/guides/troubleshooting.md"
 # Every check id that docs/guides/troubleshooting.md has a section for. `openrouter.spend` and `models` are families:
 # one section covers `openrouter.spend.<variable>` and every `models.<role>` without a section of its own.
 DOCUMENTED_IDS = frozenset({
-    "backups", "bwrap", "config", "config.unknown", "dashboard", "database", "desktop", "disk", "gifs", "google.client",
+    "backups", "bwrap", "config", "config.unknown", "dashboard", "database", "desktop", "disk", "files.box", "gifs", "google.client",
     "google.connected", "home", "jobs.budget", "jobs.paused", "jobs.prereq", "jobs.runs", "jobs.search", "memory", "models",
     "models.chat", "models.search", "models.triage", "online", "openrouter.spend", "owner", "plugin.sandbox",
     "search.news", "secrets", "selftest", "self-work", "service.oom-policy", "soul", "studio", "stt", "t3", "telegram.bot-change",

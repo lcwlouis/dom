@@ -75,7 +75,9 @@ async def test_a_word_file_reads_with_addresses_and_says_how_to_fill(make_app):
     ([("Name: ", True), ("____", False), (" (block letters)", True)], "Name: Al (block letters)",
      [("Name: ", True), ("Al", False), (" (block letters)", True)]),
     ([("From ", False), ("1 May", True), (" to ", False), ("3 May", True)], "From 4 Jun to 6 Jun",
-     [("From ", False), ("4 Jun to 6 Jun", True)]),
+     [("From ", False), ("4 Jun", True), (" to ", False), ("6 Jun", True)]),
+    ([("Out on ", False), ("[date]", True), (". The reason is [reason].", False)], "Out on 31 Jan 2027. The reason is a new job.",
+     [("Out on ", False), ("31 Jan 2027", True), (". The reason is a new job.", False)]),
     ([("Total", True)], "Total: 5", [("Total: 5", True)]),
     ([("aaa", False)], "aa", [("aa", False)]),
     ([("Old", True), (" words", False)], "New", [("New", True)]),
@@ -302,7 +304,7 @@ async def test_pdfs_are_joined_and_split_in_the_order_asked(make_app):
 
 @pytest.mark.parametrize(("parts", "to", "why"), [
     (["a.pdf:3"], "c.pdf", "has 2 pages"), (["a.pdf:2-1"], "c.pdf", "not among them"), (["a.pdf:x"], "c.pdf", ".pdf"),
-    (["a.pdf:0"], "c.pdf", "not among them"), ([], "c.pdf", "needs"), (["a.pdf"], "", "needs"), (["a.pdf"], "c.txt", ".pdf"),
+    (["a.pdf:0"], "c.pdf", "not among them"), ([], "c.pdf", "needs"), (["a.pdf"], "c.txt", ".pdf"),
     (["missing.pdf"], "c.pdf", "Not found"), (["locked.pdf"], "c.pdf", "password"), (["signed.pdf"], "c.pdf", "signed"),
     (["a.pdf", "letter.docx"], "c.pdf", "yet"),
 ])
@@ -314,6 +316,27 @@ async def test_a_bad_combine_writes_nothing(make_app, parts, to, why):
     answer = await files(app, {"action": "combine", "parts": parts, "to": to})
     assert answer.startswith("error: ") and why in answer, answer
     assert not (home / "c.pdf").exists()
+
+
+async def test_a_split_needs_no_folder_and_no_new_name(make_app):
+    app = make_app()
+    put(app, "inbox/minutes.pdf", pages_pdf(3))
+    home = put(app, "shared/open.pdf", pages_pdf(2))
+    assert "ok: made inbox/minutes_pages_2-3.pdf (2 pages)" in await files(app, {"action": "combine", "parts": ["minutes.pdf:2-3"]})
+    assert "ok: made inbox/open_combined.pdf" in await files(app, {"action": "combine", "parts": ["open.pdf", "minutes.pdf"]})
+    assert [each.name for each in (home / "shared").iterdir()] == ["open.pdf"]  # others read that folder
+    put(app, "twice/minutes.pdf", pages_pdf(1))
+    assert "Not found" in await files(app, {"action": "combine", "parts": ["minutes.pdf"]})
+
+
+async def test_a_total_that_was_typed_out_becomes_a_sum(make_app):
+    app = make_app()
+    home = put(app, "x.txt", b"x")
+    await files(app, {"action": "write", "path": "b.xlsx", "content": "Item,Cost,Days\nBed,10.5,2\nFood,20,3\nTotal,30.5,6"})
+    sheet = load_workbook(home / "b.xlsx").active
+    assert [cell.value for cell in sheet[4]] == ["Total", "=SUM(B2:B3)", 6]  # six is not two and three
+    await files(app, {"action": "write", "path": "c.xlsx", "content": "Item,Days\nBed,2\nFood,3\nTrain,5"})
+    assert load_workbook(home / "c.xlsx").active["B4"].value == 5
 
 
 async def test_what_needs_a_converter_is_refused_in_one_sentence(make_app):

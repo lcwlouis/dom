@@ -160,6 +160,15 @@ confirmation, `lan_probes`, `subnet`, `profile_dir`, or the network and image na
 Fails with less than 500 MB free and warns with less than 2 GB, on the filesystem that holds the home. Free space
 before taking more backups.
 
+<a id="files.box"></a>
+
+## files.box
+
+Dom opens PDF, Excel, Word and PowerPoint files in a separate process with memory and time limits. On Linux with
+Bubblewrap that process also has no network and can't see your files. This line says which one is in use. Nothing
+needs fixing if Bubblewrap is missing, but to add it on Debian or Raspberry Pi OS, run `sudo apt install bubblewrap`
+and restart Dom.
+
 <a id="gifs"></a>
 
 ## gifs

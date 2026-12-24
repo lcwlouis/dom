@@ -19,6 +19,7 @@ import posixpath
 import re
 import sys
 from copy import deepcopy
+from difflib import SequenceMatcher
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -243,6 +244,25 @@ def written(run, text: str, at: int) -> int:
     return at
 
 
+def shared_out(old: list, text: str) -> list:
+    """`text` cut into one piece for each of `old`. A word that was there stays in its piece, and new words go where the
+    ones they replace were, or else after the word before them."""
+    words, new = re.findall(r"\w+|\W", "".join(old)), re.findall(r"\w+|\W", text)
+    owner = [index for index, piece in enumerate(old) for _ in piece]
+    starts, at = [], 0
+    for word in words:
+        starts.append(at)
+        at += len(word)
+    out = [""] * len(old)
+    for kind, first, last, low, high in SequenceMatcher(None, words, new, autojunk=False).get_opcodes():
+        if kind == "equal":
+            for at in range(starts[first], starts[last - 1] + len(words[last - 1])):
+                out[owner[at]] += "".join(old)[at]
+        elif high > low:
+            out[owner[starts[first] if last > first else max(0, starts[first - 1] if first else 0)]] += "".join(new[low:high])
+    return out
+
+
 def set_text(paragraph, text: str, where: str) -> None:
     """Give a paragraph these words. Only the part that differs is written, looking like what it replaces, so a bold
     "Name:" stays bold and the name after it plain. What is in it besides words (a picture, a footnote mark) stays too."""
@@ -287,28 +307,14 @@ def set_text(paragraph, text: str, where: str) -> None:
         scope.append(run)
         written(run, text, len(run))
         return
-    now = "".join(map(said, nodes))
-    room = min(len(now), len(text))
-    start = next((i for i in range(room) if now[i] != text[i]), room)
-    tail = next((i for i in range(room - start) if now[-1 - i] != text[-1 - i]), room - start)
-    end, new = len(now) - tail, text[start:len(text) - tail]
-    spans, at = [], 0
-    for node in nodes:
-        spans.append((node, at, at + len(said(node))))
-        at = spans[-1][2]
-    # The nodes that hold what goes; for words only added, the one they come after.
-    held = [span for span in spans if span[1] < end and span[2] > start]
-    held = held or [next((span for span in spans if span[1] < start <= span[2]), spans[0])]
     emptied = []
-    for node, first, _ in held:
-        run, old = node.getparent(), said(node)
-        at = run.index(node)
-        run.remove(node)
-        at = written(run, old[:max(0, start - first)], at)
-        at = written(run, new, at)
-        new = ""
-        written(run, old[max(0, end - first):], at)
-        emptied += [run] if run not in emptied else []
+    for node, words in zip(nodes, shared_out([said(node) for node in nodes], text)):
+        if words != said(node):
+            run = node.getparent()
+            at = run.index(node)
+            run.remove(node)
+            written(run, words, at)
+            emptied += [run] if run not in emptied else []
     for other in emptied if text else emptied[1:]:  # an emptied place keeps one run, for how its words looked
         if all(child.tag == W + "rPr" for child in other):
             parent = other.getparent()
