@@ -381,6 +381,27 @@ async def test_a_second_write_finds_the_document_just_made(make_app):
     assert (await files(app, {"action": "write", "content": "x", "to": "notes.md"})).startswith("error: ")  # text files keep their rule
 
 
+async def test_a_move_or_send_without_a_path_means_the_file_just_made(make_app):
+    app = make_app()
+    home = put(app, "inbox/a.pdf", pages_pdf(3))
+    here = ctx(app)
+
+    async def call(**args):
+        return await OWNER_FILES_TOOL.handler(args, here)
+
+    assert (await call(action="move", to="b.pdf")).startswith("error: ")  # nothing made yet
+    assert (await call(action="combine", parts=["inbox/a.pdf:2-3"])).startswith("ok: made inbox/a_pages_2-3.pdf")
+    assert await call(action="move", to="inbox/b.pdf") == "ok: moved inbox/a_pages_2-3.pdf to inbox/b.pdf"
+    assert await call(action="send") == "ok: sent b.pdf in this chat"
+    assert (home / "inbox/a.pdf").exists()
+    assert (await call(action="delete")).startswith("error: ")  # deleting always needs its name
+
+
+def test_a_new_name_can_follow_the_pages():
+    fields = list(OWNER_FILES_TOOL.schema["properties"])
+    assert fields.index("parts") < fields.index("to") < fields.index("cells")
+
+
 async def test_lines_written_apart_stay_apart():
     made, _ = await workspace.make_document("Thank you.\n\nBest regards,\nAlex\nUnit 1")
     assert Document(BytesIO(made)).paragraphs[1].text == "Best regards,\nAlex\nUnit 1"
