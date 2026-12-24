@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 
 from dom import artifacts
 from dom.web import APP_INDEX, NOT_BUILT, api_artifacts
@@ -120,7 +120,11 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
         ):
             response = await call_next(request)  # the sign-in page and its one POST: the code is what proves it
         elif identity is None and not (auth.token_only and request.method == "GET" and request.url.path == CALLBACK_PATH):
-            response = PlainTextResponse("Forbidden", status_code=403, headers=EXPIRED_HEADERS)
+            if login and request.method == "GET" and request.headers.get("Sec-Fetch-Mode") == "navigate" and request.url.path.startswith("/app"):
+                # A page opened in the browser: the sign-in page says how to get a link. The app's own requests get the 403.
+                response = RedirectResponse("/app/login", status_code=303)
+            else:
+                response = PlainTextResponse("Forbidden", status_code=403, headers=EXPIRED_HEADERS)
         elif identity is None:
             # A token-only dashboard has no Access cookie to carry on Google's redirect, so on this one GET path it
             # skips the identity check. The callback authenticates itself: the single-use, unexpired state must match

@@ -52,7 +52,7 @@ def _fields(ctx: Context, values: Values) -> list[Field]:
     web = ctx.config.web
     default = "keep" if web.enabled else "local" if ctx.first_run else "off"
     choices = (
-        Choice("off", "Off"), Choice("local", "This machine only (token; a plain browser needs Cloudflare Access)"),
+        Choice("off", "Off"), Choice("local", "This machine only"),
         Choice("access", "Cloudflare Access"),
     )
     if web.enabled:
@@ -168,15 +168,13 @@ def _save(ctx: Context, values: Values) -> Changes:
 
 
 def _local_help(ctx: Context, port: int) -> str:
-    """How to reach a token-only dashboard. Never the token itself, only where it is."""
+    """How to reach a token-only dashboard."""
+    home = shlex.quote(str(ctx.home))
     return (
         f"While Dom runs, the dashboard is at http://127.0.0.1:{port}/app on this machine. "
-        f"Its token is {TOKEN_ENV} in {ctx.home / '.env'}.\n"
-        "There is no sign-in page for the token: each request must send the header "
-        f"Authorization: Bearer <value of {TOKEN_ENV}>, from curl or a browser extension that adds headers. "
+        f"To sign in, run dom dashboard-link {home} and open the link it prints. It works once.\n"
         f"From another computer, forward the port first: ssh -L {port}:127.0.0.1:{port} <this machine>.\n"
-        f"For a normal browser sign-in, set up Cloudflare Access: dom setup {shlex.quote(str(ctx.home))} dashboard "
-        "(docs/guides/dashboard.md)."
+        f"To use it on a phone, set up Cloudflare Access: dom setup {home} dashboard (docs/guides/dashboard.md)."
     )
 
 

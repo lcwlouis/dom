@@ -260,6 +260,16 @@ class MissingProviderKey(RuntimeError):
     """The provider requires a key that has not been set."""
 
 
+def refused_key_host(exc: BaseException | None) -> str | None:
+    """The host that refused Dom's key (HTTP 401), from this error or the one it was raised from; None for any other
+    failure. Only a new key helps, so the owner is told that instead of "send that again"."""
+    while exc is not None:
+        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 401:
+            return exc.response.request.url.host
+        exc = exc.__cause__
+    return None
+
+
 @dataclass(frozen=True)
 class BudgetRefusal:
     source: str

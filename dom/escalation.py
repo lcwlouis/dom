@@ -18,7 +18,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom.agent import NoFinalAnswer
 from dom.acp import AcpClient, AcpError
-from dom.llm import ChatClient, FallbackClient, MissingProviderKey, _retryable, openrouter_host, stream_exhausted
+from dom.llm import ChatClient, FallbackClient, MissingProviderKey, _retryable, openrouter_host, refused_key_host, stream_exhausted
 from dom.models import Scope, StoredMessage
 from dom.notice import send_notice
 from dom.telegram.executor import edit_text, send_text
@@ -289,6 +289,15 @@ OUTCOMES = {
 }
 
 
+def _on_refused_key(exc: Exception, local: ChatClient | FallbackClient, alternate: ChatClient) -> bool:
+    """The provider refused the key, and the alternate model would send that same key."""
+    if (host := refused_key_host(exc)) is None:
+        return False
+    providers = local.providers if isinstance(local, FallbackClient) else (local,)
+    keys = {p.endpoint.api_key_env for p in providers if httpx.URL(p.endpoint.base_url).host == host}
+    return alternate.endpoint.api_key_env in keys
+
+
 def _can_recover(exc: Exception) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return _retryable(exc.response.status_code)
@@ -302,6 +311,7 @@ class EscalationTurn:
         self.deadline = manager.clock() + OFFER_AFTER_SECONDS
         self.rounds = self.failures = 0
         self.skip_recovery = False  # permanent errors or a stream that already exhausted its longer deadline
+        self.key_refused = False  # the alternate model would be refused on the same key: no retry card
         self.choice: str | None = None
         self.token = uuid4().hex
         self.timer: asyncio.Task | None = None
@@ -355,7 +365,7 @@ class EscalationTurn:
         away_count: int, skill: str | None, repair_state: Any = None,
     ) -> bool:
         if (
-            (self.failures < OFFER_AFTER_FAILURES and not self.skip_recovery) or self.choice is not None
+            (self.failures < OFFER_AFTER_FAILURES and not self.skip_recovery) or self.choice is not None or self.key_refused
             or newest.msg_id is None or newest.id is None
         ):
             return False
@@ -493,6 +503,7 @@ class EscalationTurn:
                 self.rounds += 1
                 # A shorter automatic retry after a stream deadline repeats the stall. Keep the owner's retry card.
                 self.skip_recovery = not _can_recover(exc) or stream_exhausted(local, exc)
+                self.key_refused = self.choice != "switch" and _on_refused_key(exc, local, self.provider)
                 if (
                     self.choice == "switch" or recovery or on_fallback
                     or self.failures >= OFFER_AFTER_FAILURES or self.skip_recovery

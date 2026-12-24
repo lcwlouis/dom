@@ -438,6 +438,12 @@ async def _record(
         await app.dispatch.mind.owner_spoke(msg.chat_id, app.dispatch.now())
 
 
+NOT_CLAIMED = (
+    "Hi! I'm not set up yet. If I'm your bot, send /claim and the code that setup printed, like /claim ABCD2345. "
+    "It's also in the .claim file in my home folder."
+)
+
+
 def _claim_code(text: str, username: str) -> str | None:
     """The code in `/claim <code>` (or `/claim@bot <code>`), or None if this is not a claim."""
     parts = text.split()
@@ -844,10 +850,13 @@ async def handle_message(app: App, message: Message) -> None:
     await app.store.set_chat_reachable(msg.chat_id, True)
     if not msg.text and msg.media is None:
         return  # a service message (a pin, someone leaving, a new title): nothing anyone said to answer
-    if app.owner_id is None and not msg.is_bot:  # until an owner exists, the only thing Dom answers is /claim
+    if app.owner_id is None and not msg.is_bot:  # until an owner exists, Dom answers only /claim and /start
         code = _claim_code(msg.text, app.bot_username)
         if code is not None:
             await _handle_claim(app, msg, code)
+            return
+        if msg.chat_type == "private" and _command_name(msg.text, app.bot_username) == "/start":
+            await _send(app, msg.chat_id, NOT_CLAIMED)  # Telegram's own first tap: not silence before the claim
             return
     owner_dm = (
         message.from_user is not None and not msg.is_bot and message.sender_chat is None
