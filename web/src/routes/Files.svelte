@@ -25,6 +25,7 @@
   import { SvelteMap } from "svelte/reactivity";
   import { look } from "$lib/look.svelte";
   import Explorer from "$lib/components/files/Explorer.svelte";
+  import Pages from "$lib/components/files/Pages.svelte";
   import { AREAS, size, when, type Area, type Entry, type Listing, type Preview } from "$lib/components/files/files";
 
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
@@ -394,22 +395,26 @@
               {/if}
             </Card.Header>
             <Card.Content class={pinScroll}>
-              {#if previewFailed}
-                <p class="text-sm text-coral" role="alert">Couldn't open this file: {previewFailed}.</p>
-              {:else if preview === null}
-                <Skeleton shape="block" class="h-24 rounded-lg" label="" />
-              {:else if preview.kind === "image"}
-                <img src={raw(selected)} alt={`Preview of ${preview.name}`} class="max-h-[32rem] max-w-full rounded-lg border bg-raised object-contain" />
-              {:else if preview.kind === "text"}
-                <!-- Focusable so a keyboard can scroll a long text. -->
-                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-                <pre class="max-h-[32rem] overflow-auto rounded-lg border bg-canvas/50 p-3 text-sm break-words whitespace-pre-wrap" tabindex="0">{preview.text}</pre>
-                {#if preview.next_offset !== null}
-                  <Button class="mt-3" variant="outline" size="sm" onclick={() => selected && preview?.kind === "text" && show(selected, preview.next_offset ?? 0)}>Show more</Button>
+              {#key selected}
+              <Pages {area} path={selected} hasText={!previewFailed && preview?.kind === "text"}>
+                {#if previewFailed}
+                  <p class="text-sm text-coral" role="alert">Couldn't open this file: {previewFailed}.</p>
+                {:else if preview === null}
+                  <Skeleton shape="block" class="h-24 rounded-lg" label="" />
+                {:else if preview.kind === "image"}
+                  <img src={raw(selected)} alt={`Preview of ${preview.name}`} class="max-h-[32rem] max-w-full rounded-lg border bg-raised object-contain" />
+                {:else if preview.kind === "text"}
+                  <!-- Focusable so a keyboard can scroll a long text. -->
+                  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                  <pre class="max-h-[32rem] overflow-auto rounded-lg border bg-canvas/50 p-3 text-sm break-words whitespace-pre-wrap" tabindex="0">{preview.text}</pre>
+                  {#if preview.next_offset !== null}
+                    <Button class="mt-3" variant="outline" size="sm" onclick={() => selected && preview?.kind === "text" && show(selected, preview.next_offset ?? 0)}>Show more</Button>
+                  {/if}
+                {:else}
+                  <p class="text-sm text-muted-foreground">No preview for this kind of file. Download it to open it.</p>
                 {/if}
-              {:else}
-                <p class="text-sm text-muted-foreground">No preview for this kind of file. Download it to open it.</p>
-              {/if}
+              </Pages>
+              {/key}
             </Card.Content>
           </Card.Root>
         </section>

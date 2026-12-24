@@ -25,6 +25,7 @@
   import X from "@lucide/svelte/icons/x";
   import Markdown from "$lib/components/markdown/Markdown.svelte";
   import Code from "$lib/components/code/Code.svelte";
+  import Pages from "$lib/components/files/Pages.svelte";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import GuestFiles from "$lib/components/work/GuestFiles.svelte";
@@ -299,29 +300,33 @@
               {@render actions(rel, file)}
             </div>
           {/if}
-          {#if previewFailed}
-            <p role="alert" class="p-4 text-coral">Couldn't open this file. {previewFailed}</p>
-          {:else if !preview}
-            <Skeleton shape="rows" count={3} />
-          {:else if preview.kind === "image"}
-            {#if brokenImage}
-              <p role="alert" class="p-4">The image couldn't be displayed. Download the file to open it.</p>
+          {#key rel}
+          <Pages {area} path={rel} hasText={!previewFailed && preview?.kind === "text"}>
+            {#if previewFailed}
+              <p role="alert" class="p-4 text-coral">Couldn't open this file. {previewFailed}</p>
+            {:else if !preview}
+              <Skeleton shape="rows" count={3} />
+            {:else if preview.kind === "image"}
+              {#if brokenImage}
+                <p role="alert" class="p-4">The image couldn't be displayed. Download the file to open it.</p>
+              {:else}
+                <img src={raw(rel)} alt={`Preview of ${file}`} class="mx-auto max-w-full p-3" onerror={() => brokenImage = true} />
+              {/if}
+            {:else if preview.kind === "text"}
+              {#if preview.text && markdown && !source}
+                <Markdown text={preview.text} file class="p-4 text-sm leading-6 wrap-anywhere" />
+              {:else if preview.text}
+                <Code text={preview.text} path={preview.text.length < 64000 ? file : null} focusable
+                  class={`p-4 text-[0.83rem] leading-6 ${markdown || wrap ? "wrap-anywhere whitespace-pre-wrap" : "min-w-max whitespace-pre"}`} />
+              {:else}<p class="p-4 text-muted-foreground">This file is empty.</p>{/if}
+              {#if preview.next_offset !== null}
+                <Button class="m-3" size="sm" variant="outline" disabled={previewPending} onclick={more}>Show more</Button>
+              {/if}
             {:else}
-              <img src={raw(rel)} alt={`Preview of ${file}`} class="mx-auto max-w-full p-3" onerror={() => brokenImage = true} />
+              <p class="p-4 text-muted-foreground">No preview for this kind of file. Download it to open it.</p>
             {/if}
-          {:else if preview.kind === "text"}
-            {#if preview.text && markdown && !source}
-              <Markdown text={preview.text} file class="p-4 text-sm leading-6 wrap-anywhere" />
-            {:else if preview.text}
-              <Code text={preview.text} path={preview.text.length < 64000 ? file : null} focusable
-                class={`p-4 text-[0.83rem] leading-6 ${markdown || wrap ? "wrap-anywhere whitespace-pre-wrap" : "min-w-max whitespace-pre"}`} />
-            {:else}<p class="p-4 text-muted-foreground">This file is empty.</p>{/if}
-            {#if preview.next_offset !== null}
-              <Button class="m-3" size="sm" variant="outline" disabled={previewPending} onclick={more}>Show more</Button>
-            {/if}
-          {:else}
-            <p class="p-4 text-muted-foreground">No preview for this kind of file. Download it to open it.</p>
-          {/if}
+          </Pages>
+          {/key}
         </section>
       {:else if listing}
         {#if !wide.current}

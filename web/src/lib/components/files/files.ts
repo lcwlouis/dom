@@ -1,4 +1,4 @@
-// GET /api/files/list, /preview (dom/web/api_files.py).
+// GET /api/files/list, /preview, /pages (dom/web/api_files.py).
 // "guest" is not a folder of the workspace's API: tasks for groups and friends keep their own (GuestFiles).
 export type Area = "workspace" | "projects" | "home" | "guest";
 export type Entry = { name: string; kind: "dir" | "file"; size: number | null; modified: string };
@@ -13,6 +13,14 @@ export type Listing = {
 export type Preview =
   | { kind: "text"; name: string; text: string; offset: number; next_offset: number | null }
   | { kind: "image" | "none"; name: string; size: number; modified: string };
+
+// Where the pictures of a document's pages stand. `key` names the bytes they were drawn from.
+export type Pages =
+  | { state: "none" }
+  | { state: "working" | "preparing" | "unavailable" | "failed"; message: string }
+  | { state: "ready"; key: string; pages: number; more: boolean };
+// The kinds Dom can draw (dom/previews SUFFIXES).
+export const hasPages = (name: string) => /\.(docx|docm|doc|odt|xlsx|xlsm|xls|ods|pptx|pptm|ppt|odp|pdf)$/i.test(name);
 
 export const AREAS: { id: Area; label: string; blurb: string }[] = [
   { id: "workspace", label: "Workspace", blurb: "Shared with Dom and his desktop (it is /workspace there)." },
