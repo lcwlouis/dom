@@ -10,6 +10,7 @@ dependencies = [
     "httpx>=0.28",
     "jinja2",
     "markdown-it-py>=4.3.0",
+    "openpyxl>=3.1.5",
     "pillow>=12.1,<13",
     "pydantic>=2.11",
     "PyJWT[crypto]",

@@ -56,6 +56,8 @@ CHANGED = "That file changed or was replaced after it was read. Nothing was save
 MAX_PDF_BYTES = 10_000_000  # a PDF is not parsed at all above this
 PDF_SECONDS = 30  # wall-clock limit on reading one
 PDF_WORKER = Path(__file__).with_name("pdf_worker.py")
+MAX_SHEET_BYTES = 5_000_000  # an Excel workbook is not opened above this
+SHEET_WORKER = Path(__file__).with_name("sheet_worker.py")
 DOWNLOAD_TIMEOUT = 60  # seconds a document may take to download
 
 TEXT_SUFFIXES = frozenset({
@@ -63,7 +65,8 @@ TEXT_SUFFIXES = frozenset({
     ".html", ".htm", ".rst", ".tex", ".py", ".js", ".ts", ".sh", ".sql", ".ics",
 })
 PDF_SUFFIX = ".pdf"
-READABLE_SUFFIXES = TEXT_SUFFIXES | {PDF_SUFFIX}
+SHEET_SUFFIX = ".xlsx"
+READABLE_SUFFIXES = TEXT_SUFFIXES | {PDF_SUFFIX, SHEET_SUFFIX}
 # A file name can be a target even before the file exists. "Save notes.md as final.md" names two.
 FILE_NAME = re.compile(
     rf"\S\.(?:{'|'.join(sorted(suffix[1:] for suffix in READABLE_SUFFIXES))})(?![a-z0-9_])", re.IGNORECASE,
@@ -303,12 +306,18 @@ class Tree:
         """`read_text`, with the version of the bytes it came from and the whole text's length. None in their place when
         the file is not UTF-8: its text can't be written back without loss."""
         if PurePosixPath(rel).suffix.lower() not in TEXT_SUFFIXES:
-            raise WorkspaceError("I can read text, Markdown, CSV, JSON and PDF files; that type is not one of them.")
+            raise WorkspaceError("I can read text, Markdown, CSV, JSON, PDF and Excel (.xlsx) files; that type is not one of them.")
         fd, info = self._open_file(rel)
         data = self._read_open(fd, info, MAX_TEXT_BYTES)
         text = data.decode("utf-8", errors="replace")
         lossless = text.encode("utf-8") == data
         return _part(PurePosixPath(rel).name, text, offset), (_version(info, data), len(text)) if lossless else None
+
+    def read_versioned(self, rel: str, *, limit: int) -> tuple[bytes, str]:
+        """A file's bytes, and their version for `write_bytes` to replace only that."""
+        fd, info = self._open_file(rel)
+        data = self._read_open(fd, info, limit)
+        return data, _version(info, data)
 
     def _require_version(self, parent: int, name: str, expected: str) -> None:
         try:
@@ -390,7 +399,10 @@ class Tree:
         A supplied version must still match just before the move. A create-only write can never replace a file."""
         if not isinstance(content, str) or len(content) > MAX_WRITE_CHARS:
             raise WorkspaceError(f"Write at most {MAX_WRITE_CHARS // 1000} thousand characters at a time.")
-        data = content.encode("utf-8")
+        return self.write_bytes(rel, content.encode("utf-8"), expected, create_only=create_only)
+
+    def write_bytes(self, rel: str, data: bytes, expected: str | None = None, *, create_only: bool = False) -> int:
+        """`write_text` for bytes that are already made, with the same care."""
         with self._entry(rel, create_parents=expected is None, write=True) as (parent, name):
             if name.startswith(".") or len(name) > MAX_NAME:
                 raise WorkspaceError("Choose a plain file name.")
@@ -493,19 +505,23 @@ def _part(name: str, text: str, offset: object) -> dict:
 
 
 async def read_document(tree: Tree, rel: str, offset: int = 0) -> dict:
-    """`Tree.read_text` for any readable type. A PDF is untrusted input that can cost a parser unbounded time and memory,
-    so it is parsed in a separate process with memory and CPU limits, a wall-clock timeout and a cap on its output,
+    """`Tree.read_text` for any readable type. A PDF or a workbook is untrusted input that can cost a parser unbounded
+    time and memory, so it is parsed in a separate process with memory and CPU limits, a wall-clock timeout and a cap on its output,
     and the process is killed if the timeout passes or the caller is cancelled."""
-    if PurePosixPath(rel).suffix.lower() != PDF_SUFFIX:
+    suffix = PurePosixPath(rel).suffix.lower()
+    if suffix not in (PDF_SUFFIX, SHEET_SUFFIX):
         return await asyncio.to_thread(tree.read_text, rel, offset)
-    name, data = await asyncio.to_thread(tree.read_bytes, rel, limit=MAX_PDF_BYTES)  # the size is checked before parsing
+    read, limit = (_pdf_text, MAX_PDF_BYTES) if suffix == PDF_SUFFIX else (_sheet_text, MAX_SHEET_BYTES)
+    name, data = await asyncio.to_thread(tree.read_bytes, rel, limit=limit)  # the size is checked before parsing
     offset = max(0, offset) if isinstance(offset, int) else 0
-    return _part(name, await _pdf_text(data, offset + READ_CHARS + 1), offset)  # one more, to know there is more
+    return _part(name, await read(data, offset + READ_CHARS + 1), offset)  # one more, to know there is more
 
 
-async def _pdf_text(data: bytes, wanted: int) -> str:
+async def _in_worker(script: Path, args: tuple[str, ...], data: bytes, slow: str) -> tuple[int, bytes]:
+    """Run a reader of untrusted files on `data` and return how it ended and what it wrote. `slow` is what is said when
+    it takes too long."""
     process = await asyncio.create_subprocess_exec(
-        sys.executable, "-I", str(PDF_WORKER), str(wanted),
+        sys.executable, "-I", str(script), *args,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env={},
     )
     try:
@@ -513,19 +529,50 @@ async def _pdf_text(data: bytes, wanted: int) -> str:
             async with asyncio.timeout(PDF_SECONDS):
                 out, _ = await process.communicate(data)
         except TimeoutError:
-            raise WorkspaceError("Reading that PDF took too long, so I stopped.") from None
+            raise WorkspaceError(slow) from None
     finally:
         if process.returncode is None:  # a timeout, a cancel or any other way out: nothing is left running
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             await asyncio.shield(process.wait())
-    if process.returncode == 0:
+    return process.returncode, out
+
+
+async def _sheet_text(data: bytes, wanted: int) -> str:
+    code, out = await _in_worker(SHEET_WORKER, ("read", str(wanted)), data, "Reading that workbook took too long, so I stopped.")
+    if code == 0:
         return out.decode("utf-8", errors="replace")
-    if process.returncode == 3:
+    raise _sheet_error(code, out)
+
+
+def _sheet_error(code: int, out: bytes) -> WorkspaceError:
+    if code == 6:
+        return WorkspaceError(out.decode("utf-8", errors="replace")[:600])
+    if code == 3:
+        return WorkspaceError("That workbook is empty.")
+    log.warning("could not open a workbook (the reader ended with %s)", code)
+    return WorkspaceError("I could not open that workbook. It may be password-protected or damaged.")
+
+
+async def fill_sheet(data: bytes, cells: object, sheet: object) -> tuple[bytes, dict]:
+    """The workbook with these cells set, and what its saved rows now say. Everything else in it is kept."""
+    order = json.dumps({"cells": cells, "sheet": sheet}).encode() + b"\n"
+    code, out = await _in_worker(SHEET_WORKER, ("fill",), order + data, "Filling in that workbook took too long, so I stopped.")
+    if code != 0:
+        raise _sheet_error(code, out)
+    head, _, filled = out.partition(b"\n")
+    return filled, json.loads(head)
+
+
+async def _pdf_text(data: bytes, wanted: int) -> str:
+    code, out = await _in_worker(PDF_WORKER, (str(wanted),), data, "Reading that PDF took too long, so I stopped.")
+    if code == 0:
+        return out.decode("utf-8", errors="replace")
+    if code == 3:
         raise WorkspaceError("That PDF has no text I can read (it may be scanned pages).")
-    if process.returncode == 4:
+    if code == 4:
         raise WorkspaceError("That PDF is password-protected.")
-    log.warning("could not read a PDF (the reader ended with %s)", process.returncode)
+    log.warning("could not read a PDF (the reader ended with %s)", code)
     raise WorkspaceError("I could not read the text of that PDF.")
 
 

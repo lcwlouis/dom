@@ -31,7 +31,7 @@ JOURNALED: dict[str, frozenset[str]] = {
     "between_chats": frozenset({"add", "remove", "drop"}),
     "jobs": frozenset({"pause", "resume"}),
     "goals": frozenset({"create", "update", "set_status", "note", "link_reminder", "unlink_reminder"}),
-    "files": frozenset({"write", "move", "delete"}),
+    "files": frozenset({"write", "fill", "send", "move", "delete"}),
     "calendar": frozenset({"create_calendar", "add", "move", "delete"}),
     "message_chat": frozenset({"run"}),
 }

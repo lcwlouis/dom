@@ -122,6 +122,8 @@ class FileReads:
     edit: FileView | None = None
     # Once a named file is in view, spelling out a path cannot bypass a refusal or switch to another file.
     request: tuple | None = field(default=None, repr=False)
+    # The Excel form in hand, as (path, new name): a second fill often leaves both out.
+    form: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)

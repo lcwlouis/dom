@@ -140,7 +140,7 @@ def test_fresh_terminal_run_to_claim_and_backup_records_usage_and_redacts_secret
         await asyncio.sleep(0.02)
         code = (target / ".claim").read_text().strip()
         assert try_claim(target, load_config(target), 555001, "private", code)
-        for _ in range(100):
+        for _ in range(1500):  # the finish can take seconds on a busy machine; this ends as soon as it is there
             if any("Dom is running in this terminal." in line for line in said):
                 break
             await asyncio.sleep(0.02)

@@ -406,10 +406,10 @@ container and a remote desktop host never do. The browser profile stays outside 
   limit, from the bytes the page sent: it goes to Telegram as a document with the 🖥 mirror caption and is saved
   before the message is recorded, so Dom's turn already sees where it is. The desktop's own task prompt says
   `/workspace` is shared.
-- **File tools.** In the owner DM only, `files` has `list`, `read`, `write`, `move` and `delete`. `read` returns
+- **File tools.** In the owner DM only, `files` has `list`, `read`, `write`, `fill`, `send`, `move` and `delete`. `read` returns
   text, Markdown, CSV, JSON and similar text files, and PDF text (extracted with
   [`pypdf`](https://pypi.org/project/pypdf/), a small pure-Python library added for this: nothing else in Dom reads
-  PDFs), twelve thousand characters at a time with the offset of the next part. What it returns is fenced as untrusted data.
+  PDFs), and Excel sheets (`.xlsx`), twelve thousand characters at a time with the offset of the next part. What it returns is fenced as untrusted data.
   Writes are at most a million characters, a workspace holds at most 500 MB, and `private/`, `.env`, `state.db` and the
   rest of the home are not under the folder, so they cannot be named.
 - **Changing a file you name.** When your message asks for a change to one named text file and Dom has read all of it for that
@@ -421,6 +421,17 @@ container and a remote desktop host never do. The browser profile stays outside 
   check applies even if the model repeats the path. To make a separate copy, name both the source and a new
   destination, including its folder. Dom leaves an existing destination alone, even if someone created it
   while he was preparing the copy.
+- **Excel forms.** Dom can fill in a copy of an Excel form, such as last month's timesheet, and save it under a new
+  name. The layout, pictures, drop-downs and totals stay, and your original is never replaced. He then reads the saved
+  file back. Code points out a total that leaves out a neighbouring cell, and a date still in another month. He can only
+  write values and plain totals, and only choices a drop-down allows. A workbook with macros, form controls, shapes or a
+  signature is refused, since saving it would lose them. Some previews on a phone show totals only once the file has
+  been opened in a spreadsheet app. Workbooks go up to 5 MB and are read in a separate process, like PDFs, with
+  [`openpyxl`](https://pypi.org/project/openpyxl/).
+- **Getting a file.** Ask Dom to send you a file and it arrives in your DM, with a button to the Files page when your
+  dashboard has a public address.
+- **Your own files.** Groups and friends can read `shared/` when that setting is on, so Dom saves your files elsewhere
+  unless you ask him to share one.
 - **Links and tricks.** The desktop runs untrusted web content and can leave anything in `/workspace`, so every path
   is walked one directory at a time without following links (`O_NOFOLLOW` against the directory just opened), and only
   regular files and directories are touched. `..`, absolute and hidden paths are refused; links, pipes and devices are

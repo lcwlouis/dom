@@ -47,7 +47,7 @@ class FakeBot:
 
     async def send_document(self, chat_id, document, **kw):
         self._next_id += 1
-        self.calls.append(("document", chat_id, (document.filename, document.data.decode()), kw))
+        self.calls.append(("document", chat_id, (document.filename, document.data.decode(errors="replace")), kw))
         return SimpleNamespace(message_id=self._next_id)
 
     async def set_message_reaction(self, chat_id, message_id, reaction=None, **kw):
