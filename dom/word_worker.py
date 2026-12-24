@@ -436,9 +436,7 @@ def write_inline(paragraph, token, *, bold=False) -> None:
         elif kind == "link_close":
             text = f" ({link})" if link and link.removeprefix("mailto:") != shown else ""
             link = ""
-        elif kind == "softbreak":
-            text = " "
-        elif kind == "hardbreak":
+        elif kind in ("softbreak", "hardbreak"):  # a sign-off is written on lines of its own, and means them
             paragraph.add_run().add_break()
         elif kind == "image":
             text = f"{child.content} ({child.attrGet('src')})"

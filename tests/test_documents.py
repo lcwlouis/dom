@@ -363,6 +363,11 @@ async def test_a_pdf_form_warns_of_letters_a_viewer_may_leave_out(make_app):
     assert "may not show" not in await files(app, fill("f.pdf", {"full_name": "Zoë"}, to="b.pdf"))
 
 
+async def test_lines_written_apart_stay_apart():
+    made, _ = await workspace.make_document("Thank you.\n\nBest regards,\nAlex\nUnit 1")
+    assert Document(BytesIO(made)).paragraphs[1].text == "Best regards,\nAlex\nUnit 1"
+
+
 async def test_what_needs_a_converter_is_refused_in_one_sentence(make_app):
     app = make_app()
     home = ensure_workspace(app.home.root)
