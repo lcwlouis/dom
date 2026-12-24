@@ -303,7 +303,7 @@ def fill(data, order):
 
 def formula(spot, text, sheets) -> None:
     """Refuse a formula that holds anything but what `TOKEN` and `FUNCTIONS` allow."""
-    at = 1
+    at, depth = 1, 0
     while at < len(text):
         found = TOKEN.match(text, at)
         sheet = found and found["sheet"]
@@ -311,7 +311,13 @@ def formula(spot, text, sheets) -> None:
                 or (sheet and sheet[:-1].strip("'").replace("''", "'").casefold() not in sheets)):
             raise Refused(f"{spot}: a formula may use only {', '.join(sorted(FUNCTIONS))} and plain arithmetic on cells of "
                           "this workbook. Write the value itself instead.")
+        if found["call"] or found.group().strip() in ("(", ")"):
+            depth += -1 if found.group() == ")" else 1
+            if depth < 0:
+                break
         at = found.end()
+    if depth or len(text) == 1:
+        raise Refused(f"{spot}: that formula is cut short. In CSV, put a formula that has a comma in double quotes.")
 
 
 def make(text):

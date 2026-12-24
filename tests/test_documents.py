@@ -194,7 +194,7 @@ async def test_csv_becomes_a_workbook_with_real_values(make_app):
     app = make_app()
     home = ensure_workspace(app.home.root)
     content = ('## Hours\nDay,Start,Hours,Note\n2026-05-01,0830,8,"tea, then work"\n2026-05-02,0900,6.5,\nTotal,,=SUM(C2:C3),\n'
-               "## Sum\nTotal hours\n=ROUND(Hours!C4*2,0)\n")
+               "## Sum\nTotal hours\n"=ROUND(Hours!C4*2,0)"\n")
     answer = await files(app, {"action": "write", "path": "h.xlsx", "content": content})
     assert answer.startswith("ok: wrote h.xlsx") and "A2=2026-05-01 Fri | B2=0830 | C2=8" in answer
     assert "(now 14.5)" in answer
@@ -208,7 +208,7 @@ async def test_csv_becomes_a_workbook_with_real_values(make_app):
 
 @pytest.mark.parametrize("cell", [
     '=HYPERLINK("http://example.org")', '=WEBSERVICE("http://example.org")', "=cmd|'/c x'!A1", "=[1]Sheet1!A1",
-    "='[x.xlsx]a'!A1", "=Other!A1", "=DDE(1)", "=IMPORTDATA(A1)", "=myName+1", "=SUM(A1)+INDIRECT(B1)",
+    "='[x.xlsx]a'!A1", "=Other!A1", "=DDE(1)", "=IMPORTDATA(A1)", "=myName+1", "=SUM(A1)+INDIRECT(B1)", "=", "=SUM(A1", "=A1)+(B1",
 ])
 async def test_a_formula_that_could_reach_out_is_refused(make_app, cell):
     app = make_app()
