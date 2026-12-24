@@ -21,7 +21,9 @@
   let busy = $state(false);
   let deleting = $state<{ token: string; task: string | null; name: string | null } | null>(null);
 
-  const raw = (token: string, name: string, download = false) => `/api/guest-files/raw?token=${token}&name=${encodeURIComponent(name)}${download ? "&download=true" : ""}`;
+  // A download link ends in the file's own name: a phone's browser asks about the file by the link's last part.
+  const raw = (token: string, name: string, download = false) =>
+    `/api/guest-files/raw${download ? `/${encodeURIComponent(name)}` : ""}?token=${token}&name=${encodeURIComponent(name)}${download ? "&download=true" : ""}`;
   const size = (bytes: number) => (bytes < 1000 ? `${bytes} B` : bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
   const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const count = (tasks: Task[]) => tasks.reduce((sum, item) => sum + item.files.length, 0);

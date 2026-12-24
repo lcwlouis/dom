@@ -468,6 +468,8 @@ async def test_the_dashboard_lists_serves_and_deletes_guest_screenshots_apart_fr
         )
         download = await client.get("/api/guest-files/raw", params={"token": token, "name": "1-front.png", "download": "true"})
         assert download.headers["content-type"] == "application/octet-stream" and "attachment" in download.headers["content-disposition"]
+        named = await client.get("/api/guest-files/raw/1-front.png", params={"token": token, "name": "1-front.png", "download": "true"})
+        assert (named.status_code, named.headers["content-disposition"]) == (200, download.headers["content-disposition"])
         assert (await client.get("/api/guest-files/raw", params={"token": token, "name": "../x.png"})).status_code in (404, 422)
         assert (await client.get("/api/guest-files/raw", params={"token": str(task_id), "name": "1-front.png"})).status_code in (404, 422)
         # The workspace's own API cannot reach these pictures, and the pictures' API cannot reach the workspace.

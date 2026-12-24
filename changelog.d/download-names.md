@@ -1,0 +1,1 @@
+- **Downloads keep their own name on a phone.** An iPhone asked whether to download "raw" or "export"; it now names the file.

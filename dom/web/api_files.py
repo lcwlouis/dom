@@ -115,6 +115,8 @@ async def preview_file(
         raise _refused(error) from None
 
 
+# A download link ends in the file's own name (`shown`), as a phone's browser asks about the file by the link's last part.
+@router.get(PREFIX + "/raw/{shown}")
 @router.get(PREFIX + "/raw")
 async def raw_file(
     request: Request, area: Area = "workspace", path: str = Query(..., max_length=1000), download: bool = False,

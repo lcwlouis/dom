@@ -407,7 +407,8 @@ async def test_export_route_is_owner_only_logs_an_event_and_returns_the_zip(make
     seed_home(app.home.root)
     async with browser(app) as client:
         assert (await client.get("/api/memory/export", headers={"Authorization": ""})).status_code == 403
-        response = await client.get("/api/memory/export")
+        assert (await client.get("/api/memory/export/dom-memory.zip", headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
+        response = await client.get("/api/memory/export/dom-memory.zip")
     assert response.status_code == 200 and response.headers["content-type"] == "application/zip"
     assert "attachment" in response.headers["content-disposition"]
     assert ".env" not in names(response.content) and "private/USER.md" in names(response.content)

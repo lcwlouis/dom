@@ -58,7 +58,8 @@ def _today(app) -> date:
     return app.dispatch.now().astimezone(ZoneInfo(app.config.timezone)).date()
 router = APIRouter()
 PREFIX = "/api/memory"
-GUARDED_GETS = {f"{PREFIX}/export", f"{PREFIX}/index/estimate", f"{PREFIX}/index/progress"} | api_layered.GUARDED_GETS
+EXPORT_FILE = f"{PREFIX}/export/dom-memory.zip"  # the link ends in a file name, as in api_files.py
+GUARDED_GETS = {f"{PREFIX}/export", EXPORT_FILE, f"{PREFIX}/index/estimate", f"{PREFIX}/index/progress"} | api_layered.GUARDED_GETS
 JSON_POSTS = {
     f"{PREFIX}/save", f"{PREFIX}/soul", f"{PREFIX}/import", f"{PREFIX}/import-preview", f"{PREFIX}/import-review", f"{PREFIX}/proposal",
     f"{PREFIX}/index/confirm", f"{PREFIX}/index/cancel", f"{PREFIX}/organize-retry",
@@ -448,6 +449,7 @@ async def decide_memory_proposal(request: Request) -> dict:
             **await _waiting(app)}
 
 
+@router.get(EXPORT_FILE)
 @router.get(PREFIX + "/export")
 async def export_memory(request: Request) -> Response:
     """All of Dom's memory as a zip: owner-only, built off the event loop, and noted as an owner event."""

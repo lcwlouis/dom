@@ -92,7 +92,7 @@
       {#if parts.some((part) => part.truncated)}<Badge variant="secondary">Cut to the size cap</Badge>{/if}
       {#if turnId !== null}
         <span class="ml-auto">
-          <IconButton label="Export this turn's trace as JSON" icon={Download} href={`/api/traces/turn/${turnId}/export`} download="" variant="outline" />
+          <IconButton label="Export this turn's trace as JSON" icon={Download} href={`/api/traces/turn/${turnId}/export/dom-trace-turn-${turnId}.json`} download="" variant="outline" />
         </span>
       {/if}
     </div>

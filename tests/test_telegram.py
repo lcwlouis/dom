@@ -352,7 +352,7 @@ async def test_model_failure_does_not_crash_handler(make_app):
     app = make_app()
 
     def boom(request):
-        return httpx.Response(401)
+        return httpx.Response(400)  # a refused key (401) is told to the owner: tests/test_escalation.py
 
     await go_online(app, OWNER)
     async with httpx.AsyncClient(transport=httpx.MockTransport(boom)) as http:
