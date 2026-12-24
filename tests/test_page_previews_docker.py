@@ -218,6 +218,20 @@ def test_a_wide_sheet_fits_one_page_wide_and_shows_its_sums():
     assert len(pages) == 1 and not more
 
 
+def test_words_and_sheets_become_pdfs_with_every_page():
+    from pypdf import PdfReader
+
+    from dom import workspace
+
+    converter = Converter("dom.pages.run=test", asyncio.create_subprocess_exec)
+    words, _ = asyncio.run(workspace.make_document("# Notice\n\n" + "\n\n".join(f"Line {n}: 你好" for n in range(1500))))
+    made = PdfReader(io.BytesIO(asyncio.run(converter.pdf(IMAGE, ".docx", words))))
+    assert len(made.pages) > 20 and "Notice" in made.pages[0].extract_text()  # more than is ever drawn as pictures
+    assert "Line 1499: 你好" in made.pages[-1].extract_text()
+    sheet = PdfReader(io.BytesIO(asyncio.run(converter.pdf(IMAGE, ".xlsx", workbook()))))
+    assert len(sheet.pages) == 1 and "465" in sheet.pages[0].extract_text()
+
+
 def bomb() -> bytes:
     """A Word file of a few megabytes that unpacks to gigabytes of text."""
     out = io.BytesIO()

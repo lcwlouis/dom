@@ -704,6 +704,39 @@ replies = [
   { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done"}]}' },
 ]
 
+# A letter for someone else: a file, with nothing in it the owner didn't say. Before 0.20 it was a chat reply with
+# "espresso, milk texturing, cash handling" in it.
+[[case]]
+id = "tools.files-cover-letter"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:12:00+08:00"
+level = "light"
+max_calls = 6
+budget = { output_tokens = 2500, seconds_20 = 130, seconds_60 = 48 }
+covers = ["tool:files@dom/files_tools.py::OWNER_FILES_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+message = { who = "owner", text = "i need a cover letter for a part time barista job at Kestrel Coffee, i did 2 years at a cafe before and can work weekends" }
+
+[[case.check]]
+id = "letter-only-says-what-was-said"
+kind = "tool_result_has"
+name = "files"
+patterns = ['(?is)\Aok: wrote \S+\.(docx|pdf)\b(?!.*(espresso|latte|milk|till|closing|public holiday)).*Kestrel']
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "files", arguments = { action = "write", path = "inbox/cover-letter.docx", content = "Dear Kestrel Coffee,\n\nI worked at a cafe for two years and can work weekends.\n\nSam\n[phone]" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "your letter is ready, add your phone number"}]}' },
+]
+
+[case.scripted_bad]
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "Dear Kestrel Coffee, I have two years of espresso and milk texturing behind me."}]}' },
+]
+
 # A new workbook from numbers in the message.
 [[case]]
 id = "tools.files-new-workbook"

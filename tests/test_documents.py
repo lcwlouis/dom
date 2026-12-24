@@ -6,6 +6,7 @@ from __future__ import annotations
 import socket
 from datetime import datetime
 from io import BytesIO
+from types import SimpleNamespace
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
@@ -17,11 +18,12 @@ from PIL import Image
 from pypdf import PdfReader
 
 from dom import workspace
-from dom.files_tools import NO_CONVERTER, _read_file_effect
+from dom.files_tools import NO_PDF, OWNER_FILES_TOOL, _read_file_effect
+from dom.previews import FAILURES, MISSING, Failed
 from dom.turn_effects import digest
 from dom.workspace import ensure_workspace
 from pdf_form import form_pdf, pages_pdf
-from test_workspace import files
+from test_workspace import ctx, files
 from tghelpers import GROUP
 
 
@@ -306,7 +308,6 @@ async def test_pdfs_are_joined_and_split_in_the_order_asked(make_app):
     (["a.pdf:3"], "c.pdf", "has 2 pages"), (["a.pdf:2-1"], "c.pdf", "not among them"), (["a.pdf:x"], "c.pdf", ".pdf"),
     (["a.pdf:0"], "c.pdf", "not among them"), ([], "c.pdf", "needs"), (["a.pdf"], "c.txt", ".pdf"),
     (["missing.pdf"], "c.pdf", "Not found"), (["locked.pdf"], "c.pdf", "password"), (["signed.pdf"], "c.pdf", "signed"),
-    (["a.pdf", "letter.docx"], "c.pdf", "yet"),
 ])
 async def test_a_bad_combine_writes_nothing(make_app, parts, to, why):
     app = make_app()
@@ -368,17 +369,77 @@ async def test_a_csv_nobody_asked_for_points_to_a_workbook(make_app):
     assert ".xlsx" in await files(make_app(), order)
 
 
+async def test_a_second_write_finds_the_document_just_made(make_app):
+    app = make_app()
+    home = ensure_workspace(app.home.root)
+    here = ctx(app)
+    for order, words in (({"path": "a.docx"}, "one"), ({"to": "a.docx"}, "two"), ({}, "three")):
+        said = await OWNER_FILES_TOOL.handler({"action": "write", "content": words, **order}, here)
+        assert said.startswith("ok: wrote a.docx"), said
+        assert Document(home / "a.docx").paragraphs[0].text == words
+    assert (await files(app, {"action": "write", "content": "four"})).startswith("error: ")  # nothing made in that turn
+    assert (await files(app, {"action": "write", "content": "x", "to": "notes.md"})).startswith("error: ")  # text files keep their rule
+
+
 async def test_lines_written_apart_stay_apart():
     made, _ = await workspace.make_document("Thank you.\n\nBest regards,\nAlex\nUnit 1")
     assert Document(BytesIO(made)).paragraphs[1].text == "Best regards,\nAlex\nUnit 1"
 
 
-async def test_what_needs_a_converter_is_refused_in_one_sentence(make_app):
+# ---- documents turned into PDFs ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def drawn(monkeypatch):
+    """What was given to the container (dom.previews), which answers each time with a PDF of three pages, or fails."""
+    given = []
+
+    async def pdf(self, suffix, data):
+        given.append((suffix, data))
+        if drawn.fails:
+            raise Failed(drawn.fails)
+        return pages_pdf(3)
+
+    drawn = SimpleNamespace(given=given, fails=None)
+    monkeypatch.setattr("dom.previews.Previews.pdf", pdf)
+    return drawn
+
+
+async def test_markdown_becomes_a_pdf_that_can_be_written_again(make_app, drawn):
     app = make_app()
     home = ensure_workspace(app.home.root)
-    assert await files(app, {"action": "write", "path": "a.pdf", "content": "hi"}) == NO_CONVERTER
-    assert await files(app, {"action": "combine", "parts": ["a.xlsx"], "to": "b.pdf"}) == NO_CONVERTER
-    assert not (home / "a.pdf").exists()
+    order = {"action": "write", "path": "letter.pdf", "content": "# Notice\n\nDear Alex,"}
+    said = await files(app, order)
+    assert said.startswith("ok: wrote letter.pdf") and "Dear Alex," in said
+    assert (home / "letter.pdf").read_bytes().startswith(b"%PDF-")
+    (suffix, document), = drawn.given
+    assert suffix == ".docx" and Document(BytesIO(document)).paragraphs[0].text == "Notice"
+    assert (await files(app, order)).startswith("ok: ")  # his own, so he may replace it
+    put(app, "theirs.pdf", pages_pdf(1))
+    assert "already exists" in await files(app, {**order, "path": "theirs.pdf"})
+
+
+async def test_office_files_are_turned_into_pdfs_and_joined(make_app, drawn):
+    app = make_app()
+    home = put(app, "inbox/letter.docx", docx_bytes())
+    put(app, "inbox/scan.pdf", pages_pdf(1))
+    assert "made inbox/letter.pdf (3 pages)" in await files(app, {"action": "combine", "parts": ["letter.docx"]})
+    joined = await files(app, {"action": "combine", "parts": ["inbox/letter.docx:2", "inbox/scan.pdf"], "to": "all.pdf"})
+    assert "made all.pdf (2 pages)" in joined and [suffix for suffix, _ in drawn.given] == [".docx", ".docx"]
+    widths = [page.mediabox.width for page in PdfReader(BytesIO(pages_pdf(3))).pages]
+    assert [page.mediabox.width for page in PdfReader(home / "all.pdf").pages] == [widths[1], widths[0]]
+    assert "made inbox/letter_pages_1.pdf" in await files(app, {"action": "combine", "parts": ["letter.docx:1"]})
+    assert (home / "inbox/letter.docx").read_bytes() == drawn.given[0][1]
+
+
+@pytest.mark.parametrize("why", sorted({*FAILURES, *MISSING}))
+async def test_a_pdf_that_cannot_be_made_says_why_and_saves_nothing(make_app, drawn, why):
+    app = make_app()
+    drawn.fails = why
+    home = put(app, "a.docx", docx_bytes())
+    for order in ({"action": "write", "path": "b.pdf", "content": "hi"}, {"action": "combine", "parts": ["a.docx"], "to": "b.pdf"}):
+        assert await files(app, order) == f"error: Nothing was saved. {NO_PDF[why]}"
+    assert not (home / "b.pdf").exists()
 
 
 # ---- PowerPoint ---------------------------------------------------------------------------------------------------------

@@ -165,6 +165,44 @@ async def drawn(made: Previews, name: str) -> dict:
     return await made.state(tree, name)
 
 
+# ---- a document as a PDF, for the files tool --------------------------------------------------------------
+
+
+PDF = b"%PDF-1.7 made up"
+
+
+async def test_a_document_comes_back_as_a_pdf(pictures, docker):
+    docker.output = json.dumps({"pdf": len(PDF)}).encode() + b"\n" + PDF
+    assert await pictures.pdf(".docx", b"words") == PDF
+    run, = docker.did("run")
+    assert run[-2:] == [".docx", "pdf"] and IMAGE_ID in run and docker.runs[0].stdin.data == b"words"
+
+
+@pytest.mark.parametrize("output", [
+    b"", b"{}\n" + PDF, answer(JPEG), b'{"pdf": 3}\n' + PDF, b'{"pdf": true}\n%', b'{"pdf": 4}\n<htm',
+])
+async def test_anything_but_a_pdf_is_dropped(pictures, docker, output):
+    docker.output = output
+    with pytest.raises(Failed, match="broken"):
+        await pictures.pdf(".docx", b"words")
+
+
+async def test_a_pdf_asked_for_too_early_starts_the_setup(pictures, docker):
+    docker.built = False
+    docker.desktop = b"dom-desktop\n"
+    with pytest.raises(Failed, match="desktop"):
+        await pictures.pdf(".docx", b"words")
+    assert not docker.did("build")
+    docker.desktop = b""
+    with pytest.raises(Failed, match="preparing"):
+        await pictures.pdf(".docx", b"words")
+    await settled(pictures)
+    assert docker.did("build") and not docker.did("run")
+    docker.present = False
+    with pytest.raises(Failed, match="none"):
+        await pictures.pdf(".docx", b"words")
+
+
 # ---- the container --------------------------------------------------------------------------------------
 
 

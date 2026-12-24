@@ -215,6 +215,10 @@ async def sheet(app: App, scope: Scope, tools: list[Tool]) -> str:
         lines.append(f"T3 bridge: {'off' if app.t3 is None else 'on'}")
         lines.append("names: when the owner asks to be called, or to call someone, by another name, set_preferred_name "
                      "is the only way the name changes (he confirms with a tap); a reply or a note alone changes nothing")
+        # The home model otherwise answers "write me a cover letter" in the chat, with experience the owner never named.
+        lines.append("writing for others: a letter, minutes, an application or anything else the owner will pass on is a "
+                     ".docx or .pdf file you write and send here, not a chat reply. Say only what the owner told you, and put [phone] or "
+                     "the like where something is missing")
         # Only while sharing is on with a chat turned on: it flips rarely, so the cached prefix stays stable (PAC §6.3).
         if (active := getattr(app, "active_context", None)) is not None and (line := active.capability_line()):
             lines.append(line)
