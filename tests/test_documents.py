@@ -363,6 +363,11 @@ async def test_a_pdf_form_warns_of_letters_a_viewer_may_leave_out(make_app):
     assert "may not show" not in await files(app, fill("f.pdf", {"full_name": "Zoë"}, to="b.pdf"))
 
 
+async def test_a_csv_nobody_asked_for_points_to_a_workbook(make_app):
+    order = {"action": "write", "path": "a.csv", "content": "a,b\n1,2\n"}
+    assert ".xlsx" in await files(make_app(), order)
+
+
 async def test_lines_written_apart_stay_apart():
     made, _ = await workspace.make_document("Thank you.\n\nBest regards,\nAlex\nUnit 1")
     assert Document(BytesIO(made)).paragraphs[1].text == "Best regards,\nAlex\nUnit 1"

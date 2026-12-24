@@ -86,6 +86,11 @@ MADE_CHECK = (
     "This is what the saved file reads as. Check it against the owner's words; to change it, write the same path again "
     "with the whole content. When it is right, send it with action \"send\"."
 )
+# The home model writes a .csv for "make me a spreadsheet" about one time in three, whatever the description says.
+NOT_CSV = (
+    "The owner didn't ask for a .csv. If they want a spreadsheet, write the same content to a path ending in .xlsx and "
+    "use that one: it keeps its layout and adds up."
+)
 # Making a PDF from words, and joining or turning an Office file into one, wait for a converter: the one refusal for both.
 NO_CONVERTER = (
     "error: Nothing was saved. I can't make a PDF from text or from a Word, Excel or PowerPoint file yet. Write a .docx "
@@ -242,6 +247,8 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
             kind = await asyncio.to_thread(tree.delete, path)
             line = f"deleted the {kind} {path}"
         await app.store.checkpoint_effect("files", {"line": f"ok: {line}"})
+        if action == "write" and _suffix(path) == ".csv" and "csv" not in "\n".join(ctx.owner_texts or ()).casefold():
+            line += f"\n{NOT_CSV}"
         return f"ok: {line}"
     except WorkspaceError as error:
         if pending_write and not isinstance(error, workspace.WriteUnconfirmed):
