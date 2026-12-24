@@ -194,7 +194,7 @@ async def test_csv_becomes_a_workbook_with_real_values(make_app):
     app = make_app()
     home = ensure_workspace(app.home.root)
     content = ('## Hours\nDay,Start,Hours,Note\n2026-05-01,0830,8,"tea, then work"\n2026-05-02,0900,6.5,\nTotal,,=SUM(C2:C3),\n'
-               "## Sum\nTotal hours\n"=ROUND(Hours!C4*2,0)"\n")
+               "## Sum\nTotal hours\n\"=ROUND(Hours!C4*2,0)\"\n")
     answer = await files(app, {"action": "write", "path": "h.xlsx", "content": content})
     assert answer.startswith("ok: wrote h.xlsx") and "A2=2026-05-01 Fri | B2=0830 | C2=8" in answer
     assert "(now 14.5)" in answer
