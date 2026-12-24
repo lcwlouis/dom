@@ -91,6 +91,11 @@ class WriteUnconfirmed(WorkspaceError):
     """The final link or rename failed without a definite answer. Keep the recovery checkpoint."""
 
 
+# Told of every file saved or deleted through a Tree, as (the tree's root, the path below it, whether it is there now):
+# what Dom keeps about a file (the pictures of its pages, dom.previews) follows it. Called in whatever thread did it.
+watchers: list[Callable[[Path, str, bool], None]] = []
+
+
 def workspace_dir(home: Path) -> Path:
     return Path(home) / WORKSPACE_DIR
 
@@ -306,6 +311,23 @@ class Tree:
                 raise WorkspaceError(f"That file is larger than {limit // 1_000_000} MB.")
             return handle.read(limit + 1)[:limit]
 
+    def digest(self, rel: str, seen: dict[tuple, str]) -> str:
+        """The sha256 of a regular file's bytes. `seen` saves reading a file again that has not been touched."""
+        fd, info = self._open_file(rel)
+        stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if (known := seen.get(stamp)) is not None:
+            os.close(fd)
+            return known
+        found = hashlib.sha256(self._read_open(fd, info, MAX_FILE_BYTES)).hexdigest()
+        if len(seen) >= MAX_WALK:
+            seen.clear()
+        seen[stamp] = found
+        return found
+
+    def _told(self, rel: str, there: bool) -> None:
+        for watcher in watchers:
+            watcher(self.root, rel, there)
+
     def read_text(self, rel: str, offset: int = 0) -> dict:
         """The text of a text, Markdown, CSV or JSON file, `READ_CHARS` at a time from `offset`. A PDF goes through
         `read_document`, which parses it in a process of its own."""
@@ -443,6 +465,7 @@ class Tree:
                 if create_only and isinstance(error, FileExistsError):
                     raise WorkspaceError("That file exists. Read it before replacing it.") from None
                 raise WriteUnconfirmed("Could not confirm that save. Check the file before trying again.") from None
+        self._told(PurePosixPath(rel).as_posix(), True)
         return len(data)
 
     def save_new(self, folder: str, name: str | None, data: bytes) -> str:
@@ -469,7 +492,9 @@ class Tree:
             finally:
                 with contextlib.suppress(OSError):
                     os.unlink(temporary, dir_fd=parent)
-        return "/".join((*parts, candidate))
+        saved = "/".join((*parts, candidate))
+        self._told(saved, True)
+        return saved
 
     def move(self, source: str, target: str) -> None:
         with self._entry(source, write=True) as (from_dir, from_name), \
@@ -497,6 +522,7 @@ class Tree:
             try:
                 if stat.S_ISREG(info.st_mode):
                     os.unlink(name, dir_fd=parent)
+                    self._told(PurePosixPath(rel).as_posix(), False)
                     return "file"
                 if stat.S_ISDIR(info.st_mode):
                     os.rmdir(name, dir_fd=parent)

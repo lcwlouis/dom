@@ -15,7 +15,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from dom import projects, release, workspace
+from dom import previews, projects, release, workspace
 from dom.plugins import uploads
 from dom.web import login
 
@@ -192,6 +192,8 @@ def _home_files(tar: tarfile.TarFile, home: Path, folder: Path, destination: Pat
             continue
         if folder == home and name in (workspace.WORKSPACE_DIR, projects.PROJECTS_DIR):
             _archive_workspace(tar, home, name)  # the desktop writes there: walked by descriptors, not by name
+            continue
+        if folder == home and name == previews.FOLDER:  # pictures of the owner's documents; drawn again when wanted
             continue
         if folder == home and name == uploads.FOLDER:  # friends' uploads to plugin pages: never in backups (spec §7)
             continue

@@ -134,6 +134,24 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_build_page_images(home: Path) -> int:
+    """`dom build-page-images`: build the image that draws document pages now, instead of waiting for Dom to."""
+    from dom.previews import FOLDER, image
+
+    if not home.is_dir():
+        print("build-page-images failed: that home does not exist.")
+        return 1
+    found = asyncio.run(image.build(home / FOLDER, force=True, show=True))
+    print({
+        "ready": "Ready. Documents on the Files page now show their pages.",
+        "docker": "Docker isn't installed or isn't running here.",
+        "busy": "It is already being built. Try again in a few minutes.",
+        "desktop": "A desktop is running. Stop it first, then try again.",
+        "disk": "There is too little free disk space. This needs 4 GB free while it is set up, and keeps about 1 GB.",
+    }.get(found, "The build failed. See the output above."))
+    return 0 if found == "ready" else 1
+
+
 def cmd_memory_migrate(home: Path, *, apply: bool) -> int:
     """`dom memory migrate`: count where every note line would go in layered memory (counts only, never a fact). The
     dry run reads the notes and state.db read-only, at any schema version. --apply needs Dom stopped, backs up
@@ -436,6 +454,7 @@ async def run(home: Path, *, carried_session: str | None = None) -> bool:
                 except OSError:
                     logging.getLogger("dom").warning("could not check for an interrupted update", exc_info=True)
                 owner.watch_update(app)
+                app.page_previews.start(eager=config.web.enabled)
                 if app.t3 is not None:
                     app.t3.watch()
                 if notice := await lifecycle.mark_started(app, ask_first_settled=ask_first.settled):
@@ -453,6 +472,7 @@ async def run(home: Path, *, carried_session: str | None = None) -> bool:
                 finally:
                     if app.cloud_studio is not None:
                         await app.cloud_studio.aclose()
+                    await app.page_previews.close()
                     await app.self_work.close()
                     if app.desktop_worker is not None:
                         await app.desktop_worker.close()
@@ -612,6 +632,8 @@ def main(argv: list[str] | None = None) -> int:
     check_cmd.add_argument("lan_address", help="IPv4 address or <name>.local of a known reachable LAN service")
     check_cmd.add_argument("--lan-port", type=int, default=443)
     check_cmd.add_argument("--public-address", default=None, help="override [desktop] probe_control (port 443)")
+    pages_cmd = sub.add_parser("build-page-images", help="set up page pictures for the dashboard's Files page now")
+    pages_cmd.add_argument("home", type=Path)
     index_cmd = sub.add_parser("rebuild-index", help="rebuild the graph index from notes and message history")
     index_cmd.add_argument("home", type=Path)
     rotate_cmd = sub.add_parser("rotate-key", help="rotate DOM_MASTER_KEY and re-encrypt all stored secrets")
@@ -742,6 +764,8 @@ def main(argv: list[str] | None = None) -> int:
             store.close()
         print(f"Rotated DOM_MASTER_KEY (key {new_kid}) and re-encrypted {count} secret(s).")
         return 0
+    if args.command == "build-page-images":
+        return cmd_build_page_images(args.home)
     if args.command == "rebuild-index":
         store = Store(args.home, load_config(args.home).owner_id)
         try:
