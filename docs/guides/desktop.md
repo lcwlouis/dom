@@ -436,10 +436,13 @@ container and a remote desktop host never do. The browser profile stays outside 
   filled.
 - **PDF forms.** Dom can fill in the text boxes, tick boxes, radio buttons and lists of a PDF form and save a copy. A
   signed or password-protected PDF is refused. A PDF without form fields can't be edited; ask for a new document.
-- **New documents.** Ask for a Word document or a spreadsheet and Dom writes one. A workbook may hold only simple
+- **New documents.** Ask for a Word document, a PDF or a spreadsheet and Dom writes one. A workbook may hold only simple
   formulas (totals, averages, counts, `IF`, `ROUND` and arithmetic), none that reach outside the file.
-- **Joining and splitting PDFs.** Dom can put pages of one or more PDFs into a new one. He can't yet turn a Word,
-  Excel or PowerPoint file, or text, into a PDF.
+- **PDFs from other files.** Dom can turn a Word, Excel or PowerPoint file into a PDF, and put pages of several files
+  into one. Your originals stay as they are. Making a PDF from words or an Office file needs Docker on the computer that
+  runs Dom, and happens in the same shut-in container that draws
+  [page pictures](../concepts/privacy.md); joining and splitting PDFs does not. Until that container's one-time setup is done
+  (about ten minutes, about 1 GB of disk), Dom says so and offers the Word or Excel file.
 - **Getting a file.** Ask Dom to send you a file and it arrives in your DM, with a button to the Files page when your
   dashboard has a public address.
 - **Your own files.** Groups and friends can read `shared/` when that setting is on, so Dom saves your files elsewhere

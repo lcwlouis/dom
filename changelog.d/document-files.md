@@ -4,6 +4,7 @@
 - **Dom writes new Word documents and spreadsheets.** Totals and averages in a spreadsheet work; formulas that reach outside
   the file are refused.
 - **Dom finds your files by name.** Ask about "the club minutes" and he looks among your files too, not only in chats and notes.
-- **Dom joins and splits PDFs.** Ask for pages 2 to 3, or two files in one. He can't turn a document into a PDF yet.
+- **Dom makes, joins and splits PDFs.** Ask for a letter as a PDF, your Word or Excel file as a PDF, pages 2 to 3, or
+  several files in one. Making one from words or an Office file needs Docker on the computer that runs Dom.
 - **Files are read behind a closed door.** On Linux with Bubblewrap, the process that opens a file has no network and can't
   see your files or keys. `dom doctor` says whether that is so on your machine.

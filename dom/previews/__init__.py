@@ -1,9 +1,9 @@
-"""Pictures of a document's pages, for the dashboard's Files page.
+"""Pictures of a document's pages, for the dashboard's Files page, and documents turned into PDFs for Dom's `files` tool.
 
 LibreOffice reads whatever it is given, and office files can carry scripts and outside links, so it never runs on this
 machine itself. Each file gets a fresh Docker container, removed afterwards, with no network, nothing mounted, no
-capabilities and small limits (`Converter.argv`): the file goes in on stdin, the pictures come out on stdout, and Dom
-takes them for untrusted bytes (`_read`). One conversion at a time, and none is kept running between them.
+capabilities and small limits (`Converter.argv`): the file goes in on stdin, the pictures or the PDF come out on stdout, and Dom
+takes them for untrusted bytes (`_answer`). One conversion at a time, and none is kept running between them.
 
 The pictures are kept in `<home>/page_previews/<sha256 of the file's bytes>/`, owner-only, capped in size and left out
 of backups. They are copies of what is in the owner's files, so they go when the file does: at once when Dom deletes or
@@ -54,16 +54,26 @@ FAILURES = {
 }
 
 
+# Why nothing can be drawn on this machine now, as the Files page says it.
+MISSING = {
+    "none": "To show pages, the computer that runs Dom needs Docker, installed and running.",
+    "later": "Dom couldn't set up page pictures on his computer. He will try again later.",
+    "desktop": "Page pictures will be set up once Dom's desktop has stopped.",
+    "disk": "Page pictures need 4 GB of free disk space to set up, and there is less than that.",
+    "preparing": "Dom is setting up page pictures. The first time takes about ten minutes.",
+}
+
+
 class Failed(Exception):
-    """A conversion that gave no pictures: `reason` is a key of FAILURES."""
+    """A conversion that gave nothing: `reason` is a key of FAILURES or MISSING."""
 
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
 
 
-def _read(out: bytes) -> tuple[list[bytes], bool]:
-    """What the container sent, checked before any of it is kept."""
+def _answer(out: bytes) -> tuple[dict, bytes]:
+    """What the container sent: its line of JSON, and the bytes after it."""
     head, newline, body = out.partition(b"\n")
     try:
         answer = json.loads(head) if newline and len(head) < 2000 else None
@@ -73,6 +83,19 @@ def _read(out: bytes) -> tuple[list[bytes], bool]:
         raise Failed("broken")
     if "error" in answer:
         raise Failed("password" if answer["error"] == "password" else "broken")
+    return answer, body
+
+
+def _pdf(out: bytes) -> bytes:
+    answer, body = _answer(out)
+    if type(answer.get("pdf")) is not int or answer["pdf"] != len(body) or not body.startswith(b"%PDF-"):
+        raise Failed("broken")
+    return body
+
+
+def _pages(out: bytes) -> tuple[list[bytes], bool]:
+    """The pictures, checked before any of them is kept."""
+    answer, body = _answer(out)
     sizes, more = answer.get("sizes"), answer.get("more")
     if (not isinstance(sizes, list) or not 1 <= len(sizes) <= PAGES or type(more) is not bool
             or not all(type(size) is int and 4 <= size <= PAGE_BYTES for size in sizes) or sum(sizes) != len(body)):
@@ -94,21 +117,28 @@ class Converter(checks.Docker):
         super().__init__(None, run)
         self.label = label
 
-    def argv(self, image_id: str, suffix: str, name: str, script: str = SCRIPT) -> list[str]:
+    def argv(self, image_id: str, suffix: str, name: str, *mode: str, script: str = SCRIPT) -> list[str]:
         return [
             "run", "--rm", "-i", "--name", name, "--pull=never", "--network", "none", "--read-only", "--no-healthcheck",
             "--user", f"{checks.NOBODY}:{checks.NOBODY}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--memory", "512m", "--memory-swap", "512m", "--pids-limit", "128", "--cpus", "2",
             "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=192m", "--log-driver", "none",  # no copy in Docker's logs
             "--label", self.label, "--workdir", "/tmp", "--entrypoint", "/usr/bin/timeout", image_id,
-            "-s", "KILL", f"{KILL_SECONDS}s", "/usr/local/bin/python3", "-I", "-c", script, suffix,
+            "-s", "KILL", f"{KILL_SECONDS}s", "/usr/local/bin/python3", "-I", "-c", script, suffix, *mode,
         ]
 
     async def convert(self, image_id: str, suffix: str, data: bytes) -> tuple[list[bytes], bool]:
+        """Pictures of its first pages, and whether it has more."""
+        return _pages(await self._through(image_id, suffix, data))
+
+    async def pdf(self, image_id: str, suffix: str, data: bytes) -> bytes:
+        return _pdf(await self._through(image_id, suffix, data, "pdf"))
+
+    async def _through(self, image_id: str, suffix: str, data: bytes, *mode: str) -> bytes:
         name = f"dom-pages-{secrets.token_hex(8)}"
         try:
             process = await self._run(
-                "docker", *self.argv(image_id, suffix, name), stdin=asyncio.subprocess.PIPE,
+                "docker", *self.argv(image_id, suffix, name, *mode), stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             )
         except OSError:
@@ -141,7 +171,7 @@ class Converter(checks.Docker):
             raise Failed("docker")
         if code != 0:
             raise Failed("broken")
-        return _read(bytes(out))
+        return bytes(out)
 
 
 class Previews:
@@ -236,6 +266,33 @@ class Previews:
             self._building = asyncio.create_task(image.build(self.folder, self._run))
         return self._building
 
+    async def _missing(self) -> str | None:
+        """What keeps a document from being drawn now, a key of MISSING; it starts the build when that is all it takes."""
+        if not await image.available(self._run):
+            return "none"
+        if await image.image_id(self._run) is not None:
+            return None
+        if image.waiting_to_retry(self.folder):
+            return "later"
+        if await image.desktop_running(self._run):
+            return "desktop"
+        if image.cramped(self.folder):
+            return "disk"
+        self._build()
+        return "preparing"
+
+    # ---- for the files tool --------------------------------------------------------------------
+
+    async def pdf(self, suffix: str, data: bytes) -> bytes:
+        """This document as a PDF. Raises Failed when that can't be done, or not yet."""
+        if missing := await self._missing():
+            raise Failed(missing)
+        async with self._one:
+            pinned = await image.image_id(self._run)
+            if pinned is None:
+                raise Failed("docker")
+            return await self.converter.pdf(pinned, suffix, data)
+
     # ---- for the dashboard ---------------------------------------------------------------------
 
     async def state(self, tree: workspace.Tree, path: str) -> dict:
@@ -252,25 +309,12 @@ class Previews:
         working = {"state": "working", "message": "Making pictures of the pages…"}
         if key in self._jobs and (self._building is None or self._building.done()):
             return working  # no need to ask docker again while it is at it
-        if not await image.available(self._run):
-            return {"state": "unavailable",
-                    "message": "To show pages, the computer that runs Dom needs Docker, installed and running."}
-        if await image.image_id(self._run) is None:
-            if image.waiting_to_retry(self.folder):
-                return {"state": "unavailable", "message":
-                        "Dom couldn't set up page pictures on his computer. He will try again later."}
-            if await image.desktop_running(self._run):
-                return {"state": "preparing",
-                        "message": "Page pictures will be set up once Dom's desktop has stopped."}
-            if image.cramped(self.folder):
-                return {"state": "unavailable", "message":
-                        "Page pictures need 4 GB of free disk space to set up, and there is less than that."}
-            self._build()
+        missing = await self._missing()
+        if missing in (None, "preparing"):
             self._queue(key, tree, path)
-            return {"state": "preparing",
-                    "message": "Dom is setting up page pictures. The first time takes about ten minutes."}
-        self._queue(key, tree, path)
-        return working
+        if missing is None:
+            return working
+        return {"state": "preparing" if missing in ("desktop", "preparing") else "unavailable", "message": MISSING[missing]}
 
     def page(self, key: str, number: int) -> bytes | None:
         kept = self._cached(key)

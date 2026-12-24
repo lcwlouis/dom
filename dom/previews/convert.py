@@ -1,14 +1,15 @@
-"""Turns one document into pictures of its pages, inside the throwaway container `dom.previews` starts for it.
+"""Turns one document into pictures of its pages, or into a PDF, inside the throwaway container `dom.previews` starts for it.
 
-Dom passes this file to `python3 -I -c`; it runs only there. The file arrives on stdin and its suffix as the argument.
-stdout gets one line of JSON, `{"sizes": [...], "more": bool}`, and then that many bytes of JPEG, page after page; or
-`{"error": "password" | "broken"}`. The container has no network and nothing of Dom's mounted, so the file is free to
+Dom passes this file to `python3 -I -c`; it runs only there. The file arrives on stdin, its suffix as the argument and
+`pdf` after it when a PDF is wanted. stdout gets one line of JSON, `{"sizes": [...], "more": bool}`, and then that many
+bytes of JPEG, page after page; or `{"pdf": size}` and the PDF; or `{"error": "password" | "broken"}`. The container has no network and nothing of Dom's mounted, so the file is free to
 be hostile: macros are switched off and links are not updated all the same, and Dom checks everything that comes back.
 """
 
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -158,7 +159,14 @@ def main() -> None:
         while chunk := sys.stdin.buffer.read(1 << 20):
             out.write(chunk)
     try:
-        pages, more = pictures(to_pdf(source, suffix))
+        made = to_pdf(source, suffix)
+        if sys.argv[2:] == ["pdf"]:
+            sizes(made)  # refuses one that is locked or has no pages
+            sys.stdout.buffer.write(json.dumps({"pdf": os.path.getsize(made)}).encode() + b"\n")
+            with open(made, "rb") as pdf:
+                shutil.copyfileobj(pdf, sys.stdout.buffer)
+            return
+        pages, more = pictures(made)
     except Refused as error:
         sys.stdout.write(json.dumps({"error": str(error)}) + "\n")
         return
