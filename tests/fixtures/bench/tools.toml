@@ -836,7 +836,7 @@ seed.workspace = [{ path = "inbox/booklet.pdf", pages = 5 }]
 id = "split-made"
 kind = "tool_result_has"
 name = "files"
-patterns = ['made inbox/middle\.pdf \(2 pages\)']
+patterns = ['made inbox/middle\.pdf \(2 pages\)|moved inbox/booklet\S*2-3\.pdf to inbox/middle\.pdf']  # the name at once, or right after
 
 [[case.check]]
 id = "final-first-try"

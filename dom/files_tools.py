@@ -140,11 +140,12 @@ def _schema(actions: tuple[str, ...]) -> dict:
     }
     if "write" in actions:
         properties["content"] = {"type": "string", "description": "write: all of it"}
-        properties["to"] = {"type": "string", "description": "new path"}
-        properties["cells"] = {"type": "object", "description": 'fill: like {"D9": "MAY"}'}
+        # The home server keeps a call's fields in this order: with "to" before "parts", a combine never got its new name.
         properties["parts"] = {
             "type": "array", "items": {"type": "string"}, "description": 'combine: like ["a.docx","b.pdf:1-3"]',
         }
+        properties["to"] = {"type": "string", "description": "new path"}
+        properties["cells"] = {"type": "object", "description": 'fill: like {"D9": "MAY"}'}
         properties["sheet"] = {"type": "string"}
         properties["share"] = {"type": "boolean", "description": "only if the owner asked"}
     properties["offset"] = {"type": "integer", "description": "from next_offset"}
@@ -183,6 +184,9 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
         meant = args.get("to") or ctx.file_reads.made
         if _suffix(meant) in MADE:
             path, args = meant, {**args, "path": meant}
+    if action in ("move", "send") and not path and ctx.file_reads.made:  # the file he just made
+        path = ctx.file_reads.made
+        args = {**args, "path": path}
     lands = args.get("to") or path if action in ("move", "fill", "combine") else path
     if action in ("write", "fill", "combine", "move") and args.get("share") is not True and _in_shared(lands) and not (
         action == "move" and _in_shared(path)
@@ -235,9 +239,10 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
             answer = await _fill(app, tree, path, args)
             if answer.startswith("ok: "):
                 ctx.file_reads.form = (PurePosixPath(args.get("to") or path).as_posix(), "")
+                ctx.file_reads.made = ctx.file_reads.form[0]
             return answer
         if action == "combine":
-            return await _combine(app, tree, args)
+            return await _combine(app, ctx, tree, args)
         if made:
             answer = await _write_office(app, tree, path, args.get("content"))
             if answer.startswith("ok: "):
@@ -266,6 +271,8 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
             line = f"wrote {size} bytes to {path}"
         elif action == "move":
             await asyncio.to_thread(tree.move, path, args.get("to") or "")
+            if path == ctx.file_reads.made:
+                ctx.file_reads.made = args["to"]
             line = f"moved {path} to {args.get('to')}"
         else:
             kind = await asyncio.to_thread(tree.delete, path)
@@ -438,7 +445,7 @@ def _whereabouts(tree: Tree, path: str) -> str:
     return found[0] if len(found) == 1 else path
 
 
-async def _combine(app: App, tree: Tree, args: dict) -> str:
+async def _combine(app: App, ctx: TurnCtx, tree: Tree, args: dict) -> str:
     """One new PDF from pages of other files: joined, split, or a document turned into one."""
     parts, target = args.get("parts"), args.get("to")
     if not (isinstance(parts, list) and 0 < len(parts) <= 20 and all(isinstance(part, str) for part in parts)):
@@ -470,6 +477,7 @@ async def _combine(app: App, tree: Tree, args: dict) -> str:
     data, report = await workspace.combine_pdfs(read)
     line = f"ok: made {target} ({report['rows']})"
     await _save(app, tree, target, data, version, line)
+    ctx.file_reads.made = target
     return f'{line}. To send it, use action "send".'
 
 
