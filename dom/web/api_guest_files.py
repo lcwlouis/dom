@@ -71,6 +71,7 @@ async def list_guest_files(request: Request) -> dict:
     }
 
 
+@router.get(PREFIX + "/raw/{shown}")  # a download link ends in the file's own name, as in api_files.py
 @router.get(PREFIX + "/raw")
 async def raw_guest_file(
     request: Request, token: str = Query(..., max_length=64), name: str = Query(..., max_length=200), download: bool = False,

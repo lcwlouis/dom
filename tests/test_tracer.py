@@ -446,7 +446,7 @@ async def test_a_dashboard_message_joins_the_owner_dm_and_is_answered(traced, br
         [turn] = [item for item in page["turns"] if item["kind"] == "turn"]
         trace = (await client.get(f"/api/traces/turn/{turn['turn_id']}", headers=SAME_SITE)).json()
         assert trace["parts"][0]["turn_id"] == turn["turn_id"]
-        export = await client.get(f"/api/traces/turn/{turn['turn_id']}/export", headers=SAME_SITE)
+        export = await client.get(f"/api/traces/turn/{turn['turn_id']}/export/dom-trace-turn-{turn['turn_id']}.json", headers=SAME_SITE)
         assert export.headers["content-disposition"].startswith("attachment;")
         assert json.loads(export.text)["parts"]
 

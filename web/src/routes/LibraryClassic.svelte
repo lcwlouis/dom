@@ -316,7 +316,7 @@
       </p>
       <p class="flex flex-wrap items-center gap-2">
         Everything Dom remembers, as a zip.
-        <Button variant="outline" size="sm" href="/api/memory/export" download>
+        <Button variant="outline" size="sm" href="/api/memory/export/dom-memory.zip" download>
           <Download data-icon="inline-start" aria-hidden="true" /> Export memory
         </Button>
       </p>

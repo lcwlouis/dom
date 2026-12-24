@@ -668,6 +668,24 @@ async def test_the_cookie_signs_in_a_token_only_dashboard_and_rotation_drops_it(
             assert (await again.get("/api/home", headers=FETCH)).status_code == 403
 
 
+async def test_opening_the_dashboard_signed_out_leads_to_the_sign_in_page(dashboard, tmp_path):
+    _, auth, web = dashboard
+    opened = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Sec-Fetch-Site": "none"}
+    async with client_for(web) as client:
+        answer = await client.get("/app/memory", headers=opened)
+        assert (answer.status_code, answer.headers["location"]) == (303, "/app/login")
+        assert answer.headers["cache-control"] == "no-store"
+        assert "dom dashboard-link" in (await client.get("/app/login")).text
+        for path, headers in (("/api/home", opened), ("/api/home", FETCH), ("/app", {})):  # the app's own requests, and scripts
+            refused = await client.get(path, headers=headers)
+            assert (refused.status_code, refused.headers["x-dom-session"]) == (403, "expired")
+        assert (await sign_in(client, tmp_path)).status_code == 200
+        assert (await client.get("/app/memory", headers=opened)).status_code != 303
+    behind_access = create_app(dashboard[0], auth, hosts=loopback_hosts(PORT))  # no sign-in links: nothing to lead to
+    async with client_for(behind_access) as client:
+        assert (await client.get("/app", headers=opened)).status_code == 403
+
+
 async def test_sign_out_is_offered_only_for_a_sign_in_cookie_the_dashboard_still_takes(dashboard, tmp_path):
     """The shell's `session` puts Sign out on the Access page: a stale cookie, or one where sign-in links are off,
     has no session to end."""

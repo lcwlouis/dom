@@ -724,6 +724,11 @@ async def test_files_api_browses_previews_and_downloads(make_app, browser):
         assert page.headers["x-content-type-options"] == "nosniff"
         asked = await client.get(f"{PATHS}/raw", params={"path": "pic.png", "download": "true"})
         assert asked.headers["content-disposition"].startswith("attachment")
+        # The page's own link ends in the file's name, which a phone shows when it asks about the download.
+        named = await client.get(f"{PATHS}/raw/notes.md", params={"path": "notes.md", "download": "true"})
+        assert named.text == "# Hello" and 'filename="notes.md"' in named.headers["content-disposition"]
+        crossed = await client.get(f"{PATHS}/raw/notes.md", params={"path": "notes.md"}, headers={"Sec-Fetch-Site": "cross-site"})
+        assert crossed.status_code == 403
 
 
 async def test_files_api_refuses_paths_outside_and_never_serves_the_rest_of_the_home(make_app, browser):

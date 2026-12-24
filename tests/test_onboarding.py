@@ -978,8 +978,8 @@ def test_first_run_dashboard_gets_its_own_port_and_says_how_to_open_it(fresh):
     chosen = free_port()
     detail = DASHBOARD.apply(ctx, {"mode": "local", "port": str(chosen)}).detail
     token = _read_dotenv(fresh / ".env")[TOKEN_ENV]
-    assert f"http://127.0.0.1:{chosen}/app" in detail and str(fresh / ".env") in detail
-    assert f"Authorization: Bearer <value of {TOKEN_ENV}>" in detail and "Cloudflare Access" in detail
+    assert f"http://127.0.0.1:{chosen}/app" in detail
+    assert f"dom dashboard-link {fresh}" in detail and "Bearer" not in detail
     assert token not in detail and "[redacted]" not in detail
     # A port the owner already chose is kept.
     kept = next(f for f in DASHBOARD.fields(ctx_for(fresh), {"mode": "local"}) if f.name == "port")

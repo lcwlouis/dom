@@ -399,6 +399,7 @@ async def read_trace_part(request: Request, trace_id: int) -> Response:
     return _json(data)
 
 
+@router.get("/api/traces/turn/{turn_id}/export/{shown}")  # the link ends in a file name, as in api_files.py
 @router.get("/api/traces/turn/{turn_id}/export")
 async def export_turn(request: Request, turn_id: int) -> Response:
     data = await _traces(request).turn_json(turn_id)

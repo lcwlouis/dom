@@ -560,3 +560,49 @@ async def test_requested_choice_timeout_and_a_late_tap_never_switch(make_app, mo
         assert "/modelchoice" in app.bot.of("answer")[-1][2]
         assert models == ["local"]
         assert not app.dispatch.escalation.pending
+
+
+@pytest.mark.parametrize("alternate_key", ["OPENROUTER_API_KEY", "OTHER_KEY"])
+async def test_a_refused_key_is_named_and_only_a_model_on_another_key_is_offered(make_app, monkeypatch, alternate_key):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k" * 20)
+    monkeypatch.setenv("OTHER_KEY", "o" * 20)
+    app = make_app()
+    asked = []
+
+    async def respond(request):
+        if request.method == "GET":
+            return price_list(request)
+        asked.append(json.loads(request.content)["model"])
+        return httpx.Response(401, json={"error": {"message": "No auth credentials found"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        wire(app, http, explicit=True)
+        chat = CLOUD.model_copy(update={"model": "main", "api_key_env": "OPENROUTER_API_KEY"})
+        cloud = CLOUD.model_copy(update={"api_key_env": alternate_key})
+        app.config = app.config.model_copy(update={"models": {"chat": chat, "escalation": cloud}})
+        app.client = ChatClient(chat, "k" * 20, http, sleep=no_sleep, usage=app.dispatch.usage)
+        app.escalation_client = routed_client(app.config, "escalation", http, app.dispatch.usage)
+        await start(app)
+        await drain_dispatch(app.dispatch)
+
+    assert asked == ["main"]
+    [text] = [call[2] for call in app.bot.of("send", OWNER)]
+    if alternate_key == "OPENROUTER_API_KEY":  # the same key again would only be refused again
+        assert "openrouter.ai refused my model key" in text and "Settings → Setup → Models" in text
+    else:
+        assert "Retry on cloud?" in text
+
+
+async def test_a_refused_key_in_a_friends_chat_tells_the_owner_once(make_app):
+    app = make_app()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(401))) as http:
+        wire(app, http)
+        await start(app, FRIEND)
+        await drain_dispatch(app.dispatch)
+        await start(app, FRIEND, msg_id=2)
+        await drain_dispatch(app.dispatch)
+
+    told = [call[2] for call in app.bot.of("send", OWNER)]
+    assert len(told) == 1 and "my model key was refused" in told[0] and "localhost" in told[0]
+    assert app.bot.of("send", FRIEND) == []

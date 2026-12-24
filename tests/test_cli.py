@@ -109,6 +109,15 @@ async def test_claim_flow_makes_sender_owner_and_approves_dm(make_app, tmp_path)
     assert len(app.script.requests) == 1
 
 
+async def test_start_before_the_claim_says_how_to_claim_in_private_only(make_app):
+    app = make_app(owner_id=None)
+    await handlers.handle_message(app, tg(chat_id=222, sender=222, text="/start"))
+    await handlers.handle_message(app, tg(chat_id=-1009, sender=222, text="/start"))
+    await handlers.handle_message(app, tg(chat_id=222, sender=222, text="hello?", msg_id=2))
+    [(_, chat_id, text, _)] = app.bot.of("send")
+    assert chat_id == 222 and "/claim" in text and ".claim" in text
+
+
 async def test_claim_by_second_person_or_wrong_code_changes_nothing(make_app, tmp_path):
     app = make_app(owner_id=None)
     (tmp_path / "config.toml").write_text('[models.chat]\nbase_url = "https://x/v1"\nmodel = "m"\n')

@@ -48,7 +48,9 @@
   let input = $state<HTMLInputElement | null>(null);
 
   const query = (rel: string, extra = "") => `area=${area}&path=${encodeURIComponent(rel)}${extra}`;
-  const raw = (rel: string, download = false) => `/api/files/raw?${query(rel, download ? "&download=true" : "")}`;
+  // A download link ends in the file's own name: a phone's browser asks about the file by the link's last part.
+  const raw = (rel: string, download = false) =>
+    download ? `/api/files/raw/${encodeURIComponent(rel.split("/").at(-1) ?? "")}?${query(rel, "&download=true")}` : `/api/files/raw?${query(rel)}`;
   const join = (name: string) => (path ? `${path}/${name}` : name);
   const crumbs = $derived(path ? path.split("/") : []);
   // Each listing request takes a number; only the newest one's answer is used, so a slow listing that lands after the

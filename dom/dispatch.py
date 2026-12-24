@@ -52,7 +52,7 @@ from dom.jev import JevClient, JevUnavailable
 from dom.late_voice import LateVoices
 from dom.jobs import DailyJobs
 from dom.effort import settle as settle_effort
-from dom.llm import ChatBudgetExhausted, current_effort, turn_effort
+from dom.llm import ChatBudgetExhausted, current_effort, refused_key_host, turn_effort
 from dom.model_lists import attach as attach_listed
 from dom.memory import prompt as memory_prompt, recall as memory_recall
 from dom.memory.forget_request import TURN_NOTE as FORGET_TURN_NOTE
@@ -135,6 +135,10 @@ PRIVATELY_ANSWERED = (
     "You answered the owner's latest message here privately; only he saw it. Don't repeat that answer to the group."
 )
 NO_ANSWER_NOTICE = "Sorry, I couldn't put a reply together just now. Could you send that again?"
+KEY_REFUSED_LINE = (
+    "I can't reply right now: {host} refused my model key. Check or replace it under Settings → Setup → Models in the "
+    "dashboard, or with dom setup <home> models on the machine I run on. Then restart me and send that again."
+)
 FRIEND_NO_ANSWER_LINE = "sorry, brain blanked for a sec, say that again?"
 GROUP_NO_ANSWER_COOLDOWN = timedelta(minutes=30)
 SPEND_CAP_LINE = "gotta head off for the rest of the day, catch you later!"
@@ -620,6 +624,7 @@ class Dispatcher:
         self._failures: dict[tuple[int, int], int] = {}
         self._reply_gaps: dict[tuple[int, int | None], int] = {}
         self._budget_retry_at: datetime | None = None  # background turns wait for this after a provider budget refusal
+        self._key_refusals_told: set[str] = set()  # hosts whose refused key the owner heard about, until a reply works
         self._last_sticker: dict[int, datetime] = {}
         self._last_beat: dict[int, datetime] = {}  # when each chat last got a first beat (dom.first_beat)
         self._beat_reactions: dict[int, int] = {}  # chat -> the message its beat reacted to: nothing else reacts to it
@@ -2076,6 +2081,7 @@ class Dispatcher:
                 raise
             except Exception as exc:
                 log.exception("turn failed in chat %s", chat_id)
+                await self._tell_owner_key_refused(exc)
                 topic_gone = isinstance(exc, TelegramBadRequest) and _TOPIC_GONE.search(str(exc)) is not None
                 chat_gone = not topic_gone and (
                     isinstance(exc, TelegramForbiddenError)
@@ -2556,6 +2562,20 @@ class Dispatcher:
         )
         await store.record_owner_event(f"A reply in {where} was cut off before it all went out. {what}")
 
+    async def _tell_owner_key_refused(self, exc: BaseException) -> None:
+        """The chat model's provider refused the key, in whichever chat: the owner hears it once, not per message."""
+        app, host = self.app, refused_key_host(exc)
+        if host is None or app.owner_id is None or host in self._key_refusals_told:
+            return
+        self._key_refusals_told.add(host)
+        try:
+            await notice.send_notice(
+                app, app.owner_id, "I can't reply: my model key was refused",
+                [f"{host} refused it (HTTP 401).", "Replace it in Settings → Setup → Models, then restart me."], path="/app/system/setup",
+            )
+        except Exception as error:
+            log.warning("could not tell the owner about the refused key (%s)", type(error).__name__)
+
     async def _tell_owner_gave_up(
         self, chat_id: int, exc: Exception, gone: bool, saves: Sequence[turn_effects.Outcome] = (),
         thread_id: int | None = None,
@@ -2563,7 +2583,9 @@ class Dispatcher:
         """Unread messages were given up on: the owner hears why rather than meeting silence. In his own DM a plain
         line goes out (it may not reach him if Telegram itself is the problem); for other chats, an event."""
         app = self.app
-        if isinstance(exc, httpx.HTTPStatusError):
+        if (host := refused_key_host(exc)) is not None:
+            why = f"{host} refused my model key"
+        elif isinstance(exc, httpx.HTTPStatusError):
             why = f"the chat model kept failing (HTTP {exc.response.status_code})"
         elif gone:
             why = f"Telegram won't let me write there ({str(exc).removeprefix('Telegram server says - ')[:120]})"
@@ -4085,10 +4107,12 @@ class Dispatcher:
     async def _no_final_answer(
         self, chat_id: int, scope: Scope, newest: StoredMessage | None,
         live: IncomingMessage | None, window: list[StoredMessage], attempt: TurnAttempt | None = None,
+        error: BaseException | None = None,
     ) -> Actions:
         """Record an owner event whenever no model produces a final answer, and give a waiting friend
         (or directly addressed group member) a short in-character line instead of silence."""
-        app = self.app
+        app, refused_by = self.app, refused_key_host(error)
+        why = f"{refused_by} refused the model key" if refused_by else "no usable final answer"
         if app.owner_id is not None:
             try:
                 if chat_id == app.owner_id:
@@ -4099,7 +4123,7 @@ class Dispatcher:
                         or (await app.store.get_chat_auth_status(chat_id))["title"]
                         or str(chat_id)
                     )
-                await app.store.record_owner_event(f"Could not produce a reply in {where} (no usable final answer)")
+                await app.store.record_owner_event(f"Could not produce a reply in {where} ({why})")
             except Exception:
                 log.exception("could not record owner event for NoFinalAnswer in chat %s", chat_id)
         if newest is None or newest.is_bot:
@@ -4113,6 +4137,9 @@ class Dispatcher:
                 if newest.id in self._draft_saves and (saved := await self._saves_of([newest])):
                     attempt.saved_drafts.extend(saved)
                     return Actions(bubbles=[Bubble(text=f"{saved[0].line()}\n{turn_effects.ASK_AGAIN}")])
+            if refused_by:
+                self._key_refusals_told.add(refused_by)
+                return Actions(bubbles=[Bubble(text=KEY_REFUSED_LINE.format(host=refused_by))])
             return Actions(bubbles=[Bubble(text=NO_ANSWER_NOTICE)])
         if scope == "friend_dm":
             return Actions(bubbles=[Bubble(text=FRIEND_NO_ANSWER_LINE)])
@@ -4572,11 +4599,11 @@ class Dispatcher:
                         actions = Actions(no_response=True)
         except (ModelCallSkipped, ChatBudgetExhausted):
             raise
-        except NoFinalAnswer:  # run_turn has logged why; record an owner event and answer waiting friends in character
+        except NoFinalAnswer as exc:  # run_turn has logged why; record an owner event and answer waiting friends in character
             turn_log.step("no answer")
             if scheduled_job or second_look:
                 raise  # the job (or the second look) tells a model failure from an intentional no_response
-            actions = await self._no_final_answer(chat_id, scope, newest, live, window, attempt)
+            actions = await self._no_final_answer(chat_id, scope, newest, live, window, attempt, exc)
         except Exception:
             if not final_bot_turn:
                 raise
@@ -4588,6 +4615,7 @@ class Dispatcher:
             ):
                 await self.provider_budget.clear(route)
                 self._budget_retry_at = None
+                self._key_refusals_told.clear()
         finally:
             if turn_intent is not None:
                 turn_intent.cancel()  # stops an unfinished Jev call; a settled verdict stays cached

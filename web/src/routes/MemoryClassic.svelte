@@ -506,7 +506,7 @@
   {#if !look.on}<PageTabs {destination} {tab} class="mr-auto max-w-full min-w-0" />{/if}
   <!-- On a phone these are icon buttons, one row under the header. -->
   <div class="flex flex-wrap items-center gap-2">
-    <PageAction href="/api/memory/export" download size="sm" icon={Download} label="Export memory" />
+    <PageAction href="/api/memory/export/dom-memory.zip" download size="sm" icon={Download} label="Export memory" />
     <PageAction size="sm" onclick={() => (importOpen = true)} icon={Upload} label="Import memories" />
     <PageAction
       variant={talking ? "default" : "secondary"}
