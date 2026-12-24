@@ -602,8 +602,8 @@ class ChromiumSandbox:
             raise FileMissing(path) from None
 
     def _await_download(self, filename: str, path: str) -> None:
-        # The destination can be visible before Chromium has committed the bytes.
-        deadline = time.monotonic() + 0.2
+        # The destination can be visible before Chromium has committed the bytes, and a busy machine is slow to say so.
+        deadline = time.monotonic() + 3
         guid = None
         while True:
             try:

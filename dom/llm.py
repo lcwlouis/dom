@@ -43,6 +43,10 @@ FIRST_BYTE_SECONDS_PER_TOKEN = 0.0015
 FIRST_BYTE_RANGE = (20, 60)
 CHUNK_GAP_SECONDS = 20
 STREAM_TRAILER_SECONDS = 1  # after an explicit finish and usage, wait briefly for [DONE] or an error
+# A model can finish its reply and then write one short pattern until the overall limit ("_**_**_**..."). Looked for
+# once in this many pieces of text.
+LOOP_CHECK_EVERY = 100
+_LOOP = re.compile(r"(\S{1,12}?)\1{19,}\S{0,12}")
 BYTES_PER_TOKEN = 4  # a rough estimate of the prompt size from the request body
 
 log = logging.getLogger("dom.llm")
@@ -361,6 +365,27 @@ def _budget_refusal(response: httpx.Response) -> BudgetRefusal | None:
     return BudgetRefusal(source, scope, amount("limit_usd"), amount("spend_usd"), reset_at)
 
 
+def _event_text(event: object) -> str:
+    """The reply text a stream event adds. Its shape was checked by the adapter before."""
+    for choice in event.get("choices") or () if isinstance(event, dict) else ():
+        if isinstance(choice, dict) and choice.get("index", 0) == 0 and isinstance(delta := choice.get("delta"), dict):
+            return content if isinstance(content := delta.get("content"), str) else ""
+    return ""
+
+
+def before_loop(text: str) -> str | None:
+    """The reply in `text` if it is a complete JSON object and all that follows it is one short pattern, over and over.
+    Anything else gives None: a loop inside the reply leaves nothing whole to keep."""
+    if not text.lstrip().startswith("{"):
+        return None
+    start = len(text) - len(text.lstrip())
+    try:
+        _, end = json.JSONDecoder().raw_decode(text, start)
+    except ValueError:
+        return None
+    return text[start:end] if _LOOP.fullmatch(text[end:].strip()) else None
+
+
 class ChatClient:
     def __init__(
         self,
@@ -596,6 +621,8 @@ class ChatClient:
         trailer_at: float | None = None
         events: list[dict] = []
         phase = "headers"
+        written: list[str] = []  # the reply's text so far, to notice one that loops
+        kept: str | None = None
 
         def record_stall(deadline: str, seconds: float) -> None:
             # Workers usually have no chat turn trace. Never log prompts, partial output, identifiers or endpoints.
@@ -679,6 +706,13 @@ class ChatClient:
                     if call is not None:
                         call.first_byte_ms = round((first_token_at - started) * 1000)
                 finished = finished or ending
+                if text := _event_text(event):
+                    written.append(text)
+                    if len(written) % LOOP_CHECK_EVERY == 0 and (kept := before_loop("".join(written))) is not None:
+                        log.warning("the model finished its reply and went on repeating itself; the rest was cut off")
+                        turn_log.step("reply loop cut off")
+                        events.append({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                        break
                 # A usage-only chunk cannot finish a reply. Some servers include partial usage on earlier deltas.
                 if (finished and trailer_at is None and isinstance(event, dict)
                         and isinstance(event.get("usage"), dict) and event["usage"]):
@@ -689,6 +723,8 @@ class ChatClient:
                 raise TruncatedToolCallsError(str(exc), request=request) from None
             except (ValueError, KeyError, TypeError) as exc:
                 raise httpx.RemoteProtocolError(f"incomplete stream: {exc}", request=request) from None
+            if kept is not None:
+                payload["choices"][0]["message"]["content"] = kept
             return httpx.Response(200, json=payload, request=request)
         finally:
             await response.aclose()
