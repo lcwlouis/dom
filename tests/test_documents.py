@@ -356,6 +356,13 @@ async def test_a_total_of_money_is_a_sum_shown_as_money():
     assert (cell.value, cell.number_format) == ("=SUM(B2:B3)", '"$"#,##0')
 
 
+async def test_a_pdf_form_warns_of_letters_a_viewer_may_leave_out(make_app):
+    app = make_app()
+    put(app, "f.pdf", form_pdf())
+    assert "may not show" in await files(app, fill("f.pdf", {"full_name": "陈美玲"}, to="a.pdf"))
+    assert "may not show" not in await files(app, fill("f.pdf", {"full_name": "Zoë"}, to="b.pdf"))
+
+
 async def test_what_needs_a_converter_is_refused_in_one_sentence(make_app):
     app = make_app()
     home = ensure_workspace(app.home.root)

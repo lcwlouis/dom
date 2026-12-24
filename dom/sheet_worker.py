@@ -413,6 +413,8 @@ def make(text):
         sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
         sheet.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)  # all columns on one page's width
         sheet.page_setup.fitToHeight = 0
+        if sum(widths.values()) + 3 * len(widths) > 100:  # letters across an upright page
+            sheet.page_setup.orientation = "landscape"
     book.calculation.fullCalcOnLoad = True
     out = BytesIO()
     book.save(out)

@@ -245,7 +245,9 @@ def fill(data: bytes, order: dict) -> tuple[dict, bytes]:
     rows = [field_line(name, kept[name]) for name in wanted if name in kept]
     if empty:
         rows.append(f"Still empty: {', '.join(empty[:30])}" + (" and more" if len(empty) > 30 else ""))
-    return {"changed": changed, "rows": "\n".join(rows)}, out
+    # The letters a form's own font lacks are saved, but a viewer that doesn't draw the field anew leaves them out.
+    unseen = [name for name in text if any(ord(letter) > 255 for letter in str(text[name]))]
+    return {"changed": changed, "rows": "\n".join(rows), "unseen": len(unseen)}, out
 
 
 def chosen(spec: str, count: int, name: str) -> list[int]:

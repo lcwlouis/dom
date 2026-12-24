@@ -370,6 +370,8 @@ async def _fill(app: App, tree: Tree, path: str, args: dict) -> str:
     line = f"ok: filled in {target} ({report['changed']} {what} changed)"
     await _save(app, tree, target, filled, version if same else None, line)
     check = {SHEET_SUFFIX: FORM_CHECK, DOC_SUFFIX: DOC_CHECK, PDF_SUFFIX: PDF_CHECK}[kind]
+    if report.get("unseen"):
+        check += " Some letters in it, such as Chinese ones, may not show in every PDF viewer: tell the owner to check."
     if kind != SHEET_SUFFIX:
         return _read_back(line, report["rows"], check)
     return _read_back(line, report["rows"], f"{check} {_weeks(app)}{_unfinished(report)}")
