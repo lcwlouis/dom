@@ -796,3 +796,35 @@ async def test_another_bad_request_is_not_taken_for_a_refusal_of_the_tools():
     with pytest.raises(httpx.HTTPStatusError):
         await client(handler).complete([], WithheldTools([TOOL]))
     assert len(requests) == 1 and not llm.IGNORES_NO_TOOLS
+
+
+async def test_a_reply_that_goes_on_repeating_itself_is_cut_off_and_kept():
+    """The home model wrote its whole reply in two seconds, then "_**" until the 90-second limit, and the reply was lost."""
+    read = []
+
+    class Endless(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield sse(chunk({"role": "assistant", "reasoning_content": "short one"}), done=False)[0].encode()
+            for piece in ('{"bubbles":', '["lol right?"]}'):
+                yield sse(chunk({"content": piece}), done=False)[0].encode()
+            while True:
+                read.append(1)
+                assert len(read) < 1000
+                yield sse(chunk({"content": "_**"}), done=False)[0].encode()
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Endless())
+
+    reply, trace = await traced(lambda: client(handler).complete([], []))
+    assert reply["content"] == '{"bubbles":["lol right?"]}'
+    assert "reply loop cut off" in trace.steps
+
+
+@pytest.mark.parametrize("text", [
+    '{"bubbles":["' + "ha" * 200,  # still inside the reply
+    '{"bubbles":["a"]}' + '\n{"bubbles":["b"]}',  # a second reply, for the parser to judge
+    '{"bubbles":["a"]}' + "_**" * 5, '{"bubbles":["a"]} and then some more words, none of them the same as the last',
+    "na" * 200, "", '{"bubbles":["a"]}',
+])
+def test_only_a_whole_reply_followed_by_a_loop_is_cut(text):
+    assert llm.before_loop(text) is None
