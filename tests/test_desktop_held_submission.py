@@ -404,7 +404,7 @@ async def test_a_handoff_for_a_held_submission_never_repeats_the_workers_guess(m
     from dom.desktop.client import SandboxError
 
     app = make_app()
-    worker = await worker_for(app, call("click", selector_or_index="#pay"), call(*FROZE[:1], **FROZE[1]), SAY, handoff_seconds=0.05)
+    worker = await worker_for(app, call("click", selector_or_index="#pay"), call(*FROZE[:1], **FROZE[1]), SAY, handoff_seconds=1)
 
     async def probe(selector, fields, **kwargs):
         return {"target": {"tag": "button", "type": "submit", "text": "Pay", "hasForm": True, "method": "post"}}

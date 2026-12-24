@@ -4,6 +4,25 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.18.0] - 2026-12-24
+
+This release has no database change of its own. Coming from 0.16, back up your Dom home first: 0.17 moves the schema to 87.
+
+- **Quicker second tries on your home model.** When Dom has to redo a reply for its wording or format, a model server on
+  your network no longer reads the whole prompt again. In a test this took 0.6 seconds instead of 2.9. A server that
+  doesn't support it is asked the old way.
+- **No promise before it's settled.** When a friend asks Dom to forget something, he says he heard them and will see what he
+  can do. Before, he sometimes agreed at once, even when the decision was still yours.
+- **Dom's private notes stay private.** In a friend's chat or a group, Dom writes himself a short note about what happened
+  there. His model could write that note as a chat message, and it was then sent. Now it never is.
+- **A stuck speech server holds up one voice note, not each one.** When your speech-to-text server takes a voice note and
+  never answers, Dom waits a minute for it, then hears the voice notes of the next minute with your media model straight
+  away. A server that is simply off is still tried first each time, since that costs a few seconds. Without a media model,
+  nothing changes.
+- **Dom tells you when Studio is on but refuses every job.** After a day of nothing but refusals he sends one silent note
+  with the reason, such as too little free memory, and what to try. Before, only the nightly self-test and the Services
+  page showed it.
+
 ## [0.17.0] - 2026-12-23
 
 **Before upgrading, back up your Dom home.** Schema 87 stores which messages Dom started and how you rated them. To roll
