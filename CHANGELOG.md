@@ -4,6 +4,33 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.20.0] - 2026-12-25
+
+This release has no database change of its own. Coming from 0.16 or older, back up your Dom home first: 0.17 moves the schema
+to 87.
+
+- **Dom reads Word and PowerPoint files.** Send him a `.docx` or `.pptx` and ask about it, slide notes included.
+- **Dom fills in Word documents and PDF forms.** He saves a new copy, keeps its look, and checks what was saved. Your original
+  is never replaced. He refuses a signed or password-protected file, one with macros, and a Word file with tracked changes.
+- **Dom writes new Word documents and spreadsheets.** Totals and averages in a spreadsheet work; formulas that reach outside
+  the file are refused.
+- **Dom finds your files by name.** Ask about "the club minutes" and he looks among your files too, not only in chats and notes.
+- **Dom makes, joins and splits PDFs.** Ask for a letter as a PDF, your Word or Excel file as a PDF, pages 2 to 3, or
+  several files in one. Making one from words or an Office file needs Docker on the computer that runs Dom.
+- **Files are read behind a closed door.** On Linux with Bubblewrap, the process that opens a file has no network and can't
+  see your files or keys. `dom doctor` says whether that is so on your machine.
+- **Letters keep to what you said.** Ask for a cover letter, a complaint or minutes and Dom writes a Word or PDF file and sends
+  it to you, with [brackets] where something is missing. He checks each one for things you
+  never told him. Read it before you pass it on.
+- **Google stays connected when requests overlap.** Two requests at the moment the sign-in ran out could each renew it, and the
+  second could in rare cases look like a lost connection. They now share one renewal.
+- **See your documents on the Files page.** Open a Word, Excel, PowerPoint or PDF file and you see its pages as pictures,
+  the way they would print. This needs Docker on the computer that runs Dom. The first time, Dom spends about ten
+  minutes setting it up in the background and uses about 1 GB of disk. Without Docker, Files looks as it did.
+- **Telling Dom to drop a topic now sticks.** When he starts on something and anyone in the chat says "enough with the
+  weather", he doesn't start on it there again. Before, only the **Not this** button counted. The Between chats page shows the
+  words that asked, and you can take it back there.
+
 ## [0.19.0] - 2026-12-24
 
 This release has no database change of its own. Coming from 0.16 or older, back up your Dom home first: 0.17 moves the schema
