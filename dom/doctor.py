@@ -27,7 +27,7 @@ from pydantic import BaseModel
 
 from dom.backup import ARCHIVE_NAME
 from dom.config import Config, DesktopConfig, ProviderEndpoint, WebConfig, validate_config
-from dom import notes, service, video_links, workspace
+from dom import box, notes, service, video_links, workspace
 from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
 from dom.home import LIMITS, MAX_SOUL, ROOM_GROWTH, Home, has_room
@@ -778,6 +778,7 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
         checks.extend((_backups(home), _disk(home)))
     if wanted("desktop"):
         checks.append(_workspace(home))
+        checks.append(Check("ok", "file reader", "files.box", "desktop", box.describe()))
         if config is not None:
             checks.append(_self_work(config, home))
     if wanted("telegram") and (bot_change := _bot_change(home)) is not None:

@@ -30,6 +30,8 @@ from pathlib import Path, PurePosixPath
 from io import BytesIO
 from typing import TYPE_CHECKING, Iterator
 
+from dom import box
+
 if TYPE_CHECKING:
     from dom.models import IncomingMessage
     from dom.telegram.handlers import App
@@ -58,6 +60,10 @@ PDF_SECONDS = 30  # wall-clock limit on reading one
 PDF_WORKER = Path(__file__).with_name("pdf_worker.py")
 MAX_SHEET_BYTES = 5_000_000  # an Excel workbook is not opened above this
 SHEET_WORKER = Path(__file__).with_name("sheet_worker.py")
+MAX_DOC_BYTES = 10_000_000  # a Word document is not opened above this
+MAX_SLIDES_BYTES = 20_000_000  # a presentation is mostly pictures, which are never unpacked
+WORD_WORKER = Path(__file__).with_name("word_worker.py")
+PDF_FIELDS = "## Form fields"  # how a PDF's text starts when it has a form (dom/pdf_worker.py)
 DOWNLOAD_TIMEOUT = 60  # seconds a document may take to download
 
 TEXT_SUFFIXES = frozenset({
@@ -66,7 +72,10 @@ TEXT_SUFFIXES = frozenset({
 })
 PDF_SUFFIX = ".pdf"
 SHEET_SUFFIX = ".xlsx"
-READABLE_SUFFIXES = TEXT_SUFFIXES | {PDF_SUFFIX, SHEET_SUFFIX}
+DOC_SUFFIX = ".docx"
+SLIDES_SUFFIX = ".pptx"
+READABLE_SUFFIXES = TEXT_SUFFIXES | {PDF_SUFFIX, SHEET_SUFFIX, DOC_SUFFIX, SLIDES_SUFFIX}
+CANT_READ = "I can read text, Markdown, CSV, JSON, PDF and Excel (.xlsx) files, Word (.docx) and PowerPoint (.pptx); that type is not one of them."
 # A file name can be a target even before the file exists. "Save notes.md as final.md" names two.
 FILE_NAME = re.compile(
     rf"\S\.(?:{'|'.join(sorted(suffix[1:] for suffix in READABLE_SUFFIXES))})(?![a-z0-9_])", re.IGNORECASE,
@@ -306,7 +315,7 @@ class Tree:
         """`read_text`, with the version of the bytes it came from and the whole text's length. None in their place when
         the file is not UTF-8: its text can't be written back without loss."""
         if PurePosixPath(rel).suffix.lower() not in TEXT_SUFFIXES:
-            raise WorkspaceError("I can read text, Markdown, CSV, JSON, PDF and Excel (.xlsx) files; that type is not one of them.")
+            raise WorkspaceError(CANT_READ)
         fd, info = self._open_file(rel)
         data = self._read_open(fd, info, MAX_TEXT_BYTES)
         text = data.decode("utf-8", errors="replace")
@@ -322,7 +331,7 @@ class Tree:
     def _require_version(self, parent: int, name: str, expected: str) -> None:
         try:
             fd, info = self._open_in(parent, name)
-            same = _version(info, self._read_open(fd, info, MAX_TEXT_BYTES)) == expected
+            same = _version(info, self._read_open(fd, info, MAX_FILE_BYTES)) == expected
         except WorkspaceError:
             same = False
         if not same:
@@ -505,13 +514,18 @@ def _part(name: str, text: str, offset: object) -> dict:
 
 
 async def read_document(tree: Tree, rel: str, offset: int = 0) -> dict:
-    """`Tree.read_text` for any readable type. A PDF or a workbook is untrusted input that can cost a parser unbounded
-    time and memory, so it is parsed in a separate process with memory and CPU limits, a wall-clock timeout and a cap on its output,
-    and the process is killed if the timeout passes or the caller is cancelled."""
+    """`Tree.read_text` for any readable type. A PDF or an Office file is untrusted input that can cost a parser unbounded
+    time and memory, so it is parsed in a separate process (boxed where the host can, dom/box.py) with memory and CPU
+    limits, a wall-clock timeout and a cap on its output, and the process is killed if the timeout passes or the caller
+    is cancelled."""
     suffix = PurePosixPath(rel).suffix.lower()
-    if suffix not in (PDF_SUFFIX, SHEET_SUFFIX):
+    readers = {
+        PDF_SUFFIX: (_pdf_text, MAX_PDF_BYTES), SHEET_SUFFIX: (_sheet_text, MAX_SHEET_BYTES),
+        DOC_SUFFIX: (_doc_text, MAX_DOC_BYTES), SLIDES_SUFFIX: (_slides_text, MAX_SLIDES_BYTES),
+    }
+    if suffix not in readers:
         return await asyncio.to_thread(tree.read_text, rel, offset)
-    read, limit = (_pdf_text, MAX_PDF_BYTES) if suffix == PDF_SUFFIX else (_sheet_text, MAX_SHEET_BYTES)
+    read, limit = readers[suffix]
     name, data = await asyncio.to_thread(tree.read_bytes, rel, limit=limit)  # the size is checked before parsing
     offset = max(0, offset) if isinstance(offset, int) else 0
     return _part(name, await read(data, offset + READ_CHARS + 1), offset)  # one more, to know there is more
@@ -520,9 +534,18 @@ async def read_document(tree: Tree, rel: str, offset: int = 0) -> dict:
 async def _in_worker(script: Path, args: tuple[str, ...], data: bytes, slow: str) -> tuple[int, bytes]:
     """Run a reader of untrusted files on `data` and return how it ended and what it wrote. `slow` is what is said when
     it takes too long."""
+    if await asyncio.to_thread(box.boxed):
+        code, out = await _run(box.box_command(script, args), data, slow)
+        if code != 1 or out:  # a reader ends with its own codes: 1 is a box that did not start this time
+            return code, out
+        log.warning("a file reader's box did not start; reading in a plain process")
+    return await _run(box.plain_command(script, args), data, slow)
+
+
+async def _run(command: list[str], data: bytes, slow: str) -> tuple[int, bytes]:
     process = await asyncio.create_subprocess_exec(
-        sys.executable, "-I", str(script), *args,
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env={},
+        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        env={},
     )
     try:
         try:
@@ -538,34 +561,43 @@ async def _in_worker(script: Path, args: tuple[str, ...], data: bytes, slow: str
     return process.returncode, out
 
 
-async def _sheet_text(data: bytes, wanted: int) -> str:
-    code, out = await _in_worker(SHEET_WORKER, ("read", str(wanted)), data, "Reading that workbook took too long, so I stopped.")
-    if code == 0:
-        return out.decode("utf-8", errors="replace")
-    raise _sheet_error(code, out)
-
-
-def _sheet_error(code: int, out: bytes) -> WorkspaceError:
+def _refusal(code: int, out: bytes, empty: str, broken: str) -> WorkspaceError:
+    """What a reader's ending means: its own reason (6), nothing in the file (3), or a file it could not open."""
     if code == 6:
         return WorkspaceError(out.decode("utf-8", errors="replace")[:600])
     if code == 3:
-        return WorkspaceError("That workbook is empty.")
-    log.warning("could not open a workbook (the reader ended with %s)", code)
-    return WorkspaceError("I could not open that workbook. It may be password-protected or damaged.")
+        return WorkspaceError(empty)
+    log.warning("could not open a file (the reader ended with %s)", code)
+    return WorkspaceError(broken)
 
 
-async def fill_sheet(data: bytes, cells: object, sheet: object) -> tuple[bytes, dict]:
-    """The workbook with these cells set, and what its saved rows now say. Everything else in it is kept."""
-    order = json.dumps({"cells": cells, "sheet": sheet}).encode() + b"\n"
-    code, out = await _in_worker(SHEET_WORKER, ("fill",), order + data, "Filling in that workbook took too long, so I stopped.")
-    if code != 0:
-        raise _sheet_error(code, out)
-    head, _, filled = out.partition(b"\n")
-    return filled, json.loads(head)
+async def _text(script: Path, args: tuple[str, ...], data: bytes, slow: str, empty: str, broken: str) -> str:
+    code, out = await _in_worker(script, args, data, slow)
+    if code == 0:
+        return out.decode("utf-8", errors="replace")
+    raise _refusal(code, out, empty, broken)
+
+
+async def _sheet_text(data: bytes, wanted: int) -> str:
+    return await _text(
+        SHEET_WORKER, ("read", str(wanted)), data, "Reading that workbook took too long, so I stopped.",
+        "That workbook is empty.", "I could not open that workbook. It may be password-protected or damaged.",
+    )
+
+
+async def _doc_text(data: bytes, wanted: int, kind: str = "docx") -> str:
+    return await _text(
+        WORD_WORKER, ("read", str(wanted), kind), data, "Reading that file took too long, so I stopped.",
+        "That file has no text in it.", "I could not open that file. It may be damaged.",
+    )
+
+
+async def _slides_text(data: bytes, wanted: int) -> str:
+    return await _doc_text(data, wanted, "pptx")
 
 
 async def _pdf_text(data: bytes, wanted: int) -> str:
-    code, out = await _in_worker(PDF_WORKER, (str(wanted),), data, "Reading that PDF took too long, so I stopped.")
+    code, out = await _in_worker(PDF_WORKER, ("read", str(wanted)), data, "Reading that PDF took too long, so I stopped.")
     if code == 0:
         return out.decode("utf-8", errors="replace")
     if code == 3:
@@ -574,6 +606,54 @@ async def _pdf_text(data: bytes, wanted: int) -> str:
         raise WorkspaceError("That PDF is password-protected.")
     log.warning("could not read a PDF (the reader ended with %s)", code)
     raise WorkspaceError("I could not read the text of that PDF.")
+
+
+async def _made(script: Path, mode: str, data: bytes, broken: str) -> tuple[bytes, dict]:
+    """A reader that writes a file: a line of JSON about it, then its bytes."""
+    code, out = await _in_worker(script, (mode,), data, "That took too long, so I stopped. Nothing was saved.")
+    if code != 0:
+        raise _refusal(code, out, broken, broken)
+    head, _, made = out.partition(b"\n")
+    if len(made) > MAX_FILE_BYTES:
+        raise WorkspaceError(f"The new file would be larger than {MAX_FILE_BYTES // 1_000_000} MB.")
+    return made, json.loads(head)
+
+
+def _order(order: dict, *files: bytes) -> bytes:
+    return b"".join((json.dumps(order).encode(), b"\n", *files))
+
+
+async def fill_sheet(data: bytes, cells: object, sheet: object) -> tuple[bytes, dict]:
+    """The workbook with these cells set, and what its saved rows now say. Everything else in it is kept."""
+    return await _made(SHEET_WORKER, "fill", _order({"cells": cells, "sheet": sheet}, data),
+                       "I could not open that workbook. It may be password-protected or damaged.")
+
+
+async def fill_document(data: bytes, cells: object) -> tuple[bytes, dict]:
+    """The Word document with these paragraphs and table cells set, and what they say in the saved file."""
+    return await _made(WORD_WORKER, "fill", _order({"cells": cells}, data), "I could not open that document.")
+
+
+async def fill_pdf(data: bytes, cells: object) -> tuple[bytes, dict]:
+    """The PDF with these form fields set, and what they hold in the saved file."""
+    return await _made(PDF_WORKER, "fill", _order({"cells": cells}, data), "I could not fill in that PDF.")
+
+
+async def combine_pdfs(parts: list[tuple[str, str, bytes]]) -> tuple[bytes, dict]:
+    """One PDF of the named pages of each (name, pages, bytes), in the order given."""
+    order = {"parts": [{"name": name, "pages": pages, "size": len(data)} for name, pages, data in parts]}
+    return await _made(PDF_WORKER, "combine", _order(order, *(data for _, _, data in parts)),
+                       "I could not open one of those PDFs.")
+
+
+async def make_document(content: str) -> tuple[bytes, dict]:
+    """A Word document from Markdown, and what it reads as."""
+    return await _made(WORD_WORKER, "make", content.encode("utf-8", errors="replace"), "I could not make that document.")
+
+
+async def make_sheet(content: str) -> tuple[bytes, dict]:
+    """A workbook from CSV, and what it reads as."""
+    return await _made(SHEET_WORKER, "make", content.encode("utf-8", errors="replace"), "I could not make that workbook.")
 
 
 def workspace(home: Path) -> Tree:

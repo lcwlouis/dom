@@ -114,6 +114,10 @@ jobs:
           host=$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
           nohup python3 -m http.server 8765 --bind "$host" >/dev/null 2>&1 &
           echo "DOM_TEST_LAN_PROBES=$host:8765" >> "$GITHUB_ENV"
+      - name: Test the box file readers run in
+        env:
+          DOM_TEST_REQUIRE_BWRAP: "1"
+        run: uv run pytest -q -rs -n0 tests/test_box.py
       - name: Test plugin sandbox (Bubblewrap and the container runner)
         run: |
           # One file: in this process (-n0), so its real containers and the leftover check below are one session's.
