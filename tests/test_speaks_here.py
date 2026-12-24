@@ -34,6 +34,7 @@ POSTS_HERE = {
 }
 # The same, for tools that are no concern here, and why.
 ELSEWHERE = {
+    ("dom/files_tools.py", "_send"): "owner's DM only: the files tool other chats get has no send",
     ("dom/tools.py", "_start_desktop_task"): "owner's DM only",
     ("dom/tools.py", "_write_brief"): "owner's DM only",
     ("dom/tools.py", "_tell_owner"): "goes to the owner's DM, never to this chat",
