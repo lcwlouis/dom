@@ -435,6 +435,18 @@ async def test_the_access_token_is_refreshed_once_when_it_expires(setup):
     assert {r.headers["Authorization"] for r in api} == {f"Bearer {ACCESS2}"}
 
 
+async def test_a_caller_that_read_the_old_token_uses_the_refresh_that_just_ended(setup):
+    app, fake, client = await ready(setup, "calendar_read")
+    now = app.google.wall()
+    app.google.wall = lambda: now + 7200
+    read, stale = app.google._tokens, await app.google._tokens()
+    assert await app.google.access_token() == ACCESS2
+    answers = [stale]  # what the late caller read before that refresh was saved
+    app.google._tokens = lambda: asyncio.sleep(0, answers.pop()) if answers else read()
+    assert await app.google.access_token() == ACCESS2
+    assert len(fake.sent("POST", "/token")) == 2  # the code exchange and one refresh
+
+
 async def test_a_revoked_refresh_token_sends_one_notice_and_disconnects(setup):
     app, fake, client = await ready(setup, "calendar_read")
     now = app.google.wall()
