@@ -103,11 +103,11 @@ async def list_files(request: Request, area: Area = "workspace", path: str = Que
 async def preview_file(
     request: Request, area: Area = "workspace", path: str = Query(..., max_length=1000), offset: int = Query(0, ge=0),
 ) -> dict:
-    """What a file shows as: its text (text, Markdown, CSV, JSON, PDF), an image (the page asks /raw), or neither."""
+    """What a file shows as: its text (text, Markdown, CSV, JSON, PDF, Excel), an image (the page asks /raw), or neither."""
     tree = _tree(request, area)
     name, suffix = PurePosixPath(path).name, PurePosixPath(path).suffix.lower()
     try:
-        if suffix in IMAGE_TYPES or (suffix != workspace.PDF_SUFFIX and suffix not in workspace.TEXT_SUFFIXES):
+        if suffix in IMAGE_TYPES or suffix not in workspace.READABLE_SUFFIXES:
             info = await asyncio.to_thread(tree.stat, path)  # also proves the path is a regular file in the folder
             return {"kind": "image" if suffix in IMAGE_TYPES else "none", "name": name, **info}
         return {"kind": "text", **await workspace.read_document(tree, path, offset)}

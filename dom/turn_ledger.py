@@ -68,7 +68,7 @@ _MUTATIONS = {
     "calendar": {"create_calendar", "add", "move", "delete"},
     "booking": {"pick", "set_windows"},
     "goals": {"create", "update", "set_status", "note", "link_reminder", "unlink_reminder"},
-    "files": {"write", "move", "delete"},
+    "files": {"write", "fill", "send", "move", "delete"},
     "drive": {"create", "append", "update", "mkdir", "upload", "move", "rename", "delete", "trash", "write"},
     "gmail": {"draft", "send"},
     "set_preferred_name": {"run"},
@@ -219,7 +219,8 @@ def receipt(function: dict, result: str) -> Receipt:
         # Only the undo preview skips approval. A normal card and the outside-content card both need a tap.
         facts["held"] = not result.startswith(UNDO_PREVIEW)
     if mutation and not facts and outcome == "done":
-        facts["result"] = shorten(result, 200)
+        # A filled-in form's rows follow the line that says what was done: they are for Dom, not for the owner's receipt.
+        facts["result"] = shorten(result.split("\n", 1)[0] if name == "files" else result, 200)
     return Receipt(name, action, outcome, facts, mutation)
 
 

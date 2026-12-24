@@ -156,7 +156,7 @@ def test_text_types_are_read_and_others_refused(tree):
         tree.write_text(name, body)
         assert tree.read_text(name)["text"] == body
     (tree.root / "image.png").write_bytes(b"\x89PNG")
-    with pytest.raises(WorkspaceError, match="text, Markdown, CSV, JSON and PDF"):
+    with pytest.raises(WorkspaceError, match="text, Markdown, CSV, JSON, PDF and Excel"):
         tree.read_text("image.png")
 
 
