@@ -141,6 +141,18 @@ belongs to that container, so use the bridge setup in that case.
 - In the bridge setup, check from a LAN device that the host's dashboard
   listener is unreachable.
 
+## Documents on the Files page
+
+Open a Word, Excel, PowerPoint or PDF file (or an older or OpenDocument one) in Library → Files and you see its first 20
+pages as pictures, roughly as they would print. **Text** switches to the words where Dom can read them. A sheet with
+many columns is made one page wide.
+
+This needs Docker on the computer that runs Dom. Dom sets up what draws the pages there by himself (about 1 GB), or run
+`dom build-page-images <home>`. Without it the page shows what it showed before. Each file is drawn in a fresh
+container with no network and nothing of yours mounted; macros are off and outside links are not loaded. A file
+protected with a password has no pictures. Pages are drawn when a document reaches Dom in your DM, when you upload one
+or when Dom saves one; anything else is drawn when you first open it.
+
 ## Google's OAuth callback
 
 Connecting Google (see [Google Calendar and Gmail](google.md)) sends the browser back to

@@ -8,6 +8,11 @@ reachable. The reads and the file bytes sit behind the dashboard's auth and the 
 (GUARDED_PREFIX in dom/web/app.py); every POST sits in JSON_POSTS, so it also needs a same-origin Origin and a JSON
 body. A file is served with a fixed type: a picture inline only when it is a PNG, JPEG, GIF or WebP, anything else as
 a download, so a file in the workspace can never run as a page.
+
+A document (Word, Excel, PowerPoint, PDF and their kin) can also show as pictures of its pages, drawn in a throwaway
+container (dom/previews). The page gets only those JPEGs, never the converted file or anything written from the
+document: `/pages` says where they stand, starting the work when needed, and `/pages/<n>` is one of them, asked for with
+the hash of the bytes it was drawn from, under the same path checks as the file.
 """
 
 from __future__ import annotations
@@ -113,6 +118,35 @@ async def preview_file(
         return {"kind": "text", **await workspace.read_document(tree, path, offset)}
     except WorkspaceError as error:
         raise _refused(error) from None
+
+
+@router.get(PREFIX + "/pages")
+async def document_pages(request: Request, area: Area = "workspace", path: str = Query(..., max_length=1000)) -> dict:
+    """Where the pictures of a file's pages stand: none for this kind of file, being made, ready, or why not."""
+    tree = _tree(request, area)
+    try:
+        return await owner_app(request).page_previews.state(tree, path)
+    except WorkspaceError as error:
+        raise _refused(error) from None
+
+
+@router.get(PREFIX + "/pages/{number}")
+async def document_page(
+    request: Request, number: int, area: Area = "workspace", path: str = Query(..., max_length=1000),
+    key: str = Query(..., max_length=64),
+) -> Response:
+    tree = _tree(request, area)
+    previews = owner_app(request).page_previews
+    try:
+        current = await previews.key(tree, path)  # proves the file is still there, as it was, for this area
+    except WorkspaceError as error:
+        raise _refused(error) from None
+    data = await asyncio.to_thread(previews.page, current, number) if key == current else None
+    if data is None:
+        raise HTTPException(404, "Not found.")
+    return Response(data, media_type="image/jpeg", headers={
+        "Content-Disposition": "inline", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+    })
 
 
 # A download link ends in the file's own name (`shown`), as a phone's browser asks about the file by the link's last part.

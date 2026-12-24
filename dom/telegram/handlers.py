@@ -64,6 +64,7 @@ from dom.memory_import import MemoryImport
 from dom.models import IncomingMessage, StoredMessage
 from dom.notice import shorten
 from dom.presence import Presence
+from dom.previews import Previews
 from dom.proposals import CLOSED_PREFIX, SETTLED_LABELS as _PROPOSAL_LABELS, Proposals
 from dom.plugins.registry import PluginRegistry
 from dom.plugins import surfaces
@@ -154,6 +155,7 @@ class App:
     desktop_permissions: DesktopPermissions = field(init=False)
     google: GoogleIntegration = field(init=False)
     booking: Booking = field(init=False)  # offers friends times inside the owner's windows (v0.8.6 W2)
+    page_previews: Previews = field(init=False)  # pictures of documents' pages, for the dashboard's Files page
     name_cards: NameCards = field(init=False)  # the owner's confirm cards for a preferred name
     video_links: VideoLinks = field(init=False)  # watching YouTube and TikTok links (watch_video)
     plugin_command_times: dict[int, float] = field(default_factory=dict)  # per-chat cooldown outside the owner DM
@@ -220,6 +222,7 @@ class App:
         self.booking = Booking(self)
         self.name_cards = NameCards(self)
         self.video_links = VideoLinks(self)
+        self.page_previews = Previews(self.home.root)
         if self.config.desktop_hosts:
             self.desktop_worker = DesktopFleet(self)
         if self.cloud_studio is not None and self.cloud_studio.running_chat_keys is None:

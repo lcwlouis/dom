@@ -27,7 +27,7 @@ from pydantic import BaseModel
 
 from dom.backup import ARCHIVE_NAME
 from dom.config import Config, DesktopConfig, ProviderEndpoint, WebConfig, validate_config
-from dom import box, notes, service, video_links, workspace
+from dom import box, notes, previews, service, video_links, workspace
 from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
 from dom.home import LIMITS, MAX_SOUL, ROOM_GROWTH, Home, has_room
@@ -270,6 +270,27 @@ def _workspace(home: Path) -> Check:
     if problem := workspace.mount_problem(home):
         return Check("warn", "workspace", "workspace", "desktop", f"{size}. {problem} The desktop runs without the workspace; chown the folder to the desktop's uid, or run Dom as that user (docs/guides/desktop.md).")
     return Check("warn" if used > cap * 0.8 else "ok", "workspace", "workspace", "desktop", f"{size}.")
+
+
+def _page_previews(config: Config, home: Path) -> Check:
+    """Whether documents on the Files page can show their pages."""
+    def said(state: str, detail: str) -> Check:
+        return Check(state, "page pictures", "page-previews", "home", detail)
+
+    if not config.web.enabled:
+        return said("ok", "Off with the dashboard.")
+    if not shutil.which("docker"):
+        return said("ok", "No Docker here, so the Files page shows documents as text or not at all.")
+    try:
+        found = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", page_image.tag()],
+                               capture_output=True, timeout=10, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return said("warn", "Docker does not answer, so documents can't show their pages.")
+    if found:
+        return said("ok", "Ready.")
+    if page_image.failures(home / previews.FOLDER)[0]:
+        return said("warn", f"Setting them up failed. Run dom build-page-images {home} to see why.")
+    return said("ok", "Not set up yet. Dom does it in the background, or run dom build-page-images now.")
 
 
 def _desktop(config: Config) -> Check:
@@ -786,6 +807,7 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
     if wanted("home"):
         if config is not None:
             checks.append(_video_links(config))
+            checks.append(_page_previews(config, home))
         if (oom_policy := _oom_policy()) is not None:
             checks.append(oom_policy)
     if wanted("selftest") and config is not None and (found := _selftest(home, config)) is not None:
@@ -820,7 +842,7 @@ TROUBLESHOOTING = "docs/guides/troubleshooting.md"
 DOCUMENTED_IDS = frozenset({
     "backups", "bwrap", "config", "config.unknown", "dashboard", "database", "desktop", "disk", "files.box", "gifs", "google.client",
     "google.connected", "home", "jobs.budget", "jobs.paused", "jobs.prereq", "jobs.runs", "jobs.search", "memory", "models",
-    "models.chat", "models.search", "models.triage", "online", "openrouter.spend", "owner", "plugin.sandbox",
+    "models.chat", "models.search", "models.triage", "online", "openrouter.spend", "owner", "page-previews", "plugin.sandbox",
     "search.news", "secrets", "selftest", "self-work", "service.oom-policy", "soul", "studio", "stt", "t3", "telegram.bot-change",
     "telegram.menu", "telegram.privacy", "telegram.token", "timezone", "video-links", "web", "workspace",
 })

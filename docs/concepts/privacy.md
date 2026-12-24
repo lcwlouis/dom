@@ -251,6 +251,13 @@ brings them back. At startup, files no message records (a
 crash between saving and recording) are removed, so the cap matches the disk. Dom's other chats and friends can't see this
 folder or its listing.
 
+**Pictures of document pages.** For the dashboard's Files page, Dom turns Word, Excel, PowerPoint and PDF files into
+pictures of their pages, on your own machine: nothing is sent anywhere. Each file is read in a throwaway Docker
+container with no network and nothing of the home mounted, with macros off. The pictures are kept in
+`page_previews/` in the home (owner-only, at most 200 MB, oldest removed first) and left out of `dom backup`. They go
+when the file does: at once when Dom deletes or replaces it, and within ten minutes (or at Dom's next start) when
+something else did. They are served only to whoever can already open the file on the dashboard.
+
 **Where each item came from.** The message's media record also notes how it was made: the local studio or a cloud
 backup (host and model id), the outfit and preset, how long it took, the length of a voice or video note, whether
 the look before sending redid it, the scene still behind a video note, and the ids of the usage rows of the paid

@@ -305,6 +305,14 @@ OpenRouter. If the key couldn't be read, `dom doctor` warns and setup's key chec
 Nobody has claimed Dom. Start Dom, then send `/claim <code>` in a private chat with the bot. The code is in
 `<home>/.claim`.
 
+<a id="page-previews"></a>
+
+## page pictures
+
+Documents on the dashboard's Files page can show pictures of their pages. That needs Docker on the computer that runs
+Dom, and Dom builds what draws them there (about 1 GB, ten minutes the first time on a Raspberry Pi). If setting it up
+failed, `dom build-page-images <home>` tries again now and shows why. [Dashboard](dashboard.md).
+
 <a id="plugin.sandbox"></a>
 
 ## plugin.sandbox
