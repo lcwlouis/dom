@@ -40,12 +40,13 @@ work), and a [checkout of Dom](../../CONTRIBUTING.md#set-up-a-checkout) on that 
 1. Build the reader from a clean checkout of the commit that was reviewed, and install it:
 
    ```sh
-   git status                 # nothing changed or untracked
-   git log -1 --format=%H     # the reviewed commit
+   git status
+   git log -1 --format=%H
    uv run python scripts/build_whatsapp_reader.py
    ```
 
-   Whatever is in the checkout is what gets the access, so don't build from one with local changes.
+   Before the build, `git status` should show nothing changed or untracked, and the second line should be the reviewed
+   commit. Whatever is in the checkout is what gets the access, so don't build from one with local changes.
 
    It builds in a private temporary folder, then asks for your password to copy the app to
    `/Applications/DomWhatsAppReader.app`, owned by root so nothing running as you can change it. It prints the app's
@@ -107,13 +108,14 @@ Worth doing once, after the first `doctor` works:
 Nothing is read from any chat until you add it.
 
 ```sh
-uv run dom-wa chats                              # id, kind, last activity and name; no messages
-uv run dom-wa allow <id> --as "Family"           # your own label for it
+uv run dom-wa chats
+uv run dom-wa allow <id> --as "Family"
 uv run dom-wa allow <id> --as "Club" --level activity
 uv run dom-wa status
 uv run dom-wa remove "Family"
 ```
 
+`chats` lists each chat's ID, kind, last activity and name, never its messages. `--as` is your own label for it.
 Only direct chats and groups can be added. `--level activity` takes who, when and what kind of message, without text
 or captions; consider it for large groups. **Don't add chats with disappearing messages**: the reader can't detect
 them yet.
