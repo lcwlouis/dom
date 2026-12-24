@@ -20,7 +20,7 @@ from xml.sax.saxutils import escape, quoteattr
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from dom.jev import JevUnavailable, confident
+from dom.jev import JevUnavailable, confident, probability
 from dom.secrets import redact_secrets
 from dom.telegram import executor
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -81,6 +81,20 @@ def asked_off(count: int) -> dict:
             ),
         },
     }
+
+
+def which_asked_off(answer: object, count: int) -> int | None:
+    """The place in the list of the one Dom is asked to drop, or None when Jev isn't sure he is. Two openings on the same
+    topic split Jev's confidence ("stop with the weather updates" gave 0.64 to one of two), so what has to reach
+    ASKED_MIN is that he is asked at all: the probabilities of every number together."""
+    choices = [str(n) for n in range(1, count + 1)]
+    if not isinstance(answer, dict) or answer.get("choice") not in choices:
+        return None
+    if isinstance(answer.get("probabilities"), dict):
+        sure = sum(probability(answer, choice) or 0.0 for choice in choices) >= ASKED_MIN
+    else:
+        sure = confident(answer, answer["choice"], ASKED_MIN)
+    return choices.index(answer["choice"]) if sure else None
 
 
 TURNED_DOWN_NOTE = (
@@ -227,7 +241,8 @@ class Started:
             with model_request("guard", chat_id, lambda: dispatch.model_allowed(chat_id)):
                 await check_model_allowed()
                 answer = (await jev.decide(state, {"asked_off": asked_off(len(open_))})).get("asked_off")
-            row = next((row for n, row in enumerate(open_, 1) if confident(answer, str(n), ASKED_MIN)), None)
+            picked = which_asked_off(answer, len(open_))
+            row = open_[picked] if picked is not None else None
             if row is not None and await store.note_asked_off(row["id"], chat_id, msg.msg_id):
                 await self.rate(row["id"], "not_this")
                 log.info("chat %s asked Dom to drop what he started on; kept as Not this", chat_id)

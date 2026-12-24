@@ -8,7 +8,7 @@ import pytest
 
 from dom.jev import JevUnavailable
 from dom.models import StoredMessage
-from dom.started import ABOUT, TURNED_DOWN, UNCHECKED
+from dom.started import ABOUT, TURNED_DOWN, UNCHECKED, which_asked_off
 from dom.store.store import forget_old_bot_cards
 from test_cross_chat_undo import tap
 from test_follow_ups import ASKED, Jev as FollowJev, _true, at, items, noted, say, setup, tick_at, use
@@ -772,3 +772,13 @@ async def test_words_deleted_since_are_no_longer_shown_and_go_with_their_row(mak
     app.store._conn.commit()
     await app.store.prune_started(app.dispatch.now() + timedelta(days=1))
     assert not app.store._conn.execute("SELECT 1 FROM kv WHERE key LIKE 'started:asked:%'").fetchall()
+
+
+@pytest.mark.parametrize(("chances", "picked"), [
+    ({"1": 0.34, "2": 0.02, "3": 0.6, "none": 0.04}, 2),  # two openings on the weather share one clear yes
+    ({"1": 0.1, "2": 0.1, "3": 0.4, "none": 0.4}, None), ({"1": 0.2, "2": 0.1, "3": 0.2, "none": 0.5}, None),
+])
+def test_one_topic_started_on_twice_still_counts_as_one_yes(chances, picked):
+    best = max(chances, key=chances.get)
+    answer = {"type": "choice", "choice": best, "confidence": chances[best] - 0.05, "probabilities": chances}
+    assert which_asked_off(answer, 3) == picked
