@@ -3,7 +3,7 @@ dom.files_tools). The form is made up: a monthly sheet with a logo, a drop-down,
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from io import BytesIO
 
 import pytest
@@ -14,7 +14,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 from PIL import Image as Picture
 
 from dom import workspace
-from dom.files_tools import _read_file_effect
+from dom.files_tools import _read_file_effect, weeks_around
 from dom.workspace import WorkspaceError, ensure_workspace
 from test_agent import call, reply, said, tool_result
 from test_file_edits import started
@@ -97,6 +97,11 @@ async def test_filling_makes_a_new_file_and_says_what_is_still_wrong(make_app):
 
     # The same file again, now that it is his own work.
     fixed = await files(app, {"action": "fill", "path": NEXT, "cells": {"D8": "=SUM(D4:D6)", "B9": "2026-12-31"}})
+    assert said_back.endswith(
+        "Not ready to send yet. B9 still says a date from another month: put the new one, or clear it. "
+        "D8 is a total that misses a row: widen it."
+    )
+    assert "Not ready" not in fixed
     assert "(now 17)" in fixed and "it leaves out" not in fixed and "in another month" not in fixed
     book = load_workbook(home / NEXT)
     sheet = book["Hours"]
@@ -108,6 +113,7 @@ async def test_filling_makes_a_new_file_and_says_what_is_still_wrong(make_app):
 
 @pytest.mark.parametrize(("cells", "why"), [
     ({"B4": "Holiday"}, "takes only: Working, Leave, Weekend"), ({"A4": "2026-02-30"}, "not a real date"),
+    ({"A4": "2026-12-01 Wed"}, "2026-12-01 is a Tuesday, not Wed"),
     ({"D8": 40}, "holds a formula"), ({"A1": "=HYPERLINK(1)"}, "plain total"), ({"B11": "x"}, "merged cell"),
     ({"A4:D4": [1]}, "4 cells but 1 values"), ({"A4:B5": [1]}, "one row or one column"), ({"nope": 1}, "not a cell"),
     ({"A4": 1, "A4:B4": [1, 2]}, "sets too"), ({}, "cells must say"), ("D9", "cells must say"), ({"A1": ["x"]}, "text, a number"),
@@ -117,6 +123,59 @@ async def test_a_wrong_entry_saves_nothing(make_app, cells, why):
     home = with_form(app)
     answer = await files(app, fill(cells))
     assert answer.startswith("error: ") and why in answer and not (home / NEXT).exists()
+
+
+async def test_dates_and_numbers_given_as_text_still_count(make_app):
+    """The home model gave dates back as it read them ("2026-12-01 Tue") and hours in quotes. Saved as text, they added up to 0."""
+    app = make_app()
+    home = with_form(app, form(F4="0830", F5="1234"))
+    said_back = await files(app, fill({
+        "A4:D4": ["2026-12-01 Tue", "Working", "1", "8.5"], "A5:D5": ["2026-12-02 Wednesday", "Leave", "-", ""],
+        "A6:D6": ["2026-12-03", "Leave", "", ""], "D8": "=SUM(D4:D6)", "F4": "0900", "F5": "5678",
+    }))
+    assert "(now 8.5)" in said_back
+    assert "How many of each:\nWorking: 1 (2026-12-01 Tue)\nLeave: 2 (2026-12-02 Wed, 2026-12-03 Thu)" in said_back
+    sheet = load_workbook(home / NEXT)["Hours"]
+    assert (sheet["A4"].value, sheet["C4"].value, sheet["D4"].value) == (datetime(2026, 12, 1), 1, 8.5)
+    assert sheet["A5"].value == datetime(2026, 12, 2) and sheet["C5"].value == "-"
+    assert (sheet["F4"].value, sheet["F5"].value) == ("0900", "5678")  # text that only looks like a number stays text
+
+
+async def test_a_fill_without_a_file_name_goes_on_with_the_form_in_hand(make_app):
+    """The home model left the path out of every second fill in a turn, and gave up after three refusals."""
+    app, tree = await started(make_app)
+    home = with_form(app)
+
+    def do(args):
+        return reply(tool_calls=[call("files", args)])
+
+    model = Model(
+        do({"action": "read", "path": FORM}), do(fill({**DECEMBER, "A5:D5": ["2026-12-02", "Holiday", "", ""]})),
+        do({"action": "fill", "cells": DECEMBER, "offset": 0}),  # refused above: the same form and new name
+        do({"action": "fill", "cells": {"D8": "SUM(D4:D6)", "B9": "2026-12-31"}, "offset": 0}),  # saved above: that file
+        do(fill()), reply(said("here's december")),
+    )
+    use(app, model)
+    await handlers.handle_message(app, tg(OWNER, OWNER, text="can you do the dec one? on leave the 2nd", msg_id=1))
+    await drain_dispatch(app.dispatch)
+    assert "This week began on Mon " in tool_result(model.requests[1])
+    assert "takes only: Working" in tool_result(model.requests[2])
+    assert f"ok: filled in {NEXT}" in tool_result(model.requests[3])
+    assert "(now 17)" in tool_result(model.requests[4]) and "another month" not in tool_result(model.requests[4])
+    assert f"You already made {NEXT}" in tool_result(model.requests[5])
+    assert load_workbook(home / NEXT)["Hours"]["D8"].value == "=SUM(D4:D6)"
+
+
+async def test_a_fill_with_no_form_in_hand_asks_which(make_app):
+    app = make_app()
+    with_form(app)
+    assert 'Say which file in "path"' in await files(app, {"action": "fill", "cells": {"D8": "=SUM(D4:D6)"}})
+
+
+def test_the_weeks_around_a_day():
+    for day in (date(2026, 12, 21), date(2026, 12, 24), date(2026, 12, 27)):
+        assert "This week began on Mon 21 Dec, last week on Mon 14 Dec, and next week begins on Mon 28 Dec" in weeks_around(day)
+    assert weeks_around(date(2026, 12, 24)).startswith("Today is Thu 24 Dec 2026.")
 
 
 async def test_the_owners_form_and_other_files_are_never_replaced(make_app):

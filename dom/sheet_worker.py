@@ -5,7 +5,8 @@ timeout kills this process, and the limits below stop a runaway earlier. It impo
 
 Usage: python sheet_worker.py read <characters wanted>: stdin is the workbook, stdout its text.
        python sheet_worker.py fill: stdin and stdout are each a line of JSON, then a workbook. The JSON in is
-       {"cells": {"D9": value, "C14:J14": [values]}, "sheet": name or null}; out, {"sheet", "changed", "rows"}.
+       {"cells": {"D9": value, "C14:J14": [values]}, "sheet": name or null}; out,
+       {"sheet", "changed", "rows", "old", "short"}: the last two name cells still to look at.
 Exit 0: done; 3: nothing in it; 5: could not be read; 6: refused, with the reason on stdout.
 """
 
@@ -26,6 +27,8 @@ MAX_TEXT = 2_000  # characters in one cell
 UNKEPT = re.compile(r"vbaProject|/ctrlProps/|/activeX/|/embeddings/|_xmlsignatures/|/diagrams/|/slicers/|/threadedComments/", re.I)
 SHAPES = re.compile(rb"<(?:xdr:)?(?:sp|grpSp|cxnSp)[ >]")
 REF = re.compile(r"\$?([A-Z]{1,3})\$?([1-9]\d{0,6})(?::\$?([A-Z]{1,3})\$?([1-9]\d{0,6}))?")
+DAY = re.compile(r"(\d{4}-\d\d-\d\d)(?: ([A-Za-z]{3})[a-z]*)?")  # a date as it is read out, weekday and all
+NUMBER = re.compile(r"-?(?:0|[1-9]\d{0,14})(?:\.\d{1,10})?")  # not 0830 or a long card number: those are text
 SUM = re.compile(r"=SUM\((\$?[A-Z]{1,3}\$?\d{1,7}:\$?[A-Z]{1,3}\$?\d{1,7})\)", re.I)
 
 
@@ -174,6 +177,38 @@ def targets(sheet, cells):
     return [(sheet.cell(*spot), value) for spot, value in found.items()]
 
 
+def typed(spot, text, before):
+    """The date or number `text` spells. Kept as text it would look right in the form and count for nothing in a total."""
+    if day := DAY.fullmatch(text):
+        try:
+            value = datetime.strptime(day[1], "%Y-%m-%d")
+        except ValueError:
+            raise Refused(f"{spot}: {day[1]} is not a real date.") from None
+        if day[2] and day[2].lower() != f"{value:%a}".lower():
+            raise Refused(f"{spot}: {day[1]} is a {value:%A}, not {day[2]}.")
+        return value
+    if NUMBER.fullmatch(text) and not (isinstance(before, str) and NUMBER.fullmatch(before)):
+        return float(text) if "." in text else int(text)
+    return text
+
+
+def tally(book, sheet) -> str:
+    """How often each choice of a drop-down column was made, and on which days. A day that was missed is easy to overlook
+    in thirty rows and plain in "Leave 5 (...)"."""
+    lines = []
+    for areas, values in choices(book, sheet):
+        found = {}
+        for area in (area for ranges in areas for area in ranges.ranges):
+            for number in range(area.min_row, min(area.max_row, sheet.max_row, MAX_ROWS) + 1):
+                day = next((shown(cell.value) for cell in sheet[number] if isinstance(cell.value, datetime)), f"row {number}")
+                for column in range(area.min_col, min(area.max_col, sheet.max_column) + 1):
+                    if (value := sheet.cell(number, column).value) is not None and shown(value) in values:
+                        found.setdefault(shown(value), []).append(day)
+        if sum(map(len, found.values())) > 2:
+            lines += [f"{value}: {len(days)}" + (f" ({', '.join(days)})" if len(days) <= 10 else "") for value, days in found.items()]
+    return "\nHow many of each:\n" + "\n".join(lines) if lines else ""
+
+
 def fill(data, order):
     from openpyxl.cell.cell import MergedCell
     from openpyxl.styles.numbers import is_date_format
@@ -194,6 +229,8 @@ def fill(data, order):
         spot = cell.coordinate
         if isinstance(cell, MergedCell):
             raise Refused(f"{spot} is part of a merged cell; set its top left cell instead.")
+        if isinstance(value, str) and SUM.fullmatch("=" + value.strip()):
+            value = "=" + value.strip()  # as `row_text` shows it
         adds_up = isinstance(value, str) and SUM.fullmatch(value.replace(" ", ""))
         if isinstance(cell.value, str) and cell.value.startswith("=") and not (adds_up and SUM.fullmatch(cell.value.replace(" ", ""))):
             raise Refused(f"{spot} holds a formula, which works itself out. Leave it.")
@@ -208,11 +245,8 @@ def fill(data, order):
             allowed = next((values for areas, values in lists if any(spot in area for area in areas)), None)
             if value and allowed is not None and value not in allowed:
                 raise Refused(f"{spot} takes only: {', '.join(allowed)}.")
-            if re.fullmatch(r"\d{4}-\d\d-\d\d", value) and cell.number_format != "@":
-                try:
-                    value = datetime.strptime(value, "%Y-%m-%d")
-                except ValueError:
-                    raise Refused(f"{spot}: {value} is not a real date.") from None
+            if cell.number_format != "@":
+                value = typed(spot, value, cell.value)
         style = cell.number_format
         if cell.value != (value if value != "" else None):
             changed += 1
@@ -225,20 +259,25 @@ def fill(data, order):
     out = BytesIO()
     book.save(out)
     # What is reported is read back from the saved file, never taken from what was asked for.
-    saved = opened(out.getvalue())[name]
+    kept = opened(out.getvalue())
+    saved = kept[name]
     totals = {
         cell.row for line in saved.iter_rows(max_row=min(saved.max_row, MAX_ROWS)) for cell in line
         if isinstance(cell.value, str) and SUM.fullmatch(cell.value.replace(" ", ""))
     }
     # A date from another month than the ones just filled in is usually last time's.
-    dated = {
-        cell.row for line in saved.iter_rows(max_row=min(saved.max_row, MAX_ROWS)) for cell in line
+    dated = [
+        cell for line in saved.iter_rows(max_row=min(saved.max_row, MAX_ROWS)) for cell in line
         if months and isinstance(cell.value, datetime) and (cell.value.year, cell.value.month) not in months
-    } - rows
+        and cell.row not in rows
+    ]
     text = "\n".join(filter(None, (row_text(saved, None, number) for number in sorted(rows | totals))))
     if dated:
-        text += "\nNot changed, and dated in another month:\n" + "\n".join(row_text(saved, None, number) for number in sorted(dated))
-    return {"sheet": name, "changed": changed, "rows": text}, out.getvalue()
+        old = sorted({cell.row for cell in dated})
+        text += "\nNot changed, and dated in another month:\n" + "\n".join(row_text(saved, None, number) for number in old)
+    text += tally(kept, saved)
+    short = [cell.coordinate for number in totals for cell in saved[number] if isinstance(cell.value, str) and left_out(saved, cell.value)]
+    return {"sheet": name, "changed": changed, "rows": text, "old": [cell.coordinate for cell in dated], "short": short}, out.getvalue()
 
 
 def main() -> int:

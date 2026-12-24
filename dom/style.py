@@ -29,6 +29,12 @@ _PROTECTED = re.compile(
 _RANGE = re.compile(rf"(?<=\d)([%\u00b0\u2030]?){_SP}*{_DASHES}{_SP}*(?=[$\u00a2\u00a3\u00a5\u20ac\u20b9\u20a9\u20b1]?\d)")
 _MINUS = re.compile(rf"(?<![^\W_]){_DASH}(?=\d)")  # a minus sign: "it's \u20135 outside", "balance: \u201320"
 _COMPOUND = re.compile(r"(?<=[^\W\d_])\u2013(?=[^\W\d_])")  # an unspaced en dash in a word pair: "Jan-Mar"
+_DAY = (
+    r"(?:Mon(?:day)?|Tue(?:s|sday)?|Wed(?:nesday)?|Thu(?:rs|rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?|Jan(?:uary)?|Feb(?:ruary)?"
+    r"|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+)
+# From one day or month to another: "Mon 28\u2013Thu 31 Dec", "28 Dec \u2013 Fri". A full stop there reads as two days.
+_DAYS = re.compile(rf"\b({_DAY}{_SP}+\d{{1,2}}|\d{{1,2}}{_SP}+{_DAY}|{_DAY}){_SP}*\u2013{_SP}*(?={_DAY}\b)")
 _ASIDE = re.compile(
     rf"(?<=\w){_SP}*{_DASH}{_SP}*([^\s{DASHES}.!?][^{DASHES}.!?\n]{{0,79}}?){_SP}*{_DASH}{_SP}*(?=\w)"
 )
@@ -62,6 +68,7 @@ def _scrub_plain(text: str) -> str:
     text = _RANGE.sub(r"\1-", text)
     text = _MINUS.sub("-", text)
     text = _COMPOUND.sub("-", text)
+    text = _DAYS.sub(r"\1 to ", text)
     text = _ASIDE.sub(_aside, text)
     text = _LINE_START.sub(r"\1- ", text)
     text = _TRAILING.sub("...", text)

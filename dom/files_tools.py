@@ -14,6 +14,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Iterable
+from datetime import date, timedelta
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from urllib.parse import quote
@@ -25,6 +26,7 @@ from dom import turn_effects, workspace
 from dom.desktop.tools import OUTSIDE_RULE, untrusted
 from dom.models import Scope
 from dom.notice import link_button
+from dom.owner_time import day_label
 from dom.store.store import TURN_EFFECT
 from dom.telegram.executor import FloodBudget, FloodBudgetExhausted, retry_telegram
 from dom.tools import ArtifactRead, FileView, Tool, TurnCtx
@@ -59,9 +61,9 @@ FORM_READ = (
     "and the cells that change. Everything else in it is kept. Clear what no longer applies with \"\"."
 )
 FORM_CHECK = (
-    "These rows are read back from the saved file. Check each one against what the owner asked, dates and weekdays too. "
-    "Look at any total that leaves out a cell and any old date still there, and fix with another fill on the same path. "
-    "When it is right, send it with action \"send\"."
+    "These rows are read back from the saved file. Go through the owner's message piece by piece: every day and detail "
+    "they named must be in its row, and in the counts if there are any. "
+    "Fix what is wrong with another fill on the same path. When it is right, send it with action \"send\"."
 )
 OTHERS_READ = (
     "error: Nothing was changed. Groups and friends can read shared/, and this looks like the owner's own file. Use a "
@@ -115,6 +117,9 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
     if action not in actions:
         return f"error: action must be one of {', '.join(actions)}"
     path = args.get("path") or ""
+    if action == "fill" and not path and ctx.file_reads.form is not None:
+        path, new_name = ctx.file_reads.form
+        args = {**args, "path": path, "to": args.get("to") or new_name}
     lands = args.get("to") or path if action in ("move", "fill") else path
     if action in ("write", "fill", "move") and args.get("share") is not True and _in_shared(lands) and not (
         action == "move" and _in_shared(path)
@@ -149,14 +154,20 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
             more = f"\nmore: read again with offset {result['next_offset']}" if result["next_offset"] is not None else ""
             answer = f"{DATA_NOTE}\n{untrusted(result['text'], limit=_FENCED_LIMIT)}{more}"
             if ctx.is_owner_dm() and _suffix(path) == SHEET_SUFFIX:
-                answer += f"\n{FORM_READ}"
+                ctx.file_reads.form = (path, "")
+                answer += f"\n{FORM_READ} {_weeks(app)}"
             if seen is not None:
                 ctx.file_reads.returned[_result_key(args, answer)] = FileView(
                     _where(ctx), PurePosixPath(path).as_posix(), *seen, result["offset"], result["offset"] + len(result["text"]),
                 )
             return answer
         if action == "fill":
-            return await _fill(app, tree, path, args)
+            if path:
+                ctx.file_reads.form = (path, args.get("to") or "")
+            answer = await _fill(app, tree, path, args)
+            if answer.startswith("ok: "):
+                ctx.file_reads.form = (PurePosixPath(args.get("to") or path).as_posix(), "")
+            return answer
         if action == "send":
             return await _send(app, ctx, tree, path)
         if selected is not None:  # refused before the write is noted, so a refusal never reads as a write cut short
@@ -196,6 +207,33 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
         return "error: could not do that"
 
 
+def _unfinished(report: dict) -> str:
+    """What a filled form still has wrong, by cell: said apart from the rows, where the home model once passed over it."""
+    left = [
+        f"{', '.join(report[key][:10])} {what}" for key, what in (
+            ("old", "still says a date from another month: put the new one, or clear it"),
+            ("short", "is a total that misses a row: widen it"),
+        ) if report[key]
+    ]
+    return f"\nNot ready to send yet. {'. '.join(left)}." if left else ""
+
+
+def _weeks(app: App) -> str:
+    return weeks_around(app.dispatch.now().astimezone(app.dispatch.presence.tz).date())
+
+
+def weeks_around(today: date) -> str:
+    """The weeks around today, so "last Monday" and "next week" in a request land on the right rows. Left to work it out,
+    the home model read "I took leave on last and this Monday" as this Monday and the coming one."""
+    monday = today - timedelta(days=today.weekday())
+    last, this, coming = (day_label(monday + timedelta(days=days), year=False) for days in (-7, 0, 7))
+    return (
+        f"Today is {day_label(today)}. This week began on {this}, last week on {last}, and next week begins on {coming}. "
+        f"So \"this Monday\" is {this}, \"last Monday\" beside it is {last}, and other weekdays go the same way. "
+        "Tell the owner which dates you took their words to mean."
+    )
+
+
 def _suffix(path: object) -> str:
     return PurePosixPath(path).suffix.lower() if isinstance(path, str) else ""
 
@@ -213,6 +251,8 @@ async def _fill(app: App, tree: Tree, path: str, args: dict) -> str:
     """Set cells of a workbook and save it under a new name. Only one Dom filled in himself, untouched since, is saved in
     place: the owner's own form is never replaced."""
     target = args.get("to") or path
+    if not path:
+        return 'error: Nothing was saved. Say which file in "path".'
     if _suffix(path) != SHEET_SUFFIX or _suffix(target) != SHEET_SUFFIX:
         return "error: fill works on Excel files (.xlsx), and saves one."
     target = PurePosixPath(target).as_posix()
@@ -221,6 +261,8 @@ async def _fill(app: App, tree: Tree, path: str, args: dict) -> str:
     mine = f"files:filled:{target}"
     if same and await app.store.kv_get(mine) != turn_effects.digest(data):
         return 'error: Nothing was saved. That is the original form. Give the new file its own name in "to".'
+    if not same and await app.store.kv_get(mine) and await asyncio.to_thread(_entry_identity, tree, target) is not None:
+        return f'error: Nothing was saved. You already made {target}. To change it, give it as "path" and leave out "to".'
     filled, report = await workspace.fill_sheet(data, args.get("cells"), args.get("sheet"))
     made = turn_effects.digest(filled)
     old = await asyncio.to_thread(_entry_identity, tree, target)
@@ -235,7 +277,7 @@ async def _fill(app: App, tree: Tree, path: str, args: dict) -> str:
     await app.store.kv_set(mine, made)
     line = f"ok: filled in {target} ({report['changed']} cells changed)"
     await _noted(app, {"line": line})
-    return f"{line}\n{DATA_NOTE}\n{untrusted(report['rows'], limit=_FENCED_LIMIT)}\n{FORM_CHECK}"
+    return f"{line}\n{DATA_NOTE}\n{untrusted(report['rows'], limit=_FENCED_LIMIT)}\n{FORM_CHECK} {_weeks(app)}{_unfinished(report)}"
 
 
 async def _send(app: App, ctx: TurnCtx, tree: Tree, path: str) -> str:
