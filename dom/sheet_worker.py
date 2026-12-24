@@ -4,17 +4,19 @@ A workbook is untrusted input from a chat, like a PDF (dom/pdf_worker.py): the p
 timeout kills this process, and the limits below stop a runaway earlier. It imports nothing from Dom.
 
 Usage: python sheet_worker.py read <characters wanted>: stdin is the workbook, stdout its text.
+       python sheet_worker.py make: stdin is CSV, a line "## Name" starting a sheet; stdout as for fill.
        python sheet_worker.py fill: stdin and stdout are each a line of JSON, then a workbook. The JSON in is
        {"cells": {"D9": value, "C14:J14": [values]}, "sheet": name or null}; out,
        {"sheet", "changed", "rows", "old", "short"}: the last two name cells still to look at.
 Exit 0: done; 3: nothing in it; 5: could not be read; 6: refused, with the reason on stdout.
 """
 
+import csv
 import json
 import re
 import sys
 from datetime import date, datetime, time
-from io import BytesIO
+from io import BytesIO, StringIO
 from zipfile import ZipFile
 
 MEMORY_BYTES = 512 * 1024 * 1024
@@ -23,6 +25,8 @@ MAX_UNPACKED = 60_000_000  # bytes a workbook may unpack to
 MAX_ROWS = 5_000  # rows shown of a sheet
 MAX_CELLS = 2_000  # cells one fill may set
 MAX_TEXT = 2_000  # characters in one cell
+MAX_MADE = 50_000  # cells in a new workbook
+MAX_PARTS = 3_000  # files inside a workbook
 # Parts openpyxl would drop on saving: a form that has them is refused, never handed back without them.
 UNKEPT = re.compile(r"vbaProject|/ctrlProps/|/activeX/|/embeddings/|_xmlsignatures/|/diagrams/|/slicers/|/threadedComments/", re.I)
 SHAPES = re.compile(rb"<(?:xdr:)?(?:sp|grpSp|cxnSp)[ >]")
@@ -30,6 +34,18 @@ REF = re.compile(r"\$?([A-Z]{1,3})\$?([1-9]\d{0,6})(?::\$?([A-Z]{1,3})\$?([1-9]\
 DAY = re.compile(r"(\d{4}-\d\d-\d\d)(?: ([A-Za-z]{3})[a-z]*)?")  # a date as it is read out, weekday and all
 NUMBER = re.compile(r"-?(?:0|[1-9]\d{0,14})(?:\.\d{1,10})?")  # not 0830 or a long card number: those are text
 SUM = re.compile(r"=SUM\((\$?[A-Z]{1,3}\$?\d{1,7}:\$?[A-Z]{1,3}\$?\d{1,7})\)", re.I)
+
+
+AMOUNT = re.compile(r"(?P<minus>-)?(?P<sign>[A-Z]{0,3}\$|[£€¥₹₩])? ?(?P<whole>\d{1,3}(?:,\d{3})+|0|[1-9]\d{0,14})"
+                    r"(?P<part>\.\d{1,4})?(?P<percent>%)?")
+# What a formula in a new workbook may hold: these functions, cells of its own sheets, numbers, text and arithmetic.
+# Nothing that reaches outside the file (a link, a web call, another workbook, DDE) can be spelled with them.
+FUNCTIONS = frozenset({"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "COUNTIF", "SUMIF", "IF", "ROUND"})
+TOKEN = re.compile(r"""\s+
+    | (?P<call>[A-Za-z][A-Za-z0-9_.]*)\s*\(
+    | (?P<sheet>'(?:[^'\[\]]|'')+'!|[A-Za-z_][A-Za-z0-9_]*!)?
+      (?P<ref>\$?[A-Za-z]{1,3}\$?\d{1,7}(?::\$?[A-Za-z]{1,3}\$?\d{1,7})?)(?![A-Za-z0-9_(!])
+    | "(?:[^"]|"")*" | \d+(?:\.\d+)? | TRUE\b | FALSE\b | <> | <= | >= | [-+*/^&=<>%(),]""", re.X)
 
 
 class Refused(Exception):
@@ -50,8 +66,15 @@ def opened(data, *, values=False):
     from openpyxl import load_workbook
 
     with ZipFile(BytesIO(data)) as package:
-        if sum(item.file_size for item in package.infolist()) > MAX_UNPACKED:
+        parts = package.infolist()
+        if len(parts) > MAX_PARTS or sum(item.file_size for item in parts) > MAX_UNPACKED:
             raise Refused("That workbook is too large to open.")
+        for part in parts:
+            if part.filename.lower().endswith((".xml", ".rels", ".vml")):
+                # Office never writes a document type, and entities are declared in one. NULs out, so UTF-16 reads too.
+                text = package.read(part).replace(b"\0", b"")
+                if b"<!DOCTYPE" in text or b"<!ENTITY" in text:
+                    raise Refused("That workbook holds XML that Office never writes, so I won't open it.")
     return load_workbook(BytesIO(data), data_only=values)
 
 
@@ -280,6 +303,124 @@ def fill(data, order):
     return {"sheet": name, "changed": changed, "rows": text, "old": [cell.coordinate for cell in dated], "short": short}, out.getvalue()
 
 
+def formula(spot, text, sheets) -> None:
+    """Refuse a formula that holds anything but what `TOKEN` and `FUNCTIONS` allow."""
+    at, depth = 1, 0
+    while at < len(text):
+        found = TOKEN.match(text, at)
+        sheet = found and found["sheet"]
+        if (not found or (found["call"] and found["call"].upper() not in FUNCTIONS)
+                or (sheet and sheet[:-1].strip("'").replace("''", "'").casefold() not in sheets)):
+            raise Refused(f"{spot}: a formula may use only {', '.join(sorted(FUNCTIONS))} and plain arithmetic on cells of "
+                          "this workbook. Write the value itself instead.")
+        if found["call"] or found.group().strip() in ("(", ")"):
+            depth += -1 if found.group() == ")" else 1
+            if depth < 0:
+                break
+        at = found.end()
+    if depth or len(text) == 1:
+        raise Refused(f"{spot}: that formula is cut short. In CSV, put a formula that has a comma in double quotes.")
+
+
+def counted(text):
+    """(number, how it is shown) for "$1,200.50", "S$80", "1,200" or "25%", or None. As text such a cell looks right and
+    adds up to nothing."""
+    match = AMOUNT.fullmatch(text)
+    if match is None or not (match["sign"] or match["percent"] or "," in match["whole"]) or (match["sign"] and match["percent"]):
+        return None
+    part = match["part"] or ""
+    value = float(match["whole"].replace(",", "") + part) if part or match["percent"] else int(match["whole"].replace(",", ""))
+    if match["minus"]:
+        value = -value
+    shape = ("#,##0" if not match["percent"] else "0") + ("." + "0" * (len(part) - 1) if part else "")
+    if match["percent"]:
+        return round(value / 100, 6), shape + "%"
+    return value, f'"{match["sign"]}"{shape}' if match["sign"] else shape
+
+
+def add_up(sheet) -> None:
+    """Make the numbers in a last row called a total real sums, where they are the sum of what is above. The home model
+    works totals out and types them, and such a number stays as it was when the owner changes a cost."""
+    end = sheet.max_row
+    if not any(isinstance(cell.value, str) and "total" in cell.value.casefold() for cell in sheet[end]):
+        return  # 2, 3 and 5 may just be three things
+    for cell in sheet[end]:
+        above = [sheet.cell(number, cell.column).value for number in range(2, end)]
+        if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in (cell.value, *above)):
+            continue
+        if len(above) > 1 and abs(sum(above) - cell.value) < 0.005 and any(above):
+            cell.value = f"=SUM({cell.column_letter}2:{cell.column_letter}{end - 1})"
+
+
+def make(text):
+    """A new workbook from CSV. The header row is bold and stays in view; dates and numbers are stored as such."""
+    from openpyxl import Workbook
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.properties import PageSetupProperties
+
+    tables, cells = [], 0
+    for row in csv.reader(StringIO(ILLEGAL_CHARACTERS_RE.sub("", text), newline=""), skipinitialspace=True):
+        if row and row[0].startswith("## "):
+            name = ",".join(row)[3:].strip().rstrip(",").strip()
+            if not name or len(name) > 31 or re.search(r"[\[\]:*?/\\]", name):
+                raise Refused(f"{name[:40]!r} can't be a sheet's name: at most 31 characters, none of [ ] : * ? / \\.")
+            tables.append((name, []))
+        elif any(value.strip() for value in row):
+            if not tables:
+                tables.append(("Sheet1", []))
+            tables[-1][1].append([value.strip() for value in row])
+            cells += len(row)
+    if not cells:
+        raise Refused('Write needs the rows in "content", as CSV, the column names first.')
+    if cells > MAX_MADE or any(len(rows) > MAX_ROWS for _, rows in tables):
+        raise Refused(f"A new workbook holds at most {MAX_ROWS} rows a sheet and {MAX_MADE} cells.")
+    names = {name.casefold() for name, _ in tables}
+    if len(names) != len(tables):
+        raise Refused("Two sheets have the same name.")
+    book = Workbook()
+    book.remove(book.active)
+    for name, rows in tables:
+        sheet, widths = book.create_sheet(name), {}
+        for number, row in enumerate(rows, start=1):
+            for column, value in enumerate(row, start=1):
+                if not value:
+                    continue
+                cell = sheet.cell(number, column)
+                spot = f"{name} {cell.coordinate}"
+                if len(value) > MAX_TEXT:
+                    raise Refused(f"{spot} takes at most {MAX_TEXT} characters.")
+                if value.startswith("="):
+                    formula(spot, value, names)
+                    cell.value = value
+                elif number == 1:
+                    cell.value = value
+                elif (amount := counted(value)) is not None:
+                    cell.value, cell.number_format = amount
+                else:
+                    cell.value = typed(spot, value, None)
+                    if isinstance(cell.value, datetime):
+                        cell.number_format = "d mmm yyyy"
+                if number == 1:
+                    cell.font = Font(name="Calibri", size=11, bold=True)
+                if not value.startswith("="):
+                    widths[column] = max(widths.get(column, 0), len(value))
+        add_up(sheet)
+        for column, width in widths.items():
+            sheet.column_dimensions[get_column_letter(column)].width = min(max(width + 3, 9), 60)
+        sheet.freeze_panes = "A2"
+        sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+        sheet.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)  # all columns on one page's width
+        sheet.page_setup.fitToHeight = 0
+        if sum(widths.values()) + 3 * len(widths) > 100:  # letters across an upright page
+            sheet.page_setup.orientation = "landscape"
+    book.calculation.fullCalcOnLoad = True
+    out = BytesIO()
+    book.save(out)
+    return {"changed": 0, "rows": read(out.getvalue(), 4 * len(text) + 1_000)}, out.getvalue()
+
+
 def main() -> int:
     limit()
     try:
@@ -290,8 +431,11 @@ def main() -> int:
                 return 3
             sys.stdout.buffer.write(text[:wanted].encode("utf-8", errors="replace"))
             return 0
-        order = json.loads(sys.stdin.buffer.readline())
-        report, data = fill(sys.stdin.buffer.read(), order)
+        if sys.argv[1] == "make":
+            report, data = make(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
+        else:
+            order = json.loads(sys.stdin.buffer.readline())
+            report, data = fill(sys.stdin.buffer.read(), order)
         sys.stdout.buffer.write(json.dumps(report).encode() + b"\n" + data)
         return 0
     except Refused as why:

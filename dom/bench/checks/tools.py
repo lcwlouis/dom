@@ -143,6 +143,16 @@ def tool_result_ok(sample: Sample, *, name: str, when_called: bool = False) -> t
     return True, "ok"
 
 
+@register_check("tool_result_has")
+def tool_result_has(sample: Sample, *, name: str, patterns: list[str]) -> tuple[bool, str]:
+    """One successful result of tool `name` matches every pattern: what was made, as the tool itself read it back."""
+    results = [result_text(tool["result"]) for tool in _made(sample, name)]
+    done = [text for text in results if text.startswith("ok")]
+    if any(all(re.search(pattern, text) for pattern in patterns) for text in done):
+        return True, "ok"
+    return False, "no result holds them all" if done else "nothing was done"
+
+
 @register_check("lookup_answer")
 def lookup_answer(sample: Sample, *, name: str, action: str) -> tuple[bool, str]:
     """The requested read ran, no write was attempted, and Dom delivered more than a fallback."""

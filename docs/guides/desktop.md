@@ -406,10 +406,11 @@ container and a remote desktop host never do. The browser profile stays outside 
   limit, from the bytes the page sent: it goes to Telegram as a document with the 🖥 mirror caption and is saved
   before the message is recorded, so Dom's turn already sees where it is. The desktop's own task prompt says
   `/workspace` is shared.
-- **File tools.** In the owner DM only, `files` has `list`, `read`, `write`, `fill`, `send`, `move` and `delete`. `read` returns
-  text, Markdown, CSV, JSON and similar text files, and PDF text (extracted with
-  [`pypdf`](https://pypi.org/project/pypdf/), a small pure-Python library added for this: nothing else in Dom reads
-  PDFs), and Excel sheets (`.xlsx`), twelve thousand characters at a time with the offset of the next part. What it returns is fenced as untrusted data.
+- **File tools.** In the owner DM only, `files` has `list`, `read`, `write`, `fill`, `combine`, `send`, `move` and
+  `delete`. `read` returns text, Markdown, CSV, JSON and similar text files, PDF text and form fields (with
+  [`pypdf`](https://pypi.org/project/pypdf/)), Excel sheets (`.xlsx`), Word documents (`.docx`) and PowerPoint slides
+  with their speaker notes (`.pptx`), twelve thousand characters at a time with the offset of the next part. What it
+  returns is fenced as untrusted data.
   Writes are at most a million characters, a workspace holds at most 500 MB, and `private/`, `.env`, `state.db` and the
   rest of the home are not under the folder, so they cannot be named.
 - **Changing a file you name.** When your message asks for a change to one named text file and Dom has read all of it for that
@@ -428,6 +429,17 @@ container and a remote desktop host never do. The browser profile stays outside 
   signature is refused, since saving it would lose them. Some previews on a phone show totals only once the file has
   been opened in a spreadsheet app. Workbooks go up to 5 MB and are read in a separate process, like PDFs, with
   [`openpyxl`](https://pypi.org/project/openpyxl/).
+- **Word documents.** Dom reads a `.docx` as numbered paragraphs (`P3`) and table cells (`T1.B2`), and fills one in by
+  those addresses: the paragraph keeps its style, and new words look like the ones they replace. Your original is never replaced. A
+  document with macros, a signature or tracked changes is refused, and so is a place that holds a field Word works out
+  itself, a drop-down, a date picker or a tick box of Word's own. Headers, footers and text boxes are read but not
+  filled.
+- **PDF forms.** Dom can fill in the text boxes, tick boxes, radio buttons and lists of a PDF form and save a copy. A
+  signed or password-protected PDF is refused. A PDF without form fields can't be edited; ask for a new document.
+- **New documents.** Ask for a Word document or a spreadsheet and Dom writes one. A workbook may hold only simple
+  formulas (totals, averages, counts, `IF`, `ROUND` and arithmetic), none that reach outside the file.
+- **Joining and splitting PDFs.** Dom can put pages of one or more PDFs into a new one. He can't yet turn a Word,
+  Excel or PowerPoint file, or text, into a PDF.
 - **Getting a file.** Ask Dom to send you a file and it arrives in your DM, with a button to the Files page when your
   dashboard has a public address.
 - **Your own files.** Groups and friends can read `shared/` when that setting is on, so Dom saves your files elsewhere
@@ -438,8 +450,11 @@ container and a remote desktop host never do. The browser profile stays outside 
   neither listed nor opened. A file with more than one name (a hard link the desktop made, say from the owner's folder
   into `shared/`) is never read, served or archived in any scope: Dom says "this file has several links; copy it to read
   it".
-- **PDFs.** A PDF is parsed in a separate process with a memory and CPU limit, a 30-second wall-clock limit and a cap on
-  its output, and is killed when the limit passes or the request is cancelled. A PDF over 10 MB is not parsed.
+- **Reading safely.** PDFs, Excel, Word and PowerPoint files are read and written in a separate process with a memory
+  and CPU limit, a 30-second wall-clock limit and a cap on its output, killed when the limit passes or the request is
+  cancelled. On Linux with [Bubblewrap](https://github.com/containers/bubblewrap) that process also has no network and
+  sees only Python and its libraries, never your files or keys; elsewhere it is a plain process. `dom doctor` says
+  which. Size limits: a PDF 10 MB, a Word document 10 MB, a presentation 20 MB, a workbook 5 MB.
 - **What the desktop can read.** The whole workspace it mounts, `inbox/` and `shared/` included, whatever the
   chat-sharing setting says: that setting limits what groups and friends reach through Dom, not what the owner's desktop
   sees. Nothing outside the folder is mounted.

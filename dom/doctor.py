@@ -27,9 +27,8 @@ from pydantic import BaseModel
 
 from dom.backup import ARCHIVE_NAME
 from dom.config import Config, DesktopConfig, ProviderEndpoint, WebConfig, validate_config
-from dom import previews
+from dom import box, notes, previews, service, video_links, workspace
 from dom.previews import image as page_image
-from dom import notes, service, video_links, workspace
 from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
 from dom.home import LIMITS, MAX_SOUL, ROOM_GROWTH, Home, has_room
@@ -801,6 +800,7 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
         checks.extend((_backups(home), _disk(home)))
     if wanted("desktop"):
         checks.append(_workspace(home))
+        checks.append(Check("ok", "file reader", "files.box", "desktop", box.describe()))
         if config is not None:
             checks.append(_self_work(config, home))
     if wanted("telegram") and (bot_change := _bot_change(home)) is not None:
@@ -841,7 +841,7 @@ TROUBLESHOOTING = "docs/guides/troubleshooting.md"
 # Every check id that docs/guides/troubleshooting.md has a section for. `openrouter.spend` and `models` are families:
 # one section covers `openrouter.spend.<variable>` and every `models.<role>` without a section of its own.
 DOCUMENTED_IDS = frozenset({
-    "backups", "bwrap", "config", "config.unknown", "dashboard", "database", "desktop", "disk", "gifs", "google.client",
+    "backups", "bwrap", "config", "config.unknown", "dashboard", "database", "desktop", "disk", "files.box", "gifs", "google.client",
     "google.connected", "home", "jobs.budget", "jobs.paused", "jobs.prereq", "jobs.runs", "jobs.search", "memory", "models",
     "models.chat", "models.search", "models.triage", "online", "openrouter.spend", "owner", "page-previews", "plugin.sandbox",
     "search.news", "secrets", "selftest", "self-work", "service.oom-policy", "soul", "studio", "stt", "t3", "telegram.bot-change",

@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -25,8 +26,10 @@ from zoneinfo import ZoneInfo
 import httpx
 import tomlkit
 from aiogram.types import Chat, Message, User
+from pypdf import PdfWriter
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, StreamObject, TextStringObject
 
-from dom import llm, model_lists
+from dom import llm, model_lists, workspace
 from dom.adapters import ListedModel
 from dom.bench.cases import CHECKOUT, Case, Cast, Line
 from dom.bench.stubs import StubFleet
@@ -408,8 +411,63 @@ async def _seed_memory_edit(world: World, value: Any) -> None:
     await world.app.proposals.create("memory_edit", "", dict(value), MEMORY_EDIT_SOURCE, notify=False)
 
 
+async def _seed_workspace(world: World, value: Any) -> None:
+    """`seed.workspace = [{path, markdown | form | pages}]`: files in the owner's workspace, made here: a Word document
+    from Markdown, a PDF form (`form`: {name: "text", "tick" or the list of its choices}) or a PDF of `pages` pages."""
+    tree = workspace.workspace(world.app.home.root)
+    for row in value:
+        if "markdown" in row:
+            data, _ = await workspace.make_document(row["markdown"])
+        else:
+            data = _pdf(row.get("form", {}), row.get("pages", 1))
+        tree.write_bytes(row["path"], data)
+
+
+def _pdf(form: dict, pages: int) -> bytes:
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(300, 400)
+    fields = ArrayObject()
+
+    def state() -> Any:
+        picture = StreamObject()
+        picture.set_data(b"")
+        picture.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Form"),
+                        NameObject("/BBox"): ArrayObject([NumberObject(n) for n in (0, 0, 10, 10)])})
+        return writer._add_object(picture)
+
+    for row, (name, kind) in enumerate(form.items()):
+        box = [NumberObject(n) for n in (20, 360 - row * 30, 220, 376 - row * 30)]
+        field = DictionaryObject({
+            NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/Widget"),
+            NameObject("/Rect"): ArrayObject(box), NameObject("/T"): TextStringObject(name),
+            NameObject("/DA"): TextStringObject("/Helv 10 Tf 0 g"),
+            NameObject("/FT"): NameObject("/Btn" if kind == "tick" else "/Ch" if isinstance(kind, list) else "/Tx"),
+        })
+        if isinstance(kind, list):
+            field[NameObject("/Opt")] = ArrayObject([TextStringObject(choice) for choice in kind])
+        if kind == "tick":
+            field[NameObject("/AS")] = NameObject("/Off")
+            field[NameObject("/AP")] = DictionaryObject({NameObject("/N"): DictionaryObject(
+                {NameObject("/Yes"): state(), NameObject("/Off"): state()})})
+        fields.append(writer._add_object(field))
+    if form:
+        font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                                 NameObject("/BaseFont"): NameObject("/Helvetica")})
+        writer.pages[0][NameObject("/Annots")] = fields
+        writer.root_object[NameObject("/AcroForm")] = writer._add_object(DictionaryObject({
+            NameObject("/Fields"): fields,
+            NameObject("/DR"): DictionaryObject({NameObject("/Font"): DictionaryObject(
+                {NameObject("/Helv"): writer._add_object(font)})}),
+        }))
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
 # The `seed` keys the world writes; a driver seeds any other key it reads itself.
 SEEDERS = {
     "reminder": _seed_reminders, "reminders": _seed_reminders, "goals": _seed_goals, "journal": _seed_journal,
     "model_offer": _seed_model_offer, "desktop_task": _seed_desktop_task, "memory_edit": _seed_memory_edit,
+    "workspace": _seed_workspace,
 }

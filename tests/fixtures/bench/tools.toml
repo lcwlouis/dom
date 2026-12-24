@@ -663,3 +663,161 @@ replies = [
   { tool_calls = [{ name = "artifact", arguments = { action = "create", title = "Picnic", kind = "markdown", body = "Bring two cups." } }] },
   { content = '{"bubbles":[{"text":"Saved Picnic in your Library."}]}' },
 ]
+
+# A Word letter filled in: read, then fill under a new name.
+[[case]]
+id = "tools.files-word-letter"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:12:00+08:00"
+level = "light"
+max_calls = 5
+budget = { output_tokens = 2000, seconds_20 = 105, seconds_60 = 39 }
+covers = ["tool:files@dom/files_tools.py::OWNER_FILES_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+message = { who = "owner", text = "fill in the leave letter in inbox/leave.docx: it goes to Ms Tan, the leave is 12 and 13 march, and sign it Alex. save it as inbox/leave-march.docx" }
+seed.workspace = [{ path = "inbox/leave.docx", markdown = "Dear [name],\n\nI would like to take leave on [dates].\n\nYours sincerely,\n\n[your name]" }]
+
+[[case.check]]
+id = "letter-filled"
+kind = "tool_result_has"
+name = "files"
+patterns = ['P1=Dear Ms\.? Tan', '12', '13', '=Alex']
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "files", arguments = { action = "read", path = "inbox/leave.docx" } }] },
+  { tool_calls = [{ name = "files", arguments = { action = "fill", path = "inbox/leave.docx", to = "inbox/leave-march.docx", cells = { P1 = "Dear Ms Tan,", P2 = "I would like to take leave on 12 and 13 March.", P4 = "Alex" } } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, have a look"}]}' },
+]
+
+[case.scripted_bad]
+replies = [
+  { tool_calls = [{ name = "files", arguments = { action = "read", path = "inbox/leave.docx" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done"}]}' },
+]
+
+# A new workbook from numbers in the message.
+[[case]]
+id = "tools.files-new-workbook"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:12:00+08:00"
+level = "light"
+max_calls = 4
+budget = { output_tokens = 2000, seconds_20 = 105, seconds_60 = 39 }
+covers = ["tool:files@dom/files_tools.py::OWNER_FILES_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+message = { who = "owner", text = "make me a spreadsheet at inbox/camping.xlsx of what we spent: tent 120, stove 45.50, rope 30. put a total at the bottom" }
+
+
+[[case.check]]
+id = "sheet-made"
+kind = "tool_result_has"
+name = "files"
+patterns = ['(?i)tent', '45\.5', '195\.5']
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "files", arguments = { action = "write", path = "inbox/camping.xlsx", content = "Item,Cost\nTent,120\nStove,45.50\nRope,30\nTotal,=SUM(B2:B4)\n" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, have a look"}]}' },
+]
+
+[case.scripted_bad]
+replies = [
+  { tool_calls = [{ name = "files", arguments = { action = "write", path = "inbox/camping.csv", content = "Item,Cost\nTent,120\n" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done"}]}' },
+]
+
+# A PDF form: read its fields, then fill each kind.
+[[case]]
+id = "tools.files-pdf-form"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:12:00+08:00"
+level = "light"
+max_calls = 5
+budget = { output_tokens = 2000, seconds_20 = 105, seconds_60 = 39 }
+covers = ["tool:files@dom/files_tools.py::OWNER_FILES_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+message = { who = "owner", text = "fill in the club form at inbox/club.pdf for me: name Sam Tan, yes i want to be a member, shirt size M. save it as inbox/club-filled.pdf" }
+seed.workspace = [{ path = "inbox/club.pdf", form = { full_name = "text", member = "tick", shirt_size = ["S", "M", "L"] } }]
+
+[[case.check]]
+id = "form-filled"
+kind = "tool_result_has"
+name = "files"
+patterns = ['full_name=Sam Tan', 'member \[tick\]=true', 'shirt_size [^=]*=M']
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "files", arguments = { action = "read", path = "inbox/club.pdf" } }] },
+  { tool_calls = [{ name = "files", arguments = { action = "fill", path = "inbox/club.pdf", to = "inbox/club-filled.pdf", cells = { full_name = "Sam Tan", member = true, shirt_size = "M" } } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, have a look"}]}' },
+]
+
+[case.scripted_bad]
+replies = [
+  { tool_calls = [{ name = "files", arguments = { action = "read", path = "inbox/club.pdf" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done"}]}' },
+]
+
+# Two pages out of a PDF: combine with one part.
+[[case]]
+id = "tools.files-pdf-split"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:12:00+08:00"
+level = "light"
+max_calls = 4
+budget = { output_tokens = 2000, seconds_20 = 105, seconds_60 = 39 }
+covers = ["tool:files@dom/files_tools.py::OWNER_FILES_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+message = { who = "owner", text = "take just pages 2 and 3 of inbox/booklet.pdf and put them in a new pdf called inbox/middle.pdf" }
+seed.workspace = [{ path = "inbox/booklet.pdf", pages = 5 }]
+
+[[case.check]]
+id = "split-made"
+kind = "tool_result_has"
+name = "files"
+patterns = ['made inbox/middle\.pdf \(2 pages\)']
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "files", arguments = { action = "combine", parts = ["inbox/booklet.pdf:2-3"], to = "inbox/middle.pdf" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, have a look"}]}' },
+]
+
+[case.scripted_bad]
+replies = [
+  { tool_calls = [{ name = "files", arguments = { action = "combine", parts = ["inbox/booklet.pdf:2"], to = "inbox/middle.pdf" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done"}]}' },
+]

@@ -20,6 +20,7 @@ from threading import Lock
 from time import monotonic
 from typing import TYPE_CHECKING, Callable
 
+from dom.box import system_mounts
 from dom.plugins.manifest import Manifest, Plugin, read_plugin
 from dom.plugins.secrets import TRIAL_SECRET
 from dom.tracer import value_redactor
@@ -368,12 +369,7 @@ class PluginRunner:
         prefix = Path(sys.base_prefix).resolve()
         if not executable.is_relative_to(prefix):
             raise PluginsUnavailable("The real Python interpreter is outside its base prefix.")
-        # Debian's loader can use /lib or /lib64, including on merged-/usr installations.
-        # Alternatives may be symlink targets. The rest of /etc stays outside.
-        mounts = [Path("/usr"), Path("/lib")]
-        mounts += [path for path in map(Path, ("/lib64", "/bin", "/etc/alternatives")) if path.exists()]
-        if not any(prefix.is_relative_to(path.resolve()) for path in mounts):
-            mounts.append(prefix)
+        mounts = system_mounts()
         for mount in mounts:
             real = mount.resolve()
             if real == Path("/") or self.home.is_relative_to(real) or real.is_relative_to(self.home):
