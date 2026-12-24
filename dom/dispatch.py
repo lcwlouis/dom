@@ -684,6 +684,7 @@ class Dispatcher:
                 previous_arrival.stop_typing()
             arrival = arrivals[msg.msg_id] = Arrival(msg)
             arrival.task = self._spawn(self._triage_arrival(arrival))
+            self._spawn(self.app.started.heard(msg))
 
         received = self.now()
         first = self._first_notify.setdefault(chat_id, received)

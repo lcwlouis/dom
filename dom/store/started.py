@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from dom.memory.engine import FORGOTTEN
-from dom.store.store import _iso
+from dom.store.store import _iso, _now
 
 # A row's own words, read where they live: nothing for a message deleted, hidden or forgotten since. A sticker or a GIF
 # says nothing about a topic.
@@ -22,7 +22,13 @@ LIVE = (
     "AND m.is_deleted = 0 AND m.excluded_from_memory = 0)"
 )
 _GIST = f"CASE WHEN {LIVE} THEN (SELECT NULLIF(TRIM(gist), '') FROM mind WHERE id = s.mind_id) END"
-_SELECT = f"SELECT s.*, {_SAID} AS text, {_GIST} AS gist FROM started_messages s"
+# The message that asked Dom to drop it (`note_asked_off`), while it is still there to read.
+ASKED = "started:asked:"
+_ASKED = (
+    f"(SELECT m.text FROM kv JOIN messages m ON m.id = CAST(kv.value AS INTEGER) WHERE kv.key = '{ASKED}' || s.id "
+    "AND m.is_deleted = 0 AND m.excluded_from_memory = 0)"
+)
+_SELECT = f"SELECT s.*, {_SAID} AS text, {_GIST} AS gist, {_ASKED} AS asked FROM started_messages s"
 
 
 class StartedMixin:
@@ -106,6 +112,39 @@ class StartedMixin:
 
         return await self._run(select)
 
+    async def started_lately(self, chat_id: int, since: datetime, limit: int) -> list[dict[str, Any]]:
+        """What Dom started here since a time and nobody turned down, newest first, where it still has words."""
+        def select() -> list[dict[str, Any]]:
+            return [dict(row) for row in self._conn.execute(
+                f"SELECT * FROM ({_SELECT} WHERE s.chat_id = ? AND s.sent_at >= ? AND s.verdict IS NOT 'not_this') "
+                "WHERE text IS NOT NULL OR gist IS NOT NULL ORDER BY id DESC LIMIT ?", (chat_id, _iso(since), limit),
+            )]
+
+        return await self._run(select)
+
+    async def note_asked_off(self, started_id: int, chat_id: int, msg_id: int) -> bool:
+        """Keep which message asked Dom to drop this one, by its row: its words are read where they live."""
+        def insert() -> bool:
+            with self._tx() as conn:
+                return conn.execute(
+                    "INSERT OR REPLACE INTO kv (key, value, updated_at) SELECT ?, id, ? FROM messages "
+                    "WHERE chat_id = ? AND msg_id = ? AND is_deleted = 0",
+                    (f"{ASKED}{started_id}", _now(), str(chat_id), msg_id),
+                ).rowcount == 1
+
+        return await self._run(insert)
+
+    async def message_text(self, chat_id: int, msg_id: int) -> str:
+        """A message's words as they are now (a voice note's once heard), or nothing if it is gone."""
+        def select() -> str:
+            row = self._conn.execute(
+                "SELECT text FROM messages WHERE chat_id = ? AND msg_id = ? AND is_deleted = 0 AND excluded_from_memory = 0",
+                (str(chat_id), msg_id),
+            ).fetchone()
+            return (row[0] or "").strip() if row is not None else ""
+
+        return await self._run(select)
+
     async def started_log(self, limit: int) -> list[dict[str, Any]]:
         """For the dashboard, newest first: every one the owner rated, however old, and the newest `limit` he didn't."""
         def select() -> list[dict[str, Any]]:
@@ -128,6 +167,7 @@ class StartedMixin:
                     f"DELETE FROM started_messages AS s WHERE sent_at < ? AND (verdict IS NOT 'not_this' OR NOT {LIVE})",
                     (_iso(before),),
                 )
+                _drop_asked(conn)
 
         await self._run(delete)
 
@@ -135,3 +175,12 @@ class StartedMixin:
     def forget_started(conn: sqlite3.Connection, chats: list[int]) -> None:
         """In a chat's own forgetting: what Dom started there goes with it."""
         conn.execute(f"DELETE FROM started_messages WHERE chat_id IN ({','.join('?' * len(chats))})", chats)
+        _drop_asked(conn)
+
+
+def _drop_asked(conn: sqlite3.Connection) -> None:
+    """The notes of `note_asked_off` whose row is gone."""
+    conn.execute(
+        f"DELETE FROM kv WHERE key GLOB '{ASKED}*' AND CAST(substr(key, {len(ASKED) + 1}) AS INTEGER) "
+        "NOT IN (SELECT id FROM started_messages)"
+    )

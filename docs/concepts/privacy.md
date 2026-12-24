@@ -774,6 +774,11 @@ beyond the models listed above.
   turned down, which stay until you take them back, the message is deleted, or
   you forget the chat. A follow-up Dom sent stays noted as long as its rating.
   When a friend has Dom forget what it rested on, the rating and its words go.
+  For a week after Dom starts something in a chat, each new message a person
+  writes there goes to Jev with up to four of those openings, to tell whether
+  he is asked to drop one. If so, `state.db` notes which message asked, and
+  you see its words beside the rating until that message is deleted. They go
+  to the chat model and to Jev with the topic, as above.
 - **Passing news on.** With `[between_chats] pass_on` in shadow (the default),
   the memory pass that already reads a group may name at most two things said
   there that someone in another approved chat would want to hear, each with

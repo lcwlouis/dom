@@ -239,6 +239,7 @@ async def _started(app) -> list[dict]:
             "chat": owner.display_title({"chat_id": row["chat_id"], "title": row["chat_title"]}, app.owner_id),
             "text": " ".join((row["text"] or row["gist"]).split())[:400], "at": _local(row["sent_at"], tz),
             "verdict": row["verdict"],
+            "asked": " ".join((row["asked"] or "").split())[:200] if row["verdict"] == "not_this" else "",
         }
         for row in await app.store.started_log(started.LOG_SIZE)
     ]
