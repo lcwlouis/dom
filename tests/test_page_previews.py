@@ -398,6 +398,16 @@ async def test_no_build_without_docker_beside_a_desktop_or_twice_at_once(home, d
     assert not docker.did("build")
 
 
+async def test_no_build_on_a_disk_that_is_nearly_full(home, docker, pictures, monkeypatch):
+    docker.built = False
+    put(home, "letter.docx")
+    monkeypatch.setattr(image, "ROOM", 1 << 60)
+    assert await image.build(home / "page_previews", docker, force=True) == "disk"
+    state = await pictures.state(workspace.workspace(home), "letter.docx")
+    assert state["state"] == "unavailable" and "disk space" in state["message"]
+    assert not docker.did("build")
+
+
 async def test_opening_a_file_before_the_image_is_there_starts_the_build(home, docker, pictures):
     docker.built = False
     put(home, "letter.docx")

@@ -32,6 +32,7 @@ STATE = "build.json"  # in the previews folder: the failures of the current imag
 BACKOFF = (3600, 6 * 3600, 24 * 3600)  # seconds after the first, second and every later failure
 BUILD_SECONDS = 3600
 DOCKER_SECONDS = 30
+ROOM = 4_000_000_000  # free bytes before a build: a gigabyte of image, what it is unpacked from, and some to spare
 LOCK = Path(tempfile.gettempdir()) / "dom-pages-build.lock"  # one build on this machine, whichever Dom asks
 
 
@@ -69,6 +70,14 @@ async def available(run) -> bool:
 async def desktop_running(run) -> bool:
     code, out = await docker(run, "ps", "--filter", f"name=^{DESKTOP}", "--format", "{{.Names}}")
     return code == 0 and bool(out.strip())
+
+
+def cramped(folder: Path) -> bool:
+    """Whether the disk is too full to build on. The home's disk stands in for docker's, which is usually the same."""
+    try:
+        return shutil.disk_usage(folder if folder.exists() else folder.parent).free < ROOM
+    except OSError:
+        return False
 
 
 def failures(folder: Path) -> tuple[int, float]:
@@ -118,7 +127,7 @@ def _lock():
 async def build(folder: Path, run=asyncio.create_subprocess_exec, *, force: bool = False, show: bool = False) -> str:
     """Build the image if it is needed and may be built now. "ready" when it is there; otherwise why not: "docker"
     (none here), "busy" (being built already), "later" (it failed a short while ago; `force` skips that), "desktop"
-    (a desktop container runs) or "failed". `folder` keeps the failures; `show` sends docker's output to the terminal."""
+    (a desktop container runs), "disk" (too little room) or "failed". `folder` keeps the failures; `show` sends docker's output to the terminal."""
     if not await available(run):
         return "docker"
     if await image_id(run):
@@ -127,6 +136,8 @@ async def build(folder: Path, run=asyncio.create_subprocess_exec, *, force: bool
         return "later"
     if await desktop_running(run):
         return "desktop"
+    if cramped(folder):
+        return "disk"
     with _lock() as held:
         if not held:
             return "busy"

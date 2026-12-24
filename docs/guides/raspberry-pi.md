@@ -256,8 +256,8 @@ Run `systemctl --user daemon-reload` and
 
 With Docker installed and the dashboard on, Dom builds a small image on the Pi that draws the pages of documents for
 the Files page. It is about 1 GB and takes about ten minutes the first time, in the background at low priority; it
-waits while a desktop is running. `dom build-page-images <home>` builds it right away. After that a document takes
-under ten seconds, using up to 512 MB of memory while it does.
+waits while a desktop is running or less than 4 GB of disk is free. `dom build-page-images <home>` builds it right
+away. After that a document takes about ten seconds, using up to 512 MB of memory while it does.
 
 ## Optional desktop
 

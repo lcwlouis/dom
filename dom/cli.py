@@ -147,6 +147,7 @@ def cmd_build_page_images(home: Path) -> int:
         "docker": "Docker isn't installed or isn't running here.",
         "busy": "It is already being built. Try again in a few minutes.",
         "desktop": "A desktop is running. Stop it first, then try again.",
+        "disk": "There is too little free disk space. This needs 4 GB free while it is set up, and keeps about 1 GB.",
     }.get(found, "The build failed. See the output above."))
     return 0 if found == "ready" else 1
 

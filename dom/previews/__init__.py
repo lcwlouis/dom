@@ -262,6 +262,9 @@ class Previews:
             if await image.desktop_running(self._run):
                 return {"state": "preparing",
                         "message": "Page pictures will be set up once Dom's desktop has stopped."}
+            if image.cramped(self.folder):
+                return {"state": "unavailable", "message":
+                        "Page pictures need 4 GB of free disk space to set up, and there is less than that."}
             self._build()
             self._queue(key, tree, path)
             return {"state": "preparing",
