@@ -28,6 +28,7 @@ from pydantic import BaseModel
 from dom.backup import ARCHIVE_NAME
 from dom.config import Config, DesktopConfig, ProviderEndpoint, WebConfig, validate_config
 from dom import box, notes, previews, service, video_links, workspace
+from dom.previews import image as page_image
 from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
 from dom.home import LIMITS, MAX_SOUL, ROOM_GROWTH, Home, has_room
