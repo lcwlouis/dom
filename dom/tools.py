@@ -124,6 +124,7 @@ class FileReads:
     request: tuple | None = field(default=None, repr=False)
     # The Excel form in hand, as (path, new name): a second fill often leaves both out.
     form: tuple[str, str] | None = None
+    made: str | None = None  # the last document written from text: a second write of it often leaves the path out
 
 
 @dataclass(frozen=True)

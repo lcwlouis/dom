@@ -18,12 +18,12 @@ from PIL import Image
 from pypdf import PdfReader
 
 from dom import workspace
-from dom.files_tools import NO_PDF, _read_file_effect
+from dom.files_tools import NO_PDF, OWNER_FILES_TOOL, _read_file_effect
 from dom.previews import FAILURES, MISSING, Failed
 from dom.turn_effects import digest
 from dom.workspace import ensure_workspace
 from pdf_form import form_pdf, pages_pdf
-from test_workspace import files
+from test_workspace import ctx, files
 from tghelpers import GROUP
 
 
@@ -367,6 +367,18 @@ async def test_a_pdf_form_warns_of_letters_a_viewer_may_leave_out(make_app):
 async def test_a_csv_nobody_asked_for_points_to_a_workbook(make_app):
     order = {"action": "write", "path": "a.csv", "content": "a,b\n1,2\n"}
     assert ".xlsx" in await files(make_app(), order)
+
+
+async def test_a_second_write_finds_the_document_just_made(make_app):
+    app = make_app()
+    home = ensure_workspace(app.home.root)
+    here = ctx(app)
+    for order, words in (({"path": "a.docx"}, "one"), ({"to": "a.docx"}, "two"), ({}, "three")):
+        said = await OWNER_FILES_TOOL.handler({"action": "write", "content": words, **order}, here)
+        assert said.startswith("ok: wrote a.docx"), said
+        assert Document(home / "a.docx").paragraphs[0].text == words
+    assert (await files(app, {"action": "write", "content": "four"})).startswith("error: ")  # nothing made in that turn
+    assert (await files(app, {"action": "write", "content": "x", "to": "notes.md"})).startswith("error: ")  # text files keep their rule
 
 
 async def test_lines_written_apart_stay_apart():

@@ -86,6 +86,13 @@ MADE_CHECK = (
     "This is what the saved file reads as. Check it against the owner's words; to change it, write the same path again "
     "with the whole content. When it is right, send it with action \"send\"."
 )
+# Left alone, the home model gave a cover letter skills the owner never named, and a date the wrong weekday.
+WORDS_CHECK = (
+    "This is what the saved file reads as. Someone else may read it, so go through it line by line: the owner must have "
+    "said every fact in it. Take out what you added, such as experience, a reason, a request, an address or a weekday, and "
+    "put what is missing in [brackets]. To change it, write the same path again with the whole content. When it is right, "
+    "send it with action \"send\" and tell the owner what is left to fill in."
+)
 # The home model writes a .csv for "make me a spreadsheet" about one time in three, whatever the description says.
 NOT_CSV = (
     "The owner didn't ask for a .csv. If they want a spreadsheet, write the same content to a path ending in .xlsx and "
@@ -108,6 +115,7 @@ NO_PDF = {
     "docker": "Making the PDF failed just now. Try once more.",
 }
 UNMADE = (SLIDES_SUFFIX, ".doc", ".xls", ".ppt", ".docm", ".xlsm", ".pptm")
+MADE = (DOC_SUFFIX, SHEET_SUFFIX, PDF_SUFFIX)  # written whole from text, by code
 FILLED = {SHEET_SUFFIX: MAX_SHEET_BYTES, DOC_SUFFIX: MAX_DOC_BYTES, PDF_SUFFIX: MAX_PDF_BYTES}
 PAGE_PART = re.compile(r"(.*?)(?::([0-9 ,-]+))?", re.DOTALL)  # "b.pdf:1-3,5"
 FORM_CHECK = (
@@ -170,6 +178,11 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
     if action == "fill" and not path and ctx.file_reads.form is not None:
         path, new_name = ctx.file_reads.form
         args = {**args, "path": path, "to": args.get("to") or new_name}
+    if action == "write" and "path" not in args and _VERSION not in args:
+        # The home model names the file in "to", or not at all when it writes the document it just made once more.
+        meant = args.get("to") or ctx.file_reads.made
+        if _suffix(meant) in MADE:
+            path, args = meant, {**args, "path": meant}
     lands = args.get("to") or path if action in ("move", "fill", "combine") else path
     if action in ("write", "fill", "combine", "move") and args.get("share") is not True and _in_shared(lands) and not (
         action == "move" and _in_shared(path)
@@ -179,7 +192,7 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
         return "error: Nothing was saved. I can't make that kind of file. Write a .docx, an .xlsx, a .pdf or a text file."
     # A Word file, a PDF or a workbook is made, never edited by its text: it can't replace anything the owner gave, so the rules
     # about which file his words name are for text files only.
-    made = action == "write" and _suffix(path) in (DOC_SUFFIX, SHEET_SUFFIX, PDF_SUFFIX)
+    made = action == "write" and _suffix(path) in MADE
     selected = args.get(_VERSION) if action == "write" else None
     named_write = False
     if action == "write" and not made:
@@ -226,7 +239,10 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
         if action == "combine":
             return await _combine(app, tree, args)
         if made:
-            return await _write_office(app, tree, path, args.get("content"))
+            answer = await _write_office(app, tree, path, args.get("content"))
+            if answer.startswith("ok: "):
+                ctx.file_reads.made = PurePosixPath(path).as_posix()
+            return answer
         if action == "send":
             return await _send(app, ctx, tree, path)
         if selected is not None:  # refused before the write is noted, so a refusal never reads as a write cut short
@@ -411,7 +427,7 @@ async def _write_office(app: App, tree: Tree, path: str, content: object) -> str
         data = await _as_pdf(app, DOC_SUFFIX, data)
     line = f"ok: wrote {target}"
     await _save(app, tree, target, data, version, line)
-    return _read_back(line, report["rows"], MADE_CHECK)
+    return _read_back(line, report["rows"], MADE_CHECK if _suffix(target) == SHEET_SUFFIX else WORDS_CHECK)
 
 
 def _whereabouts(tree: Tree, path: str) -> str:
