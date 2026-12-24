@@ -18,7 +18,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from pydantic import ValidationError
 
-from dom import contextual, global_search, own_code, projects, turn_log
+from dom import contextual, global_search, own_code, projects, turn_log, workspace
 from dom.job_selection import JobSelection
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, UNSUPPORTED_NAG
@@ -301,10 +301,15 @@ async def _search(args: dict, ctx: TurnCtx) -> str:
         )
         if any(h.kind == "task" or (h.kind == "chat" and not h.full) for hits in found.values() for h in hits):
             ctx.mark_untrusted()  # other people's messages, and desktop results from web pages, come back unfenced
+        files = await asyncio.to_thread(workspace.named_like, ctx.home.root, query)
+        if files:
+            ctx.mark_untrusted()  # someone else may have named them
         return json.dumps(
             [
-                {"kind": h.kind, "title": h.title, "text": h.text, "at": h.at, **({"match": f"{h.match} match"} if h.match else {})}
-                for hits in found.values() for h in hits
+                # First, as the home model looks here for "the club minutes" and says there are none.
+                *({"kind": "file", "path": path, "text": 'Open it with files, action "read".'} for path in files),
+                *({"kind": h.kind, "title": h.title, "text": h.text, "at": h.at, **({"match": f"{h.match} match"} if h.match else {})}
+                  for hits in found.values() for h in hits),
             ],
             ensure_ascii=False,
         )

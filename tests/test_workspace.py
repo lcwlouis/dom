@@ -16,7 +16,7 @@ from dom.desktop.client import SandboxError
 from dom.desktop.sandbox import SELF_WORK, workspace_volume
 from dom.files_tools import OWNER_FILES_TOOL, SHARED_FILES_TOOL
 from dom.telegram.handlers import handle_message
-from dom.tools import TurnCtx, enabled_tools
+from dom.tools import SEARCH_TOOL, TurnCtx, enabled_tools
 from dom.web import api_talk
 from dom.workspace import Tree, WorkspaceError, ensure_workspace, safe_name
 from test_usage import online
@@ -885,3 +885,25 @@ async def test_a_talk_file_is_mirrored_as_a_document_and_an_empty_one_is_refused
         assert ok.status_code == 200
     # Telegram may not reclassify it (a GIF, an MP3, a WebP): it stays a document, so it lands in the workspace
     assert sent and sent[-1][3].get("disable_content_type_detection") is True
+
+
+@pytest.mark.parametrize(("query", "found"), [
+    ("club minutes", ["inbox/Club_Minutes_Dec.pdf"]), ("Club minutes December", ["inbox/Club_Minutes_Dec.pdf"]),
+    ("tenancy", ["Tenancy-notice.docx"]), ("my tenancy notice", ["Tenancy-notice.docx"]), ("dinner", []), ("a to", []),
+    ("会议", ["会议记录.md"]),
+])
+def test_files_are_found_by_most_of_their_name(tmp_path, query, found):
+    root = ensure_workspace(tmp_path)
+    (root / "inbox").mkdir()
+    for path in ("inbox/Club_Minutes_Dec.pdf", "Tenancy-notice.docx", "会议记录.md", "photo_club.png"):
+        (root / path).write_text("x")
+    assert workspace.named_like(tmp_path, query) == found
+    assert workspace.named_like(tmp_path / "nowhere", query) == []
+
+
+async def test_only_the_owners_own_search_names_files(make_app):
+    app = make_app()
+    (ensure_workspace(app.home.root) / "minutes.md").write_text("x")
+    found = json.loads(await SEARCH_TOOL.handler({"query": "minutes"}, ctx(app)))
+    assert found[0] == {"kind": "file", "path": "minutes.md", "text": 'Open it with files, action "read".'}
+    assert "minutes.md" not in await SEARCH_TOOL.handler({"query": "minutes"}, ctx(app, scope="group", chat=GROUP))

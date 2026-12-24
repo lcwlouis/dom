@@ -663,6 +663,26 @@ def workspace(home: Path) -> Tree:
     return Tree(ensure_workspace(home))
 
 
+def named_like(home: Path, query: str, limit: int = 5) -> list[str]:
+    """The owner's files whose names hold most of the words of `query`, best first: "club minutes december" finds
+    Club_Minutes_Dec.pdf. Only names are looked at, and a workspace that can't be searched has none."""
+    words = {word for word in re.findall(r"[^\W_]+", query.casefold()) if len(word) > 2 or not word.isascii()}
+    if not words or not workspace_dir(home).is_dir():
+        return []
+    try:
+        paths = Tree(workspace_dir(home)).text_paths()
+    except (WorkspaceError, OSError):
+        return []
+    ranked = []
+    for path in paths:
+        name = PurePosixPath(path).stem.casefold()
+        parts = [part for part in re.findall(r"[^\W_]+", name) if len(part) > 2]
+        hits = sum(word in name or any(word.startswith(part) for part in parts) for word in words)
+        if hits * 2 > len(words):
+            ranked.append((-hits, path))
+    return [path for _, path in sorted(ranked)[:limit]]
+
+
 def shared_for(home: Path, chat_id: int) -> Tree:
     """What groups and friends read: `workspace/shared/`, read-only, without other chats' landed documents."""
     own = str(chat_id)
