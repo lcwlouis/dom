@@ -472,13 +472,18 @@ def numbering(document, style: str, start: int):
 
 def make(text: str) -> tuple[dict, bytes]:
     from docx import Document
+    from docx.shared import Mm, Pt
     from markdown_it import MarkdownIt
 
     if not text.strip():
         raise Refused('Write needs the document in "content", as Markdown.')
     document = Document()
+    document.styles["Normal"].font.name = "Calibri"  # the library's own template mixes two fonts, on US paper
+    section = document.sections[0]
+    section.page_width, section.page_height = Mm(210), Mm(297)
+    section.left_margin = section.right_margin = Mm(25)
     tokens = MarkdownIt("commonmark", {"html": False}).enable("table").parse(clean(text))
-    lists, quoted, style, number, fresh, row, rows = [], 0, None, None, False, None, []
+    lists, quoted, style, number, fresh, row, rows, tabled = [], 0, None, None, False, None, [], False
     for token in tokens:
         kind = token.type
         if kind in ("bullet_list_open", "ordered_list_open"):
@@ -506,7 +511,7 @@ def make(text: str) -> tuple[dict, bytes]:
             for index, (cells, given) in enumerate(zip(table.rows, rows)):
                 for cell, content in zip(cells.cells, given):
                     write_inline(cell.paragraphs[0], content, bold=index == 0)
-            rows = []
+            rows, tabled = [], True
         elif kind == "inline":
             if row is not None:
                 row.append(token)
@@ -525,6 +530,9 @@ def make(text: str) -> tuple[dict, bytes]:
                 settings = paragraph._p.get_or_add_pPr().get_or_add_numPr()
                 settings.get_or_add_ilvl().val = 0
                 settings.get_or_add_numId().val = number
+            if tabled and not style:  # a table leaves no space below it; a heading brings its own
+                paragraph.paragraph_format.space_before = Pt(10)
+            tabled = False
             write_inline(paragraph, token)
         elif kind in ("fence", "code_block"):
             for each in token.content.rstrip("\n").split("\n"):

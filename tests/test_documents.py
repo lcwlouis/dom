@@ -339,6 +339,23 @@ async def test_a_total_that_was_typed_out_becomes_a_sum(make_app):
     assert load_workbook(home / "c.xlsx").active["B4"].value == 5
 
 
+@pytest.mark.parametrize(("text", "value", "shape"), [
+    ("$80", 80, '"$"#,##0'), ("S$1,200.50", 1200.5, '"S$"#,##0.00'), ("-$5", -5, '"$"#,##0'), ("€0.99", 0.99, '"€"#,##0.00'),
+    ("12,000", 12000, "#,##0"), ("25%", 0.25, "0%"), ("0830", "0830", "General"), ("1,2", "1,2", "General"),
+    ("$80 each", "$80 each", "General"), ("80", 80, "General"),
+])
+async def test_money_and_shares_are_numbers_in_a_new_workbook(text, value, shape):
+    made, _ = await workspace.make_sheet(f'Who,Paid\nAlex,"{text}"\n')
+    cell = load_workbook(BytesIO(made)).active["B2"]
+    assert (cell.value, cell.number_format) == (value, shape)
+
+
+async def test_a_total_of_money_is_a_sum_shown_as_money():
+    made, _ = await workspace.make_sheet("Who,Owes\nAlex,$80\nSam,$80\nTotal,$160")
+    cell = load_workbook(BytesIO(made)).active["B4"]
+    assert (cell.value, cell.number_format) == ("=SUM(B2:B3)", '"$"#,##0')
+
+
 async def test_what_needs_a_converter_is_refused_in_one_sentence(make_app):
     app = make_app()
     home = ensure_workspace(app.home.root)

@@ -36,6 +36,8 @@ NUMBER = re.compile(r"-?(?:0|[1-9]\d{0,14})(?:\.\d{1,10})?")  # not 0830 or a lo
 SUM = re.compile(r"=SUM\((\$?[A-Z]{1,3}\$?\d{1,7}:\$?[A-Z]{1,3}\$?\d{1,7})\)", re.I)
 
 
+AMOUNT = re.compile(r"(?P<minus>-)?(?P<sign>[A-Z]{0,3}\$|[£€¥₹₩])? ?(?P<whole>\d{1,3}(?:,\d{3})+|0|[1-9]\d{0,14})"
+                    r"(?P<part>\.\d{1,4})?(?P<percent>%)?")
 # What a formula in a new workbook may hold: these functions, cells of its own sheets, numbers, text and arithmetic.
 # Nothing that reaches outside the file (a link, a web call, another workbook, DDE) can be spelled with them.
 FUNCTIONS = frozenset({"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "COUNTIF", "SUMIF", "IF", "ROUND"})
@@ -320,6 +322,22 @@ def formula(spot, text, sheets) -> None:
         raise Refused(f"{spot}: that formula is cut short. In CSV, put a formula that has a comma in double quotes.")
 
 
+def counted(text):
+    """(number, how it is shown) for "$1,200.50", "S$80", "1,200" or "25%", or None. As text such a cell looks right and
+    adds up to nothing."""
+    match = AMOUNT.fullmatch(text)
+    if match is None or not (match["sign"] or match["percent"] or "," in match["whole"]) or (match["sign"] and match["percent"]):
+        return None
+    part = match["part"] or ""
+    value = float(match["whole"].replace(",", "") + part) if part or match["percent"] else int(match["whole"].replace(",", ""))
+    if match["minus"]:
+        value = -value
+    shape = ("#,##0" if not match["percent"] else "0") + ("." + "0" * (len(part) - 1) if part else "")
+    if match["percent"]:
+        return round(value / 100, 6), shape + "%"
+    return value, f'"{match["sign"]}"{shape}' if match["sign"] else shape
+
+
 def add_up(sheet) -> None:
     """Make the numbers in a last row called a total real sums, where they are the sum of what is above. The home model
     works totals out and types them, and such a number stays as it was when the owner changes a cost."""
@@ -340,6 +358,7 @@ def make(text):
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     from openpyxl.styles import Font
     from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.properties import PageSetupProperties
 
     tables, cells = [], 0
     for row in csv.reader(StringIO(ILLEGAL_CHARACTERS_RE.sub("", text), newline=""), skipinitialspace=True):
@@ -377,18 +396,23 @@ def make(text):
                     cell.value = value
                 elif number == 1:
                     cell.value = value
+                elif (amount := counted(value)) is not None:
+                    cell.value, cell.number_format = amount
                 else:
                     cell.value = typed(spot, value, None)
                     if isinstance(cell.value, datetime):
                         cell.number_format = "d mmm yyyy"
                 if number == 1:
-                    cell.font = Font(bold=True)
+                    cell.font = Font(name="Calibri", size=11, bold=True)
                 if not value.startswith("="):
                     widths[column] = max(widths.get(column, 0), len(value))
         add_up(sheet)
         for column, width in widths.items():
             sheet.column_dimensions[get_column_letter(column)].width = min(max(width + 3, 9), 60)
         sheet.freeze_panes = "A2"
+        sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+        sheet.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)  # all columns on one page's width
+        sheet.page_setup.fitToHeight = 0
     book.calculation.fullCalcOnLoad = True
     out = BytesIO()
     book.save(out)
