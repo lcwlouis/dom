@@ -15,14 +15,14 @@ BotFather and create the account.
 ## Install Dom
 
 ```sh
-git clone https://github.com/lcwlouis/dom.git
+tag=$(git ls-remote --tags --refs --sort=-v:refname https://github.com/lcwlouis/dom.git | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
+git clone --depth 1 --branch "$tag" https://github.com/lcwlouis/dom.git
 cd dom
-git checkout "$(git tag --list --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
 uv sync --frozen
 ```
 
-Install from a release tag like this, not from `main`: a release tag carries the built dashboard, and `main` holds only
-its sources. Git says you are in "detached HEAD" state; that is expected. To run a checkout of `main` anyway, build the
+This downloads about 80 MB: the newest release without its history. Install from a release tag like this, not from
+`main`: a release tag carries the built dashboard, and `main` holds only its sources. Git says you are in "detached HEAD" state; that is expected. To run a checkout of `main` anyway, build the
 dashboard first, as in [Contributing](../../CONTRIBUTING.md#set-up-a-checkout).
 
 ## Set up Dom
@@ -110,6 +110,20 @@ boot, use [Raspberry Pi deployment](../guides/raspberry-pi.md).
 - Every setup run restricts an existing `.env` to its owner (mode `0600`).
 
 [Commands](../reference/commands.md#dom-setup) lists every option.
+
+## Update this copy
+
+`/update` is for the [Raspberry Pi service](../guides/raspberry-pi.md). To update a copy you run yourself, stop Dom, back
+up and fetch the release you want from the [changelog](../../CHANGELOG.md), in the `dom` folder:
+
+```sh
+uv run dom backup ~/dom-home
+git fetch --depth 1 origin tag vX.Y.Z
+git checkout vX.Y.Z
+uv sync --frozen
+```
+
+Then start Dom again with `uv run dom run ~/dom-home`.
 
 ## Set up by hand
 

@@ -1,5 +1,24 @@
 # Privacy and data storage
 
+## In short
+
+- **Stored at home.** Chats, notes, settings and keys stay on the machine that runs Dom. Backups hold all of it, keys
+  included, so keep them somewhere safe.
+- **Sent out.** Telegram carries every message. The model providers you choose get the messages and notes a reply needs,
+  and so do the background jobs that write notes. With a model on your own network, replies are written at home, but
+  the starter setup still sends small checks, with recent messages in them, to OpenRouter.
+- **OpenRouter chat asks for zero data retention.** For any other provider, its own terms apply.
+- **Everyone in an approved chat is included.** With Group Privacy off, Dom reads and stores everything said in a group you
+  approve, not only what is said to him. Tell the people in it.
+- **Chats are kept apart.** What a friend says in a DM stays between that DM and you. What's said in a group stays with
+  that group, apart from general facts a person would share anywhere. Code enforces this, but a model decides what counts
+  as general, so a leak is unlikely, not impossible.
+- **You can see everything.** For 7 days by default, Dom also keeps a full record of each turn, friends' messages
+  included, that only you can open.
+- **Forgetting.** You can edit or delete any note. With layered memory on, friends can ask Dom to forget what they told him.
+
+The rest of this page is the detail, one part at a time.
+
 ## On the Dom host
 
 The instance home holds `config.toml`, the `.env` secrets, the bot's personality
