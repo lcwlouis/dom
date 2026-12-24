@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="docs/assets/dashboard-home.png" width="860"
-       alt="Dom's Home dashboard shows online presence, the Classic vibe, memory edits awaiting review and spending below the daily cap.">
+       alt="Dom's Today page shows memory edits waiting for review, upcoming reminders, an active task, his presence and today's vibe.">
 </p>
 
 ## What Dom is
@@ -27,6 +27,21 @@ mail, web search and a sandboxed browser.
 
 Dom runs on your machine and keeps notes in Markdown files you can open and edit. You decide which services to
 connect, what actions require approval and which spending limits apply.
+
+In a group (a made-up example):
+
+> **Alex:** who's booking the board game cafe for friday<br>
+> **River:** not me, i did it last time<br>
+> **Dom:** river did it the last TWO times<br>
+> **Dom:** alex, your turn<br>
+> **Alex:** 😭 fine
+
+And later, in your DM:
+
+> **You:** remind me to bring the train game on friday<br>
+> **Dom:** ok, 5pm?<br>
+> **You:** yep<br>
+> **Dom:** set. get more chips too, there's six of you this time
 
 ## Features
 
@@ -54,6 +69,13 @@ monthly and per-area spend caps. Use the dashboard on desktop or phone to manage
 with tool calling, hosted locally or in the cloud. On the Raspberry Pi service layout, `/update` installs a release,
 checks that it starts and rolls back on failure.
 
+## What it costs
+
+Dom is free; you pay for the models he uses. As a guide, one Dom with a busy owner DM and one active group cost about
+US$2 over 30 days with chat on a model at home. The same use on the starter cloud model would be an estimated US$5 or
+less, at December 2026 prices. Pictures, voice and long browser tasks add to that. The daily cap starts at US$1, and
+your own DM is exempt from it unless you change that: see [Spend limits](docs/guides/spend-limits.md).
+
 ## Quick start
 
 You need Linux or macOS with Git, [uv](https://docs.astral.sh/uv/) and Python 3.12, a Telegram account, and an
@@ -66,13 +88,14 @@ follow [Run Dom on a Raspberry Pi](docs/guides/raspberry-pi.md).
 2. **Install Dom:**
 
    ```sh
-   git clone https://github.com/lcwlouis/dom.git
+   tag=$(git ls-remote --tags --refs --sort=-v:refname https://github.com/lcwlouis/dom.git | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
+   git clone --depth 1 --branch "$tag" https://github.com/lcwlouis/dom.git
    cd dom
-   git checkout "$(git tag --list --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"   # the newest release
    uv sync --frozen
    ```
 
-   Install from a release tag: only tags carry the built dashboard, `main` does not.
+   This downloads about 80 MB: the newest release without its history. Install from a release tag, because `main`
+   doesn't carry the built dashboard.
 
 3. **Set it up.** This makes a home folder for Dom's settings and memory, takes your keys, checks each one and starts
    Dom:
