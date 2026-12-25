@@ -66,16 +66,47 @@
   // A pending line's hold counts down; when one runs out the page asks again, once, for what each chat hears now.
   let tick = $state(Date.now());
   const now = $derived(new Date(tick));
-  const pendingTimes = $derived(
-    (page.data?.chats ?? []).flatMap((chat) => chat.hears.filter((line) => line.pending && line.visible_at).map((line) => new Date(line.visible_at!).getTime())),
+  const pendingHolds = $derived(
+    (page.data?.chats ?? []).flatMap((chat) =>
+      chat.hears.flatMap((line) => {
+        if (!line.pending || !line.visible_at) return [];
+        const at = Date.parse(line.visible_at);
+        const key = `${chat.chat_id}:${line.position}:${line.event_id ?? ""}:${line.visible_at}`;
+        return Number.isFinite(at) ? [{ key, at }] : [];
+      }),
+    ),
   );
+  const askedHolds = new Set<string>();
   $effect(() => {
-    if (!pendingTimes.length) return;
-    const timer = setInterval(() => {
-      tick = Date.now();
-      if (pendingTimes.some((at) => at <= tick && at > tick - 1000) && !page.busy) void page.load();
-    }, 1000);
-    return () => clearInterval(timer);
+    const holds = pendingHolds;
+    const liveKeys = new Set(holds.map(({ key }) => key));
+    for (const key of askedHolds) {
+      if (!liveKeys.has(key)) askedHolds.delete(key);
+    }
+    if (!holds.length) return;
+
+    // Recheck when a write settles, on the next timer tick, or when a background tab becomes visible.
+    const busy = page.busy;
+    const check = () => {
+      const current = Date.now();
+      tick = current;
+      if (busy) return;
+      const due = holds.filter(({ key, at }) => at <= current && !askedHolds.has(key));
+      if (!due.length) return;
+      for (const { key } of due) askedHolds.add(key);
+      void page.load();
+    };
+    check();
+
+    const timer = setInterval(check, 1000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") check();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   });
 
   let offDetails = $state(false); // with sharing off, everything past Now stays folded until asked for
@@ -196,12 +227,13 @@
 </PageHeader>
 <PageTabs {destination} {tab} />
 
-{#if page.data === null && page.failed}
+{#if page.failed}
   <StatusNote tone="error" title="Couldn't load activity sharing" detail={`Dom's dashboard answered: ${page.failed}.`}>
     <Button variant="secondary" onclick={() => page.load()}>Retry</Button>
   </StatusNote>
-{:else if page.data === null}
-  <Skeleton shape="panels" count={3} />
+{/if}
+{#if page.data === null}
+  {#if !page.failed}<Skeleton shape="panels" count={3} />{/if}
 {:else}
   {@const data = page.data}
   {@const settings = data.settings}

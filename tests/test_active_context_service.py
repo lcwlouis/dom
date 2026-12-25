@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -696,7 +697,7 @@ async def test_canary_a_single_miss_is_rerun_a_double_miss_degrades_once_and_a_c
 
 
 def test_degraded_rechecks_back_off_after_each_failed_run():
-    from datetime import timedelta
+    from datetime import datetime, timedelta
 
     from dom.active_context.service import degraded_recheck_after
 
@@ -1285,6 +1286,55 @@ async def test_the_activities_api_refuses_on_without_the_leak_guard(pac, browser
         refused = await client.post("/api/memory/activities/settings", headers=JSON_POST, json={
             "revision": revision, "mode": "on", "covers": False, "hold_seconds": 30, "notify": "silent"})
         assert refused.status_code == 409
+
+
+def add_ended_status(conn, began: str, ended: str) -> int:
+    status_id = conn.execute(
+        "INSERT INTO pac_history (position, general, event_id, started_at, ended_at, ended) "
+        "VALUES ('activity', 'is out', 1, ?, ?, 'done')", (began, ended),
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO pac_heard (history_id, chat_id, rendering, from_at, until_at, ended) "
+        "VALUES (?, ?, 'general', ?, ?, 'done')", (status_id, GROUP, began, ended),
+    )
+    return status_id
+
+
+async def test_carried_without_start_includes_statuses_older_than_thirty_days(pac, browser):
+    app = pac()
+    now = clock(app)()
+    old = await app.store.pac_tx(add_ended_status, db.iso(now - timedelta(days=61)), db.iso(now - timedelta(days=60)))
+    async with browser(app) as client:
+        unbounded = await client.get("/api/memory/carried")
+        assert unbounded.status_code == 200
+        assert [row["id"] for row in unbounded.json()["statuses"]] == [old]
+        bounded = await client.get("/api/memory/carried", params={"start": db.iso(now - timedelta(days=30))})
+        assert bounded.status_code == 200
+        assert bounded.json()["statuses"] == []
+
+
+@pytest.mark.parametrize(("tz", "day", "midnight"), [
+    ("Asia/Singapore", "2026-12-25", "2026-12-24T16:00:00+00:00"),
+    ("America/New_York", "2026-11-02", "2026-11-02T05:00:00+00:00"),
+])
+async def test_carried_calendar_bounds_use_owner_midnight(pac, browser, tz, day, midnight):
+    app = pac()
+    app.config = app.config.model_copy(update={"timezone": tz})
+    app.dispatch.presence.tz = ZoneInfo(tz)
+    clock(app).at = datetime.fromisoformat("2026-12-26T12:00:00+00:00")
+    boundary = datetime.fromisoformat(midnight)
+    before = db.iso(boundary - timedelta(microseconds=1))
+    old = await app.store.pac_tx(add_ended_status, before, before)
+    new = await app.store.pac_tx(add_ended_status, midnight, midnight)
+    previous_day = (datetime.fromisoformat(day).date() - timedelta(days=1)).isoformat()
+    async with browser(app) as client:
+        for params, expected in [
+            ({"start": day}, [new]), ({"end": previous_day}, [old]),
+            ({"start": midnight}, [new]), ({"end": before}, [old]),
+        ]:
+            result = await client.get("/api/memory/carried", params=params)
+            assert result.status_code == 200
+            assert [row["id"] for row in result.json()["statuses"]] == expected, params
 
 
 async def test_carried_withdraw_409_on_stale_200_on_replay_and_delete_keeps_masking(pac, browser):

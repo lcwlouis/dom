@@ -23,6 +23,7 @@
   let data = $state<SearchData | null>(null);
   let failed = $state("");
   let loading = $state(false);
+  let retry = $state(0);
 
   $effect(() => {
     value = query;
@@ -49,9 +50,11 @@
 
   async function load(text: string, byMeaning: boolean, signal: AbortSignal) {
     loading = true;
+    data = null;
     failed = "";
     try {
-      data = await getJSON<SearchData>(`/api/search?q=${encodeURIComponent(text)}${byMeaning ? "&mode=meaning" : ""}`, signal);
+      const response = await getJSON<SearchData>(`/api/search?q=${encodeURIComponent(text)}${byMeaning ? "&mode=meaning" : ""}`, signal);
+      if (!signal.aborted) data = response;
     } catch (error) {
       if (signal.aborted) return;
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -61,6 +64,7 @@
   }
 
   $effect(() => {
+    void retry;
     const text = query;
     const byMeaning = meaning;
     if (!text) {
@@ -98,7 +102,7 @@
 
 {#if failed}
   <StatusNote tone="error" title="Couldn't search" detail={`Dom's dashboard answered: ${failed}.`}>
-    <Button variant="outline" onclick={() => load(query, meaning, new AbortController().signal)}>Try again</Button>
+    <Button variant="outline" onclick={() => retry++}>Try again</Button>
   </StatusNote>
 {:else if query && data && !loading && data.groups.length === 0}
   <StatusNote

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -586,6 +586,26 @@ def _gates(conn: sqlite3.Connection) -> list[dict]:
     return gates
 
 
+def _carried_bound(value: str, tz: tzinfo, *, end: bool) -> datetime | None:
+    """Use the owner's calendar for plain dates and keep ISO timestamps as instants."""
+    if len(value) != 10 or value[4] != "-" or value[7] != "-":
+        return db.parse(value)
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        return None
+    next_day = end and day < date.max
+    local = datetime.combine(day + timedelta(days=1) if next_day else day,
+                             time.max if end and not next_day else time.min, tz)
+    try:
+        bound = local.astimezone(timezone.utc)
+    except OverflowError:
+        # An extreme calendar date can cross Python's representable range when converted to UTC.
+        return (datetime.min if day == date.min else datetime.max).replace(tzinfo=timezone.utc)
+    # Use the last instant before the next local day, including on 23- or 25-hour days.
+    return bound - timedelta(microseconds=1) if next_day else bound
+
+
 @router.get(CARRIED)
 async def read_carried(
     request: Request, chat_id: str = "", ended: Literal["any", "live", "ended", "withdrawn"] = "any",
@@ -594,8 +614,8 @@ async def read_carried(
     app = owner_app(request)
     ac = app.active_context
     now = _now(app)
-    begin = db.parse(start) if start else now - timedelta(days=30)
-    stop = db.parse(end) if end else None
+    begin = _carried_bound(start, ac.tz, end=False)
+    stop = _carried_bound(end, ac.tz, end=True)
     chat = chat_id[:24] or None
 
     def read(conn: sqlite3.Connection) -> dict:

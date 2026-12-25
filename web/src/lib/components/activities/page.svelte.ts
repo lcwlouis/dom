@@ -20,7 +20,6 @@ export class ActivitiesPage {
   async load(): Promise<void> {
     try {
       this.take(await getJSON<ActivitiesData>(BASE, undefined, { keep: true }));
-      this.failed = "";
     } catch (error) {
       this.failed = error instanceof Error ? error.message : "Unknown error";
     }
@@ -28,6 +27,7 @@ export class ActivitiesPage {
 
   private take(page: ActivitiesData) {
     this.data = page;
+    this.failed = "";
     shell.carried = page.has_history || page.settings.mode !== "off";
   }
 
