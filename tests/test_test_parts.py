@@ -92,3 +92,23 @@ def test_a_spread_file_shares_its_tests_between_workers_and_others_stay_whole(py
     spread = min(script.SPREAD)
     assert scheduler._split_scope(f"{spread}::test_a") != scheduler._split_scope(f"{spread}::test_b")
     assert scheduler._split_scope("tests/test_store.py::test_a") == scheduler._split_scope("tests/test_store.py::test_b")
+
+
+def test_naming_files_starts_no_more_workers_than_files(monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    from conftest import pytest_xdist_auto_num_workers
+
+    def workers(*args):
+        return pytest_xdist_auto_num_workers(SimpleNamespace(args=list(args), invocation_params=SimpleNamespace(dir=ROOT)))
+
+    monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    one, two, three = "tests/test_store.py", "tests/test_goals.py", "tests/test_reminders.py"
+    assert workers(one) == workers(f"{one}::test_a[x::y]", f"{one}::test_b") == 0
+    assert workers(one, two) == workers(one, two, three) == 2
+    # xdist's own number, one per core: the whole suite, a folder, a missing file, or a file whose tests any worker takes.
+    assert workers("tests") is workers(one, "tests") is workers("tests/test_none.py") is workers(min(script.SPREAD)) is None
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "3")
+    assert workers(one) is None

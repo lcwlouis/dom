@@ -44,6 +44,7 @@ def pytest_runtest_protocol(item, nextitem):
 _spec = importlib.util.spec_from_file_location("test_parts", Path(__file__).resolve().parent.parent / "scripts/test_parts.py")
 test_parts = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(test_parts)
+SPREAD_PATHS = {(test_parts.ROOT / name).as_posix() for name in test_parts.SPREAD}
 
 
 def pytest_configure(config):
@@ -53,6 +54,19 @@ def pytest_configure(config):
             config.pluginmanager.register(test_parts.Part(text), "dom-test-part")
         except ValueError as exc:
             raise pytest.UsageError(f"DOM_TEST_PART: {exc}") from None
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers(config):
+    """`-n auto` when only files are named: a file's tests all run on one worker, so more workers than files would each
+    import Dom and run nothing. One file runs in this process. A folder, the whole suite or a SPREAD file (whose tests any
+    worker takes) still gets a worker per core, and an explicit `-n` never asks here."""
+    if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
+        return None  # xdist reads it
+    files = {Path(config.invocation_params.dir, arg.partition("::")[0]).resolve() for arg in config.args}
+    if not all(path.is_file() and path.as_posix() not in SPREAD_PATHS for path in files):
+        return None
+    return 0 if len(files) == 1 else min(len(files), os.cpu_count() or 1)
 
 
 @pytest.hookimpl(optionalhook=True)
