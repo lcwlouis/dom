@@ -185,7 +185,7 @@ async def test_traces_do_not_keep_artifact_bodies():
     trace = turn_log.TurnTrace()
     trace.add_event("tool", {"name": "artifact", "arguments": json.dumps(CREATE), "result": "saved"})
     trace.add_event("model_call", {"request": {"messages": [CREATE]}, "response": {"content": CREATE["body"]}})
-    saved = tracer.encode(trace, [])
+    saved = tracer.encode(trace, tracer.Secrets())
     assert "Museum" not in json.dumps(saved)
     assert saved["truncated"] and [e["type"] for e in saved["events"]] == ["tool", "model_call"]
 
@@ -574,7 +574,7 @@ async def test_traces_drop_draft_calls_that_never_reached_the_tool():
     from test_agent import call, reply
 
     def saved(trace):
-        return json.dumps(tracer.encode(trace, []))
+        return json.dumps(tracer.encode(trace, tracer.Secrets()))
 
     # Not offered: before the read, after the save or in another chat.
     trace = turn_log.TurnTrace()

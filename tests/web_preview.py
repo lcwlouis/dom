@@ -828,7 +828,7 @@ async def seed_talk(app: handlers.App) -> None:
     store._conn.execute("UPDATE turns SET id = ? WHERE id = ?", (TRACED_TURN, row))
     await store.link_usage_to_turn(TRACED_TURN, [spent])
 
-    writer = tracer.TraceWriter(tracer.TraceStore(app.home.root / "traces.db"), lambda: (7, 256_000_000), lambda: ())
+    writer = tracer.TraceWriter(tracer.TraceStore(app.home.root / "traces.db"), lambda: (7, 256_000_000), tracer.Secrets)
     app.traces = writer
     trace = turn_log.TurnTrace(chat_id=OWNER, scope="owner_dm", started=start.timestamp(), outcome="Replied",
                                model="example/chat-model", row_id=TRACED_TURN)

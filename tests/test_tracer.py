@@ -19,7 +19,7 @@ import pytest
 from dom import talk, tracer, turn_log
 from dom.presence import parse_habits
 from dom.telegram.handlers import handle_message
-from dom.tracer import TraceStore, TraceWriter
+from dom.tracer import Secrets, TraceStore, TraceWriter
 from test_web_auth import ORIGIN
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
 
@@ -29,7 +29,7 @@ JSON = {"Origin": ORIGIN, "Content-Type": "application/json", "Sec-Fetch-Site": 
 SAME_SITE = {"Sec-Fetch-Site": "same-origin"}
 
 
-def writer_for(app, secrets=(SECRET, PLAIN_SECRET), cap=256_000_000, days=7) -> TraceWriter:
+def writer_for(app, secrets=Secrets(long=(SECRET, PLAIN_SECRET)), cap=256_000_000, days=7) -> TraceWriter:
     writer = TraceWriter(TraceStore(app.store.home / "traces.db"), lambda: (days, cap), lambda: secrets)
     app.traces = writer
     return writer
@@ -90,7 +90,7 @@ def test_encode_redacts_secret_values_and_shapes_and_strips_media():
     trace.add_event("model_call", {"call": turn_log.ModelCall("media", "m", False, "", "", None, None), "url": "",
                                    "request": {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": picture}}]}]},
                                    "error": None})
-    body = tracer.encode(trace, [SECRET, PLAIN_SECRET])
+    body = tracer.encode(trace, Secrets(long=(SECRET, PLAIN_SECRET)))
     text = json.dumps(body)
     for leaked in (SECRET, PLAIN_SECRET, token, "abc.def-123", "QUJDQUJD"):
         assert leaked not in text
@@ -110,7 +110,7 @@ def test_a_media_models_answer_is_masked_with_the_guards_shapes_in_the_trace():
     call = turn_log.ModelCall("media", "m", False, "", "", None, None)
     call.received(httpx.Response(200, json={"choices": [{"message": {"content": answer}}]}))
     trace.add_event("model_call", {"call": call, "url": "", "request": {"messages": []}, "error": None})
-    text = json.dumps(tracer.encode(trace, []))
+    text = json.dumps(tracer.encode(trace, Secrets()))
     assert password not in text and url_password not in text
     assert "DB_PASSWORD=[redacted]" in text and "postgres://app:[redacted]@db.example.org/app" in text
 
@@ -128,7 +128,7 @@ def test_credentials_under_their_names_in_json_are_masked_in_the_trace():
                               "expires_in": 3599, "nextPageToken": "CAoQ1hHq2Yz8Ab",
                               "key": "uploads/img123456789012.png"}),
     })
-    body = tracer.encode(trace, [])
+    body = tracer.encode(trace, Secrets())
     text = json.dumps(body)
     for leaked in (api_key, access, refresh, client):
         assert leaked not in text
@@ -149,7 +149,7 @@ def test_any_value_under_a_password_or_secret_name_in_json_is_masked_in_the_trac
                                  "PASS": "tiger" + "7", "remember": True, "user": "fran",
                                  "dataKey": "user_profile_settings_v2"}),
     })
-    body = tracer.encode(trace, [])
+    body = tracer.encode(trace, Secrets())
     text = json.dumps(body)
     for leaked in ("hunter" + "2", "Kp9x2Lm7", "S3cret2024", nested, "tiger" + "7"):
         assert leaked not in text
@@ -159,7 +159,7 @@ def test_any_value_under_a_password_or_secret_name_in_json_is_masked_in_the_trac
 def test_a_cut_string_never_leaves_half_a_secret():
     trace = turn_log.TurnTrace()
     trace.add_event("note", {"text": "x" * 90 + PLAIN_SECRET + "y" * 200})
-    body = tracer.encode(trace, [PLAIN_SECRET], cut=100)
+    body = tracer.encode(trace, Secrets(long=(PLAIN_SECRET,)), cut=100)
     note = body["events"][0]["text"]
     assert body["truncated"] and "hunter2" not in note and "[cut " in note
 
@@ -170,7 +170,7 @@ def test_an_oversized_trace_is_cut_then_stripped_of_bodies(monkeypatch):
     noise = "".join(chr(0x4E00 + (i * 7919) % 20000) for i in range(30_000))  # does not compress away
     trace.add_event("model_call", {"call": turn_log.ModelCall("chat", "m", False, "", "", None, None), "url": "",
                                    "request": {"messages": [{"role": "user", "content": noise}]}, "error": None})
-    body, blob = tracer.pack(trace, [])
+    body, blob = tracer.pack(trace, Secrets())
     assert body["truncated"]
     assert len(blob) <= 2_000
 
@@ -181,7 +181,7 @@ def test_a_trace_still_too_big_without_bodies_is_stored_as_a_bounded_stub(monkey
     for index in range(40):  # many events whose own text, not a model body, is what is big
         noise = "".join(chr(0x4E00 + (i * 7919 + index) % 20000) for i in range(2_000))
         trace.add_event("tool", {"name": "web_search", "result": noise})
-    body, blob = tracer.pack(trace, [])
+    body, blob = tracer.pack(trace, Secrets())
     assert len(blob) <= 3_000
     assert body["truncated"] and all(set(event) == {"type", "at", "t_ms"} for event in body["events"])
 
@@ -250,7 +250,7 @@ async def test_retention_prunes_old_traces_and_a_forgotten_chat_loses_its_traces
     now = datetime(2026, 11, 20, tzinfo=timezone.utc)
     for index, (age, chat) in enumerate(((10, "1"), (1, "1"), (1, "2"))):
         store.insert(*_part(now - timedelta(days=age), chat=chat, turn_id=index), max_bytes=10**9)
-    writer = TraceWriter(store, lambda: (7, 10**9), lambda: (), now=lambda: now)
+    writer = TraceWriter(store, lambda: (7, 10**9), Secrets, now=lambda: now)
     await writer.prune()
     assert await store.traced(range(3)) == {1, 2}
     await store.delete_chats(["2"])
@@ -363,7 +363,7 @@ async def test_the_writer_reads_secrets_off_the_event_loop(make_app):
     loop_thread = threading.get_ident()
     seen = []
     writer = writer_for(app)
-    writer.secrets = lambda: seen.append(threading.get_ident()) or (SECRET,)
+    writer.secrets = lambda: seen.append(threading.get_ident()) or Secrets(long=(SECRET,))
     trace = turn_log.TurnTrace(chat_id=OWNER)
     trace.add_event("note", {"text": SECRET})
     await writer.write(trace)
@@ -651,7 +651,7 @@ def test_work_after_a_turn_that_finishes_first_still_joins_its_turn():
     finally:
         turn_log.set_sink(None)
     assert [trace.label for trace in handed] == ["turn", "studio"]
-    assert tracer.encode(handed[1], [])["turn_id"] == 41 and tracer.encode(handed[1], [])["kind"] == "after"
+    assert tracer.encode(handed[1], Secrets())["turn_id"] == 41 and tracer.encode(handed[1], Secrets())["kind"] == "after"
 
 
 async def test_talk_polls_traces_with_their_own_cursor(traced, browser):
@@ -728,7 +728,7 @@ def test_a_child_still_running_when_its_turn_is_replaced_joins_the_replacing_tur
     finally:
         turn_log.set_sink(None)
     assert [trace.label for trace in handed] == ["turn", "studio"]
-    assert tracer.encode(handed[1], [])["turn_id"] == 77
+    assert tracer.encode(handed[1], Secrets())["turn_id"] == 77
 
 
 async def test_the_range_export_is_gone_and_the_per_turn_export_stays(traced, browser):

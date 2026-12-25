@@ -748,11 +748,7 @@ JOBS_TOOL = Tool(
 
 async def _goals(args: dict, ctx: TurnCtx) -> str:
     app = ctx.app
-    if (
-        app is None or ctx.owner_id is None or ctx.scope != "owner_dm"
-        or ctx.chat_id != ctx.owner_id or app.owner_id != ctx.owner_id
-        or (ctx.sender_id is not None and ctx.sender_id != ctx.owner_id)
-    ):
+    if app is None or not ctx.is_owner_dm():
         return "error: goals are available only in the owner's DM"
     if contextual.guarded(args, ctx):
         return await contextual.run(_goals, args, ctx, "goal")

@@ -384,6 +384,10 @@ async def test_goals_privacy_filter_keeps_goals_out_of_groups_and_friends(make_a
         res = await GOALS_TOOL.handler({"action": "list"}, bad_ctx)
         assert res.startswith("error:") and secret_goal not in res
 
+    # A turn with no sender (Dom's own bubble or an event) in the owner's DM is still his.
+    no_sender = TurnCtx("owner_dm", OWNER, None, app.home, app.store, OWNER, app=app)
+    assert secret_goal in await GOALS_TOOL.handler({"action": "list"}, no_sender)
+
     # 3. prompt_block / turn_note returns empty string outside owner_dm
     active = await app.goals.active()
     assert secret_goal in prompt_block(active, "owner_dm", OWNER, OWNER)
