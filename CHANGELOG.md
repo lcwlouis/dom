@@ -15,8 +15,8 @@ named `vX.Y.Z`.
 - **Faster dashboard reloads.** Your browser can reuse downloaded fonts.
 - **Pinned help stays open.** Click an info icon and move the pointer away. The text stays visible until
   you click again, move focus elsewhere or press Esc.
-- **Assistant schedules save reliably.** Turning on assistant mode and immediately saving the schedule
-  could trigger an out-of-date warning. The dashboard now waits for the latest settings.
+- **Fewer schedule save errors.** Once assistant mode is on, saving the schedule waits for the
+  latest settings to load. An older response can no longer overwrite them.
 
 ## [0.20.3] - 2026-12-25
 
