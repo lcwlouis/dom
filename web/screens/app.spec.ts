@@ -1134,8 +1134,13 @@ test.describe("interactions under the CSP", () => {
     await first.focus();
     const pageY = await page.evaluate(() => scrollY);
     await page.keyboard.press("PageDown");
-    await expect.poll(() => pane.evaluate((node) => node.scrollTop)).toBeGreaterThan(300);
-    // End reaches the loading threshold. Off-screen rows can change height as they come into view.
+    // Page Down glides, and the browser can drop an End pressed before it stops, so the pane has to be still first.
+    let last = -1;
+    await expect.poll(async () => {
+      const before = last;
+      last = await pane.evaluate((node) => node.scrollTop);
+      return last > 300 && last === before;
+    }).toBe(true);
     await page.keyboard.press("End");
     await expect(workCount(page)).toHaveText("Showing 150 of 400");
     await page.keyboard.press("Home");
@@ -2944,30 +2949,37 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
-  test("settings: a schedule saved right after the switch isn't refused over a slow or late read", async ({ page }) => {
-    const problems = await watch(page);
-    await page.goto("/app/system");
-    await page.getByRole("tab", { name: "What Dom may do" }).click();
-    const card = page.getByRole("region", { name: "Assistant schedule" });
-    await expect(card.getByLabel("Morning plan")).toBeVisible();
-    // Reads the switch causes come back late, the first one last.
-    const waits = [1200, 600];
-    await page.route("**/api/assistant", async (route) => {
-      const response = await route.fetch();
-      await new Promise((done) => setTimeout(done, waits.shift() ?? 0));
-      await route.fulfill({ response });
+  for (const first of [false, true]) {
+    test(`settings: a schedule saved right after the switch isn't refused over a late ${first ? "first read" : "read"}`, async ({ page }) => {
+      const problems = await watch(page);
+      const card = page.getByRole("region", { name: "Assistant schedule" });
+      const open = async () => {
+        await page.goto("/app/system");
+        await page.getByRole("tab", { name: "What Dom may do" }).click();
+      };
+      if (!first) {
+        await open();
+        await expect(card.getByLabel("Morning plan")).toBeVisible();
+      }
+      // The reads from here on answer late, the oldest last.
+      const waits = [1200, 600];
+      await page.route("**/api/assistant", async (route) => {
+        const response = await route.fetch();
+        await new Promise((done) => setTimeout(done, waits.shift() ?? 0));
+        await route.fulfill({ response });
+      });
+      if (first) await open();
+      await page.getByRole("switch", { name: "Assistant mode" }).click();
+      await expect(page.getByRole("status").filter({ hasText: "Assistant mode:" })).toBeVisible();
+      const morning = card.getByLabel("Morning plan");
+      await morning.fill((await morning.inputValue()) === "06:45" ? "06:50" : "06:45");
+      const saved = page.waitForResponse("**/api/assistant/schedule");
+      await card.getByRole("button", { name: "Save schedule" }).click();
+      expect((await saved).status()).toBe(200);
+      await expect(page.getByRole("status").filter({ hasText: "Assistant schedule saved." })).toBeVisible();
+      expect(problems).toEqual([]);
     });
-    const mode = page.getByRole("switch", { name: "Assistant mode" });
-    const was = await mode.getAttribute("aria-checked");
-    await mode.click();
-    await expect(page.getByRole("status").filter({ hasText: "Assistant mode:" })).toBeVisible();
-    await card.getByLabel("Morning plan").fill(was === "true" ? "06:45" : "06:50");
-    const saved = page.waitForResponse("**/api/assistant/schedule");
-    await card.getByRole("button", { name: "Save schedule" }).click();
-    expect((await saved).status()).toBe(200);
-    await expect(page.getByRole("status").filter({ hasText: "Assistant schedule saved." })).toBeVisible();
-    expect(problems).toEqual([]);
-  });
+  }
 
   test("settings: What Dom may do narrows by search and keeps its sections", async ({ page }) => {
     const problems = await watch(page);

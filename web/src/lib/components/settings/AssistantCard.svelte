@@ -1,7 +1,7 @@
 <script lang="ts">
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
-  import { onMount, untrack } from "svelte";
+  import { untrack } from "svelte";
   import { getJSON, send, type AssistantView } from "$lib/api";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -39,12 +39,11 @@
       failed = error instanceof Error ? error.message : "Unknown error";
     }
   }
-  onMount(() => void (reading = load()));
-  // Another save on the page, or the switch above, moved the file: read the schedule and the outcomes again. The switch
-  // shows its new side before it is saved, so only the revision says that it was.
+  // Read when the card opens, and again when another save on the page, or the switch above, moved the file, even if the first
+  // read is still on its way. The switch shows its new side before it is saved, so only the revision says that it was.
   $effect(() => {
     void revision;
-    untrack(() => { if (view !== null) reading = load(); });
+    untrack(() => (reading = load()));
   });
 
   async function save(event: SubmitEvent) {
