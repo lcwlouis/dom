@@ -475,9 +475,7 @@ class ActivityMixin:
                 return self._create_person(conn, uid, handle, display_name)
 
             known = json.loads(row["known_handles_json"] or "[]")
-            current = row["current_handle"] or ""
-            if handle and handle != current:
-                current = handle
+            current = handle or row["current_handle"] or ""
             if handle and handle not in known:
                 known.append(handle)
             name = display_name or row["display_name"] or ""

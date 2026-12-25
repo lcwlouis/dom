@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from dom.active_context import words as W
 from dom.active_context.seeds import BUSY, MAX_FAMILIES, MAX_SPECIFICS
@@ -34,8 +34,6 @@ class Entry:
     level: str
     predicate: str
     status: str
-    parent_id: int | None = None
-    merged_into: int | None = None
 
 
 @dataclass
@@ -46,7 +44,6 @@ class CheckInputs:
     common: frozenset[str] | None = None             # None: the common-word list is missing
     entries: Sequence[Entry] = ()                    # every entry, any status (V8)
     secret_check: Callable[[str], bool] | None = None  # True when clean; raising means the config is unreadable
-    skip: frozenset[str] = field(default_factory=frozenset)  # stages to skip (V8 when editing an entry against itself)
     self_id: int | None = None
 
 
@@ -120,7 +117,7 @@ def code_checks(predicate: str, inputs: CheckInputs) -> Refusal | None:
                 return Refusal("V7")
         except (OSError, ValueError):
             return Refusal("V7")
-    if "V8" not in inputs.skip and (dup := duplicate_of(predicate, inputs.entries, self_id=inputs.self_id)):
+    if (dup := duplicate_of(predicate, inputs.entries, self_id=inputs.self_id)):
         return Refusal("V8", dup.id)
     return None
 

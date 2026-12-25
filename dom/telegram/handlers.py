@@ -353,8 +353,6 @@ class ModelRoutes:
     jev: JevClient | None
 
 
-# ---- owner events ------------------------------------------------------------------
-
 def _collect_api_keys(holder: object, keys: set[str]) -> None:
     """Add every leaf api_key under a client, fallback chain or router (`providers`, or `clients`) to `keys`."""
     if holder is None:
@@ -610,8 +608,8 @@ async def _execute_core_owner_command(
     from_talk: bool = False,
 ) -> None:
     who = _person(msg.sender_name)
+    args = msg.text.split()[1:]
     if command == "/plugins":
-        args = msg.text.split()[1:]
         if len(args) == 2 and args[0].lower() == "delete":
             if error := await _confirm_delete_plugin(app, args[1]):
                 await _send(app, msg.chat_id, error)
@@ -620,7 +618,7 @@ async def _execute_core_owner_command(
             await owner.record_event(app, f"{who} ran /plugins")
         return
     if command == "/setup":
-        await owner.show_setup(app, msg.text.split()[1:])
+        await owner.show_setup(app, args)
         return
     if command == "/help":
         await _send(app, msg.chat_id, await owner.help_text(app, talk=from_talk), literal=True)
@@ -631,7 +629,6 @@ async def _execute_core_owner_command(
         await _send(app, msg.chat_id, await status_text(app))
         return
     if command == "/skills":
-        args = msg.text.split()[1:]
         if len(args) == 2 and args[0].lower() == "retire":
             _, reply = await owner.retire_skill(app, args[1])
             await _send(app, msg.chat_id, reply)
@@ -646,10 +643,9 @@ async def _execute_core_owner_command(
             await owner.record_event(app, f"{who} ran /skills")
         return
     if command == "/assistant":
-        await _send(app, msg.chat_id, await owner.assistant_command(app, msg.text.split()[1:]))
+        await _send(app, msg.chat_id, await owner.assistant_command(app, args))
         return
     if command == "/ownwork":
-        args = msg.text.split()[1:]
         if len(args) == 2 and args[0].lower() == "delete" and (task_id := await app.store.resolve("s", args[1])) is not None:
             if error := await _confirm_delete_own_task(app, task_id):
                 await _send(app, msg.chat_id, error)
@@ -668,7 +664,6 @@ async def _execute_core_owner_command(
             await _send(app, msg.chat_id, app.dispatch.escalation.request_choice(msg.chat_id, msg.msg_id))
         return
     if command == "/tasks":
-        args = msg.text.split()[1:]
         if len(args) == 2 and args[0].lower() == "delete" and (task_id := await app.store.resolve("d", args[1])) is not None:
             if error := await _confirm_delete_desktop_task(app, task_id):
                 await _send(app, msg.chat_id, error)
@@ -713,10 +708,9 @@ async def _execute_core_owner_command(
         await owner.record_event(app, f"{who} ran /chats: {await owner.chats_summary(app)}")
         return
     if command == "/stickers":
-        await owner.edit_stickers(app, msg.text.split()[1:])
+        await owner.edit_stickers(app, args)
         return
     if command == "/reminders":
-        args = msg.text.split()[1:]
         if len(args) == 2 and args[0].lower() == "delete" and (item_id := await app.store.resolve("r", args[1])) is not None:
             if error := await _confirm_delete_reminder(app, item_id):
                 await _send(app, msg.chat_id, error)
@@ -728,7 +722,6 @@ async def _execute_core_owner_command(
             await owner.record_event(app, f"{who} ran /reminders")
         return
     if command == "/proposals":
-        args = msg.text.split()[1:]
         if len(args) == 2 and args[0].lower() == "delete" and (item_id := await app.store.resolve("p", args[1])) is not None:
             if error := await _confirm_delete_proposal(app, item_id):
                 await _send(app, msg.chat_id, error)
@@ -743,7 +736,6 @@ async def _execute_core_owner_command(
         await owner.show_presets(app)
         return
     if command == "/fresh":
-        args = msg.text.split()[1:]
         if args not in ([], ["undo"]):
             await _send(app, msg.chat_id, "Use /fresh to start fresh, or /fresh undo to bring the earlier messages back.")
             return
@@ -899,7 +891,7 @@ async def handle_message(app: App, message: Message) -> None:
             msg.chat_title or msg.sender_name, kind, msg.sender_handle or msg.sender_name, msg.text,
             sleep=app.sleep,
         )
-        return
+
 
 async def handle_edited_message(app: App, message: Message) -> None:
     if message.chat.type not in CHAT_TYPES:

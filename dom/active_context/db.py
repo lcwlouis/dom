@@ -61,9 +61,6 @@ def _loads(value: str | None, default: Any) -> Any:
 
 def state(conn: sqlite3.Connection) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM pac_state WHERE id = 1").fetchone()
-    if row is None:
-        conn.execute("INSERT OR IGNORE INTO pac_state (id) VALUES (1)")
-        row = conn.execute("SELECT * FROM pac_state WHERE id = 1").fetchone()
     out = dict(row)
     out["notices"] = _loads(out.pop("notices_json"), {})
     return out
@@ -431,10 +428,9 @@ def target_view(
 def view_row(conn: sqlite3.Connection, chat_id: int | str) -> dict:
     row = conn.execute("SELECT * FROM pac_views WHERE chat_id = ?", (int(chat_id),)).fetchone()
     if row is None:
-        return {"chat_id": int(chat_id), "shown": {}, "pending": {}, "exists": False}
+        return {"chat_id": int(chat_id), "shown": {}, "pending": {}}
     return {
         "chat_id": int(chat_id), "shown": _loads(row["shown_json"], {}), "pending": _loads(row["pending_json"], {}) or {},
-        "exists": True,
     }
 
 
@@ -550,7 +546,6 @@ class Ctx:
     withdraw: tuple[str, str] | None = None
     event_id: int | None = None
     changed: list[tuple[int, str, str]] = field(default_factory=list)  # (chat, position, kind): shown|pending|removed
-    masked: int = 0
 
 
 def end_heard(
@@ -575,7 +570,7 @@ def end_heard(
             "WHERE id = ?",
             (iso(until), how, via, ctx.event_id, heard_id),
         )
-        ctx.masked += mask(conn, [heard_id])
+        mask(conn, [heard_id])
     else:
         conn.execute(
             "UPDATE pac_heard SET until_at = ?, ended = ?, event_id = COALESCE(?, event_id) WHERE id = ?",
@@ -602,13 +597,6 @@ def withdraw_heard(
         changed.append(heard_id)
         _close_history(conn, row["history_id"])
     mask(conn, changed)
-    # A status whose every row is now withdrawn reads as withdrawn.
-    for history_id in {row[0] for row in conn.execute(
-        f"SELECT history_id FROM pac_heard WHERE id IN ({','.join('?' * len(changed))})", changed,
-    )} if changed else set():
-        rows = conn.execute("SELECT ended FROM pac_heard WHERE history_id = ?", (history_id,)).fetchall()
-        if rows and all(r["ended"] == "withdrawn" for r in rows):
-            conn.execute("UPDATE pac_history SET ended = 'withdrawn' WHERE id = ? AND ended_at IS NOT NULL", (history_id,))
     return changed
 
 
@@ -684,7 +672,6 @@ def recompute(
                 if shown is not None:
                     sub = Ctx(ctx.now, end=default_end, withdraw=ctx.withdraw, event_id=ctx.event_id)
                     end_heard(conn, shown.get("heard"), ctx.now, sub)
-                    ctx.masked += sub.masked
                 if new is not None:
                     heard = open_heard(conn, chat_id, new, ctx.now, ctx.event_id) if mode == "on" else None
                     view["shown"][pos] = {**new, "heard": heard}

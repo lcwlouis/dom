@@ -146,20 +146,19 @@ def _table(header: list[str], rows: list[list[str]]) -> list[str]:
     return [_row(header), "|" + "---|" * len(header), *map(_row, rows)]
 
 
-async def send_view(bot, chat_id: int, view: View, *, sleep=None):
+async def send_view(bot, chat_id: int, view: View, *, sleep):
     """Send `view` as a rich message; if Telegram refuses rich messages, send its plain text with the same keyboard.
     Returns the sent message."""
-    kw = {"sleep": sleep} if sleep is not None else {}
     try:
         return await retry_telegram(
             lambda: bot.send_rich_message(
                 chat_id=chat_id, rich_message=InputRichMessage(markdown=view.markdown), reply_markup=view.markup,
             ),
-            **kw,
+            sleep=sleep,
         )
     except TelegramBadRequest as error:
         log.warning("rich message refused, sending plain text instead: %s", error)
-        return await send_text(bot, chat_id, view.plain, reply_markup=view.markup, literal=True, **kw)
+        return await send_text(bot, chat_id, view.plain, reply_markup=view.markup, literal=True, sleep=sleep)
 
 
 async def show_view(app: App, chat_id: int, view: View) -> None:
@@ -170,11 +169,10 @@ async def show_view(app: App, chat_id: int, view: View) -> None:
     await record_command_reply_if_active(app.bot, chat_id, view.plain)
 
 
-async def delete_message(bot, chat_id: int, message_id: int, *, sleep=None) -> None:
+async def delete_message(bot, chat_id: int, message_id: int, *, sleep) -> None:
     """Remove an old owner message. Rich messages cannot be edited in place, so a change means delete and send anew."""
-    kw = {"sleep": sleep} if sleep is not None else {}
     try:
-        await retry_telegram(lambda: bot.delete_message(chat_id, message_id), **kw)
+        await retry_telegram(lambda: bot.delete_message(chat_id, message_id), sleep=sleep)
     except TelegramBadRequest:  # already deleted by the owner
         log.info("the message was already gone")
 
@@ -567,11 +565,10 @@ async def show_own_work(app: App) -> None:
                     text=f"Delete {number}",
                     callback_data=f"own:del:{row['public_id']}:{stamp_token(row['announced_at'])}",
                 )])
-        if buttons:
-            buttons.append([CLOSE_BUTTON])
+        buttons.append([CLOSE_BUTTON])
         await _send(
             app, "\n\n".join(lines), literal=True,
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
         )
 
 
@@ -992,11 +989,10 @@ async def show_plugins(app: App) -> None:
                 text=f"Delete {name}", callback_data=f"plugin:del:{name}:{row['hash'][:16]}",
             ))
             buttons.append(row_buttons)
-        if buttons:
-            buttons.append([CLOSE_BUTTON])
+        buttons.append([CLOSE_BUTTON])
         await _send(
             app, "\n".join(lines),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
         )
 
 

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from dom.active_context import db, render
 from dom.active_context import words as W
+from dom.active_context.reading import chat_candidates
 
 if TYPE_CHECKING:
     from dom.tools import TurnCtx
@@ -136,8 +137,6 @@ async def tool(args: dict, ctx: TurnCtx) -> str:
         if chat in ("groups", "friends"):
             chat_key = chat
         else:
-            from dom.active_context.reading import chat_candidates
-
             titles = await ctx.store.pac_read(lambda c: [(int(r["chat_id"]), r["title"]) for r in c.execute(
                 "SELECT chat_id, title FROM chats WHERE title != ''")])
             found = chat_candidates(chat, titles)

@@ -34,6 +34,7 @@ from xml.sax.saxutils import escape
 from dom import fact_match
 from dom.agent import model_id
 from dom.memory import db, engine
+from dom.memory.db import LIVE
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
@@ -76,7 +77,6 @@ QUESTION = {
     },
 }
 
-LIVE = ("current", "disputed")
 _OPEN_ITEM = "('open', 'acting', 'waiting')"
 _OPEN_DELIVERY = "('awaiting_approval', 'queued', 'sending')"
 

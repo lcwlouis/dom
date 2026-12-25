@@ -74,7 +74,6 @@ PULL_SECONDS = 600
 STDERR_KEPT = STDERR_READ  # bytes of the plugin's stderr kept, scrubbed, then cut for the log
 LABEL = "dom.plugin"
 DEADLINE = "dom.deadline"  # a label: the Unix time after which no Dom is waiting for the container
-PROBE_SECONDS = desktop_network.PROBE_SECONDS
 ONLINE_SECONDS = 60  # how long a proof that the plugin network is cut off from the LAN lasts, on the same bridge
 RETRY_SECONDS = 30  # how long a failed proof stands before a network call tries again
 DNS_PROBE = "example.com"  # a public name the plugin network must resolve (reserved by IANA, so always there)
@@ -317,7 +316,7 @@ def _answers(target: str) -> bool:
     inside the container prove the firewall drops it. A switched-off device proves nothing."""
     host, _, port = target.rpartition(":")
     try:
-        socket.create_connection((host, int(port)), timeout=PROBE_SECONDS).close()
+        socket.create_connection((host, int(port)), timeout=desktop_network.PROBE_SECONDS).close()
     except ConnectionRefusedError:
         return True
     except (OSError, ValueError):
@@ -497,7 +496,7 @@ class ContainerRunner(PluginRunner):
         every = [*(f"{host}:{port}" for port in ports if host), *(f"{gateway}:{port}" for port in ports)]
         with ThreadPoolExecutor(max_workers=8) as pool:  # what answers from this host, while the probe runs
             asked = {target: pool.submit(_answers, target) for target in [*lan, *every]}
-            found = self._run_probe(True, seconds=PROBE_SECONDS, resolve=DNS_PROBE,
+            found = self._run_probe(True, seconds=desktop_network.PROBE_SECONDS, resolve=DNS_PROBE,
                                     targets=[settings.probe_control, *lan, *every, *desktop_network.SAMPLED])
             answered = {target for target, answer in asked.items() if answer.result()}
         if found["problems"]:

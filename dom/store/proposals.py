@@ -73,8 +73,6 @@ class ReminderKeyReused(Exception):
 
 
 class ProposalsMixin:
-    # ---- proposals and reminders -----------------------------------------
-
     # ---- cross-chat delivery -----------------------------------------------
 
     @staticmethod

@@ -30,11 +30,10 @@ from typing import Any
 from dom import notes
 from dom.memory import db, engine, migrate, screen
 from dom.memory import visibility as vis
+from dom.memory.db import LIVE, USED
 from dom.style import scrub_dashes
 
 OPS = ("add", "correct", "retire", "age_out", "merge")
-LIVE = ("current", "disputed")  # a fact Dom may be using, so one a card may change
-USED = ("hot", "warm")  # the layers Dom reads (Always in mind, Recalled when needed): Archive only is out of his sight
 PRIVATE_PHRASE = 12  # an owner-only fact this long, copied into a shared fact's new words, is refused
 
 # What the propose_memory_edit tool asks for, as the stored op.
@@ -69,11 +68,6 @@ def page_name(entity: dict[str, Any]) -> str:
     return f"{entity['label']} page"
 
 
-def _same(text: str) -> str:
-    """A fact's words as Dom quotes them: the prompt shows them without dashes (P1)."""
-    return scrub_dashes(text)
-
-
 def _live_fact(conn: sqlite3.Connection, fact_id: object) -> dict[str, Any]:
     if isinstance(fact_id, bool) or not isinstance(fact_id, int):
         raise ValueError("`fact` must be a fact id")
@@ -104,8 +98,8 @@ def _note_page(conn: sqlite3.Connection, owner_id: int, rel: str) -> int:
 def _find(conn: sqlite3.Connection, owner_id: int, rel: str | None, words: str) -> dict[str, Any]:
     """The one fact Dom means by `words` (a few words of it, as the prompt showed them): on the page of the note he
     named first, then anywhere. Raises ValueError when none or several hold them."""
-    wanted = _same(words)
-    found = [f for f in db.facts(conn, layers=USED, statuses=LIVE) if wanted in _same(f["text"])]
+    wanted = scrub_dashes(words)  # a fact's words as Dom quotes them: the prompt shows them without dashes (P1)
+    found = [f for f in db.facts(conn, layers=USED, statuses=LIVE) if wanted in scrub_dashes(f["text"])]
     if rel is not None and len(found) > 1 and (page := migrate._page_for(rel, owner_id, {})) is not None:
         here = db.find_entity(conn, page[0], page[1])
         found = [f for f in found if here is not None and f["about_entity_id"] == here["id"]] or found
@@ -179,7 +173,7 @@ def prepare(conn: sqlite3.Connection, owner_id: int, request: dict, config: Any 
                 raise ValueError("replace needs `text`")
             if not isinstance(old_words, str) or not old_words:
                 old_words = fact["text"]
-            current = _same(fact["text"]) if old_words not in fact["text"] else fact["text"]
+            current = scrub_dashes(fact["text"]) if old_words not in fact["text"] else fact["text"]
             if (count := current.count(old_words)) != 1:
                 raise ValueError(f"`old` must match exactly once in that fact, found {count}")
             try:

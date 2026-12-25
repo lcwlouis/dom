@@ -25,7 +25,6 @@ CSV_ROWS = 20_000
 EXTENSIONS = {"png": (".png",), "jpeg": (".jpg", ".jpeg"), "pdf": (".pdf",), "csv": (".csv",)}
 IMAGES = {"png": "PNG", "jpeg": "JPEG"}  # what a page may post
 UPLOAD_IMAGES = {**IMAGES, "webp": "WEBP"}  # what a viewer may upload
-FORMATS = UPLOAD_IMAGES
 UPLOAD_EXTENSIONS = {"png": ".png", "jpeg": ".jpg", "webp": ".webp", "pdf": ".pdf"}
 _STEM = re.compile(r"[^A-Za-z0-9 _-]+")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -65,7 +64,7 @@ def clean_image(data: bytes, kind: str, *, scale: bool = False) -> bytes:
     times as long as wide, it is refused, or with `scale` shrunk to MAX_SIDE. ValueError for anything else."""
     try:
         with Image.open(io.BytesIO(data)) as image:
-            if image.format != FORMATS[kind]:
+            if image.format != UPLOAD_IMAGES[kind]:
                 raise Refused("The image isn't what it looks like.")
             width, height = image.size  # read from the header, before any pixels are decoded
             if width <= 0 or height <= 0 or width * height > MAX_PIXELS:
@@ -86,7 +85,7 @@ def clean_image(data: bytes, kind: str, *, scale: bool = False) -> bytes:
         raise ValueError("The image couldn't be read.") from error
     pixels.info = {}  # nothing of the original's metadata goes into the new file
     out = io.BytesIO()
-    pixels.save(out, FORMATS[kind], **({"quality": 90} if kind != "png" else {}))
+    pixels.save(out, UPLOAD_IMAGES[kind], **({"quality": 90} if kind != "png" else {}))
     return out.getvalue()
 
 

@@ -63,7 +63,6 @@ _AS_OF = re.compile(r"\s*\(as of ([^)]*)\)", re.IGNORECASE)
 _UNTIL = re.compile(r"\s*\(until (\d{4}-\d{2}-\d{2})\)")
 _ISO_MONTH = re.compile(r"^\d{4}-\d{2}(?:-\d{2})?$")
 _HEADING = re.compile(r"^\s{0,3}#{1,6}(?:\s+(.*))?$")  # "#1 rule: …" is a line, not a heading
-_STAGED_KEY = "import:staged"
 _DOCTOR_KEY = "memory-doctor"
 
 
@@ -409,9 +408,7 @@ def plan(home: Path, conn: sqlite3.Connection, owner_id: int, *, today: date, ho
                 if line.core.by == "owner":
                     fact.confirmed, fact.policy = True, "ask"
             if former_file:
-                if reason in (notes.ARCHIVED, notes.KEPT):
-                    fact.layer = "warm"
-                else:
+                if reason not in (notes.ARCHIVED, notes.KEPT):
                     fact.layer, fact.status = "cold", ("past" if "expir" in reason else "replaced")
             elif fact.status != "past":
                 live = notes.live_rel(rel)
@@ -553,12 +550,9 @@ def _seen_days(conn: sqlite3.Connection) -> dict[str, str]:
 
 
 def _staged(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    try:
-        items = json.loads(_kv(conn, _STAGED_KEY) or "[]")
-    except ValueError:
-        return []
-    return [item for item in items if isinstance(item, dict) and isinstance(item.get("text"), str)
-            and item["text"].strip()] if isinstance(items, list) else []
+    from dom.memory_import import STAGED_KEY, _staged_items  # here: it pulls in much more than a migration needs
+
+    return _staged_items(_kv(conn, STAGED_KEY))
 
 
 # ---- the dry run ---------------------------------------------------------------------
@@ -937,12 +931,8 @@ def scrub_notes(home: Path, wordings: set[str], *, today: date | None = None) ->
                     if parsed is None or db.normalise_text(parsed[1]).casefold() not in wanted:
                         kept.append(raw)
                 if count := len(lines) - len(kept):
-                    write_atomic(path, "\n".join(kept).encode("utf-8"), mode=stat_mode(path))
+                    write_atomic(path, "\n".join(kept).encode("utf-8"), mode=path.stat().st_mode & 0o777)
                     removed += count
             except OSError:
                 record(path)
     return removed, failed
-
-
-def stat_mode(path: Path) -> int:
-    return os.stat(path).st_mode & 0o777

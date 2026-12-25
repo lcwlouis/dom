@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -219,7 +218,3 @@ class Canary:
         candidate = JevClient(base.http, base.api_key, model, base.url.rsplit("/decisions", 1)[0], usage=base.usage)
         missed, reached = await self.check(client=candidate)
         return reached and not missed, missed if reached else ["unreachable"]
-
-
-def when(value: str | None) -> datetime | None:
-    return db.parse(value)

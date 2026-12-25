@@ -75,11 +75,6 @@ def read_archive(archive: IO[bytes]) -> tuple[dict[str, bytes], dict[str, str]]:
     return plugin, tests
 
 
-def _problem(error: Exception) -> str:
-    """Why plugin/ was refused, for a receipt line: the loader's words, never the plugin's (manifest.plain_refusal)."""
-    return plain_refusal(error)
-
-
 def surfaces(plugin: Plugin) -> dict:
     manifest = plugin.manifest
     return {
@@ -110,7 +105,8 @@ def check(runner: PluginRunner | None, archive: IO[bytes], name: str, *, sleep=t
         files_found, tests = read_archive(archive)
         plugin = validate_plugin(name, files_found)
     except (ValueError, tarfile.TarError, OSError, RecursionError) as error:
-        found.update(error="invalid", problem=_problem(error))
+        # For a receipt line: the loader's words, never the plugin's.
+        found.update(error="invalid", problem=plain_refusal(error))
         return Checked(found)
     found["tests"] = len(tests)
     checked = Checked(found, plugin, tests)

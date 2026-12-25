@@ -225,8 +225,6 @@ def _display_width(text: str) -> int:
 
 def _table_lines(rows: list[list[str]]) -> list[str]:
     """The header, a rule, then the body rows, each column padded to its widest cell."""
-    if not rows:
-        return []
     columns = max(len(row) for row in rows)
     rows = [row + [""] * (columns - len(row)) for row in rows]
     widths = [max(_display_width(row[c]) for row in rows) for c in range(columns)]

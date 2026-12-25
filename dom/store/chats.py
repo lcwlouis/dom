@@ -37,8 +37,8 @@ class _Move:
 
 _SPECIAL = "moved by its own code in _migrate_chat"
 _LOG = "a record of what happened there: stays with the old id"
-_HISTORY = "the old chat's messages and cursors stay on the old id (read through chat_id_aliases)"
-_DERIVED = "a derived index, rebuilt from its sources; searches read it through chat_id_aliases"
+_HISTORY = "the old chat's messages and cursors stay on the old id (read through _chat_id_aliases)"
+_DERIVED = "a derived index, rebuilt from its sources; searches read it through _chat_id_aliases"
 _NOT_A_CHAT = "not a chat id"
 
 # Every column that holds a chat id or a `chat:<id>` key, and what a group -> supergroup upgrade does with it: a
@@ -142,10 +142,6 @@ class ChatsMixin:
                 return current
             seen.add(nxt)
             current = nxt
-
-    async def chat_id_aliases(self, chat_id: int | str) -> set[str]:
-        """A chat's id and every older id that migrated to it (a group that became a supergroup)."""
-        return await self._run(self._chat_id_aliases, str(chat_id))
 
     def _chat_id_aliases(self, chat_id: str) -> set[str]:
         """Return `chat_id` plus any old chat ids that migrated to it (for read-only history search)."""

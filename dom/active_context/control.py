@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from dom.active_context import db
 
@@ -75,13 +75,12 @@ def undo(conn: sqlite3.Connection, event_id: int, via: str, now: datetime, env: 
         current_event = event_id if current and current["pac_on"] and current["pac_on_at"] == row["at"] else None
     else:
         return Result(False, "That can't be undone here; see the dashboard")
+    ended, live = _ended_offer(conn, event_id, now)
     if current_event != event_id:
-        ended, live = _ended_offer(conn, event_id, now)
         if ended and not live:
             return Result(False, "That's changed since; nothing undone. Withdraw what chats heard before?",
                           withdraw_offer=ended)
         return Result(False, "That's changed since; nothing undone")
-    ended, live = _ended_offer(conn, event_id, now)
     if ended and not live and target in ("pick",) and not revert:
         return Result(False, "That has ended. Withdraw what chats heard?", withdraw_offer=ended)
     undo_event = db.event(conn, "undo", now, stage=via, target=target, prior={"undid": event_id})
@@ -378,8 +377,6 @@ def _looser(subject: str, before: str | None, after: str | None) -> bool:
 
 def snooze(conn: sqlite3.Connection, entry_id: int, chat_id: int, now: datetime) -> str:
     """Not now: 60 days, and a second Not now retires the pair for good (§4.3)."""
-    from datetime import timedelta
-
     row = conn.execute("SELECT * FROM pac_card_state WHERE entry_id = ? AND chat_id = ?", (entry_id, chat_id)).fetchone()
     not_nows = (row["not_nows"] if row else 0) + 1
     retired = 1 if not_nows >= 2 else 0

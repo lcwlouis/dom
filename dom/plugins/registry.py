@@ -58,7 +58,7 @@ def _surfaces(manifest: Manifest) -> tuple:
 class PluginRegistry:
     def __init__(
         self, home: Home, store: Store, on_change: Callable[[], Awaitable[None]] | None = None,
-        *, runner: PluginRunner | None = None, is_running: Callable[[str], bool] | None = None,
+        *, runner: PluginRunner | None = None,
     ):
         self.home = home.scoped(allow_private=False)
         self.store = store
@@ -70,7 +70,6 @@ class PluginRegistry:
         self._trial_lock = asyncio.Lock()
         self._trials: dict[tuple[str, str], asyncio.Task[dict | None]] = {}
         self.on_change = on_change  # called after the owner approves, rejects, disables or deletes a plugin
-        self.is_running = is_running or self.runner.is_running
 
     def _read_all(self) -> dict[str, Plugin]:
         found = {}
@@ -376,13 +375,10 @@ class PluginRegistry:
     async def scan(self) -> dict[str, Plugin]:
         async with self.lock:
             found = await self._scan()
-            trials = self._matching_trials(found)
+            trials = [trial for (name, digest), trial in self._trials.items()
+                      if name in found and found[name].hash == digest]
         await asyncio.gather(*(asyncio.shield(trial) for trial in trials))
         return found
-
-    def _matching_trials(self, found: dict[str, Plugin]) -> list[asyncio.Task[dict | None]]:
-        return [trial for (name, digest), trial in self._trials.items()
-                if name in found and found[name].hash == digest]
 
     async def listing(self) -> list[dict]:
         async with self.lock:
@@ -411,9 +407,6 @@ class PluginRegistry:
             if row["status"] == "approved" and row["name"] in found
             and found[row["name"]].hash == row["approved_hash"]
         ]
-
-    async def _approved(self) -> list[Plugin]:
-        return self._matching_approved(*await self._scan_rows())
 
     async def _view(self) -> tuple[dict[str, Plugin], list[dict]]:
         """Only for describing tools and receipts. Approval and execution always call the fresh scan."""
@@ -533,8 +526,6 @@ class PluginRegistry:
                 disk_hash = read_plugin(target).hash
             except (OSError, ValueError, RecursionError):
                 disk_hash = db_row["hash"] if db_row is not None else None
-            if db_row is not None and disk_hash is not None and db_row["hash"] != disk_hash:
-                return target, True, disk_hash  # changed on disk since staged
             return target, True, disk_hash
         return target, False, db_row["hash"] if db_row is not None else None
 
@@ -545,7 +536,7 @@ class PluginRegistry:
         if not expected_hash:
             return STALE_MESSAGE
         async with self.lock:
-            if self.is_running is not None and self.is_running(name):
+            if self.runner.is_running(name):
                 return f"Cannot delete plugin {name} while it is running."
             snapshot = await self.store.plugin_state_snapshot(name)
             db_row = snapshot["plugin"]
@@ -575,7 +566,7 @@ class PluginRegistry:
 
         async with self.lock:
             try:
-                if self.is_running is not None and self.is_running(name):
+                if self.runner.is_running(name):
                     await asyncio.to_thread(archive.rollback)
                     return f"Cannot delete plugin {name} while it is running."
                 # Re-check hash under self.lock (the same lock draft() and decide() use) so a concurrent
@@ -643,7 +634,8 @@ class PluginRegistry:
     async def approved_folder(self, plugin: Plugin) -> Path | None:
         """The plugin's folder if exactly this version is still approved. The runner pins the hash again."""
         async with self.lock:
-            if not any(p.manifest.name == plugin.manifest.name and p.hash == plugin.hash for p in await self._approved()):
+            approved = self._matching_approved(*await self._scan_rows())  # a fresh scan, never the cached view
+            if not any(p.manifest.name == plugin.manifest.name and p.hash == plugin.hash for p in approved):
                 return None
             return self.home._regular_path(f"plugins/{plugin.manifest.name}")
 

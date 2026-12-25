@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, tzinfo
 
 from dom.active_context import db
-from dom.active_context.picker import CONFIDENT, accepts, choice, confidence, confident
+from dom.active_context.picker import accepts, choice, confident
 from dom.active_context.seeds import COVER_FAMILIES, MAX_LIFETIME_MINUTES
 
 DIRECTIVE_KINDS = ("media", "pace", "tone")
@@ -38,7 +38,6 @@ class ReadPlan:
     exclude_entry: int | None = None           # "that's wrong": pick again without it
     replied_events: list[int] = field(default_factory=list)  # the changes of the note the owner replied to
     deadline: datetime | None = None
-    targets_off: list[str] = field(default_factory=list)  # directive targets naming chats that are off
 
 
 @dataclass
@@ -139,8 +138,7 @@ def plan_corrections(
         plan.correction_class = scope
     elif replied_note_chats is not None:
         plan.correction_chats = list(replied_note_chats)
-    else:
-        plan.correction_class = None  # a named family alone applies to every turned-on chat's line for it
+    # With none of these, a named family alone applies to every turned-on chat's line for it.
 
 
 def plan_cover(plan: ReadPlan, answers: dict, *, covers_on: bool, current_family: str | None) -> None:
@@ -352,7 +350,3 @@ def _audience_words(conn: sqlite3.Connection, audience: str) -> str:
     chat = audience.partition(":")[2]
     row = conn.execute("SELECT title FROM chats WHERE chat_id = ?", (chat,)).fetchone()
     return (row["title"] if row and row["title"] else "That chat")
-
-
-__all__ = ["ReadPlan", "Applied", "apply_read", "plan_typed", "plan_corrections", "plan_cover", "step",
-           "local_midnight", "end_of_part", "CONFIDENT", "confidence"]

@@ -18,7 +18,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -60,7 +60,6 @@ class Unit:
     id: int
     actor: str
     seq: int = 0
-    corroborated: list[int] = field(default_factory=list)
     owner_chat: str = ""
 
     # ---- logging ----------------------------------------------------------
@@ -146,7 +145,6 @@ class Unit:
                 # words passed on) can't make a fact look much used.
                 if not message_ids or any(not db.forwarded(self.conn, m) for m in new):
                     db.used(self.conn, [int(same[0])])
-                self.corroborated.append(int(same[0]))
                 return int(same[0])
         stamp = db.now()
         cur = self.conn.execute(
@@ -256,8 +254,7 @@ class Unit:
         before = self._fact(fact_id)
         if before["layer"] == layer:
             return
-        order = {"hot": 0, "warm": 1, "cold": 2}
-        op = "demote" if order[layer] > order[before["layer"]] else "promote"
+        op = "demote" if db.LAYERS.index(layer) > db.LAYERS.index(before["layer"]) else "promote"
         self._update(fact_id, op, {"layer": layer}, f"Moved to {db.LAYER_LABELS[layer]}: {{text}}", reason)
 
     def move_entity(self, fact_id: int, entity_id: int, *, reason: str = "") -> None:
@@ -295,12 +292,8 @@ class Unit:
         """No longer true: Past, and Archive only. Kept, never deleted (Forget is the owner's alone)."""
         self._update(fact_id, "remove", {"status": "past", "layer": "cold"}, "No longer true: {text}", reason)
 
-    def dispute(self, fact_id: int, *, reason: str = "") -> None:
-        self._update(fact_id, "dispute", {"status": "disputed"}, "Disputed: {text}", reason)
-
-    def resolve_dispute(self, fact_id: int, status: str = "current", *, reason: str = "") -> None:
-        _check(status in db.STATUSES, "bad_status")
-        self._update(fact_id, "resolve_dispute", {"status": status}, "Settled: {text}", reason)
+    def resolve_dispute(self, fact_id: int, *, reason: str = "") -> None:
+        self._update(fact_id, "resolve_dispute", {"status": "current"}, "Settled: {text}", reason)
 
     def drop(self, fact_id: int, *, summary: str, reason: str = "") -> None:
         """Take a fact off the owner's pages without forgetting it: for words that live on elsewhere (a line of Dom's
@@ -878,7 +871,6 @@ class ForgetPreview:
     text: str
     history: int
     pages: tuple[str, ...]
-    always_in_mind: bool
     messages: int
 
 
@@ -896,7 +888,7 @@ def forget_preview(conn: sqlite3.Connection, fact_id: int) -> ForgetPreview:
     messages = conn.execute(
         "SELECT COUNT(*) FROM memory_fact_sources WHERE fact_id = ? AND message_id IS NOT NULL", (fact_id,),
     ).fetchone()[0]
-    return ForgetPreview(fact["text"], history, tuple(pages), fact["layer"] == "hot", messages)
+    return ForgetPreview(fact["text"], history, tuple(pages), messages)
 
 
 def wordings(conn: sqlite3.Connection, fact: dict[str, Any]) -> set[str]:

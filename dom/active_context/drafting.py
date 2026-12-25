@@ -14,10 +14,11 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom.active_context import checks, db, picker, reading
 from dom.active_context import words as W
+from dom.active_context.plan import Applied
 from dom.active_context.seeds import BUSY, MAX_FAMILIES, MAX_SPECIFICS
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
@@ -42,7 +43,7 @@ INSTRUCTION = (
 
 
 def _entries(conn: sqlite3.Connection) -> list[checks.Entry]:
-    return [checks.Entry(r["id"], r["family"], r["level"], r["predicate"], r["status"], r["parent_id"], r["merged_into"])
+    return [checks.Entry(r["id"], r["family"], r["level"], r["predicate"], r["status"])
             for r in conn.execute("SELECT * FROM pac_entries")]
 
 
@@ -83,11 +84,9 @@ class Drafts:
                                   entries=entries, secret_check=clean, self_id=self_id)
 
     async def check(self, predicate: str, sources: list[str], *, family: str | None, new_general: str | None = None,
-                    self_id: int | None = None, skip_v8: bool = False) -> checks.Refusal | None:
+                    self_id: int | None = None) -> checks.Refusal | None:
         """V1-V9 in code, then V5's pinned-Jev question on the predicate alone (fails closed)."""
         inputs = await self.check_inputs(sources, self_id=self_id)
-        if skip_v8:
-            inputs.skip = frozenset({"V8"})
         refusal = checks.code_checks(predicate, inputs)
         if refusal is None and family is not None:
             refusal = checks.family_check(family, list(inputs.entries), new_general=new_general)
@@ -185,8 +184,6 @@ class Drafts:
 
         result = await self.app.store.pac_tx(apply)
         if result:
-            from dom.active_context.plan import Applied
-
             await self.ac.after_commit(Applied(events=[result[0]], ctx=result[1]))
 
     async def _duplicate(self, payload: dict, raw: str) -> None:
@@ -226,8 +223,6 @@ class Drafts:
 
         result = await self.app.store.pac_tx(move)
         if result:
-            from dom.active_context.plan import Applied
-
             await self.ac.after_commit(Applied(events=[result[0]], ctx=result[1]))
 
     async def _propose(self, predicate: str, family: str, general: str | None, slot: str | None, payload: dict) -> None:
@@ -321,8 +316,7 @@ class Drafts:
         if action == "edit":
             await self._ask_wording(int(raw_id), int(raw_rev))
             return "See below"
-        result = await self.decide(int(raw_id), int(raw_rev), action, via="note")
-        return result
+        return await self.decide(int(raw_id), int(raw_rev), action, via="note")
 
     async def decide(self, entry_id: int, rev: int, action: str, *, via: str) -> str:
         if action not in ("approve", "reject"):
@@ -372,15 +366,11 @@ class Drafts:
         message, change = await self.app.store.pac_tx(apply)
         await self.app.proposals.settle_cards()
         if change and change[1] is not None:
-            from dom.active_context.plan import Applied
-
             await self.ac.after_commit(Applied(events=[change[0]], ctx=change[1]))
         return message
 
     async def _ask_wording(self, entry_id: int, rev: int) -> None:
         """Edit wording in the DM: a forced reply; the owner's reply is the new predicate (§3.3)."""
-        from aiogram.types import ForceReply
-
         from dom.telegram.executor import send_text
 
         owner = self.ac.owner_id
@@ -436,8 +426,6 @@ class Drafts:
             event_id, ctx, status, proposal_id = await self.app.store.pac_tx(apply)
         except db.Refused as refused:
             return False, refused.message
-        from dom.active_context.plan import Applied
-
         await self.ac.after_commit(Applied(events=[event_id], ctx=ctx))
         if status == "pending" and proposal_id and via == "words":
             await self.send_card(proposal_id, f"New activity: \"The owner {predicate}\"", "Edited. Approve it?",
@@ -547,8 +535,6 @@ class Drafts:
             event_id, ctx = await self.app.store.pac_tx(apply)
         except db.Refused as refused:
             return False, refused.message
-        from dom.active_context.plan import Applied
-
         await self.ac.after_commit(Applied(events=[event_id], ctx=ctx))
         return True, "Saved"
 

@@ -20,7 +20,6 @@ from dom.memory import db, demotion, engine, screen
 from dom.memory import visibility as vis
 from dom.memory.migrate import PLACEHOLDER_LABEL, tokens
 
-LAYER_ORDER = ("hot", "warm", "cold")
 ACTOR_LABELS = {
     "memory_pass": "From a chat", "import": "Import", "auto_demote": "Overnight tidy", "date_age": "Dates passed",
     "owner": "You", "doctor": "Memory check", "migration": "Moved from notes", "undo": "Undo",
@@ -210,11 +209,11 @@ def page(conn: sqlite3.Connection, owner_id: int, entity_id: int) -> dict[str, A
     entity = _live_page(conn, entity_id)  # a merged page's old address opens the page it went into
     entity_id = entity["id"]
     rows = db.facts(conn, entity_ids=[entity_id], layers=db.LAYERS, statuses=db.STATUSES)
-    linked = [dict(r) for r in conn.execute(
+    linked = conn.execute(
         "SELECT f.id FROM memory_fact_links l JOIN memory_facts f ON f.id = l.fact_id WHERE l.entity_id = ?",
         (entity_id,),
-    )]
-    linked_rows = db.facts(conn, ids=[r["id"] for r in linked], layers=db.LAYERS, statuses=("current",)) if linked else []
+    )
+    linked_rows = db.facts(conn, ids=[r[0] for r in linked], layers=db.LAYERS, statuses=("current",))
     facts = _facts(conn, owner_id, rows)
     current = [f for f in facts if f["status"] in ("current", "disputed")]
     return {
@@ -222,7 +221,7 @@ def page(conn: sqlite3.Connection, owner_id: int, entity_id: int) -> dict[str, A
                  "default_visibility": entity["default_visibility"],
                  "defaults": [{"value": v, "label": db_label(v, entity["kind"])} for v in _defaults(entity["kind"])],
                  "merge": _merge_choices(conn, entity)},
-        "layers": {layer: [f for f in current if f["layer"] == layer] for layer in LAYER_ORDER},
+        "layers": {layer: [f for f in current if f["layer"] == layer] for layer in db.LAYERS},
         "past": [f for f in facts if f["status"] == "past"],
         "replaced": [f for f in facts if f["status"] == "replaced"],
         "linked": _facts(conn, owner_id, linked_rows),
@@ -437,7 +436,7 @@ def act(conn: sqlite3.Connection, owner_id: int, fact_id: int, action: str, valu
     elif action == "retire":
         unit.retire(fact_id, reason="You said it's no longer true")
     elif action == "restore":
-        unit.resolve_dispute(fact_id, "current", reason="You brought it back")
+        unit.resolve_dispute(fact_id, reason="You brought it back")
     if action in ("visibility", "move", "correct"):  # what changes who sees a fact, or what it says
         changed = db.facts(conn, ids=[fact_id], statuses=db.STATUSES)
         _screen_widened(conn, owner_id, changed, config, [original])

@@ -59,10 +59,6 @@ _MONTH = re.compile(r"\d{4}-\d{2}")
 ASK_REASON = "Always in mind is over its budget; Dom would like to move this to Recalled when needed"
 
 
-def hot_facts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    return db.facts(conn, layers=("hot",))
-
-
 def age_plans(conn: sqlite3.Connection, today: date) -> int:
     """Plans whose end day has passed: Past, out of Always in mind. Returns how many. Not a `locked` plan, and not
     one the owner brought back by undoing its aging while its date is still the same (M3: he said no). A month
@@ -197,7 +193,7 @@ def tidy(
     """Keep Always in mind to what matters, under `target(budget)`: moves down and up of `auto` facts, then cards for
     `ask` facts past the whole budget, all in one `auto_demote` unit the owner reviews and undoes as one. Returns
     (moved down, asked, moved up)."""
-    facts = hot_facts(conn)
+    facts = db.facts(conn, layers=("hot",))
     owner = db.find_entity(conn, "owner", "owner")
     owner_page = int(owner["id"]) if owner else None
     profile = profile_facts(conn)
