@@ -129,7 +129,7 @@ test.describe("reminders: reinstate and the bulk actions", () => {
     await page.goto("/app/work/reminders");
     await act(page, "Pack a charger", /^Cancel reminder/);
     await page.getByRole("alertdialog").getByRole("button", { name: "Cancel reminder" }).click();
-    expect(writes).toEqual([{ path: "cancel", body: { id: "r02" } }]);
+    expect(writes).toEqual([{ path: "cancel", body: { id: "r02", expected: "2026-11-20T09:02:00+00:00" } }]);
     await expect(tabs(page)).toHaveText(["Upcoming 2", "Done 2", "Cancelled 3"]);
   });
 
