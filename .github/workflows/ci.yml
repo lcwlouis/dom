@@ -69,6 +69,11 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build
+      # The browser tests drive this one, at the version web/package-lock.json pins. The runner's own full Chromium takes
+      # four times as long to start.
+      - name: Install the headless browser
+        working-directory: web
+        run: npx playwright install --only-shell chromium
       # Chromium's own sandbox needs unprivileged user namespaces, which Ubuntu 24.04's AppArmor restricts: allowed here
       # (as in plugin-sandbox) so the plugin acceptance tests drive a real browser. With CI set, they fail rather than
       # skip when the browser can't start.
