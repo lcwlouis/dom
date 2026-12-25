@@ -837,7 +837,7 @@ class Dispatcher:
                 await check_model_allowed()
                 if judged:
                     arrival.verdict = await triage_online(
-                        self.jev, card, xml, owner_dm=scope == "owner_dm", skills=skills,
+                        self.jev, card, xml, owner_dm=scope == "owner_dm", group=scope == "group", skills=skills,
                         min_confidence=self.app.config.dispatch.triage_confidence, owner=owner, lessons=lessons,
                         room_state=await self._room_state(chat_id, scope, rows),
                         think_more=self.app.config.dispatch.think_more,
@@ -2988,7 +2988,7 @@ class Dispatcher:
                 try:
                     triage = await triage_online(
                         self.jev, await self._persona_card(), self._triage_xml(chat_id, window), owner_dm=scope == "owner_dm",
-                        skills=await self._skill_choices(),
+                        group=scope == "group", skills=await self._skill_choices(),
                         min_confidence=self.app.config.dispatch.triage_confidence,
                         room_state=await self._room_state(chat_id, scope, window),
                         think_more=self.app.config.dispatch.think_more,
@@ -4212,6 +4212,9 @@ class Dispatcher:
         in_owner_dm = scope == "owner_dm"
         room = await app.store.room_style(chat_id, private=in_owner_dm)
         note += f"\n{await self._room_line(chat_id, scope, room, window)}"
+        # Only a turn answering messages: texting first, follow-ups, jobs and second looks have their own reasons.
+        if scope == "group" and newest is not None and not tool_free:
+            note += f"\n{room_style.reply_note(await self._room_state(chat_id, scope, window))}"
         task = None
         if scope == "owner_dm" and (task := await task_mode(app.store, chat_id, self.now())) is not None:
             note += (
