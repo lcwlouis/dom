@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 
 from dom import artifacts
 from dom.web import APP_INDEX, NOT_BUILT, api_artifacts
-from dom.web.assets import BUNDLE, BUNDLE_CACHE, DashboardFiles
+from dom.web.assets import BUNDLE, BUNDLE_CACHE, FONT, DashboardFiles
 from dom.web.api import GUARDED_GETS as HOME_GETS, router as api_router
 from dom.web.api_access import GUARDED_GETS as ACCESS_GETS, JSON_POSTS as ACCESS_POSTS, router as access_router
 from dom.web.api_chats import GUARDED_GETS as CHAT_GETS, JSON_POSTS as CHAT_POSTS, STICKER_PREVIEWS, STICKER_SETS, router as chats_router
@@ -167,7 +167,9 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
                     )
         else:
             response.headers.update(SECURITY_HEADERS)
-            if identity and response.status_code in (200, 304) and BUNDLE.fullmatch(request.url.path):
+            if identity and response.status_code in (200, 304) and (
+                BUNDLE.fullmatch(request.url.path) or FONT.fullmatch(request.url.path)
+            ):
                 response.headers["Cache-Control"] = BUNDLE_CACHE
             if identity and request.url.path == PICKER_PATH and response.status_code < 300:
                 response.headers.update(PICKER_HEADERS)  # the one page that loads Google's Picker

@@ -1,4 +1,4 @@
-"""Private caching for the dashboard's fingerprinted Vite scripts and styles only."""
+"""Private caching for the dashboard's fingerprinted Vite scripts, styles and fonts only. Fonts are never gzipped."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from starlette.types import Scope
 
 BUNDLE = re.compile(r"/static/app/assets/[a-zA-Z0-9_-]+-[a-zA-Z0-9_-]{8}\.(?:js|css)")
+FONT = re.compile(r"/static/app/assets/[a-zA-Z0-9_-]+-[a-zA-Z0-9_-]{8}\.woff2")
 BUNDLE_CACHE = f"private, max-age={365 * 24 * 60 * 60}, immutable"
 _QUALITY = re.compile(r"q\s*=\s*(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)")
 
