@@ -143,34 +143,40 @@ async def test_batched_rooms_match_the_single_room_reads(tmp_path, seed):
 
 
 async def test_a_batch_costs_no_more_work_than_the_single_reads(tmp_path):
-    store = Store(tmp_path, owner_id=OWNER)
-    rooms = [str(-100 - n) for n in range(12)]
-    for n, room in enumerate(rooms):  # long histories, half of them with topics, a few messages unread
-        add_chat(store, room, 1997, {0: 1997, 1: 1997} if n % 2 else None)
-        add_messages(store, room, [(i, i % 2 or None) for i in range(1, 2001)])
-    ticks = 0
+    """Beyond the single reads, a batch may take a few steps a room to put its statement together, and neither grows with the
+    rooms' histories."""
+    costs = {}
+    for size in (200, 2000):
+        store = Store(tmp_path / str(size), owner_id=OWNER)
+        rooms = [str(-100 - n) for n in range(12)]
+        for n, room in enumerate(rooms):  # half of them with topics, a few messages unread
+            add_chat(store, room, size - 3, {0: size - 3, 1: size - 3} if n % 2 else None)
+            add_messages(store, room, [(i, i % 2 or None) for i in range(1, size + 1)])
+        ticks = 0
 
-    def tick():
-        nonlocal ticks
-        ticks += 1
-        return 0
+        def tick():
+            nonlocal ticks
+            ticks += 1
+            return 0
 
-    async def single():
-        return {room: ((await store.get_unread(room))[0], (await store.get_recent_chat_messages(room, 1))[0][0])
-                for room in rooms}
+        async def single():
+            return {room: ((await store.get_unread(room))[0], (await store.get_recent_chat_messages(room, 1))[0][0])
+                    for room in rooms}
 
-    try:
-        cost, answers = [], []
-        for read in (single, lambda: store.chat_previews(rooms)):
-            ticks = 0
-            store._conn.set_progress_handler(tick, 10)
-            answers.append(await read())
-            store._conn.set_progress_handler(None, 0)
-            cost.append(ticks)
-        assert answers[0] == answers[1] and answers[0][rooms[0]][0] == 3
-        assert cost[1] <= cost[0] * 1.05, cost
-    finally:
-        store.close()
+        try:
+            cost, answers = [], []
+            for read in (single, lambda: store.chat_previews(rooms)):
+                ticks = 0
+                store._conn.set_progress_handler(tick, 10)
+                answers.append(await read())
+                store._conn.set_progress_handler(None, 0)
+                cost.append(ticks)
+            assert answers[0] == answers[1] and answers[0][rooms[0]][0] == 3
+            assert cost[1] <= cost[0] + 4 * len(rooms), cost
+            costs[size] = cost
+        finally:
+            store.close()
+    assert all(long <= short + 5 for short, long in zip(costs[200], costs[2000])), costs
 
 
 # ---- who may be read -------------------------------------------------------------------------------------------------

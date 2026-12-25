@@ -438,14 +438,32 @@ def test_a_large_backlog_only_needs_the_newest_message_body(store):
         assert new * 1.5 < old
 
 
-def test_reading_a_chat_whose_topics_are_all_read_does_not_scale_with_its_history(tmp_path):
-    """Most chats: a row for General, or for every topic, and nothing unread below the lowest cursor."""
+@pytest.mark.parametrize("topics", [(None,), (None, 1, 2, 3, 4)])
+def test_reading_a_chat_whose_topics_are_all_read_does_not_scale_with_its_history(tmp_path, topics):
+    """Most chats: a row for General and for every topic, and nothing unread below the lowest cursor."""
     cost = {}
     for size in (300, 3000):
         store = Store(tmp_path / str(size), owner_id=OWNER)
-        history(store, DM, size, topics=(None,))
-        assert store._get_unread(DM)[0] == 3
-        cost[size] = steps(store._conn, lambda: store._get_unread(DM))
-        check_same(store, DM)
+        history(store, GROUP, size, topics=topics)
+        assert store._get_unread(GROUP)[0] == 3
+        cost[size] = steps(store._conn, lambda: store._get_unread(GROUP))
+        check_same(store, GROUP)
         store.close()
     assert cost[3000] <= cost[300] + 5
+
+
+@pytest.mark.parametrize(("topics", "unknown"), [((None, 1, 2, 3, 4), 9), ((None, 1), 9), ((1, 2), None), ((None,), 9)])
+def test_looking_for_a_topic_without_a_row_costs_little_beside_the_scan_it_may_save(tmp_path, topics, unknown):
+    """Where the scan is still needed (a topic without a row, or no row for General), it is the plain scan and a few steps."""
+    from dom.store import reading
+
+    store = Store(tmp_path, owner_id=OWNER)
+    history(store, GROUP, 3000, topics=topics, unknown_topic=unknown)
+    scan = reading._FIRST_ROWLESS.partition(" THEN ")[2].removesuffix(" END)")
+    guarded, plain = (
+        steps(store._conn, lambda: store._conn.execute(f"SELECT {sql}", {"chat": GROUP}).fetchone())
+        for sql in (reading._FIRST_ROWLESS, scan)
+    )
+    assert guarded <= plain + 60
+    check_same(store, GROUP)
+    store.close()
