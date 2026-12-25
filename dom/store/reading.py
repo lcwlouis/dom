@@ -53,15 +53,22 @@ _ROW_CURSOR = (  # the cursor of the topic the row `m` is in
     f"AND t.thread_id = COALESCE(m.thread_id, 0)), {_DEFAULT_CURSOR})"
 )
 # For every topic at once, the one bound that excludes only read rows: the lowest topic cursor, or lower where a topic
-# without a row has unread messages under it (they are unread from id 1, and only a scan can tell). That scan stops at
-# the first such message, counts only rows a read could count, and is skipped when no cursor is above 0.
+# without a row has unread messages under it (they are unread from id 1, and only a look at them can tell). It counts only
+# rows a read could count, and finds nothing when no cursor is above 0. General (thread NULL or 0) is most of a chat, so it
+# is read only when it has no row itself; the other topics come from the index of messages in a topic. A chat whose topics
+# all have rows, as nearly every chat's do, then costs next to nothing however long its history is.
 _LOWEST = "(SELECT MIN(t.last_read_msg_id) FROM chat_topic_reads t WHERE t.chat_id = :chat)"
+_TOPICS_WITH_ROW = "(SELECT t.thread_id FROM chat_topic_reads t WHERE t.chat_id = :chat)"
+_ROWLESS_UNREAD = (
+    f"u.chat_id = :chat AND u.msg_id > 0 AND u.msg_id <= {_LOWEST} "
+    "AND u.is_deleted = 0 AND u.is_command = 0 AND u.role = 'user'"
+)
 _FIRST_ROWLESS = (
-    "(SELECT u.msg_id FROM messages u WHERE u.chat_id = :chat AND u.msg_id > 0 "
-    f"AND u.msg_id <= {_LOWEST} "
-    "AND COALESCE(u.thread_id, 0) NOT IN (SELECT t.thread_id FROM chat_topic_reads t WHERE t.chat_id = :chat) "
-    "AND u.is_deleted = 0 AND u.is_command = 0 AND u.role = 'user' "
-    "ORDER BY u.msg_id LIMIT 1)"
+    "(SELECT MIN(first) FROM ("
+    f"SELECT CASE WHEN 0 NOT IN {_TOPICS_WITH_ROW} THEN (SELECT u.msg_id FROM messages u WHERE {_ROWLESS_UNREAD} "
+    "AND COALESCE(u.thread_id, 0) = 0 ORDER BY u.msg_id LIMIT 1) END AS first "
+    "UNION ALL SELECT MIN(u.msg_id) FROM messages u INDEXED BY idx_messages_thread "
+    f"WHERE {_ROWLESS_UNREAD} AND u.thread_id IS NOT NULL AND u.thread_id != 0 AND u.thread_id NOT IN {_TOPICS_WITH_ROW}))"
 )
 _FLOOR = (
     f"(CASE WHEN {_LOWEST} IS NULL THEN {_CHAT_CURSOR} "

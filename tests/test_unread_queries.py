@@ -436,3 +436,16 @@ def test_a_large_backlog_only_needs_the_newest_message_body(store):
         new = steps(store._conn, lambda: store._get_unread(GROUP, None, filtered))
         old = steps(store._conn, old_get_unread(store, GROUP, None, filtered))
         assert new * 1.5 < old
+
+
+def test_reading_a_chat_whose_topics_are_all_read_does_not_scale_with_its_history(tmp_path):
+    """Most chats: a row for General, or for every topic, and nothing unread below the lowest cursor."""
+    cost = {}
+    for size in (300, 3000):
+        store = Store(tmp_path / str(size), owner_id=OWNER)
+        history(store, DM, size, topics=(None,))
+        assert store._get_unread(DM)[0] == 3
+        cost[size] = steps(store._conn, lambda: store._get_unread(DM))
+        check_same(store, DM)
+        store.close()
+    assert cost[3000] <= cost[300] + 5
