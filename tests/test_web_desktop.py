@@ -283,7 +283,7 @@ async def test_the_desk_lists_every_container_and_shows_the_chosen_one(make_app,
         assert (await client.get("/api/work/desk?container=Bad Name", headers=auth)).status_code == 404
         viewer = await client.get("/desktop/vnc/index.html?container=shop", headers=auth)
         assert "shop" in viewer.text and "<script>" not in viewer.text.replace('<script type="module" src', "")
-        assert 'data-back-url="/app/work?container=shop"' in viewer.text
+        assert 'id="back-link" class="chip" href="/app/work?container=shop"' in viewer.text
         # A phone gets a keyboard from a real field, and a password manager can fill it in password mode.
         assert 'name="viewport"' in viewer.text
         assert 'id="type-text"' in viewer.text and 'autocomplete="username"' in viewer.text
