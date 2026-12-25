@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from datetime import date, datetime, timezone
 from pathlib import Path
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from dom import notes
@@ -149,29 +149,47 @@ def tokens(text: str) -> int:
 _FOLDERS = ("people", "chats", *_ENTITY_DIRS)
 
 
-def legacy_files(home: Path) -> tuple[list[str], int]:
+def legacy_files(home: Path, *, on_error: Callable[[Path], None] | None = None) -> tuple[list[str], int]:
     """Every note file the migration reads, as home-relative paths, each live note before its former file (a former
     file whose note is gone is read too), and how many other entries sit among the notes unread (sub-folders, links).
-    The change records beside the notes (`*.json`) are not notes."""
+    When given, `on_error` records paths that could not be checked so Forget can scrub the other notes."""
     found: list[str] = []
     skipped = 0
     for rel in ("private/USER.md", "private/NOTES.md", "memory/MEMORY.md"):
-        found.extend(r for r in (rel, notes.former_rel(rel)) if _readable(home / r))
+        for name in (rel, notes.former_rel(rel)):
+            path = home / name
+            try:
+                if _readable(path):
+                    found.append(name)
+            except OSError:
+                if on_error is None:
+                    raise
+                on_error(path)
     for folder in _FOLDERS:
         base = home / "memory" / folder
-        if base.is_symlink():
-            skipped += 1
-            continue
-        if not base.is_dir():
+        try:
+            if base.is_symlink():
+                skipped += 1
+                continue
+            paths = sorted(base.iterdir()) if base.is_dir() else []
+        except OSError:
+            if on_error is None:
+                raise
+            on_error(base)
             continue
         names: list[str] = []
-        for path in sorted(base.iterdir()):
-            if path.name.startswith(".") or (path.suffix != ".md" and not path.is_dir()):
-                continue
-            if _readable(path) and path.suffix == ".md":
-                names.append(path.name)
-            else:
-                skipped += 1
+        for path in paths:
+            try:
+                if path.name.startswith(".") or (path.suffix != ".md" and not path.is_dir()):
+                    continue
+                if _readable(path) and path.suffix == ".md":
+                    names.append(path.name)
+                else:
+                    skipped += 1
+            except OSError:
+                if on_error is None:
+                    raise
+                on_error(path)
         formers = {name for name in names if notes.is_former(name)}
         for name in names:
             if notes.is_former(name):
@@ -874,37 +892,56 @@ def wordings_for(conn: sqlite3.Connection, fact_id: int) -> set[str]:
     return engine.wordings(conn, fact) if fact is not None else set()
 
 
-def scrub_notes(home: Path, wordings: set[str], *, today: date | None = None) -> int:
-    """Remove from the old note files, their former files and the move's backups every line that moved as one of
-    `wordings` (M6: a forgotten fact is gone everywhere, not only from the tables). Returns how many lines went.
-    Other lines, and each file's permissions, are kept."""
+def scrub_notes(home: Path, wordings: set[str], *, today: date | None = None) -> tuple[int, list[str]]:
+    """Scrub the matching lines from old notes, former notes and migration backups. Return the number of lines
+    removed and the home-relative paths that could not be checked or rewritten."""
     wanted = {db.normalise_text(w).casefold() for w in wordings if w}
     if not wanted:
-        return 0
+        return 0, []
     today = today or date.today()
-    files, _ = legacy_files(home)
-    targets = [(home / rel, rel) for rel in files]
-    for folder in (BACKUP_DIR, PRIVATE_BACKUP_DIR):
-        base = home / folder
-        if base.is_dir() and not base.is_symlink():
-            for path in sorted(base.rglob("*.md")):
-                if _readable(path):
-                    parts = path.relative_to(base).parts
-                    targets.append((path, "/".join(parts[1:])))
     removed = 0
+    failed: list[str] = []
+
+    def record(path: Path) -> None:
+        failed.append(path.relative_to(home).as_posix())
+
     with _MEMORY_WRITE_LOCK:
-        for path, rel in targets:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            kept = []
-            for raw in text.split("\n"):
-                parsed = _parse(rel, raw, today)
-                if parsed is not None and db.normalise_text(parsed[1]).casefold() in wanted:
-                    removed += 1
+        files, _ = legacy_files(home, on_error=record)
+        targets = [(home / rel, rel) for rel in files]
+        for folder in (BACKUP_DIR, PRIVATE_BACKUP_DIR):
+            base = home / folder
+            try:
+                if not base.is_dir() or base.is_symlink():
                     continue
-                kept.append(raw)
-            if len(kept) != len(text.split("\n")):
-                write_atomic(path, "\n".join(kept).encode("utf-8"), mode=stat_mode(path))
-    return removed
+            except OSError:
+                record(base)
+                continue
+            for directory, dirs, names in os.walk(base, onerror=lambda error: record(Path(error.filename))):
+                dirs.sort()
+                for name in sorted(names):
+                    if not name.endswith(".md"):
+                        continue
+                    path = Path(directory) / name
+                    try:
+                        if _readable(path):
+                            rel = Path(*path.relative_to(base).parts[1:]).as_posix()
+                            targets.append((path, rel))
+                    except OSError:
+                        record(path)
+        for path, rel in targets:
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+                kept = []
+                for raw in lines:
+                    parsed = _parse(rel, raw, today)
+                    if parsed is None or db.normalise_text(parsed[1]).casefold() not in wanted:
+                        kept.append(raw)
+                if count := len(lines) - len(kept):
+                    write_atomic(path, "\n".join(kept).encode("utf-8"), mode=stat_mode(path))
+                    removed += count
+            except OSError:
+                record(path)
+    return removed, failed
 
 
 def stat_mode(path: Path) -> int:

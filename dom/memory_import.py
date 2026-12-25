@@ -1372,7 +1372,9 @@ class MemoryImport:
         # 0. The second judge's questions for the whole plan in one decision, then the known claims.
         await self._confirm(facts, facts.questions(others + user_lines, claims))
         facts.judge_known(claims)
-        facts.settle(others + [line for line, _ in reminders])
+        facts.settle(others)
+        for line, _ in reminders:
+            line.ids.difference_update(facts.disputed)
 
         # 1. private/USER.md: a rewrite that keeps every line already there, condensed once if over the cap, never cut.
         if rewrite:
@@ -1690,9 +1692,7 @@ class MemoryImport:
             return seen | set(facts)  # layered memory: the facts, which the frozen notes no longer keep up with
         home = app.home.scoped(allow_private=True)
         for rel in MEMORY_FILES.values():
-            for line in home.read(rel).splitlines():
-                bullet = _fact(line)
-                seen.add(line if bullet is None else bullet)
+            seen.update(_existing_keys(home.read(rel)))
         return seen
 
     async def _rejected(self) -> list[str]:

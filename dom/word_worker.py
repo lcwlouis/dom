@@ -254,6 +254,10 @@ def shared_out(old: list, text: str) -> list:
         starts.append(at)
         at += len(word)
     out = [""] * len(old)
+    if not owner:
+        if out:
+            out[0] = text
+        return out
     for kind, first, last, low, high in SequenceMatcher(None, words, new, autojunk=False).get_opcodes():
         if kind == "equal":
             for at in range(starts[first], starts[last - 1] + len(words[last - 1])):

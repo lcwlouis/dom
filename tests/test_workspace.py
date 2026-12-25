@@ -907,3 +907,27 @@ async def test_only_the_owners_own_search_names_files(make_app):
     found = json.loads(await SEARCH_TOOL.handler({"query": "minutes"}, ctx(app)))
     assert found[0] == {"kind": "file", "path": "minutes.md", "text": 'Open it with files, action "read".'}
     assert "minutes.md" not in await SEARCH_TOOL.handler({"query": "minutes"}, ctx(app, scope="group", chat=GROUP))
+
+
+@pytest.mark.parametrize(("source", "target", "created", "error"), [
+    ("missing.txt", "archive/2027/missing.txt", "archive", "Not found"),
+    ("link.txt", "archive/2027/link.txt", "archive", "Only files and folders"),
+    ("folder", "folder/nested/deep/folder", "folder/nested", "Could not move that"),
+    ("folder/note.txt", "archive/2027/note.txt", "archive", "Could not move that"),
+])
+def test_failed_move_leaves_no_created_target_folders(tree, tmp_path, monkeypatch, source, target, created, error):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    (tree.root / "link.txt").symlink_to(outside)
+    tree.write_text("folder/note.txt", "hi")
+    if source == "folder/note.txt":
+        def failing_rename(*args, **kwargs):
+            raise OSError("rename failed")
+
+        monkeypatch.setattr(os, "rename", failing_rename)
+
+    with pytest.raises(WorkspaceError, match=error):
+        tree.move(source, target)
+
+    assert not (tree.root / created).exists()
+    assert tree.read_text("folder/note.txt")["text"] == "hi"

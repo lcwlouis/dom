@@ -404,13 +404,13 @@ def test_cross_clause_binding_sends_swaps_to_jev_and_keeps_rewordings_carried(fa
         assert not carries(fact, "- " + line)
 
 
-def test_sentence_ending_period_after_date_or_time_splits_units_only():
+def test_sentence_ending_period_after_date_or_time_starts_a_clause():
     t = tokens("Dentist on 5 May. Vet on 12 May")
     assert t.units == (
         frozenset({"dentist", "@m5", "@d05-05"}),
         frozenset({"vet", "@m5", "@d05-12"}),
     )
-    assert t.names == frozenset({"vet"})  # non-unit Tokens fields stay identical to main
+    assert t.names == frozenset()  # "Vet" starts a sentence, so it is not treated as a name.
     assert tokens("Dentist on 5 Dec. 2026 at 10am").units == tokens("Dentist on 5 Dec 2026 at 10am").units
     assert len(tokens("Dentist on 5 Dec. 2026 at 10am").units) == 1
     assert tokens("Gym at 7 a.m. on Monday").units == (
@@ -431,3 +431,17 @@ def test_calendar_style_comma_split_with_another_date_goes_to_jev_safely(fact, l
 
     assert first_pass(tokens(fact), tokens("- " + line)) is None
     assert not carries(fact, "- " + line)
+
+
+@pytest.mark.parametrize(("fact", "line"), [
+    ("Likes coffee", "Stopped smoking on 3 June. Likes coffee"),
+    ("Likes coffee", "Stopped working at 9pm. Likes coffee"),
+    ("Likes coffee", "No meetings on 5 Dec. Likes coffee"),
+    ("Likes coffee", "No meetings at 7 a.m. Likes coffee"),
+])
+def test_sentence_stop_after_date_or_time_ends_previous_clause(fact, line):
+    from dom.fact_judge import first_pass
+
+    assert carries(fact, "- " + line)
+    assert first_pass(tokens(fact), tokens("- " + line)) is True
+    assert not carries("Meetings on Monday", "- No meetings at 7 a.m. on Monday")

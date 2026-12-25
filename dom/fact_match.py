@@ -352,7 +352,11 @@ def _clauses(items: list[tuple[str, object]]) -> list[tuple[bool, list[tuple[str
                 prev[0] == "end" and any(c in ".!;?" for c in str(prev[1])))
             clauses.append((True, [], [], "(" in end and not after_stop))
         elif kind == "cut":
-            clauses[-1][2].append(len(clauses[-1][1]))
+            next_kind, following = items[at + 1] if at + 1 < len(items) else ("", None)
+            if next_kind == "word" and following[0][:1].isupper():
+                clauses.append((True, [], [], False))
+            else:
+                clauses[-1][2].append(len(clauses[-1][1]))
         elif kind == "word" and value[0].casefold() in _BREAKS:
             clauses.append((False, [], [], False))
         elif kind == "comma":

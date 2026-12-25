@@ -734,7 +734,10 @@ class KnowledgeIndex:
             if row["pinned"] or not row["at"]:
                 continue
             try:
-                made = datetime.fromisoformat(row["at"])
+                stamp = row["at"]
+                if re.fullmatch(r"\d{4}-\d{2}", stamp):
+                    stamp += "-01"
+                made = datetime.fromisoformat(stamp)
                 if made.tzinfo is None:
                     made = made.replace(tzinfo=timezone.utc)
                 scores[fact_id] *= recency_weight((now - made).total_seconds() / 86400)

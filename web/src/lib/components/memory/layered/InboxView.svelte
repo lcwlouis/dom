@@ -50,8 +50,9 @@
     if (busy) return;
     busy = true;
     try {
-      await memory.answer(id, action, page);
-      toast.show("ok", done);
+      const { message, failed_files } = await memory.answer(id, action, page);
+      const incomplete = failed_files === null || Boolean(failed_files?.length);
+      toast.show(incomplete ? "error" : "ok", message ?? done);
       onchanged();
     } catch {
       // `send` said why

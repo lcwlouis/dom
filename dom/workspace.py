@@ -194,29 +194,48 @@ class Tree:
         return parts
 
     @contextlib.contextmanager
-    def _directory(self, parts: tuple[str, ...], *, create: bool = False) -> Iterator[int]:
-        """An open file descriptor for the directory at `parts`, reached without following a link."""
+    def _directory(
+        self, parts: tuple[str, ...], *, create: bool = False, moving: os.stat_result | None = None,
+    ) -> Iterator[int]:
+        """Open a directory without following links. During a move, refuse to descend through its source and
+        remove any empty directories created for a failed move."""
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         try:
             fd = os.open(self.root, flags)
         except OSError:
             raise WorkspaceError("The folder is not available.") from None
+        created: list[tuple[int, str, os.stat_result]] = []
         try:
             for part in parts:
+                if moving is not None and stat.S_ISDIR(moving.st_mode) and os.path.samestat(os.fstat(fd), moving):
+                    raise WorkspaceError("Could not move that folder into itself.")
                 try:
                     if create:
                         try:
                             os.mkdir(part, 0o755, dir_fd=fd)
                         except FileExistsError:
                             pass
+                        else:
+                            if moving is not None:
+                                entry = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                                created.append((os.dup(fd), part, entry))
                     following = os.open(part, flags, dir_fd=fd)
                 except OSError:
                     raise WorkspaceError("Not found.") from None
                 os.close(fd)
                 fd = following
             yield fd
+        except BaseException:
+            for parent, name, entry in reversed(created):
+                with contextlib.suppress(OSError):
+                    current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                    if os.path.samestat(current, entry):
+                        os.rmdir(name, dir_fd=parent)
+            raise
         finally:
             os.close(fd)
+            for parent, _, _ in created:
+                os.close(parent)
 
     @contextlib.contextmanager
     def _entry(self, rel: str, *, create_parents: bool = False, write: bool = False) -> Iterator[tuple[int, str]]:
@@ -497,23 +516,25 @@ class Tree:
         return saved
 
     def move(self, source: str, target: str) -> None:
-        with self._entry(source, write=True) as (from_dir, from_name), \
-                self._entry(target, create_parents=True, write=True) as (to_dir, to_name):
+        with self._entry(source, write=True) as (from_dir, from_name):
             info = self._lstat(from_dir, from_name)
             if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
                 raise WorkspaceError("Only files and folders can be moved.")
-            if to_name.startswith(".") or len(to_name) > 255:
-                raise WorkspaceError("Choose a plain name.")
-            try:
-                os.stat(to_name, dir_fd=to_dir, follow_symlinks=False)
-            except FileNotFoundError:
-                pass
-            else:
-                raise WorkspaceError("Something is already there. Move it somewhere else first.")
-            try:
-                os.rename(from_name, to_name, src_dir_fd=from_dir, dst_dir_fd=to_dir)
-            except OSError:
-                raise WorkspaceError("Could not move that.") from None
+            parts = self._check(target, write=True)
+            if not parts:
+                raise WorkspaceError("Name a file or folder.")
+            to_name = parts[-1]
+            with self._directory(parts[:-1], create=True, moving=info) as to_dir:
+                try:
+                    os.stat(to_name, dir_fd=to_dir, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise WorkspaceError("Something is already there. Move it somewhere else first.")
+                try:
+                    os.rename(from_name, to_name, src_dir_fd=from_dir, dst_dir_fd=to_dir)
+                except OSError:
+                    raise WorkspaceError("Could not move that.") from None
 
     def delete(self, rel: str) -> str:
         """Delete a file, or an empty folder. Returns "file" or "folder"."""

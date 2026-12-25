@@ -85,10 +85,10 @@ export const memory = {
   addFact: (id: number, text: string, layer: Layer) => send<{ unit: number }>(`${LAYERED}/page/add`, { id, text, layer }),
   merge: (id: number, other: number) => send<{ unit: number; page: number }>(`${LAYERED}/page/merge`, { id, other }),
   pageDefault: (id: number, value: string) => send<{ unit: number }>(`${LAYERED}/page`, { id, default_visibility: value }),
-  forget: (id: number, excludeMessages: boolean) => send<{ unit: number }>(`${LAYERED}/forget`, { id, exclude_messages: excludeMessages }),
+  forget: (id: number, excludeMessages: boolean) => send<{ unit: number; message: string; failed_files: string[] | null }>(`${LAYERED}/forget`, { id, exclude_messages: excludeMessages }),
   undo: (unit: number, partial = false, expected?: number[]) => send<{ unit: number }>(`${LAYERED}/undo`, { unit, partial, expected }),
   keep: (event: number) => send<{ unit: number }>(`${LAYERED}/keep`, { event }),
-  answer: (id: number, action: string, page: number | null = null) => send<{ unit: number }>(`${LAYERED}/inbox`, { id, action, page }),
+  answer: (id: number, action: string, page: number | null = null) => send<{ unit: number; message?: string; failed_files?: string[] | null }>(`${LAYERED}/inbox`, { id, action, page }),
   domAction: (action: string, body: { id?: number; text?: string }) => send<{ message: string }>(`${LAYERED}/dom`, { action, ...body }),
 };
 

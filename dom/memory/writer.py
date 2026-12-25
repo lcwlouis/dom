@@ -274,6 +274,10 @@ def apply(
     return out
 
 
+def _voice(op: dict[str, Any]) -> str:
+    return "inferred" if op.get("voice") == "inferred" else "said"
+
+
 def _one(
     conn: sqlite3.Connection, unit: engine.Unit, owner_id: int, scope: str, chat_id: int | str, op: Any,
     window: Window, out: Outcome,
@@ -299,9 +303,10 @@ def _one(
     if held := next((item for item in window.asked if item.holds_fact(changes, text, row)), None):
         return held.WHY
     if op["op"] == "add":
-        if window.said is not None and op.get("voice", "said") == "said":
+        voice = _voice(op)
+        if window.said is not None and voice == "said":
             text = said_only(text, window.said, window.said_reasons)
-        return _add(conn, unit, owner_id, scope, chat_id, op, text, row, sender, window, out)
+        return _add(conn, unit, owner_id, scope, chat_id, op, text, row, sender, window, out, voice=voice)
     fact_id = model_id(op.get("fact"))
     if fact_id is None or fact_id not in window.shown:
         return "a fact this chat wasn't shown"
@@ -427,7 +432,7 @@ async def confirmed_reasons(app: Any, chat_id: int, ops: list[Any], window: Wind
         if not isinstance(op, dict) or not isinstance(op.get("text"), str):
             continue
         text = " ".join(op["text"].split())
-        if op.get("op") == "add" and op.get("voice", "said") == "said":
+        if op.get("op") == "add" and _voice(op) == "said":
             said = window.said
         elif op.get("op") == "update" and (fact_id := model_id(op.get("fact"))) in texts:
             said = f"{window.said}\n{texts[fact_id]}"
@@ -546,7 +551,7 @@ def _may_corroborate(conn: sqlite3.Connection, owner_id: int, entity_id: int, te
 
 def _add(
     conn: sqlite3.Connection, unit: engine.Unit, owner_id: int, scope: str, chat_id: int | str, op: dict[str, Any],
-    text: str, row: int | None, sender: int | None, window: Window, out: Outcome,
+    text: str, row: int | None, sender: int | None, window: Window, out: Outcome, *, voice: str,
 ) -> str:
     ref = page_ref(op.get("about"), scope, chat_id, window.people)
     if ref is None:
@@ -554,7 +559,6 @@ def _add(
     if window.status is not None and ref != _own_page(scope, chat_id):
         return "a statused window may only add to this chat's own page"
     entity = _page(conn, owner_id, *ref)
-    voice = op.get("voice") if op.get("voice") in ("said", "inferred") else "said"
     kind = op.get("kind") if op.get("kind") in db.FACT_KINDS else "fact"
     until = _until(op)
 

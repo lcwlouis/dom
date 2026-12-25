@@ -111,8 +111,8 @@
     busy = true;
     try {
       const id = detail.fact.id;
-      await memory.forget(id, excludeMessages);
-      toast.show("ok", "Forgotten.");
+      const { message, failed_files } = await memory.forget(id, excludeMessages);
+      toast.show(failed_files?.length === 0 ? "ok" : "error", message);
       forgetting = false;
       if (!library || factId === id) {
         if (library) resetDetail();

@@ -1286,3 +1286,20 @@ async def test_one_message_saying_a_fact_again_and_again_is_one_use_and_a_forwar
     assert len([s for s in db.sources(conn, fact) if s["message_id"] is not None]) == 1
     uses = conn.execute("SELECT COUNT(*) FROM memory_fact_uses WHERE fact_id = ?", (fact,)).fetchone()[0]
     assert uses == (0 if forwarded else 1)
+
+
+@pytest.mark.parametrize("voice", [None, "stated", ""])
+async def test_null_or_unknown_voice_still_strips_invented_reasons(make_app, voice):
+    app = await layered(make_app)
+    app.dispatch.jev = ReasonJev()
+    app.script.contents.append(ops({
+        "op": "add", "about": "owner", "voice": voice, "msg": 1,
+        "text": "Moved the workshop to Tuesday because the venue flooded badly overnight",
+    }))
+    await put(app, OWNER, 1, "moved the workshop to Tuesday", sender=OWNER, name="Lou")
+    assert await MemoryPass(app).run(OWNER)
+    saved = {text: fact for text, fact in facts(app).items() if fact["status"] == "current"}
+    assert "Moved the workshop to Tuesday" in saved
+    assert saved["Moved the workshop to Tuesday"]["voice"] == "said"
+    assert not any("flooded" in text for text in saved)
+    assert app.dispatch.jev.asked == ["because the venue flooded badly overnight"]

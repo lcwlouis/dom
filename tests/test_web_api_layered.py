@@ -786,3 +786,41 @@ async def test_undo_correction_allows_narrower_audience(make_app, browser):
         assert (await client.post(P + "/undo", headers=JSON, json={"unit": edit.json()["unit"]})).is_success
         saved = (await drawer(client, fact))["fact"]
         assert saved["text"] == "Collects maps" and saved["audience"] == "owner_dm"
+
+
+@pytest.mark.parametrize("from_inbox", [False, True])
+async def test_forget_reports_when_old_notes_could_not_be_scrubbed(make_app, browser, monkeypatch, from_inbox):
+    from pathlib import Path
+
+    app = await layered(make_app)
+    ids = seed(app)
+    (app.home.root / "private").mkdir(exist_ok=True)
+    (app.home.root / "memory").mkdir(exist_ok=True)
+    bad = app.home.root / "private/USER.md"
+    good = app.home.root / "memory/MEMORY.md"
+    bad.write_text("- Moving to Oslo\n", encoding="utf-8")
+    good.write_text("- Moving to Oslo\n- Likes tea\n", encoding="utf-8")
+    real_read_text = Path.read_text
+
+    def failing_read(self, *args, **kwargs):
+        if self == bad:
+            raise PermissionError("denied")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", failing_read)
+    path, payload = f"{P}/forget", {"id": ids["oslo"]}
+    if from_inbox:
+        with app.store._tx() as conn:
+            card = engine.open_unit(conn, "memory_pass", "t").inbox_create(
+                "disputed", "Moving to Oslo", "Fran asked Dom to forget this.", target_fact_id=ids["oslo"],
+                payload='{"op": "forget"}')
+        path, payload = f"{P}/inbox", {"id": card, "action": "forget"}
+    async with browser(app) as client:
+        res = await client.post(path, json=payload, headers=JSON)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["failed_files"] == ["private/USER.md"]
+    assert body["message"] != "Forgotten." and "private/USER.md" in body["message"]
+    assert db.fact_row(app.store._conn, ids["oslo"]) is None
+    assert "Oslo" not in good.read_text(encoding="utf-8")
+    assert "Likes tea" in good.read_text(encoding="utf-8")
