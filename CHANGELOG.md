@@ -4,6 +4,20 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.20.4] - 2026-12-26
+
+- **Chat opens faster.** The dashboard requests messages and the chat list together, saving a round trip.
+- **Quicker startup with less memory.** Dom prepares each Telegram message type when he first needs it.
+  In a Mac test, starting the command line used about 170 MB less memory.
+- **Lighter unread checks.** Dom can check for unread messages without scanning the entire chat history.
+- **Shorter interruptions on future updates.** Starting with the update after 0.20.4, Dom compiles the
+  incoming version while the current one is still running.
+- **Faster dashboard reloads.** Your browser can reuse downloaded fonts.
+- **Pinned help stays open.** Click an info icon and move the pointer away. The text stays visible until
+  you click again, move focus elsewhere or press Esc.
+- **Fewer schedule save errors.** Once assistant mode is on, saving the schedule waits for the
+  latest settings to load. An older response can no longer overwrite them.
+
 ## [0.20.3] - 2026-12-25
 
 - **More room for others in group chats.** Dom is less likely to jump in when people are talking to each other or
