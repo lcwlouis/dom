@@ -730,15 +730,19 @@ async def delete_skill(app: App, name: str, expected_hash: str) -> tuple[bool, s
         return False, STALE_MESSAGE
     public = app.home.scoped(allow_private=False)
 
+    def _check() -> tuple[object, str]:
+        """The skill's folder and live hash while it is still the version the owner saw. The caller holds SKILL_LOCK."""
+        folder = public._regular_path(f"skills/{name}")
+        if not folder.exists() or not folder.is_dir():
+            raise FileNotFoundError(f"Skill {name} not found.")
+        live = skills.skill_hash(public, name)
+        if not hash_matches(live, expected_hash):
+            raise _StaleSkill
+        return folder, live
+
     def inspect() -> tuple[object, str]:
         with skills.SKILL_LOCK:
-            folder = public._regular_path(f"skills/{name}")
-            if not folder.exists() or not folder.is_dir():
-                raise FileNotFoundError(f"Skill {name} not found.")
-            live = skills.skill_hash(public, name)
-            if not hash_matches(live, expected_hash):
-                raise _StaleSkill
-            return folder, live
+            return _check()
 
     try:
         folder, live_hash = await asyncio.to_thread(inspect)
@@ -769,12 +773,7 @@ async def delete_skill(app: App, name: str, expected_hash: str) -> tuple[bool, s
     def prepare() -> None:
         # Runs inside store._tx() (lock order: store._lock -> SKILL_LOCK, matching decide_proposal).
         with skills.SKILL_LOCK:
-            current_folder = public._regular_path(f"skills/{name}")
-            if not current_folder.exists() or not current_folder.is_dir():
-                raise FileNotFoundError(f"Skill {name} not found.")
-            live = skills.skill_hash(public, name)
-            if not hash_matches(live, expected_hash):
-                raise _StaleSkill
+            _check()
             archive.move_in()
 
     def rollback_files() -> None:

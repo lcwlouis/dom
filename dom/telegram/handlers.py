@@ -399,13 +399,11 @@ def _stored_text(msg: IncomingMessage, bot_username: str) -> str:
 async def _record(
     app: App, msg: IncomingMessage, *, describe_media: bool = False, notify: bool = False, origin: str | None = None,
 ) -> None:
-    new_media = (
-        describe_media and msg.media is not None
-        and not await app.store.has_message(msg.chat_id, msg.msg_id)
-    )
+    # Callers hold the chat's ingest lock, so this answer stands until the row is written below.
+    existed = await app.store.has_message(msg.chat_id, msg.msg_id)
+    new_media = describe_media and msg.media is not None and not existed
     await app.store.resolve_person(msg.sender_id, msg.sender_handle, msg.sender_name)
     authored = app.owner_id is not None and msg.sender_id == app.owner_id and not msg.is_bot and not msg.forwarded
-    existed = await app.store.has_message(msg.chat_id, msg.msg_id)
     row_id = await app.store.record_new_message(
         StoredMessage(
             chat_id=str(msg.chat_id),
@@ -748,30 +746,32 @@ async def _execute_core_owner_command(
         return
     if command in ("/wake", "/sleep"):
         parts = msg.text.split()
+        usage = f"Use {command} or {command} <chat_id>."
+        if len(parts) > 2:
+            await _send(app, msg.chat_id, usage)
+            return
         try:
             target = msg.chat_id if len(parts) == 1 else int(parts[1])
         except ValueError:
-            await _send(app, msg.chat_id, f"Use {command} or {command} <chat_id>.")
+            await _send(app, msg.chat_id, usage)
             return
-        if len(parts) <= 2:
-            async def acknowledge_wake() -> None:
-                try:
-                    await _send(app, msg.chat_id, "Dom is up.")
-                except Exception as error:
-                    log.warning("could not acknowledge /wake (%s)", type(error).__name__)
 
-            local_wake = len(parts) == 1 and command == "/wake"
-            result = await owner.override_chat(
-                app, target, command, who, before_catch_up=acknowledge_wake if local_wake else None,
-            )
-            if result is None:
-                await _send(app, msg.chat_id, "unknown chat")
-            elif result.spend_paused:
-                await _send(app, msg.chat_id, result.message)
-            elif len(parts) == 1 and command == "/sleep":
-                await _send(app, msg.chat_id, "Dom is asleep.")
-        else:
-            await _send(app, msg.chat_id, f"Use {command} or {command} <chat_id>.")
+        async def acknowledge_wake() -> None:
+            try:
+                await _send(app, msg.chat_id, "Dom is up.")
+            except Exception as error:
+                log.warning("could not acknowledge /wake (%s)", type(error).__name__)
+
+        local_wake = len(parts) == 1 and command == "/wake"
+        result = await owner.override_chat(
+            app, target, command, who, before_catch_up=acknowledge_wake if local_wake else None,
+        )
+        if result is None:
+            await _send(app, msg.chat_id, "unknown chat")
+        elif result.spend_paused:
+            await _send(app, msg.chat_id, result.message)
+        elif len(parts) == 1 and command == "/sleep":
+            await _send(app, msg.chat_id, "Dom is asleep.")
         return
 
 
@@ -821,19 +821,14 @@ async def handle_command(
     return await surfaces.handle_command(app, message, msg, command)
 
 
-async def _handle_migration(app: App, old_chat_id: int, new_chat_id: int, title: str) -> None:
-    """Handle Telegram's group -> supergroup migration service messages via the shared migration helper."""
-    await app.dispatch.migrate_chat(old_chat_id, new_chat_id, title=title)
-
-
 async def handle_message(app: App, message: Message) -> None:
     if message.chat.type not in CHAT_TYPES:
         return
-    if message.migrate_to_chat_id is not None:
-        await _handle_migration(app, message.chat.id, message.migrate_to_chat_id, message.chat.title or "")
+    if message.migrate_to_chat_id is not None:  # Telegram's group -> supergroup service messages
+        await app.dispatch.migrate_chat(message.chat.id, message.migrate_to_chat_id, title=message.chat.title or "")
         return
     if message.migrate_from_chat_id is not None:
-        await _handle_migration(app, message.migrate_from_chat_id, message.chat.id, message.chat.title or "")
+        await app.dispatch.migrate_chat(message.migrate_from_chat_id, message.chat.id, title=message.chat.title or "")
         return
     msg = await secret_guard.screen(app, to_incoming(message))
     if _is_own_message(app, msg):
@@ -990,16 +985,25 @@ async def _mark_changed(app: App, query: CallbackQuery, raw_id: str) -> None:
             marked = True
         else:
             keyboard.append(row)
+    await _set_markup(
+        app, message, InlineKeyboardMarkup(inline_keyboard=keyboard), "could not mark the changed card in chat %s",
+    )
+
+
+async def _set_markup(
+    app: App, message: Any, markup: InlineKeyboardMarkup | None, failed: str,
+    *, ignore: tuple[type[Exception], ...] = (TelegramBadRequest, TelegramRetryAfter),
+) -> None:
+    """Replace a card's buttons, retrying flood waits; an `ignore`d refusal only logs `failed` with the chat id."""
     try:
         await retry_telegram(
             lambda: app.bot.edit_message_reply_markup(
-                chat_id=message.chat.id, message_id=message.message_id,
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
+                chat_id=message.chat.id, message_id=message.message_id, reply_markup=markup,
             ),
             sleep=app.sleep,
         )
-    except (TelegramBadRequest, TelegramRetryAfter):
-        log.info("could not mark the changed card in chat %s", message.chat.id)
+    except ignore:
+        log.info(failed, message.chat.id)
 
 
 async def _settle_button(app: App, query: CallbackQuery, outcome: str, *, delivery: str | None = None) -> None:
@@ -1042,31 +1046,17 @@ async def _settle_button(app: App, query: CallbackQuery, outcome: str, *, delive
             keyboard.append(row)
     if not rows:  # the tapped message's keyboard is unknown: show the outcome alone
         keyboard = [[InlineKeyboardButton(text=label, callback_data="noop")]]
-    try:
-        await retry_telegram(
-            lambda: app.bot.edit_message_reply_markup(
-                chat_id=message.chat.id, message_id=message.message_id,
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
-            ),
-            sleep=app.sleep,
-        )
-    except TelegramBadRequest:  # too old to edit, or already showing it; the toast still told the owner
-        log.info("could not mark the handled button in chat %s", message.chat.id)
+    await _set_markup(
+        app, message, InlineKeyboardMarkup(inline_keyboard=keyboard), "could not mark the handled button in chat %s",
+        ignore=(TelegramBadRequest,),  # too old to edit, or already showing it; the toast still told the owner
+    )
 
 
 async def _clear_buttons(app: App, query: CallbackQuery) -> None:
     """Remove a card's inline keyboard once closed, used or stale."""
     if query.message is None:
         return
-    try:
-        await retry_telegram(
-            lambda: app.bot.edit_message_reply_markup(
-                chat_id=query.message.chat.id, message_id=query.message.message_id, reply_markup=None,
-            ),
-            sleep=app.sleep,
-        )
-    except (TelegramBadRequest, TelegramRetryAfter):
-        log.info("could not clear card buttons in chat %s", query.message.chat.id)
+    await _set_markup(app, query.message, None, "could not clear card buttons in chat %s")
 
 
 async def _close_card(app: App, query: CallbackQuery) -> None:
@@ -1213,16 +1203,8 @@ async def _settle_confirm(app: App, query: CallbackQuery, label: str) -> None:
     if query.message is None:
         return
     markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, callback_data="noop")]])
-    try:
-        await retry_telegram(
-            lambda: app.bot.edit_message_reply_markup(
-                chat_id=query.message.chat.id, message_id=query.message.message_id,
-                reply_markup=markup,
-            ),
-            sleep=app.sleep,
-        )
-    except (TelegramBadRequest, TelegramRetryAfter):  # the delete is done either way; a second tap answers "stale"
-        log.info("could not settle confirmation buttons in chat %s", query.message.chat.id)
+    # On a refusal the delete is done either way; a second tap answers "stale".
+    await _set_markup(app, query.message, markup, "could not settle confirmation buttons in chat %s")
 
 
 async def _confirm_delete_plugin(app: App, name: str, expected_hash: str | None = None) -> str | None:
@@ -1416,29 +1398,22 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
             return
         settled = {"approved": "Approved", "rejected": "Rejected", "handled": "already handled", "expired": "Expired"}
         await _settle_button(app, query, settled.get(outcome.approval, outcome.message), delivery=outcome.delivery)
-    elif action == "job" and not token:
+    elif action in ("job", "preview") and not token:  # Make it a job (a reminder card); Preview (a job card)
         row = await app.store.get_proposal(proposal_id)
-        if row is None or row["status"] != "pending" or row["kind"] != "reminder":
+        if row is None or row["status"] != "pending" or row["kind"] != ("reminder" if action == "job" else "job"):
             await _toast(app, query, "already handled")
             await _settle_button(app, query, "already handled")
             return
         if not app.config.jobs.enabled:
             await _toast(app, query, "Scheduled jobs are off.")
             return
-        await _toast(app, query, "Making a job card…")
-        app.dispatch._spawn(_make_reminder_job(app, proposal_id))
-    elif action == "preview" and not token:
-        row = await app.store.get_proposal(proposal_id)
-        if row is None or row["status"] != "pending" or row["kind"] != "job":
-            await _toast(app, query, "already handled")
-            await _settle_button(app, query, "already handled")
-            return
-        if not app.config.jobs.enabled:
-            await _toast(app, query, "Scheduled jobs are off.")
-            return
-        await _toast(app, query, "Running preview…")
-        reply_to = query.message.message_id if query.message is not None else None
-        app.dispatch._spawn(_send_job_preview(app, proposal_id, reply_to=reply_to))
+        if action == "job":
+            await _toast(app, query, "Making a job card…")
+            app.dispatch._spawn(_make_reminder_job(app, proposal_id))
+        else:
+            await _toast(app, query, "Running preview…")
+            reply_to = query.message.message_id if query.message is not None else None
+            app.dispatch._spawn(_send_job_preview(app, proposal_id, reply_to=reply_to))
     elif action == "secret" and token.isdigit():  # a plugin card's Save button: the secure card for one secret it uses
         row = await app.store.get_proposal(proposal_id)
         names = json.loads(row["body_json"]).get("secrets") or [] if row is not None and row["kind"] == "plugin" else []
@@ -1480,6 +1455,13 @@ async def _handle_proposal(app: App, query: CallbackQuery, data: str) -> None:
         await _settle_confirm(app, query, "Cancelled")
 
 
+def _owner_dm_tap(query: CallbackQuery, owner_id: int) -> bool:
+    """A tap a person made on a message in the owner DM. The caller has checked whose tap it is."""
+    message = query.message
+    return (not query.from_user.is_bot and message is not None
+            and message.chat.id == owner_id and message.chat.type == "private")
+
+
 async def handle_callback(app: App, query: CallbackQuery) -> None:
     action, _, raw_chat_id = (query.data or "").partition(":")
     if action == "noop":  # a button that only shows how something was settled
@@ -1518,32 +1500,24 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
                 await _settle_confirm(app, query, settled)
         return
     if action == "pac":
-        if (
-            query.from_user.is_bot or query.message is None
-            or query.message.chat.id != owner_id or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         await _toast(app, query, await app.active_context.notes.callback(raw_chat_id, query.message.message_id))
         return
     if action == "escalation":
-        if (not query.from_user.is_bot and query.message is not None
-                and query.message.chat.id == owner_id and query.message.chat.type == "private"):
+        if _owner_dm_tap(query, owner_id):
             decision, _, token = raw_chat_id.partition(":")
             if decision in ("switch", "keep", "retry", "dismiss"):
                 outcome = app.dispatch.escalation.choose(token, decision, owner_id, query.message.message_id)
                 await _toast(app, query, outcome)
         return
     if action in {"t3send", "t3cancel", "t3reconnect", "t3update", "t3skip"}:
-        if (app.t3 is not None and not query.from_user.is_bot and query.message is not None
-                and query.message.chat.id == owner_id and query.message.chat.type == "private"):
+        if app.t3 is not None and _owner_dm_tap(query, owner_id):
             await _toast(app, query)
             await app.t3.callback(owner_id, action, raw_chat_id)
         return
     if action == "dperm":
-        if (
-            query.from_user.is_bot or query.message is None
-            or query.message.chat.id != owner_id or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         decision, _, payload = raw_chat_id.partition(":")
         raw_id, _, token = payload.partition(":")
@@ -1553,10 +1527,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             await _toast(app, query, label if ok or isinstance(label, Refusal) else "already handled")
         return
     if action == REVOKE_CALLBACK:  # Revoke day pass, on a notice in the owner DM
-        if (
-            query.from_user.is_bot or query.message is None
-            or query.message.chat.id != owner_id or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         decision, _, raw_id = raw_chat_id.partition(":")
         number = _item_id(raw_id.removeprefix("-"))  # Telegram gives groups negative ids and private chats positive
@@ -1567,10 +1538,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             await _settle_confirm(app, query, "Day pass revoked" if had else "Day pass ended")
         return
     if action == "sreq":
-        if (
-            query.from_user.is_bot or query.message is None
-            or query.message.chat.id != owner_id or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         subaction, _, raw_id = raw_chat_id.partition(":")
         request_id = await app.store.resolve("k", raw_id)
@@ -1582,10 +1550,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             await _toast(app, query, "Cancelled" if cancelled else "already handled")
         return
     if action == DOCTOR_CALLBACK:
-        if (
-            query.from_user.is_bot or query.message is None
-            or query.message.chat.id != owner_id or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         choice, _, raw_id = raw_chat_id.partition(":")
         finding_id = _item_id(raw_id)
@@ -1593,10 +1558,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             await _toast(app, query, await app.memory_doctor.answer(finding_id, choice, query.message.message_id))
         return
     if action == STARTED_CALLBACK:  # Good or Not this, under a message Dom started in the owner's DM
-        if (
-            query.from_user.is_bot or query.message is None
-            or query.message.chat.id != owner_id or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         verdict, _, raw_id = raw_chat_id.partition(":")
         started_id = _item_id(raw_id)
@@ -1605,10 +1567,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             await _toast(app, query, said)
         return
     if action == "undo":
-        if (
-            query.from_user.is_bot or query.message is None
-            or query.message.chat.id != owner_id or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         subaction, _, raw_id = raw_chat_id.partition(":")
         item_id = _item_id(raw_id)
@@ -1622,10 +1581,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
                 await _toast(app, query, await app.dispatch.cross_chat.dont(dont_id, query.message.message_id, choice or None))
         return
     if action == "desktop":
-        if (
-            query.from_user.is_bot or query.message is None
-            or query.message.chat.id != owner_id or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         decision, _, payload = raw_chat_id.partition(":")
         raw_id, _, rest = payload.partition(":")
@@ -1665,10 +1621,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
                 await _settle_confirm(app, query, "Cancelled")
         return
     if action == "notice":
-        if (
-            query.from_user.is_bot or query.message is None
-            or query.message.chat.id != owner_id or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         decision, _, raw_id = raw_chat_id.partition(":")
         item_id = await app.store.resolve("n", raw_id)
@@ -1693,10 +1646,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
                 await _settle_confirm(app, query, "Already handled")
         return
     if action == "own":
-        if (
-            query.from_user.is_bot or query.message is None
-            or query.message.chat.id != owner_id or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         decision, _, payload = raw_chat_id.partition(":")
         raw_id, _, token = payload.partition(":")
@@ -1721,10 +1671,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
                 await _settle_confirm(app, query, "Cancelled")
         return
     if action in ("prop", "plugin", "skill"):
-        if (
-            query.from_user.is_bot or query.message is None or query.message.chat.id != owner_id
-            or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         if action == "prop":
             await _handle_proposal(app, query, raw_chat_id)
@@ -1772,10 +1719,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
             await _settle_confirm(app, query, "Cancelled")
         return
     if action == "update":
-        if (
-            query.from_user.is_bot or query.message is None or query.message.chat.id != owner_id
-            or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         decision, _, nonce = raw_chat_id.partition(":")
         if decision in ("go", "no"):
@@ -1785,10 +1729,7 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
     if action == "rem":
         decision, _, payload = raw_chat_id.partition(":")
         raw_id, _, token = payload.partition(":")
-        if (
-            query.from_user.is_bot or query.message is None
-            or query.message.chat.id != owner_id or query.message.chat.type != "private"
-        ):
+        if not _owner_dm_tap(query, owner_id):
             return
         item_id = await app.store.resolve("r", raw_id)
         if item_id is None:
