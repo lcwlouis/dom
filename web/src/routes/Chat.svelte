@@ -4,7 +4,7 @@
   import X from "@lucide/svelte/icons/x";
   import { onMount, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
-  import { getJSON, type ChatList, type ChatListItem, type ChatsData } from "$lib/api";
+  import { getJSON, type ChatList, type ChatListItem, type ChatsData, type TalkData } from "$lib/api";
   import PageHeader from "$lib/components/PageHeader.svelte";
   import PageTabs from "$lib/components/PageTabs.svelte";
   import ChatInfo from "$lib/components/chat/ChatInfo.svelte";
@@ -121,6 +121,21 @@
   const wide = new MediaQuery("(min-width: 1024px)");
 
   const abort = new AbortController();
+  // The new look mounts the conversation once the list says who the owner is. Its first page is asked for beside the
+  // list, not after it, and handed to the first conversation if that is the page it wants.
+  let early = untrack(() => {
+    if (!look.on || threadOpen || params.has("message")) return null;
+    const path = `/api/talk?${asked === null ? "" : `chat=${asked}&`}${tracing ? "trace=1" : ""}`;
+    const answer = getJSON<TalkData>(path, abort.signal);
+    answer.catch(() => {}); // it can fail before a conversation takes it, or with none to take it
+    return { path, answer };
+  });
+  /** Once only, and only for the page asked for: any later mount reads for itself. */
+  function takeEarly(path: string) {
+    const answer = early?.path === path ? early.answer : undefined;
+    early = null;
+    return answer;
+  }
   let listFailed = $state(false);
   const listReads = new ListReads<ChatList>(
     (signal) => getJSON("/api/chats/list", signal),
@@ -128,7 +143,10 @@
       list = next;
       listFailed = false;
     },
-    () => (listFailed = true), // the switcher keeps the last list it had
+    () => {
+      listFailed = true; // the switcher keeps the last list it had
+      early = null; // old by the time a retry works
+    },
   );
   const loadList = () => listReads.refresh();
   async function loadChats() {
@@ -260,6 +278,7 @@
     {sideFrom}
     {chats}
     {home}
+    {takeEarly}
     onswitch={switchTo}
     ontrace={setTracing}
     onopenthread={(id) => openThread({ thread: id })}

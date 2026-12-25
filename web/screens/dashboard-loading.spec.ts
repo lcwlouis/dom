@@ -200,3 +200,79 @@ test("Today doesn't contact the owner services when the bot hasn't been claimed"
   expect(paths).not.toContain("/api/home/calendar");
   expect(paths).not.toContain("/api/goals");
 });
+
+// Chat asks for the open chat's messages beside the chat list, not after it (Chat.svelte's early read).
+const GROUP = -4001; // "Weekend crew" in the preview
+
+/** The reads of a whole page of messages, by the chat they named ("" is the owner's DM). */
+function pageReads(page: Page) {
+  const chats: string[] = [];
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.pathname !== "/api/talk" || ["after", "before", "request_id"].some(key => url.searchParams.has(key))) return;
+    chats.push(url.searchParams.get("chat") ?? "");
+  });
+  return chats;
+}
+const dmLog = (page: Page) => page.getByRole("log", { name: "Conversation with Dom" });
+const rooms = (page: Page) => page.getByRole("navigation", { name: "Chats" });
+
+test("Chat asks for the messages while the chat list is still on its way, and only once", async ({ page }) => {
+  const chats = pageReads(page);
+  let release!: () => void;
+  const held = new Promise<void>(done => { release = done; });
+  await page.route("**/api/chats/list", async route => {
+    await held;
+    await route.continue();
+  });
+  try {
+    await page.goto("/app");
+    await expect.poll(() => chats).toEqual([""]);
+    // Nothing shows until the list says who the owner is.
+    await expect(page.locator("[data-message]")).toHaveCount(0);
+  } finally { release(); }
+  await expect(dmLog(page).locator("[data-message]").first()).toBeVisible();
+  expect(chats).toEqual([""]);
+});
+
+test("Chat reads again on returning to the chat it opened with", async ({ page }) => {
+  const chats = pageReads(page);
+  await page.goto("/app");
+  await expect(dmLog(page)).toBeVisible();
+  await rooms(page).getByRole("link", { name: /Weekend crew/ }).click();
+  await expect(page.getByRole("log", { name: "Conversation in Weekend crew" })).toBeVisible();
+  await rooms(page).getByRole("link", { name: /^Dom/ }).click();
+  await expect(dmLog(page)).toBeVisible();
+  await expect.poll(() => chats).toEqual(["", String(GROUP), ""]);
+});
+
+test("Chat drops its early read when the chat list fails, and the retry reads fresh", async ({ page }) => {
+  const chats = pageReads(page);
+  await page.route("**/api/chats/list", route => route.fulfill({ status: 500, json: {} }), { times: 1 });
+  await page.goto("/app");
+  await expect(page.getByText("Couldn't open the conversation")).toBeVisible();
+  await page.getByRole("region", { name: "Your DM with Dom" }).getByRole("button", { name: "Try again" }).click();
+  await expect(dmLog(page).locator("[data-message]").first()).toBeVisible();
+  expect(chats).toEqual(["", ""]);
+});
+
+test("Chat makes its usual read when the early one fails", async ({ page }) => {
+  const chats = pageReads(page);
+  const errors: Error[] = [];
+  page.on("pageerror", error => errors.push(error));
+  let release!: () => void;
+  const held = new Promise<void>(done => { release = done; });
+  await page.route("**/api/chats/list", async route => {
+    await held;
+    await route.continue();
+  });
+  await page.route("**/api/talk*", route => route.fulfill({ status: 500, json: {} }), { times: 1 });
+  try {
+    const failed = page.waitForResponse(response => new URL(response.url()).pathname === "/api/talk");
+    await page.goto("/app");
+    expect((await failed).status()).toBe(500);
+  } finally { release(); }
+  await expect(dmLog(page).locator("[data-message]").first()).toBeVisible();
+  expect(chats).toEqual(["", ""]);
+  expect(errors).toEqual([]);
+});

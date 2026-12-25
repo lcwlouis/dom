@@ -6,7 +6,7 @@
   import Route from "@lucide/svelte/icons/route";
   import X from "@lucide/svelte/icons/x";
   import { tick, untrack } from "svelte";
-  import type { ChatList, ChatListItem, ChatsData, ChatSummary } from "$lib/api";
+  import type { ChatList, ChatListItem, ChatsData, ChatSummary, TalkData } from "$lib/api";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import ChatInfo from "$lib/components/chat/ChatInfo.svelte";
   import { chatHref } from "$lib/components/chat/ChatList.svelte";
@@ -43,6 +43,7 @@
     sideFrom,
     chats,
     home,
+    takeEarly,
     onswitch,
     ontrace,
     onopenthread,
@@ -69,6 +70,7 @@
     sideFrom: number | null;
     chats: ChatsData | null;
     home: ChatSummary | null;
+    takeEarly: (path: string) => Promise<TalkData> | undefined;
     onswitch: (chat: ChatListItem, event: MouseEvent) => void;
     ontrace: (value: boolean) => void;
     onopenthread: (id: number) => void;
@@ -333,6 +335,7 @@
             {turn}
             {title}
             {owner}
+            {takeEarly}
             header={talkBar}
             {onstate}
             {onsettled}
