@@ -66,12 +66,15 @@
     destination,
     tab,
     embedded = false,
+    showEmpty,
     only = null,
     onqueue,
   }: {
     destination: Destination;
     tab?: Tab;
     embedded?: boolean;
+    /** Show the empty-queue StatusNote even when `embedded` hides the header and tabs (New Look's standalone Review tab). */
+    showEmpty?: boolean;
     only?: ReviewKind | null;
     onqueue?: (counts: Record<ReviewKind, number>) => void;
   } = $props();
@@ -101,6 +104,7 @@
   const fromWorld = asked.get("from") === "world";
   function talk(about: SoulFile) {
     guard(() => {
+      fileTicket++;
       talkAbout = about;
       talking = true;
     });
@@ -183,7 +187,10 @@
     if (pane.getBoundingClientRect().top < 0) pane.scrollIntoView({ block: "start", behavior: "instant" });
   }
 
+  let fileTicket = 0;
+
   async function openFile(path: string) {
+    const ticket = ++fileTicket;
     open = path;
     talking = false;
     reveal();
@@ -191,10 +198,13 @@
     fileError = "";
     saveError = "";
     try {
-      file = await getJSON<MemoryFile>(`/api/memory/file?file=${encodeURIComponent(path)}`);
-      draft = file.content;
+      const loaded = await getJSON<MemoryFile>(`/api/memory/file?file=${encodeURIComponent(path)}`);
+      if (ticket !== fileTicket || open !== path) return;
+      file = loaded;
+      draft = loaded.content;
       view = "preview"; // preview by default; Edit is one tap away
     } catch (error) {
+      if (ticket !== fileTicket || open !== path) return;
       fileError = error instanceof Error ? error.message : "Unknown error";
     }
   }
@@ -237,6 +247,7 @@
   let coreBusy = $state(false);
 
   async function openCore() {
+    const ticket = ++fileTicket;
     open = CORE;
     talking = false;
     reveal();
@@ -244,8 +255,11 @@
     fileError = "";
     coreError = "";
     try {
-      core = await getJSON<CoreMemories>("/api/memory/core");
+      const loaded = await getJSON<CoreMemories>("/api/memory/core");
+      if (ticket !== fileTicket || open !== CORE) return;
+      core = loaded;
     } catch (error) {
+      if (ticket !== fileTicket || open !== CORE) return;
       coreError = error instanceof Error ? error.message : "Unknown error";
     }
   }
@@ -256,7 +270,12 @@
     if (coreBusy) return;
     coreBusy = true;
     try {
-      const current = await getJSON<MemoryFile>(`/api/memory/file?file=${encodeURIComponent(item.file)}`);
+      const current = await getJSON<MemoryFile>(`/api/memory/file?file=${encodeURIComponent(item.file)}`).catch((error: unknown) => {
+        const detail = error instanceof Error && error.message ? ` (${error.message})` : "";
+        toast.show("error", `Couldn't read ${labelOf(item.file)}${detail}. Try again.`);
+        return null;
+      });
+      if (!current) return;
       const lines = current.content.split("\n");
       // The exact line when the API gives it: two pinned lines can share their text and differ only in their tags.
       const at = item.raw !== undefined
@@ -273,7 +292,7 @@
       await refreshHealth();
       core = await getJSON<CoreMemories>("/api/memory/core");
     } catch {
-      // send() toasts the reason; a failed read shows on the next try
+      // send() reports save failures. A later visit refreshes the list if the reload failed.
     } finally {
       coreBusy = false;
     }
@@ -683,7 +702,7 @@
             {/each}
           </ul>
         {/if}
-        {#if !embedded && !memory.imports.length && !edits.length && !reminders.length && !memory.organizing && !results}
+        {#if (showEmpty ?? !embedded) && !memory.imports.length && !edits.length && !reminders.length && !memory.organizing && !results}
           <StatusNote title="Nothing waits for you" detail="Memory edits, imports, imported reminders and facts Dom is unsure about land here for your yes or no." />
         {/if}
         </div>

@@ -44,7 +44,7 @@
 {#if !props.embedded && props.tab?.id === "review"}
   <PageHeader kicker="Review" title={props.destination.label} />
   <LibraryTabs destination={props.destination} tab={props.tab} />
-  <MemoryClassic {...props} embedded />
+  <MemoryClassic {...props} embedded showEmpty />
 {:else if browse && !failed}
   <PageHeader kicker="Memory" title={props.destination.label} />
   <LibraryTabs destination={props.destination} tab={props.tab} />

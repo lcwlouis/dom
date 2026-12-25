@@ -32,19 +32,34 @@
   let world = $state<WorldData | null>(remembered("/api/world")); // the last visit's, while a fresh read runs
   let failed = $state("");
   let busy = $state(false);
-  // The sheet's editor: `draft` is null while the sheet is only shown.
+  // Keep the base of the edit even when a world refresh brings back a newer sheet.
   let draft = $state<string | null>(null);
+  let sheetBase = $state<{ content: string; version: string } | null>(null);
+  let sheetConflict = $state("");
   let newName = $state("");
   let newNote = $state("");
   let adding = $state(false);
   let places = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
-    dirty = (draft !== null && draft !== world?.sheet.content) || !!(newName.trim() || newNote.trim());
+    dirty = (draft !== null && draft !== sheetBase?.content) || !!(newName.trim() || newNote.trim());
   });
 
+  function beginSheetEdit() {
+    if (!world) return;
+    draft = world.sheet.content;
+    sheetBase = { content: world.sheet.content, version: world.sheet.version };
+    sheetConflict = "";
+  }
+
+  function discardSheet() {
+    draft = null;
+    sheetBase = null;
+    sheetConflict = "";
+  }
+
   async function startEditing(target: "sheet" | "place") {
-    if (target === "sheet") draft = world?.sheet.content ?? "";
+    if (target === "sheet") beginSheetEdit();
     else adding = true;
     await tick();
     document.getElementById(target === "sheet" ? "world-sheet" : "new-place-name")?.focus();
@@ -54,15 +69,17 @@
 
   setMemoryTags(() => ({ chats: {}, entities: world?.sheet.entities ?? {} }));
 
-  async function load() {
+  async function load(): Promise<boolean> {
     try {
       world = await getJSON<WorldData>("/api/world", undefined, { keep: true });
       failed = "";
+      return true;
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
+      return false;
     }
   }
-  onMount(load);
+  onMount(() => { void load(); });
 
   /** One write at a time; the answer replaces the page's data. A refusal toasts its reason and leaves the page as it was. */
   async function write(path: string, body: object, done: string): Promise<boolean> {
@@ -80,18 +97,34 @@
   }
 
   async function saveSheet() {
-    if (!world || draft === null || busy) return;
+    if (!world || draft === null || sheetBase === null || busy) return;
     busy = true;
     try {
       const saved = await send<{ message: string; content: string; version: string; entities: Record<string, string> }>(
         "/api/memory/save",
-        { file: world.sheet.file, version: world.sheet.version, content: draft },
+        { file: world.sheet.file, version: sheetBase.version, content: draft },
       );
       world = { ...world, sheet: { ...world.sheet, content: saved.content, version: saved.version, entities: saved.entities } };
-      draft = null;
+      discardSheet();
       toast.show("ok", "Saved the sheet.");
     } catch (error) {
-      if (error instanceof ApiError && error.status === 409) await load(); // it changed under us: show the current text
+      if (error instanceof ApiError && error.status === 409) {
+        sheetConflict = error.message;
+        await load(); // refresh the server state and keep the edit based on its original version
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function reloadSheetDraft() {
+    if (busy) return;
+    busy = true;
+    try {
+      if (await load()) beginSheetEdit();
+      else {
+        toast.show("error", "Couldn't reload the life sheet. Try again.");
+      }
     } finally {
       busy = false;
     }
@@ -221,6 +254,12 @@
           <p class="mt-2 text-sm text-muted-foreground">
             {visibleLength(draft).toLocaleString("en-US")} of {world.sheet.limit?.toLocaleString("en-US")} characters, not counting tags.
           </p>
+          {#if sheetConflict}
+            <div role="alert" class="mt-3 rounded-lg border border-coral/45 bg-coral-tint px-3.5 py-3 text-sm text-coral">
+              <p>{sheetConflict}</p>
+              <Button variant="outline" size="sm" class="mt-2" disabled={busy} onclick={reloadSheetDraft}>Discard my edit and reload</Button>
+            </div>
+          {/if}
         {:else if world.sheet.content.trim()}
           <Markdown file text={world.sheet.content} class="text-[0.95rem]" />
         {:else}
@@ -236,9 +275,9 @@
         <Card.Footer class="gap-2">
           {#if draft !== null}
             <Button onclick={saveSheet} disabled={busy}>Save sheet</Button>
-            <Button variant="outline" onclick={() => (draft = null)} disabled={busy}>Discard</Button>
+            <Button variant="outline" onclick={discardSheet} disabled={busy}>Discard</Button>
           {:else}
-            <Button variant="outline" onclick={() => (draft = world?.sheet.content ?? "")}>
+            <Button variant="outline" onclick={beginSheetEdit}>
               <Pencil aria-hidden="true" /> Edit sheet
             </Button>
           {/if}

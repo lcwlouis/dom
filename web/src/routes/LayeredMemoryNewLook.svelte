@@ -105,10 +105,17 @@
     return () => { generation++; };
   });
 
-  // ?fact=<id> (a search hit) opens that fact's drawer over its page.
+  // ?fact=<id> (a search hit) opens that fact's drawer over its page, once per link.
   const askedFact = $derived(view === "page" && asked.get("fact") ? Number(asked.get("fact")) : null);
+  let followed = "";
   $effect(() => {
-    if (askedFact && page?.page.id === pageId) untrack(() => (factId = askedFact));
+    if (!askedFact || files) {
+      followed = "";
+      return;
+    }
+    if (page?.page.id !== pageId || followed === route.search) return;
+    followed = route.search;
+    untrack(() => (factId = askedFact));
   });
 
   const open = (fact: Fact) => (factId = fact.id);
@@ -147,8 +154,15 @@
   </PageHeader>
   <LibraryTabs {destination} {tab} />
 
-  {#if failed}
-    <StatusNote tone="error" title="Couldn't load Dom's memory" detail={`Dom's dashboard answered: ${failed}.`} />
+  {#if loaded && failed}
+    <StatusNote tone="error" class="mb-4" title="Couldn't refresh Dom's memory" detail={`Dom's dashboard answered: ${failed}.`}>
+      <Button variant="outline" size="sm" onclick={load}>Try again</Button>
+    </StatusNote>
+  {/if}
+  {#if loaded === null && failed}
+    <StatusNote tone="error" title="Couldn't load Dom's memory" detail={`Dom's dashboard answered: ${failed}.`}>
+      <Button variant="outline" onclick={load}>Try again</Button>
+    </StatusNote>
   {:else if loaded === null}
     <Skeleton shape="panels" count={3} />
   {:else if view === "overview" && overview}

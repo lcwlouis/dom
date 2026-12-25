@@ -48,7 +48,9 @@
   let pasted = $state("");
   let file = $state<File | null>(null);
   let fileInput = $state<HTMLInputElement | null>(null);
-  let checked = $state<ImportParsed | null>(null); // the preview of the answer as it is now
+  type ImportBody = { filename: string; data: string };
+  let checked = $state<{ parsed: ImportParsed; body: ImportBody } | null>(null);
+  let revision = 0; // an edit invalidates any preview still in flight
   let working = $state<"" | "checking" | "importing">("");
   let error = $state("");
   let done = $state<ImportParsed | null>(null);
@@ -60,14 +62,17 @@
 
   // Anything that changes the answer makes the check stale.
   function changed() {
+    revision++;
     checked = null;
     error = "";
     announced = "";
+    if (working === "checking") working = "";
   }
 
   // Closing after an import starts the next one afresh; closing before keeps what was pasted.
   $effect(() => {
     if (!open && done) {
+      revision++;
       done = null;
       checked = null;
       pasted = "";
@@ -76,45 +81,51 @@
     }
   });
 
-  async function answerBody(): Promise<{ filename: string; data: string } | null> {
-    const bytes = mode === "paste" ? new TextEncoder().encode(pasted) : new Uint8Array(await file!.arrayBuffer());
+  async function answerBody(): Promise<{ body: ImportBody } | { error: string }> {
+    const upload = mode === "paste" ? null : file;
+    const bytes = upload ? new Uint8Array(await upload.arrayBuffer()) : new TextEncoder().encode(pasted);
     if (bytes.length > limits.max_bytes) {
-      error = `The answer must be ${Math.round(limits.max_bytes / 1024 / 1024)} MB or smaller.`;
-      return null;
+      return { error: `The answer must be ${Math.round(limits.max_bytes / 1024 / 1024)} MB or smaller.` };
     }
     let binary = "";
     for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
     // A pasted answer goes as a .txt file, so it meets the same checks as an uploaded one.
-    return { filename: mode === "paste" ? "pasted.txt" : file!.name, data: btoa(binary) };
+    return { body: { filename: upload?.name ?? "pasted.txt", data: btoa(binary) } };
   }
 
   async function check() {
     if (!ready || working) return;
+    const current = revision;
     error = "";
     working = "checking";
     try {
-      const body = await answerBody();
-      if (body) {
-        checked = await send<ImportParsed>("/api/memory/import-preview", body, { quiet: true });
-        const left = skipped(checked).length;
-        announced = `${checked.facts.length ? `${plural(checked.facts.length, "new fact", "new facts")} to add` : "Nothing new to import"}${left ? `, some left out` : ""}. See step 3.`;
-        // The result lands below the button, often off-screen on a phone: bring its step up and start there.
-        void reveal("import-step-3", "start");
+      const encoded = await answerBody();
+      if (current !== revision) return;
+      if ("error" in encoded) {
+        error = encoded.error;
+        return;
       }
+      const parsed = await send<ImportParsed>("/api/memory/import-preview", encoded.body, { quiet: true });
+      if (current !== revision) return;
+      checked = { parsed, body: encoded.body };
+      const left = skipped(parsed).length;
+      announced = `${parsed.facts.length ? `${plural(parsed.facts.length, "new fact", "new facts")} to add` : "Nothing new to import"}${left ? `, some left out` : ""}. See step 3.`;
+      // The result lands below the button, often off-screen on a phone: bring its step up and start there.
+      void reveal("import-step-3", "start");
     } catch (failure) {
+      if (current !== revision) return;
       error = failure instanceof ApiError ? failure.message : "Couldn't read that answer.";
     } finally {
-      working = "";
+      if (current === revision) working = "";
     }
   }
 
   async function run() {
-    if (!checked?.facts.length || working) return;
+    if (!checked?.parsed.facts.length || working) return;
+    const { body } = checked;
     error = "";
     working = "importing";
     try {
-      const body = await answerBody();
-      if (!body) return;
       const answer = await send<{ message: string; result: ImportParsed } & MemoryWaiting>(
         "/api/memory/import",
         { service, ...body },
@@ -224,7 +235,7 @@
 {/snippet}
 
 {#snippet review()}
-  {@const parsed = checked!}
+  {@const parsed = checked!.parsed}
   {#if parsed.facts.length}
     <p class="text-sm">
       <span class="font-medium">{plural(parsed.facts.length, "new fact", "new facts")}</span> will wait for your review. Nothing is saved

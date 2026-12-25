@@ -38,29 +38,45 @@
   let failed = $state("");
   let factId = $state<number | null>(null);
 
+  let generation = 0;
   async function load() {
+    const current = ++generation;
     try {
       if (view === "overview") {
-        overview = await memory.overview();
-        shell.inbox = overview.inbox;
+        const result = await memory.overview();
+        if (current !== generation) return;
+        overview = result;
+        shell.inbox = result.inbox;
       } else if (view === "page" && pageId) {
-        page = await memory.page(pageId);
+        const result = await memory.page(pageId);
+        if (current !== generation) return;
+        page = result;
       } else if (view === "inbox") {
-        inbox = await memory.inbox();
-        shell.inbox = inbox.items.filter((item) => item.state !== "refused").length;
+        const result = await memory.inbox();
+        if (current !== generation) return;
+        inbox = result;
+        shell.inbox = result.items.filter((item) => item.state !== "refused").length;
       } else if (view === "dom") {
-        life = await memory.dom();
+        const result = await memory.dom();
+        if (current !== generation) return;
+        life = result;
       }
       failed = "";
     } catch (error) {
+      if (current !== generation) return;
       failed = error instanceof Error ? error.message : "Unknown error";
     }
   }
   $effect(() => {
+    failed = "";
     if (files) return;
     void view;
     void pageId;
+    if (view === "page" && pageId && untrack(() => page?.page.id !== pageId)) {
+      page = untrack(() => memory.last.page(pageId));
+    }
     untrack(load);
+    return () => { generation++; };
   });
 
   // ?fact=<id> (a search hit) opens that fact's drawer over its page.
