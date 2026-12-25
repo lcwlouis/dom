@@ -30,7 +30,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from dom.config import Config, _read_dotenv, set_dotenv, set_dotenv_many
+from dom.config import _ENV_VALUE, Config, _read_dotenv, set_dotenv, set_dotenv_many
 from dom.notice import dashboard_url, send_notice
 
 if TYPE_CHECKING:
@@ -48,7 +48,6 @@ _HKDF_SALT = b"dom-secret-store-v1"
 _NAMESPACE_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _KEY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
-_ENV_VALUE_RE = re.compile(r"^[\x21-\x7e]{1,512}$")
 _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+={0,2}$")
 
 SECRET_REQUEST_TTL = timedelta(minutes=15)
@@ -713,7 +712,7 @@ class SecretRequests:
         clean_username = ""
         if target == "env":
             _validate_requestable_env_key(target_key, app.config)
-            if not isinstance(value, str) or not _ENV_VALUE_RE.fullmatch(value):
+            if not isinstance(value, str) or not _ENV_VALUE.fullmatch(value):
                 raise ValueError("An .env value must be 1 to 512 printable ASCII characters with no spaces.")
         elif target == "login":
             from dom.desktop.permissions import normalize_site

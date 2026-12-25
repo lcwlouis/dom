@@ -196,15 +196,25 @@ def stage_deletion(
     return archive
 
 
+def _manifest(folder: Path) -> dict | None:
+    """A deletion folder's manifest, or None when it is missing, unreadable or not an object."""
+    path = folder / MANIFEST_FILE
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _archive_time(folder: Path) -> datetime:
-    manifest_path = folder / MANIFEST_FILE
-    if manifest_path.is_file():
+    data = _manifest(folder)
+    if data is not None and isinstance(data.get("deleted_at"), str):
         try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and isinstance(data.get("deleted_at"), str):
-                dt = datetime.fromisoformat(data["deleted_at"])
-                return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-        except (OSError, ValueError):
+            dt = datetime.fromisoformat(data["deleted_at"])
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
             pass
     return datetime.fromtimestamp(folder.stat().st_mtime, tz=timezone.utc)
 
@@ -257,15 +267,7 @@ async def recover_deletions(home: Path, store: Store, *, now: datetime | None = 
                 continue
             if _read_state(folder) == "committed":
                 continue
-            manifest_path = folder / MANIFEST_FILE
-            manifest = None
-            if manifest_path.is_file():
-                try:
-                    loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        manifest = loaded
-                except (OSError, ValueError):
-                    manifest = None
+            manifest = _manifest(folder)
             if manifest is None:
                 files_dir = folder / "files"
                 if not files_dir.exists() or not any(files_dir.iterdir()):

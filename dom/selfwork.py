@@ -295,8 +295,8 @@ def _said(*blocks: str) -> list[str]:
     return [html.unescape(body) for block in blocks for body in _MESSAGE.findall(block)]
 
 
-def _clip(text: str, limit: int | None) -> str:
-    return text if limit is None or len(text) <= limit else text[:max(limit - 1, 0)] + "…"
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
 def task_files(home: Path, public_id: str) -> Path:

@@ -287,7 +287,6 @@ class Rig:
     usage: Tally
     app: App | None = None
     running: bool = False
-    quiet: Callable[[], Awaitable[str | None]] | None = None  # why the run must stop, or None
     spend_blocked: Callable[[], Awaitable[bool]] | None = None  # whether Dom's own spend caps hold paid calls back
     deadline: float = 0.0
     paying: bool = False  # a paid check is running: each request it makes on `http` is charged against the cap first
@@ -703,7 +702,7 @@ async def run(
     started = time.monotonic()
     client = http or httpx.AsyncClient()
     rig = Rig(
-        config, Path(home), client, Tally(usage), app, running, quiet, spend_blocked, deadline=started + TIME_CAP_SECONDS,
+        config, Path(home), client, Tally(usage), app, running, spend_blocked, deadline=started + TIME_CAP_SECONDS,
         awake=asleep,
     )
 

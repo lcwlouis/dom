@@ -745,9 +745,7 @@ class FollowUps:
                         )
                 except ModelCallSkipped:
                     return None
-                if actions.no_response or not actions.bubbles:
-                    return "Dom chose not to ask after all"
-                if scope == "group" and actions.private:
+                if actions.no_response or not actions.bubbles or (scope == "group" and actions.private):
                     return "Dom chose not to ask after all"
                 # The gist was clear of what the owner turned down here (`_decide`); what he wrote may still stray into it.
                 if await self._rated_since(item):
@@ -836,12 +834,6 @@ class FollowUps:
             for key in [SENT_COUNT + suffix] + ([] if owner_dm else [STARTED])
         }
 
-    async def _count(self, chat: int, msg_id: int, *, first: bool) -> None:
-        """A follow-up's message went out: it is his last message there (no double-texting), and the first one counts
-        against the day's budgets (§3.3)."""
-        values = {self._last_key(chat): str(msg_id), **(await self._budgets(chat) if first else {})}
-        await self.store.kv_set_many(values)
-
     async def _file_for_preview(self, item: dict, actions: Actions, latest: tuple | None) -> str | None:
         """From a group to their own DM, what Dom wrote goes the way everything he carries between chats goes (spec
         decision 5): the owner is shown it in his DM with Cancel and Don't do that, and it goes out after his undo window
@@ -887,10 +879,13 @@ class FollowUps:
 
     async def delivered(self, item: dict, msg_id: int) -> None:
         """A follow-up carried to someone's DM went out (dom.cross_chat's `on_sent`): count it as one he sent himself.
-        The delivery settles the item itself (dom.store's `_follow_delivery`)."""
+        It is his last message there (no double-texting), and only its first message counts against the day's budgets
+        (§3.3). The delivery settles the item itself (dom.store's `_follow_delivery`)."""
+        chat = item["target_chat_id"]
         first = item["id"] not in self._counted
         self._counted.add(item["id"])
-        await self._count(item["target_chat_id"], msg_id, first=first)
+        values = {self._last_key(chat): str(msg_id), **(await self._budgets(chat) if first else {})}
+        await self.store.kv_set_many(values)
 
     async def offer(self, chat_id: int, scope: Scope, newest: StoredMessage | None) -> list[dict]:
         """The follow-up a reply turn in this chat may weave in, if any (§3.3, "a natural moment"): at most one, only
@@ -1028,14 +1023,22 @@ class FollowUps:
             item["gist"], labels[0] if labels else "someone", message.text, _local(message.created_at, self.tz),
             window, _local(self.now().isoformat(), self.tz), where, dm,
         )
+        return await self._guarded_decide(
+            client, chat_id, state, questions(lessons, private), "could not ask Jev about follow-up %s", item["id"])
+
+    async def _guarded_decide(
+        self, client: JevClient, chat_id: int | None, state: str, asked: dict, failed: str, subject: object,
+    ) -> dict | None:
+        """Jev's answers to `asked` under `chat_id`'s spend rules, or None when that chat may not be spent on or Jev
+        gave none. `failed` is the log line for an unexpected error, `subject` what it was about."""
         try:
             with model_request("guard", chat_id, partial(self.dispatch.model_allowed, chat_id)):
                 await check_model_allowed()
-                return await client.decide(state, questions(lessons, private))
+                return await client.decide(state, asked)
         except (JevUnavailable, ModelCallSkipped):
             return None
         except Exception:
-            log.exception("could not ask Jev about follow-up %s", item["id"])
+            log.exception(failed, subject)
             return None
 
     # ---- the canary (§3.2) ---------------------------------------------------------------------------------------
@@ -1074,16 +1077,9 @@ class FollowUps:
         state = decision_state(case["gist"], case["who"], case["said"], case["said_at"], since or "(nothing yet)",
                                case["now"], case["where"] + (PRIVATE_WHERE if private else ""),
                                "(nothing yet)" if private else None)
-        try:
-            owner = self.app.owner_id
-            with model_request("guard", owner, partial(self.dispatch.model_allowed, owner)):
-                await check_model_allowed()
-                return await client.decide(state, questions(case.get("lessons", []), private))
-        except (JevUnavailable, ModelCallSkipped):
-            return None
-        except Exception:
-            log.exception("follow-up canary case %s failed", case["id"])
-            return None
+        return await self._guarded_decide(
+            client, self.app.owner_id, state, questions(case.get("lessons", []), private),
+            "follow-up canary case %s failed", case["id"])
 
     async def daily_canary(self) -> None:
         """Run the canary once a day while follow-ups are on or in shadow. Each run's outcome goes to the log; a case

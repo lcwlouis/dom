@@ -23,6 +23,7 @@ from dom.home import Home, _split_journal
 from dom.knowledge import LAYERED_FILE, KnowledgeIndex
 from dom.memory import migrate
 from dom.models import media_label
+from dom.notice import one_line
 from dom.store import Store
 from dom.store.store import recency_weight
 
@@ -52,11 +53,6 @@ def _line(role: str, media_json: str | None, text: str) -> str:
     """A message from a chat that isn't the owner's DM: media Dom made shows only its kind, as on Talk, Chats and
     Home; anything else is one short line."""
     return media_label(role, media_json) or one_line(text, PREVIEW)
-
-
-def one_line(text: str, limit: int) -> str:
-    line = " ".join((text or "").split())
-    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
 
 
 def _tokens(query: str) -> list[str]:
@@ -226,12 +222,11 @@ async def search_all(
 
     if knowledge is not None:
         indexed = await knowledge.search(query, requester_chat_id=owner, owner=True, mode=mode, limit=PER_KIND * 2)
-        seen_chat = {(hit.ref, hit.text, hit.at) for hit in result["chat"]}
+        seen = {(hit.kind, hit.ref, hit.text, hit.at) for hit in (*result["chat"], *result["memory"])}
         media = await store.message_media([
             hit.message_id for hit in indexed
             if hit.message_id is not None and hit.source_chat is not None and hit.source_chat != str(owner)
         ])
-        seen_memory = {(hit.ref, hit.text, hit.at) for hit in result["memory"]}
         pages = await _fact_pages(store, indexed) if layered else {}
         for hit in indexed:
             # Only a meaning search's blended score means the same from one search to the next.
@@ -241,17 +236,9 @@ async def search_all(
                     continue  # gone since the index refreshed, or layered memory is off
                 text = hit.text if whole_notes else one_line(hit.text, SNIPPET)
                 item = Hit("memory", page[1], text, fact_ref(page[0], hit.memory_fact_id), hit.at, **scored)
-                key = (item.ref, item.text, item.at)
-                if key not in seen_memory:
-                    result["memory"].append(item)
-                    seen_memory.add(key)
             elif hit.file:
                 text = hit.text if whole_notes else one_line(hit.text, SNIPPET)
                 item = Hit("memory", hit.file, text, hit.file, hit.at, **scored)
-                key = (item.ref, item.text, item.at)
-                if key not in seen_memory:
-                    result["memory"].append(item)
-                    seen_memory.add(key)
             elif hit.source_chat is not None:
                 mine = hit.source_chat == str(owner)
                 item = Hit(
@@ -259,10 +246,12 @@ async def search_all(
                     hit.text if mine else _line(*media.get(hit.message_id, ("", None)), hit.text),
                     hit.source_chat, hit.at, full=mine, **scored,
                 )
-                key = (item.ref, item.text, item.at)
-                if key not in seen_chat:
-                    result["chat"].append(item)
-                    seen_chat.add(key)
+            else:
+                continue
+            key = (item.kind, item.ref, item.text, item.at)
+            if key not in seen:
+                result[item.kind].append(item)
+                seen.add(key)
     result["brief"], result["skill"] = found_briefs, found_skills
 
     result["reminder"] = [

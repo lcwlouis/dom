@@ -21,6 +21,16 @@ def aware(value: str) -> datetime:
     return instant if instant.tzinfo else instant.replace(tzinfo=timezone.utc)
 
 
+def aware_or_none(value: str | None) -> datetime | None:
+    """`aware`, or None for a missing or unreadable stamp."""
+    if not value:
+        return None
+    try:
+        return aware(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def owner_zone(config: Config) -> ZoneInfo:
     """The configured timezone. An unknown name raises, as `ZoneInfo` does, rather than quietly meaning UTC."""
     return ZoneInfo(config.timezone)

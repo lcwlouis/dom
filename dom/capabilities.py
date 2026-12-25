@@ -178,8 +178,7 @@ async def media_model_gaps(app: App) -> list[str]:
     """What the media model is set up to describe but its own input types say it cannot. The sheet claims each kind from
     the settings alone; what a model takes comes from its probe or model list, which move, so the correction goes in
     the turn note and the cached prefix stays put. Nothing is said while that is unknown."""
-    native = getattr(getattr(app, "dispatch", None), "native", None)
-    takes = await native.described_by_media_model() if native is not None else None
+    takes = await app.dispatch.native.described_by_media_model()
     if takes is None:
         return []
     speech = getattr(app.media_describer, "stt", None) is not None
@@ -220,7 +219,7 @@ async def sheet(app: App, scope: Scope, tools: list[Tool]) -> str:
                      ".docx or .pdf file you write and send here, not a chat reply. Say only what the owner told you, and put [phone] or "
                      "the like where something is missing")
         # Only while sharing is on with a chat turned on: it flips rarely, so the cached prefix stays stable (PAC §6.3).
-        if (active := getattr(app, "active_context", None)) is not None and (line := active.capability_line()):
+        if line := app.active_context.capability_line():
             lines.append(line)
     lines.append("cannot see read receipts, see deleted messages, or read chats he isn't in")
     return "<capabilities>\n" + "\n".join(lines) + "\n</capabilities>"
@@ -237,10 +236,7 @@ async def google_line(app: App) -> str:
     about connecting Google go stale (R2-3: "connected back in Nov" while no client was set up), so this says so."""
     from dom.google import CLIENT_ID_ENV, CLIENT_SECRET_ENV, allows
 
-    google = getattr(app, "google", None)
-    if google is None:
-        return ""
-    state = await google.state()
+    state = await app.google.state()
     if not all(app.config.secret(name) for name in (CLIENT_ID_ENV, CLIENT_SECRET_ENV)):
         why = "not set up (no Google client yet)"  # a stored connection can't refresh or call without its client
     elif on := [part for name, part in GOOGLE_PARTS.items() if allows(state, name)]:
@@ -261,7 +257,7 @@ async def live(app: App, scope: Scope, chat_id: int, *, tools: list[Tool], tool_
         lines.append("tools this turn: none, so answer in words only")
     elif here := [tool.name for tool in tools if scope in tool.scopes and tool.live]:
         lines.append("tools available now besides those above: " + ", ".join(here))
-    native = getattr(getattr(getattr(app, "dispatch", None), "native", None), "last", None) or ()
+    native = app.dispatch.native.last or ()
     if seen := [name for kind, name in NATIVE_NAMES.items() if kind in native]:
         lines.append("his chat model takes as it is, without a description: " + ", ".join(seen))
     if (missing := await media_model_gaps(app)):

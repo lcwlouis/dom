@@ -1734,9 +1734,8 @@ class Config(BaseModel):
     def model_endpoints(self) -> Iterator[tuple[str, ProviderEndpoint]]:
         for name, endpoint in self.models.items():
             yield name, endpoint
-            if name in FALLBACK_ROLES:
-                for index, provider in enumerate(endpoint.fallbacks):
-                    yield f"{name}.fallbacks[{index}]", provider
+            for index, provider in enumerate(endpoint.fallbacks):
+                yield f"{name}.fallbacks[{index}]", provider
 
     @property
     def leak_cutoff(self) -> float | None:
@@ -1848,7 +1847,6 @@ def set_dotenv_many(
                 for name, value in updates.items():
                     if not placed[name] and value is not None:
                         kept.append(f"{name}={value}")
-                        placed[name] = True
                 prior_mode = stat.S_IMODE(path.stat().st_mode) if old is not None else None
                 mode = 0o600 if private or prior_mode is None else prior_mode
                 if private and old is not None and all(_read_dotenv(path).get(name) == value for name, value in updates.items()):

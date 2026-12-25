@@ -19,6 +19,7 @@ from xml.sax.saxutils import escape
 
 from dom import window
 from dom.active_context.db import iso
+from dom.notice import one_line
 from dom.store.store import _xml_attr
 
 if TYPE_CHECKING:
@@ -61,14 +62,9 @@ def telegram_thread(thread_id: int | None) -> int | None:
     return thread_id if thread_id is not None and thread_id > 0 else None
 
 
-def _one_line(text: str, limit: int) -> str:
-    line = " ".join(text.split())
-    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
-
-
 def title_from(text: str) -> str:
     """A side thread's name from the message it started from: its start, on one line."""
-    return _one_line(text, TITLE_CHARS) or NEUTRAL_TITLE
+    return one_line(text, TITLE_CHARS) or NEUTRAL_TITLE
 
 
 _MADE = {"voice": "voice note", "video_note": "video note", "special": "video", "photo": "photo"}
@@ -100,7 +96,7 @@ def readable(store: Store, chat_id: int, message: StoredMessage | None) -> Store
 def quoted(anchor: StoredMessage) -> str:
     """The anchor on one line, as a new topic quotes it: a made media by what it is, not its script."""
     made = _made_media(anchor)
-    return f"(a {made})" if made is not None else _one_line(anchor.text, LINE_CHARS)
+    return f"(a {made})" if made is not None else one_line(anchor.text, LINE_CHARS)
 
 
 def anchor_title(store: Store, chat_id: int, anchor: StoredMessage | None) -> str:
@@ -193,7 +189,7 @@ async def create(
 ) -> SideThread:
     """A new side thread. Without `thread_id` it is a reply chain with the chat's next negative id; with one it is that
     private chat's topic, kept as it is if already known."""
-    name = _one_line(title, 128) or NEUTRAL_TITLE
+    name = one_line(title, 128) or NEUTRAL_TITLE
     row = await store.pac_tx(
         _create, str(chat_id), name, origin, anchor_msg_id, thread_id, now or datetime.now(timezone.utc),
     )
@@ -254,7 +250,7 @@ def _line(message: StoredMessage) -> str:
     who = "you" if message.role == "assistant" else (message.sender_name or message.sender_handle or "someone")
     return (
         f"  <msg id={_xml_attr(str(message.msg_id or ''))} from={_xml_attr(who)}>"
-        f"{escape(_one_line(message.text, LINE_CHARS))}</msg>"
+        f"{escape(one_line(message.text, LINE_CHARS))}</msg>"
     )
 
 
@@ -310,7 +306,7 @@ async def main_note(store: Store, chat_id: int, now: datetime) -> str:
     items = [
         f"- {_xml_attr(row['title'])}"
         + (f" (from message {row['anchor_msg_id']})" if row["anchor_msg_id"] is not None else "")
-        + f": {escape(_one_line(row['summary'], SUMMARY_CHARS))}"
+        + f": {escape(one_line(row['summary'], SUMMARY_CHARS))}"
         for row in rows
     ]
     return (
@@ -321,6 +317,6 @@ async def main_note(store: Store, chat_id: int, now: datetime) -> str:
 
 async def keep_summary(store: Store, thread: SideThread, summary: str | None, now: datetime) -> None:
     """Dom's latest line about where the thread stands replaces the last one."""
-    line = _one_line(summary or "", SUMMARY_CHARS)
+    line = one_line(summary, SUMMARY_CHARS)
     if line:
         await set_summary(store, thread.chat_id, thread.thread_id, line, now)

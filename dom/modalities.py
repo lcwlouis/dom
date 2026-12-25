@@ -211,19 +211,13 @@ class Modalities:
         if entry is not None and entry.input is not None:
             return frozenset(entry.input) & frozenset(MODALITIES), float(self.TTL)
         raw = await self.store.kv_get(_probe_key(endpoint.base_url, endpoint.model))
-        if raw:
-            try:
-                data = json.loads(raw)
-                stamp = data.get("at")
-                if not isinstance(stamp, str):
-                    return None, float(self.TTL)
-                remaining = self.PROBE_TTL - (self._wall() - datetime.fromisoformat(stamp)).total_seconds()
-                if remaining <= 0:
-                    return None, float(self.TTL)
-                found = {kind for kind in MODALITIES if data.get(kind)}
-                return frozenset(found), remaining
-            except (ValueError, AttributeError, TypeError):
-                return None, float(self.TTL)
+        try:
+            data = json.loads(raw)  # no probe stored is a TypeError here
+            remaining = self.PROBE_TTL - (self._wall() - datetime.fromisoformat(data.get("at"))).total_seconds()
+            if remaining > 0:
+                return frozenset(kind for kind in MODALITIES if data.get(kind)), remaining
+        except (ValueError, AttributeError, TypeError):
+            pass
         return None, float(self.TTL)
 
     def forget(self, endpoint: ProviderEndpoint | None = None) -> None:

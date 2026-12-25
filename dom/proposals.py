@@ -1346,9 +1346,8 @@ class Proposals:
             return Decision(CHANGED, "changed")
 
     async def _release_preparation(self, proposal_id: int) -> None:
-        release = getattr(self.app.desktop_worker, "release_preparation", None)
-        if release is not None:
-            await release(proposal_id)
+        if self.app.desktop_worker is not None:
+            await self.app.desktop_worker.release_preparation(proposal_id)
 
     async def _decide_reviewed(self, proposal_id: int, approve: bool, revision: Revision) -> Decision:
         app = self.app

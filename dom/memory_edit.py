@@ -317,12 +317,11 @@ _REMOVAL = re.compile(
     r"shorten(?:s|ed|ing)?|strip(?:s|ped|ping)?|forget(?:s|ting)?|no longer|take[sn]? out|taking out)\b"
     r"|删|去掉|移除|不再|忘", re.IGNORECASE)  # Chinese has no word boundaries
 _ELLIPSIS = re.compile(r"(?:\u2026|\.\.\.)\Z")
-_LIST_MARK = re.compile(r"\A[ \t]*[-*][ \t]+")
 
 
 def _words_of(line: str) -> str:
     """A note line's own words: no bullet, tags or dash spelling, single spaces."""
-    return " ".join(_LIST_MARK.sub("", scrub_dashes(notes.strip_tags(line))).split())
+    return " ".join(notes.BULLET.sub("", scrub_dashes(notes.strip_tags(line))).split())
 
 
 def _unclosed(text: str) -> int:

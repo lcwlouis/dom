@@ -921,10 +921,7 @@ class ScheduledJobs:
                     described_research = verdict[3] is False
                 elif why or verdict != [True, True, True, True]:
                     log.info("scheduled job output held: output screen %s", why or "flagged the message")
-                    reason = {"unavailable": UNAVAILABLE, "undecided": UNDECIDED}.get(
-                        why, "the message may contain private details" if verdict and verdict[:2] == [True, True] and not verdict[2]
-                        else FLAGGED,
-                    )
+                    reason = UNDECIDED if why == "undecided" else UNAVAILABLE
             if not reason:
                 draft = [bubble.text for bubble in actions.bubbles]
                 if save_draft is not None and not await save_draft(draft):

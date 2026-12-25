@@ -67,16 +67,13 @@ class EmbeddingProvider:
         rows = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(rows, list) or len(rows) != len(texts):
             raise ValueError("embedding provider returned the wrong number of vectors")
-        if any(not isinstance(row, dict) or row.get("index") != index for index, row in enumerate(rows)):
-            try:
-                ordered = sorted(rows, key=lambda row: row["index"])
-            except (KeyError, TypeError):
-                raise ValueError("embedding provider returned invalid vector indices") from None
-        else:
-            ordered = rows
-        if [row.get("index") for row in ordered] != list(range(len(texts))):
+        try:  # a row that isn't an object with an index fails here
+            ordered = sorted(rows, key=lambda row: row["index"])
+        except (KeyError, TypeError):
+            raise ValueError("embedding provider returned invalid vector indices") from None
+        if [row["index"] for row in ordered] != list(range(len(texts))):
             raise ValueError("embedding provider returned invalid vector indices")
-        vectors = tuple(_vector(row.get("embedding") if isinstance(row, dict) else None) for row in ordered)
+        vectors = tuple(_vector(row.get("embedding")) for row in ordered)
         if len({len(vector) for vector in vectors}) != 1:
             raise ValueError("embedding provider returned inconsistent vector dimensions")
         return EmbeddingBatch(self.model_key, self.endpoint.model, vectors)

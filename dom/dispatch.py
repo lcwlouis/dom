@@ -581,7 +581,7 @@ class Dispatcher:
         self.jobs.register("turn-log-retention", lambda local, habits: True, self._prune_turn_log)
         self.jobs.register("trace-retention", lambda local, habits: True, self._prune_traces)
         self.jobs.register("t3-maintenance", lambda local, habits: True, self._maintain_t3)
-        self.jobs.register("t3-update", self._t3_update_due, self._check_t3_update)
+        self.jobs.register("t3-update", self._t3_update_due, lambda: app.t3.check_update())
         self.jobs.register("active-context", lambda local, habits: local.hour >= 4, lambda: app.active_context.daily())
         self.jobs.register("follow-up-canary", lambda local, habits: local.hour >= 4, lambda: self.follow_ups.daily_canary())
         self.openers = Openers(app, presence.rng)
@@ -1505,9 +1505,6 @@ class Dispatcher:
         """The T3 Code update check runs in the quiet hours, and not straight after Dom starts."""
         return self.app.t3 is not None and 4 <= local.hour < 6 and monotonic() - self._born >= 600
 
-    async def _check_t3_update(self) -> None:
-        await self.app.t3.check_update()
-
     async def _maintain_t3(self) -> None:
         if self.app.t3 is not None:
             await self.app.t3.remind()
@@ -1672,11 +1669,7 @@ class Dispatcher:
                 async with self.app.ingest_locks[second]:
                     # Keep the slots and ingest locks through both the SQLite write and in-memory cleanup.
                     migration = self._spawn(self._migrate_locked(old_chat_id, new_chat_id, title), committed=True)
-                    try:
-                        return await asyncio.shield(migration)
-                    except asyncio.CancelledError:
-                        await migration
-                        raise
+                    return await _settled(migration)
 
     async def _migrate_locked(self, old_chat_id: int, new_chat_id: int, title: str = "") -> str:
         outcome, effective_title = await self.app.store.migrate_chat(old_chat_id, new_chat_id, title=title)
@@ -2005,14 +1998,6 @@ class Dispatcher:
         except Exception:
             log.exception("could not send spend cap line in chat %s", chat_id)
 
-    async def _persist_catch_up_pending(self, chat_id: int, thread_id: int | None, pending: bool) -> None:
-        task = asyncio.create_task(self.app.store.set_catch_up_pending(chat_id, thread_id, pending))
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await task
-            raise
-
     async def _guarded_dispatch(
         self, chat_id: int, habits: Habits, waits: QueueWaits, *, background: bool = False, catch_up: bool = False,
     ) -> None:
@@ -2114,7 +2099,7 @@ class Dispatcher:
                 started_online = initial_state == "online"
                 if rest_wait_as_catch_up(catch_up=topic_catch_up or batch_catch_up, started_online=started_online):
                     for rem_tid, _, _ in unread_topics[idx + 1:]:
-                        await self._persist_catch_up_pending(chat_id, rem_tid, True)
+                        await _settled(self.app.store.set_catch_up_pending(chat_id, rem_tid, True))
                 return
 
     async def _reconcile_sends(self, chat_id: int) -> bool:
@@ -2549,12 +2534,19 @@ class Dispatcher:
         media = f" Its {cut.studio} wasn't sent either." if cut is not None and cut.studio else ""
         await self._tell_cut_off(chat_id, f"I didn't send the rest again: {why}.{media}")
 
-    async def _tell_cut_off(self, chat_id: int, what: str) -> None:
-        store = self.app.store
-        where = "your DM" if chat_id == self.app.owner_id else (
-            (await store.get_chat_auth_status(chat_id))["title"] or str(chat_id)
+    async def _chat_label(self, chat_id: int, live: IncomingMessage | None = None) -> str:
+        """A chat as an owner event names it: "your DM" for the owner's, else its live or stored title, else its id."""
+        if chat_id == self.app.owner_id:
+            return "your DM"
+        return (
+            (live.chat_title if live else "")
+            or (await self.app.store.get_chat_auth_status(chat_id))["title"]
+            or str(chat_id)
         )
-        await store.record_owner_event(f"A reply in {where} was cut off before it all went out. {what}")
+
+    async def _tell_cut_off(self, chat_id: int, what: str) -> None:
+        where = await self._chat_label(chat_id)
+        await self.app.store.record_owner_event(f"A reply in {where} was cut off before it all went out. {what}")
 
     async def _tell_owner_key_refused(self, exc: BaseException) -> None:
         """The chat model's provider refused the key, in whichever chat: the owner hears it once, not per message."""
@@ -3113,7 +3105,7 @@ class Dispatcher:
         if after.mark_read:
             await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
         if after.keep_catch_up:
-            await self._persist_catch_up_pending(chat_id, topic_thread_id, True)
+            await _settled(self.app.store.set_catch_up_pending(chat_id, topic_thread_id, True))
         return TopicResult(True, until, flood_limited=result.flood_limited)
 
     async def _window(
@@ -3595,11 +3587,7 @@ class Dispatcher:
                 )
                 if app.owner_id is not None:
                     try:
-                        where = "your DM" if chat_id == app.owner_id else (
-                            (live.chat_title if live and live.chat_title else "")
-                            or (await app.store.get_chat_auth_status(chat_id))["title"]
-                            or str(chat_id)
-                        )
+                        where = await self._chat_label(chat_id, live)
                         detail = (
                             f"sent {len(sent)} before hitting Telegram's flood limit"
                             if sent else "hit Telegram's flood limit before sending"
@@ -3831,14 +3819,8 @@ class Dispatcher:
     async def _backup_verdict(
         self, chat_id: int, text: str, title: str, media: bool, thread_id: int | None, cause: str,
     ) -> LeakVerdict:
-        """The local backup check alone ran (`_backup_held`): "held", or "local" when it let the text through."""
-        return "held" if await self._backup_held(chat_id, text, title, media, thread_id, cause) else "local"
-
-    async def _backup_held(
-        self, chat_id: int, text: str, title: str, media: bool, thread_id: int | None, cause: str,
-    ) -> bool:
-        """Whether a reply the Jev check gave no answer for (`cause` says why) is held by the local backup check
-        (`guard.backup_hold`); the owner is told why, as for any hold."""
+        """The local backup check (`guard.backup_hold`) alone ran on a reply the Jev check gave no answer for (`cause`
+        says why): "held", with the owner told why as for any hold, or "local" when it let the text through."""
         try:
             found = await guard.chat_backup_hold(self.app, chat_id, text, thread_id=thread_id)
             why = found and f"{cause}, and {found}"
@@ -3846,10 +3828,10 @@ class Dispatcher:
             why = guard.UNREADABLE
         turn_log.event("leak_backup", held=why is not None, text=text, note=why or f"{cause}; passed the backup check")
         if why is None:
-            return False
+            return "local"
         log.warning("%s in chat %s and the backup check held the reply", cause, chat_id)
         await self._tell_held(chat_id, title, text, media, why)
-        return True
+        return "held"
 
     async def _tell_held(self, chat_id: int, title: str, text: str, media: bool, unchecked: str = "") -> None:
         """Tell the owner a reply or media was held back, and why: it looked like a leak, or (`unchecked`) it couldn't
@@ -4106,14 +4088,7 @@ class Dispatcher:
         why = f"{refused_by} refused the model key" if refused_by else "no usable final answer"
         if app.owner_id is not None:
             try:
-                if chat_id == app.owner_id:
-                    where = "your DM"
-                else:
-                    where = (
-                        (live.chat_title if live and live.chat_title else "")
-                        or (await app.store.get_chat_auth_status(chat_id))["title"]
-                        or str(chat_id)
-                    )
+                where = await self._chat_label(chat_id, live)
                 await app.store.record_owner_event(f"Could not produce a reply in {where} ({why})")
             except Exception:
                 log.exception("could not record owner event for NoFinalAnswer in chat %s", chat_id)
@@ -4180,8 +4155,7 @@ class Dispatcher:
         # Tool descriptions and recent build receipts describe the same plugin versions.
         # Drop the snapshot before any model call, tool execution or final claim check.
         read_builds = scope == "owner_dm" and chat_id == app.owner_id and newest is not None and not tool_free
-        inventory = getattr(getattr(app, "plugins", None), "inventory", None)
-        async with inventory() if read_builds and inventory is not None else nullcontext():
+        async with app.plugins.inventory() if read_builds else nullcontext():
             offered_tools = await enabled_tools(app, scope)
             recent_builds = await self._recent_builds(chat_id) if read_builds else []
         tools = [] if tool_free else offered_tools

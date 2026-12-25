@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 from dom import reflection, webread
 from dom.agent import unfence
 from dom.home import Home, PrivateAccessError
+from dom.owner_time import aware_or_none
 from dom.presence import read_habits
 from dom.search import list_route
 from dom.style import DASHES
@@ -201,14 +202,6 @@ def usable(app: App) -> bool:
     )
 
 
-def _instant(raw: str | None) -> datetime | None:
-    try:
-        moment = datetime.fromisoformat(raw) if raw else None
-    except ValueError:
-        return None
-    return moment if moment is None or moment.tzinfo else moment.replace(tzinfo=timezone.utc)
-
-
 async def tick(app: App) -> None:
     """Run the job when it is due, by the clock and not by the calendar day. In the evening window (the hour before Dom
     sleeps) it runs when the last news is over `EVENING_GAP` old; outside it, a missed evening is made up once the last
@@ -220,7 +213,7 @@ async def tick(app: App) -> None:
     now = app.dispatch.now()
     local = now.astimezone(ZoneInfo(app.config.timezone))
     try:
-        tried, last = _instant(await app.store.kv_get(TRIED_KEY)), _instant(await app.store.kv_get(LAST_KEY))
+        tried, last = aware_or_none(await app.store.kv_get(TRIED_KEY)), aware_or_none(await app.store.kv_get(LAST_KEY))
         if tried is not None and now - tried < RETRY:
             return
         gap = EVENING_GAP if reflection.due(local, read_habits(app.home)) else CATCH_UP
