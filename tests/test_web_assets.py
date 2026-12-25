@@ -1,4 +1,4 @@
-"""Only successful, signed-in requests for versioned build code may be cached."""
+"""Only successful, signed-in requests for versioned build code and fonts may be cached."""
 
 import asyncio
 import gzip
@@ -11,6 +11,7 @@ from test_setup_mode import FETCH, JSON_HEADERS, client_for, dashboard, sign_in
 
 JS = "/static/app/assets/index-A1b2_C-3.js"
 CSS = "/static/app/assets/style-Xy12aBCd.css"
+FONT = "/static/app/assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2"
 CODE = b"/* a fictional dashboard */\n" * 200
 
 
@@ -20,7 +21,8 @@ def assets(tmp_path, monkeypatch):
     page = tmp_path / "static/app/index.html"
     monkeypatch.setattr(api, "APP_INDEX", page)
     for url in (JS, CSS, "/static/app/assets/main.js", "/static/other/index-A1b2_C-3.js",
-                "/static/app/assets/index-A1b2_C-3.js.map", "/static/app/assets/logo-A1b2_C-3.png"):
+                "/static/app/assets/index-A1b2_C-3.js.map", "/static/app/assets/logo-A1b2_C-3.png",
+                FONT, "/static/app/assets/plain.woff2"):
         path = tmp_path / url.lstrip("/")
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_bytes(CODE)
@@ -114,6 +116,27 @@ async def test_sign_in_logout_and_expiry_still_gate_asset_requests(dashboard, tm
         for url in (JS, "/app", "/api/shell"):
             denied = await client.get(url, headers={**FETCH, "If-None-Match": first.headers["etag"]})
             assert denied.status_code == 403 and denied.headers["cache-control"] == "no-store"
+
+
+async def test_signed_in_fonts_are_reused_and_never_gzipped(dashboard, tmp_path):
+    dom, auth, web = dashboard
+    auth.sessions = StoreSessions(dom.store, auth.dev_token)
+    gzipped = {**FETCH, "Accept-Encoding": "gzip"}
+    async with client_for(web) as client:
+        denied = await client.get(FONT, headers=gzipped)
+        assert denied.status_code == 403 and denied.headers["cache-control"] == "no-store"
+        assert (await sign_in(client, tmp_path)).status_code == 200
+        first = await client.get(FONT, headers=gzipped)
+        again = await client.get(FONT, headers={**gzipped, "If-None-Match": first.headers["etag"]})
+        assert first.status_code == 200 and first.content == CODE and again.status_code == 304
+        for reply in (first, again):
+            assert set(reply.headers["cache-control"].split(", ")) == {"private", f"max-age={31_536_000}", "immutable"}
+            assert "content-encoding" not in reply.headers
+        partial = await client.get(FONT, headers={**gzipped, "Range": "bytes=0-3"})
+        assert partial.status_code == 206 and partial.headers["cache-control"] == "no-store"
+        for url, status in ((FONT.replace("KSUi6", "KSUi7"), 404), ("/static/app/assets/plain.woff2", 200)):
+            reply = await client.get(url, headers=gzipped)
+            assert reply.status_code == status and reply.headers["cache-control"] == "no-store", url
 
 
 async def test_concurrent_loads_compress_once_and_a_changed_file_is_read_again(make_app, browser, assets, monkeypatch):
