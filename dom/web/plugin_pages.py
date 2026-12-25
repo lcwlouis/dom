@@ -702,12 +702,13 @@ def create_pages_app(pages_state: Pages) -> FastAPI:
                                                 data.get("caption", ""), data.get("name", ""))
         return JSONResponse(answer, status_code=status)
 
-    @web.post("/api/upload")
-    @web.post("/api/uploads")
-    @web.post("/api/upload/get")
-    @web.post("/api/upload/delete")
+    @web.post("/api/upload", name="upload")
+    @web.post("/api/uploads", name="list_uploads")
+    @web.post("/api/upload/get", name="get_upload")
+    @web.post("/api/upload/delete", name="delete_upload")
     async def refuse_upload(request: Request) -> Response:
-        limit = UPLOAD_BODY_BYTES if request.url.path == "/api/upload" else CALL_BODY_BYTES
+        # by the route, not the path: a root_path prefixes request.url.path
+        limit = UPLOAD_BODY_BYTES if request.scope["route"].name == "upload" else CALL_BODY_BYTES
         data = await json_body(request, limit)
         if isinstance(data, Response):
             return data

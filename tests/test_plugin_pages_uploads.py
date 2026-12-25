@@ -11,6 +11,7 @@ import tarfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 import uvicorn
 
@@ -112,6 +113,20 @@ async def test_upload_routes_keep_their_session_size_and_origin_guards(make_app,
             assert (await post(http, config, path, {"data": fits["data"] + "x"})).status_code == 413, path
         clock[0] += plugin_pages.SESSION_SECONDS
         assert (await post(http, config, "/api/uploads", {})).status_code == 404
+
+
+async def test_upload_routes_keep_their_names_and_limits_behind_a_root_path(make_app, monkeypatch):
+    _, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
+    async with client(state) as http:
+        _, config = await opened_share(http, init_data(group, FRIEND))
+    web = plugin_pages.create_pages_app(state)
+    proxied = httpx.ASGITransport(app=web, root_path="/pages")
+    async with httpx.AsyncClient(transport=proxied, base_url=ORIGIN) as http:
+        body = {"data": "x" * plugin_pages.CALL_BODY_BYTES}  # over the small limit, within /api/upload's
+        for path, status in zip(UPLOAD_ROUTES, (403, 413, 413, 413)):
+            assert (await post(http, config, "/pages" + path, body)).status_code == status, path
+    names = ("upload", "list_uploads", "get_upload", "delete_upload")
+    assert tuple(web.url_path_for(name) for name in names) == UPLOAD_ROUTES
 
 
 async def test_refused_uploads_count_against_the_pages_call_limit(make_app, monkeypatch):
