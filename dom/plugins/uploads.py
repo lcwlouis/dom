@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import shutil
 import time
 from datetime import datetime, timedelta, timezone
@@ -24,12 +25,20 @@ SUFFIXES = {"png": ".png", "jpeg": ".jpg", "webp": ".webp", "pdf": ".pdf"}
 
 
 def _path(root: Path, row: dict) -> Path:
-    return root / FOLDER / row["plugin"] / str(row["chat_id"]) / (row["id"] + SUFFIXES[row["kind"]])
+    parts = (row["plugin"], str(row["chat_id"]), row["id"] + SUFFIXES[row["kind"]])
+    if any(part in ("", "..") or Path(part).name != part for part in parts):
+        raise ValueError("an upload path would leave its folder")
+    return root.joinpath(FOLDER, *parts)
 
 
-def _unlink(root: Path, rows: list[dict]) -> None:
-    for row in rows:
-        _path(root, row).unlink(missing_ok=True)
+def unlink(root: Path, rows: list) -> None:
+    """Delete these rows' files; one already gone is fine. A linked root that leads nowhere is not: its files are only
+    out of reach."""
+    folder = root / FOLDER
+    if rows and folder.is_symlink() and not folder.exists():
+        raise FileNotFoundError(f"{FOLDER} is a link to nowhere")
+    for path in [_path(root, row) for row in rows]:  # every name checked before any file goes
+        path.unlink(missing_ok=True)
 
 
 async def expire(app) -> None:
@@ -37,7 +46,7 @@ async def expire(app) -> None:
     before = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).isoformat()
     rows = await app.store.delete_plugin_uploads(before=before)
     if rows:
-        await asyncio.to_thread(_unlink, app.home.root, rows)
+        await asyncio.to_thread(unlink, app.home.root, rows)
 
 
 async def wipe(app, plugin: str) -> None:
@@ -72,18 +81,27 @@ def wipe_folder(root: Path, plugin: str) -> None:
 ORPHAN_SECONDS = 600  # a file this new may have a row the sweep's list was read too early to see
 
 
+# What an old upload write left when Dom stopped mid-write: .<id>.<ext>.<token>, beside where the file was to be.
+_STAGING = re.compile(r"\.[A-Za-z0-9_-]{22}\.(?:jpg|png|webp|pdf)\.[0-9a-f]{8}")
+
+
 def _orphans(root: Path, kept: set[str], before: float) -> None:
     folder = root / FOLDER
-    if not folder.is_dir():
+    if folder.is_symlink() or not folder.is_dir():  # nothing found by looking is deleted through a link
         return
-    for path in folder.rglob("*"):
-        if (path.is_file() and not path.name.startswith(".")  # not a staging file
-                and path.name.split(".", 1)[0] not in kept and path.stat().st_mtime < before):
+    for path in folder.rglob("*"):  # which doesn't go into symlinked folders
+        if path.name.startswith("."):  # only an abandoned staging file in a chat's folder, whatever its row says
+            left = (_STAGING.fullmatch(path.name) is not None and len(path.relative_to(folder).parts) == 3
+                    and not path.is_symlink())
+        else:
+            left = path.name.split(".", 1)[0] not in kept
+        if left and path.is_file() and path.stat().st_mtime < before:
             path.unlink(missing_ok=True)
 
 
 async def sweep(app) -> None:
-    """Expire old uploads, and delete any file with no row (its plugin deleted, its chat forgotten)."""
+    """Expire old uploads, and delete any file with no row (its plugin deleted, its chat forgotten) and any staging
+    file an old write abandoned."""
     await expire(app)
     before = time.time() - ORPHAN_SECONDS
     kept = await app.store.plugin_upload_ids()

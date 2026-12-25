@@ -643,7 +643,8 @@ class ChatsMixin:
             chats = ",".join("?" * len(aliases))
             conn.execute(f"DELETE FROM plugin_chat_storage WHERE chat_id IN ({chats})", aliases)
             conn.execute(f"DELETE FROM plugin_shares WHERE chat_id IN ({chats})", aliases)
-            conn.execute(f"DELETE FROM plugin_uploads WHERE chat_id IN ({chats})", aliases)  # files: uploads.sweep
+            uploaded = conn.execute(
+                f"DELETE FROM plugin_uploads WHERE chat_id IN ({chats}) RETURNING *", aliases).fetchall()
             # Activity sharing: the chat's heard rows and their reply links go; masked replies stay masked (PAC §8).
             ids = [int(a) for a in aliases if re.fullmatch(r"-?\d+", a)]
             if ids:
@@ -680,6 +681,8 @@ class ChatsMixin:
                     "AND NOT EXISTS (SELECT 1 FROM chats WHERE chat_id = chat_migrations.new_chat_id))",  # not NOT IN: a NULL id would keep it
                     (*aliases, *aliases),
                 )
+            # Last in the transaction: a file that won't go rolls the whole forget back, to be tried again.
+            uploads.unlink(self.home, uploaded)
         if delete_history:
             for alias in aliases:
                 if re.fullmatch(r"-?\d+", alias):

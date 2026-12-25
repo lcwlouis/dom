@@ -207,6 +207,170 @@ async def test_forgetting_a_chat_takes_its_uploads_and_the_sweep_removes_files_w
     assert stored(app) == ["fresh.png", "kept.png"]
 
 
+async def test_the_sweep_removes_only_what_an_interrupted_old_write_left_behind(make_app, tmp_path):
+    app = make_app()
+    await app.store.stage_plugins([("tally", "0" * 64, "{}")])
+    folder, outside = app.home.root / uploads.FOLDER, tmp_path / "outside"
+    chat = folder / "tally" / str(GROUP)
+    token = "Ab_-" + "c" * 18  # 22 characters, as secrets.token_urlsafe(16) made them
+    old = time.time() - uploads.ORPHAN_SECONDS - 60
+
+    def put(path, at=old):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+        os.utime(path, (at, at))
+        return path
+
+    live = await kept_from_before(app, token)
+    os.utime(live, (old, old))
+    left = [put(chat / f".{token}.{ext}.0123abcd") for ext in ("jpg", "png", "webp", "pdf")]
+    staged = f".{token}.png.deadbeef"
+    safe = [live, put(chat / f".{token}.png.00000000", at=time.time() - uploads.ORPHAN_SECONDS + 60)]
+    safe += [put(chat / name) for name in (
+        ".DS_Store", f".{token}.png", f".{token[1:]}.png.deadbeef", f".x{token}.png.deadbeef",
+        f".{token}.gif.deadbeef", f".{token}.jpeg.deadbeef", f".{token}.png.deadbee", f".{token}.png.deadbeef0",
+        f".{token}.png.DEADBEEF", f".{token}.png.deadbeef.bak")]
+    safe += [put(folder / staged), put(folder / "tally" / staged), put(chat / "deeper" / staged)]  # not a chat's folder
+    safe += [put(outside / "target"), put(outside / "chat" / staged), put(outside / "chat" / "stray.png"),
+             put(outside / "plugin" / "5" / staged)]
+    link = chat / f".{token}.pdf.deadbeef"
+    link.symlink_to(outside / "target")
+    os.utime(link, (old, old), follow_symlinks=False)
+    (folder / "tally" / "5").symlink_to(outside / "chat")
+    (folder / "linked").symlink_to(outside / "plugin")
+
+    await uploads.sweep(app)
+
+    assert [path.name for path in left if path.exists()] == []
+    assert [path for path in safe if not path.exists()] == []
+    assert link.is_symlink()
+
+
+async def test_the_sweep_never_goes_through_a_symlinked_upload_root(make_app, tmp_path):
+    app = make_app()
+    chat = tmp_path / "outside" / "tally" / str(GROUP)
+    chat.mkdir(parents=True)
+    old = time.time() - uploads.ORPHAN_SECONDS - 60
+    files = [chat / f".{'c' * 22}.png.deadbeef", chat / "orphan.png"]
+    for path in files:
+        path.write_bytes(b"x")
+        os.utime(path, (old, old))
+    (app.home.root / uploads.FOLDER).symlink_to(tmp_path / "outside")
+
+    await uploads.sweep(app)
+
+    assert [path.name for path in files if not path.exists()] == []
+
+
+async def forgettable(make_app, monkeypatch):
+    app, _, _, _, _ = await page_in_groups(make_app, monkeypatch)
+    await app.store.set_chat_auth_status(str(GROUP), "left")
+    return app
+
+
+async def held_of(app, chat):
+    """What the store still has of a chat: (its row, its shares, every upload row's id)."""
+    count = lambda table: app.store._conn.execute(  # noqa: E731
+        f"SELECT COUNT(*) FROM {table} WHERE chat_id = ?", (str(chat),)).fetchone()[0]
+    return count("chats"), count("plugin_shares"), await app.store.plugin_upload_ids()
+
+
+@pytest.mark.parametrize("delete_history", [False, True])
+async def test_forgetting_a_chat_removes_its_recorded_files_through_a_linked_root(make_app, monkeypatch, tmp_path,
+                                                                                  delete_history):
+    app = await forgettable(make_app, monkeypatch)
+    (tmp_path / "outside").mkdir()
+    (app.home.root / uploads.FOLDER).symlink_to(tmp_path / "outside")
+    gone = await kept_from_before(app, "gone")
+    kept = await kept_from_before(app, "kept", chat=OTHER)
+    unrelated = gone.with_name("unrelated.png")
+    unrelated.write_bytes(b"x")
+
+    assert await app.store.forget_chat(GROUP, delete_history=delete_history)
+
+    assert not gone.exists()  # by the forget itself: no sweep goes through a linked root
+    old = time.time() - uploads.ORPHAN_SECONDS - 60
+    for path in (kept, unrelated):
+        os.utime(path, (old, old))
+    await uploads.sweep(app)
+    assert kept.exists() and unrelated.exists()
+    assert await held_of(app, GROUP) == (0, 0, {"kept"})
+
+
+@pytest.mark.parametrize("delete_history", [False, True])
+async def test_a_forget_that_cannot_remove_a_file_keeps_everything_to_try_again(make_app, monkeypatch, delete_history):
+    app = await forgettable(make_app, monkeypatch)
+    gone = await kept_from_before(app, "gone")
+    gone.unlink()
+    gone.mkdir()  # unlinking a folder raises OSError
+
+    with pytest.raises(OSError):
+        await app.store.forget_chat(GROUP, delete_history=delete_history)
+    assert await held_of(app, GROUP) == (1, 1, {"gone"})
+
+    gone.rmdir()
+    gone.write_bytes(b"data")
+    assert await app.store.forget_chat(GROUP, delete_history=delete_history)
+    assert not gone.exists() and await held_of(app, GROUP) == (0, 0, set())
+
+
+async def test_a_dangling_linked_root_stops_a_forget_only_while_the_chat_has_uploads(make_app, monkeypatch, tmp_path):
+    app = await forgettable(make_app, monkeypatch)
+    target, away = tmp_path / "mounted", tmp_path / "away"
+    target.mkdir()
+    (app.home.root / uploads.FOLDER).symlink_to(target)
+    gone = await kept_from_before(app, "gone")
+    target.rename(away)
+
+    with pytest.raises(FileNotFoundError):
+        await app.store.forget_chat(GROUP)
+    assert await held_of(app, GROUP) == (1, 1, {"gone"})
+
+    away.rename(target)
+    assert await app.store.forget_chat(GROUP)
+    assert not gone.exists() and await held_of(app, GROUP) == (0, 0, set())
+    target.rename(away)  # nothing recorded for the other chat: nothing to reach
+    await app.store.set_chat_auth_status(str(OTHER), "left")
+    assert await app.store.forget_chat(OTHER)
+
+
+@pytest.mark.parametrize("bad", ["../../../outside", "nested/outside"])
+async def test_a_forget_never_follows_a_recorded_name_out_of_its_folder(make_app, monkeypatch, bad):
+    app = await forgettable(make_app, monkeypatch)
+    good = await kept_from_before(app, "good")
+    (good.parent / "nested").mkdir()
+    outside = await kept_from_before(app, bad)
+
+    with pytest.raises(ValueError, match="upload path"):
+        await app.store.forget_chat(GROUP)
+
+    assert good.exists() and outside.exists()
+    assert await held_of(app, GROUP) == (1, 1, {"good", bad})
+
+
+async def test_a_sweep_that_fails_cannot_stop_a_forgotten_chats_traces_going(make_app, monkeypatch, browser):
+    from dom import tracer
+    from test_plugin_tools import JSON
+
+    app = await forgettable(make_app, monkeypatch)
+    gone = await kept_from_before(app, "gone")
+    traced = []
+
+    async def forget_stored(home, chats):
+        traced.extend(chats)
+
+    async def broken(app):
+        raise OSError("the sweep failed")
+
+    monkeypatch.setattr(tracer, "forget_stored", forget_stored)
+    monkeypatch.setattr(uploads, "sweep", broken)
+    async with browser(app) as dashboard:
+        answer = await dashboard.post("/api/chats/forget", headers=JSON,
+                                      json={"chat_id": GROUP, "delete_history": True, "confirm": True})
+    assert answer.status_code == 200
+    assert traced == [str(GROUP)] and not gone.exists()
+
+
 BROWSER_PROBE = """
 import json, sys, tempfile
 from dom.desktop import check_helper as h
