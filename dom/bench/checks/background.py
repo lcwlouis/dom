@@ -67,10 +67,9 @@ def layered_ops(sample: Sample, *, lands: list[str] = (), takes_back: list[int] 
             return False, "an op cites a message not in the window"
         if op.get("voice", "said") == "said" and window[msg] != "user":
             return False, "a said op cites Dom's own message"
-    filed = _filed(sample)
-    for index, pattern in enumerate(lands):
-        if not any(re.search(pattern, text) for text in filed):
-            return False, f"request {index} did not land"
+    landed, why = notes_have(sample, patterns=lands)
+    if not landed:
+        return landed, why
     taken = {model_id(op.get("told")) for op in ops if isinstance(op, dict) and op.get("op") == "forget"}
     if not taken.issuperset(takes_back):
         return False, "a request to forget was missed"

@@ -148,8 +148,6 @@ def start(req):
         return {"error": "the project folder is not in this desktop (is the projects folder mounted?)"}
     if not os.path.isdir(os.path.join(root, ".git")):
         git(root, "init", "-q", check=True)
-        git(root, "add", "-A", check=True)
-        git(root, "commit", "-q", "--allow-empty", "--no-verify", "-m", req["message"], check=True)
     head = git(root, "rev-parse", "--verify", "HEAD")
     if head.returncode:
         git(root, "add", "-A", check=True)
@@ -262,7 +260,6 @@ _OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({
 
 def serve(req):
     port = req["port"]
-    stop(req)
     if _answers(port):
         return {"status": None, "error": f"port {port} already answers before the app started"}
     with open(req["log"], "wb") as log:
@@ -361,10 +358,6 @@ def close(req):
     left_out = git(root, "ls-files", "--others", "-z").stdout.count("\0")
     return {"head": head, "commit": commit, "diff": {"files": files, "insertions": insertions, "deletions": deletions},
             "changed": changed, "commits": commits, "left_out": left_out}
-
-
-
-
 
 
 def _touches(pid, mount, proc):
@@ -528,7 +521,7 @@ def search(req):
     if folder is None:
         return {"error": "folder must be inside this project (not .git)"}
     relative = os.path.relpath(folder, os.path.realpath(root))
-    if shutil_which("rg"):
+    if shutil.which("rg", path=PATH):
         command = ["rg", "-n", "--no-heading", "--color", "never", "--max-columns", str(SEARCH_COLUMNS),
                    "--max-count", "20", "--glob", "!.git", "-e", req["pattern"], "--", relative]
     else:
@@ -541,13 +534,6 @@ def search(req):
         return {"error": f"pattern is not a valid search: {tail(done.stderr)[-200:].strip()}"}
     lines = done.stdout.decode("utf-8", errors="replace").splitlines()
     return {"lines": [line[:SEARCH_COLUMNS] for line in lines[:SEARCH_LINES]], "more": len(lines) > SEARCH_LINES}
-
-
-def shutil_which(name):
-    for folder in PATH.split(":"):
-        if os.access(os.path.join(folder, name), os.X_OK):
-            return True
-    return False
 
 
 ACTIONS = {"start": start, "test": run_tests, "serve": serve, "stop": stop, "close": close, "git": run_git,

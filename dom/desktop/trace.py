@@ -1,9 +1,8 @@
 """Navigation trace format of the sandbox-navigation tests (tests/desktop_nav_harness.py).
 
 A navigation run is captured as a :class:`NavigationTrace` containing run-level metrics and an ordered list of
-:class:`TraceStep` records. All types are plain dataclasses with lossless JSON round-trip via
-:meth:`NavigationTrace.to_dict`, :meth:`NavigationTrace.from_dict`, :meth:`NavigationTrace.to_json`, and
-:meth:`NavigationTrace.from_json`.
+:class:`TraceStep` records. All types are plain dataclasses, written out with :meth:`NavigationTrace.to_dict` and
+:meth:`NavigationTrace.to_json`.
 
 Schema v1 fields (``TRACE_SCHEMA_VERSION = 1``):
 
@@ -71,9 +70,6 @@ class TraceAction:
     def to_dict(self) -> dict[str, Any]:
         return {"tool": self.tool, "args": dict(self.args)}
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> TraceAction:
-        return cls(tool=str(data["tool"]), args=dict(data.get("args") or {}))
 
 
 @dataclass
@@ -98,18 +94,6 @@ class TraceStep:
             "evidence": dict(self.evidence),
             "result_status": self.result_status,
         }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> TraceStep:
-        return cls(
-            index=int(data["index"]),
-            action=TraceAction.from_dict(data["action"]),
-            observation=str(data["observation"]),
-            verified_progress=bool(data["verified_progress"]),
-            evidence=dict(data.get("evidence") or {}),
-            apparent_motion=bool(data.get("apparent_motion", False)),
-            result_status=str(data.get("result_status", "ok")),
-        )
 
 
 @dataclass
@@ -155,51 +139,5 @@ class NavigationTrace:
             "metadata": dict(self.metadata),
         }
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> NavigationTrace:
-        if "schema_version" not in data:
-            raise ValueError("missing trace schema_version")
-        raw_version = data["schema_version"]
-        if raw_version is None or isinstance(raw_version, bool) or not isinstance(raw_version, int):
-            raise ValueError(f"invalid trace schema_version: {raw_version!r}")
-        if raw_version != TRACE_SCHEMA_VERSION:
-            raise ValueError(f"unsupported trace schema_version: {raw_version}")
-        version = raw_version
-        trace = cls(
-            schema_version=version,
-            scenario=str(data["scenario"]),
-            variant=str(data["variant"]),
-            brief=str(data["brief"]),
-            task_success=bool(data["task_success"]),
-            worker_status=str(data["worker_status"]),
-            worker_outcome=str(data["worker_outcome"]),
-            stop_reason=str(data["stop_reason"]),
-            tool_calls=int(data["tool_calls"]),
-            model_calls=int(data["model_calls"]),
-            elapsed_seconds=float(data["elapsed_seconds"]),
-            apparent_motion_steps=int(data["apparent_motion_steps"]),
-            verified_progress_steps=int(data["verified_progress_steps"]),
-            records_created=int(data["records_created"]),
-            expected_records=int(data["expected_records"]),
-            steps=[TraceStep.from_dict(item) for item in data.get("steps") or ()],
-            metadata=dict(data.get("metadata") or {}),
-        )
-
-        trace.validate_step_counts()
-        return trace
-
-    def validate_step_counts(self) -> None:
-        for name, actual in (
-            ("tool_calls", len(self.steps)),
-            ("apparent_motion_steps", sum(step.apparent_motion for step in self.steps)),
-            ("verified_progress_steps", sum(step.verified_progress for step in self.steps)),
-        ):
-            if getattr(self, name) != actual:
-                raise ValueError(f"{name} does not match trace steps (expected {actual})")
-
     def to_json(self, *, indent: int | None = None) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
-
-    @classmethod
-    def from_json(cls, raw: str) -> NavigationTrace:
-        return cls.from_dict(json.loads(raw))

@@ -29,7 +29,7 @@ from datetime import date, timedelta
 
 from dom import news, scheduled, turn_log
 from dom import window as chat_window
-from dom.bench.drivers import register_driver
+from dom.bench.drivers import register_driver, seed_entry
 from dom.bench.drivers.social import seed_window
 from dom.models import StoredMessage
 from dom.scheduled_send import compose_and_deliver
@@ -160,15 +160,9 @@ ENTRIES = {
 
 @register_driver("composed")
 async def composed(world) -> None:
-    entry = ENTRIES.get(world.case.seed.get("entry"))
-    if entry is None:
-        raise ValueError(f"{world.case.id}: seed.entry is one of {', '.join(ENTRIES)}")
-    await run_entry(world, entry)
-
-
-async def run_entry(world, entry) -> None:
-    """`entry` on the world as Dom left it after his last answer: the window read, last night's news in place. A social
-    window (`seed.window`, an `initiative` one) is rendered first."""
+    """The case's entry on the world as Dom left it after his last answer: the window read, last night's news in place.
+    A social window (`seed.window`, an `initiative` one) is rendered first."""
+    entry = seed_entry(world, ENTRIES)
     store = world.app.store
     if world.case.seed.get("window"):
         await seed_window(world)

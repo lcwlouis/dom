@@ -23,6 +23,12 @@ def stamp(at: datetime | None = None) -> str:
     return (at or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+def sample_order(name: str) -> tuple[int, int]:
+    """Sort key of a sample name `<repeat>-<sample>`."""
+    repeat, _, sample = name.partition("-")
+    return int(repeat), int(sample or 0)
+
+
 def new_run(root: Path, label: str, *, at: datetime | None = None) -> Path:
     """A new run folder `<UTC stamp>-<label slug>` under `root` (made private and kept out of backups)."""
     root = fsutil.prepare(Path(root))

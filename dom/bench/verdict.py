@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from dom.bench import conversation, portability, speed
+from dom.bench.rundir import sample_order
 from dom.bench.cases import Case
 from dom.bench.checks.compat import hard_failures as probe_failures
 from dom.bench.checks.core import ATTRIBUTED, CaseResult, Sample, collapse_repeats, collapse_samples, score_sample
@@ -55,7 +56,7 @@ def score_run(found: dict, cases: list[Case]) -> dict:
     for case in cases:
         outcomes = found["outcomes"].get(case.id, {})
         by_repeat: dict[int, list[dict]] = defaultdict(list)
-        for name in sorted(outcomes, key=_sample_order):
+        for name in sorted(outcomes, key=sample_order):
             calls, outcome = found["calls"].get(case.id, {}).get(name, []), Captured.from_json(outcomes[name])
             if case.driver in ATTRIBUTED:  # a function of the captured files: today's attribution, as the checks are
                 outcome.provenance = attribute(calls, outcome.steps, outcome).to_json()
@@ -63,7 +64,7 @@ def score_run(found: dict, cases: list[Case]) -> dict:
             row = score_sample(sample)
             if case.driver in ATTRIBUTED:
                 row["conversation"] = conversation.observe(sample, row["checks"])
-            by_repeat[_sample_order(name)[0]].append(row)
+            by_repeat[sample_order(name)[0]].append(row)
         repeats = [{"result": collapse_samples(rows), "samples": rows} for _, rows in sorted(by_repeat.items())]
         scored[case.id] = {"section": case.section, "driver": case.driver, "repeats": repeats,
                            "result": collapse_repeats([each["result"] for each in repeats]) if repeats else "ERROR"}
@@ -82,12 +83,6 @@ def case_result(entry: dict) -> CaseResult:
     """A case's result from its repeats; a case with none captured is an ERROR."""
     results = [each["result"] for each in entry.get("repeats", ())]
     return collapse_repeats(results) if results else "ERROR"
-
-
-def check_rows(scores: dict) -> list[dict]:
-    """Every check row of a run: the probes', the global checks over the probes' calls, the speed checks, and every
-    sample's."""
-    return [*scores.get("probes", ()), *_checks(scores)]
 
 
 def _checks(scores: dict) -> list[dict]:
@@ -137,7 +132,7 @@ def baseline_gates(scores: dict) -> tuple[list[dict], list[dict]]:
                     if attributed or row["id"] in CALL_CHECK_IDS:
                         failed(row | {"case": case_id}, index)
     for row in scores.get("speed_checks", ()):
-        failed(row, _sample_order(row["sample"])[0])
+        failed(row, sample_order(row["sample"])[0])
     gaps, flaky = [], []
     for key, item in sorted(seen.items()):
         repeats = len(scores["cases"].get(key[0], {}).get("repeats", ())) or scores.get("repeats", 1)
@@ -158,7 +153,7 @@ def by_owner(scores: dict) -> dict[str, list[dict]]:
     """The failing checks (`pass` False; information rows are not failures), grouped by owner: `{owner: [{id, hint,
     count, cases}]}`, each check id once with how many rows failed and in which cases."""
     grouped: dict[str, dict[str, dict]] = defaultdict(dict)
-    for each in check_rows(scores):
+    for each in [*scores.get("probes", ()), *_checks(scores)]:  # probe rows count too
         if each["pass"] is not False:
             continue
         item = grouped[each["owner"]].setdefault(each["id"], {"id": each["id"], "hint": each["hint"], "count": 0,
@@ -337,11 +332,6 @@ def _section_outcome(section: dict) -> str:
 
 def _count(section: dict) -> str:
     return f"{len(section['regressions'])} regression(s), {len(section['soft_regressions'])} soft regression(s)"
-
-
-def _sample_order(name: str) -> tuple[int, int]:
-    repeat, _, sample = name.partition("-")
-    return int(repeat), int(sample or 0)
 
 
 # ---- the rules ------------------------------------------------------------------------------------------------------

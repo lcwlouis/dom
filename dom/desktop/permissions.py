@@ -10,7 +10,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import timezone
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 from aiogram.exceptions import TelegramAPIError
@@ -37,11 +37,7 @@ DesktopAction = Literal[
 PermissionPolicy = Literal["ask", "allow", "never"]
 ApprovalDecision = Literal["once", "always", "session", "invites", "reject"]
 
-ACTIONS: tuple[DesktopAction, ...] = (
-    "visit_site", "fill_login", "download", "upload", "background_work",
-    "calendar_create", "calendar_add", "calendar_move", "calendar_delete", "gmail_draft", "booking_confirm", "guest_desktop",
-    "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update", "build_night", "type_secret",
-)
+ACTIONS: tuple[DesktopAction, ...] = get_args(DesktopAction)
 POLICIES: tuple[PermissionPolicy, ...] = ("ask", "allow", "never")
 SITE_SCOPED_ACTIONS: frozenset[str] = frozenset(("visit_site", "fill_login", "download", "upload"))
 # Actions with one global policy, so Allow always flips that policy. The Google ones (W4) are owner-DM tool calls.
@@ -325,6 +321,21 @@ def _allowable_invite(address: str) -> bool:
     return _allowable("calendar_invite", "", address)
 
 
+def _login_meta(row: Any) -> dict[str, Any]:
+    """The non-secret fields of a saved login, listed one by one so no secret or raw username can leak."""
+    return {
+        "id": row["id"],
+        "site": row["site"],
+        "label": row["label"],
+        "username_hint": row["username_masked"],
+        "has_username": bool(row["has_username"]),
+        "has_password": bool(row["has_password"]),
+        "match_subdomains": bool(row["match_subdomains"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
 class DesktopPermissions:
     """R4 permission engine + R5 saved-login manager + E100 owner-DM approval cards."""
 
@@ -465,36 +476,11 @@ class DesktopPermissions:
         """List non-secret saved-login metadata only. Passwords are never returned; usernames are masked."""
         canonical = normalize_site(site) if site else None
         rows = await self.app.store.list_saved_logins(site=canonical)
-        return [
-            {
-                "id": row["id"],
-                "site": row["site"],
-                "label": row["label"],
-                "username_hint": row["username_masked"],
-                "has_username": bool(row["has_username"]),
-                "has_password": bool(row["has_password"]),
-                "match_subdomains": bool(row["match_subdomains"]),
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-            }
-            for row in rows
-        ]
+        return [_login_meta(row) for row in rows]
 
     async def get_login_meta(self, login_id: int) -> dict[str, Any] | None:
         row = await self.app.store.get_saved_login(login_id)
-        if row is None:
-            return None
-        return {
-            "id": row["id"],
-            "site": row["site"],
-            "label": row["label"],
-            "username_hint": row["username_masked"],
-            "has_username": bool(row["has_username"]),
-            "has_password": bool(row["has_password"]),
-            "match_subdomains": bool(row["match_subdomains"]),
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-        }
+        return None if row is None else _login_meta(row)
 
     async def save_login(
         self,

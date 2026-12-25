@@ -120,7 +120,6 @@ class BenchTransport(httpx.AsyncBaseTransport):
     inner: httpx.AsyncBaseTransport | None = None
     replies: deque = field(default_factory=deque)
     max_calls: int | None = None
-    stack_capture: bool = True
     calls: list[CallRecord] = field(default_factory=list)
     violations: list[RouteViolation] = field(default_factory=list)
     sent: int = 0  # calls that went out (answered by `inner` or a reply)
@@ -144,7 +143,7 @@ class BenchTransport(httpx.AsyncBaseTransport):
             chat_id=ctx.chat_id if ctx is not None else None, body=body,
             request_hash=hash_request("chat" if routed else "blocked", content),
             step_index=len(trace.steps) if trace is not None else None,
-            frames=_dom_frames(sys._getframe(1)) if self.stack_capture else [],
+            frames=_dom_frames(sys._getframe(1)),
         )
         self.calls.append(record)
         if not routed:

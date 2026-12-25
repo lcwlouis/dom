@@ -51,65 +51,6 @@ MAX_HISTORY = 50
 NO_ACTIVITY_HEADLINE = "No activity reported yet"
 NO_ACTIVITY_SUMMARY = "No activity reported yet."
 
-KINDS: frozenset[str] = frozenset({
-    "browse",
-    "click",
-    "fill",
-    "press",
-    "scroll",
-    "read",
-    "list",
-    "look",
-    "screenshot",
-    "wait",
-    "edit",
-    "write",
-    "search",
-    "git",
-    "build",
-    "serve",
-    "run_tests",
-    "run_check",
-    "accept",
-    "verify",
-    "start",
-    "handoff",
-    "resume",
-    "revision",
-    "retry",
-    "budget",
-    "finish",
-    "cancel",
-    "type_secret",
-})
-
-PHASES: frozenset[str] = frozenset({
-    "prepare",
-    "explore",
-    "act",
-    "edit",
-    "serve",
-    "test",
-    "check",
-    "static_inspect",
-    "unit_tests",
-    "app_probe",
-    "plugin_load",
-    "plugin_trial",
-    "page_check",
-    "accept",
-    "accept_values",
-    "accept_kept",
-    "group_sync",
-    "isolation",
-    "race_check",
-    "retry_check",
-    "fix",
-    "verify",
-    "handoff",
-    "wrap_up",
-})
-
 OUTCOMES: frozenset[str] = frozenset({
     "ok",
     "changed",
@@ -118,120 +59,6 @@ OUTCOMES: frozenset[str] = frozenset({
     "blocked",
     "waiting_owner",
     "unknown",
-})
-
-ARTIFACT_KINDS: frozenset[str] = frozenset({
-    "page",
-    "form",
-    "session",
-    "file",
-    "code",
-    "commit",
-    "manifest",
-    "tests",
-    "server",
-    "plugin",
-    "trial",
-    "container",
-    "screen",
-    "screenshot",
-    "receipt",
-    "archive",
-    "window_a",
-    "window_b",
-    "window_c",
-    "state",
-    "budget",
-    "none",
-})
-
-REASONS: frozenset[str] = frozenset({
-    # Acceptance reasons (dom.projects.ACCEPTANCE_REASONS)
-    "missing_page",
-    "wrong_scope",
-    "no_state",
-    "no_button",
-    "missing_control",
-    "no_value",
-    "wrong_start",
-    "inert",
-    "wrong_change",
-    "lost_write",
-    "not_shared",
-    "leak",
-    "lost_update",
-    "retry",
-    "no_sandbox",
-    "no_browser",
-    "incomplete",
-    "unsupported",
-    "no_spec",
-    "busy",
-    "no_drop",
-    "no_retry",
-    "stateless",
-    # i152 (#470) adds record- and picker-based acceptance checks.
-    "picker",
-    "record",
-    "validation",
-    "conflict",
-    "record_retry",
-    "record_leak",
-    "record_scale",
-    "record_total",
-    "record_choice",
-    "record_order",
-    "record_silent",
-    "record_warning",
-    # Plugin and check errors (dom.projects.PLUGIN_ERRORS, CHECK_ERRORS, RUN_ERRORS)
-    "invalid",
-    "no_tests",
-    "no_self_test",
-    "trial",
-    "unavailable",
-    "page",
-    "acceptance",
-    "unverified",
-    "commit",
-    "tests",
-    "run",
-    "docker",
-    "sandbox",
-    "checks",
-    "status",
-    "start",
-    "bind",
-    "screenshot",
-    "elsewhere",
-    # Worker / build loop / handoff / budget / guard reasons
-    "login_required",
-    "captcha_or_challenge",
-    "permission_denied",
-    "permission_pending",
-    "secret_required",
-    "network_blocked",
-    "offline_refused",
-    "manifest_protected",
-    "timeout",
-    "model_unavailable",
-    "step_budget",
-    "auto_extended",
-    "owner_extended",
-    "loop_detected",
-    "self_check_failed",
-    "fix_round",
-    "recheck_mismatch",
-    "cancelled",
-    "container_stopped",
-    "container_error",
-    "recovered",
-    "quarantined",
-    "quota_paused",
-    "element_not_found",
-    "navigation_failed",
-    "no_effect",
-    "state_changed",
-    "state_verified",
 })
 
 _PHASE_LABELS: dict[str, str] = {
@@ -318,6 +145,7 @@ _ARTIFACT_LABELS: dict[str, str] = {
 }
 
 _REASON_LABELS: dict[str, str] = {
+    # Acceptance reasons (dom.projects.ACCEPTANCE_REASONS)
     "missing_page": "The requested page is missing",
     "wrong_scope": "The page is not offered in the requested scope",
     "no_state": "The plugin does not persist shared state",
@@ -353,6 +181,7 @@ _REASON_LABELS: dict[str, str] = {
     "record_warning": "The invalid entry was not saved, but the warning differed",
     "record_total": "The list total did not match the saved amounts",
     "stateless": "The page is configured without saved state",
+    # Plugin and check errors (dom.projects.PLUGIN_ERRORS, CHECK_ERRORS, RUN_ERRORS)
     "invalid": "Plugin failed validation",
     "no_tests": "Project has no tests",
     "no_self_test": "Plugin is missing a self_test",
@@ -372,6 +201,7 @@ _REASON_LABELS: dict[str, str] = {
     "bind": "App listened beyond loopback",
     "screenshot": "Could not capture screenshot",
     "elsewhere": "Browser navigated away from the app",
+    # Worker / build loop / handoff / budget / guard reasons
     "login_required": "Owner sign-in is required",
     "captcha_or_challenge": "Blocked by a human verification challenge",
     "permission_denied": "Permission was rejected",
@@ -401,6 +231,12 @@ _REASON_LABELS: dict[str, str] = {
     "state_changed": "Observed state changed",
     "state_verified": "Observed state matched expectation",
 }
+
+# The write allowlists are exactly the values that have owner-facing copy.
+KINDS: frozenset[str] = frozenset(_KIND_LABELS)
+PHASES: frozenset[str] = frozenset(_PHASE_LABELS)
+ARTIFACT_KINDS: frozenset[str] = frozenset(_ARTIFACT_LABELS) | {"none"}
+REASONS: frozenset[str] = frozenset(_REASON_LABELS)
 
 _CHECK_KINDS = frozenset({"run_check", "run_tests", "accept", "verify"})
 _SPECIFIC_PHASES = frozenset({
@@ -739,12 +575,8 @@ def build_inspect_summary(
 
     latest = observations[0]
     ref_now = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
-    if ref_now.tzinfo is None:
-        ref_now = ref_now.replace(tzinfo=timezone.utc)
     try:
         recorded_dt = datetime.fromisoformat(latest.at)
-        if recorded_dt.tzinfo is None:
-            recorded_dt = recorded_dt.replace(tzinfo=timezone.utc)
         age_seconds = max(0, int((ref_now - recorded_dt.astimezone(timezone.utc)).total_seconds()))
         age_label = _age_label(age_seconds)
     except ValueError:

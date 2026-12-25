@@ -23,7 +23,6 @@ EFFORT_STALE = "compat.effort-stale"
 DOCTOR_ONLINE = "compat.doctor-online"
 IMAGE_PROBE = "compat.image-probe"
 SELFTEST_PICTURE = "compat.selftest-picture"
-PROBES = (FINGERPRINT, SETTINGS_TEST, EFFORT_MEASURE, EFFORT_STALE, DOCTOR_ONLINE, IMAGE_PROBE, SELFTEST_PICTURE)
 
 # The statuses `dom.modalities.probe_image` learns nothing from (D14): the key, the bill, the model's absence, a timeout.
 MEDIA_INDETERMINATE = (401, 402, 403, 404, 408, 429)

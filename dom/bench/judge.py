@@ -33,6 +33,7 @@ from pathlib import Path
 
 from dom import fsutil
 from dom.bench.cases import Case, Cast
+from dom.bench.rundir import sample_order
 from dom.home import parse_front_matter
 from dom.judge_client import JudgeClient, JudgeError, SpendCapReached, check_model, mask
 
@@ -171,7 +172,7 @@ def pairs(base: dict, cand: dict, cases: list[Case], cast: Cast) -> list[Pair]:
         if case.samples is None:
             continue
         theirs, mine = base["outcomes"].get(case.id, {}), cand["outcomes"].get(case.id, {})
-        for sample in sorted(theirs.keys() & mine.keys(), key=_sample_order):
+        for sample in sorted(theirs.keys() & mine.keys(), key=sample_order):
             a, b = delivered_text(theirs[sample]), delivered_text(mine[sample])
             if a and b:
                 found.append(Pair(case.id, sample, context(case, cast), a, b))
@@ -206,11 +207,6 @@ def _name(who: str, cast: Cast) -> str:
     return cast.friends[who.removeprefix("friend.")].name
 
 
-def _sample_order(name: str) -> tuple[int, int]:
-    repeat, _, sample = name.partition("-")
-    return int(repeat), int(sample or 0)
-
-
 # ---- judging --------------------------------------------------------------------------------------------------------
 
 
@@ -219,7 +215,6 @@ def judge_comparison(folder: Path, base: dict, cand: dict, cases: list[Case], ca
     """Judge every pair of `base` and `cand` (two `rundir.read_run` results named `runs`) into `folder`, and return the
     voice rule's input: `{pairs, wins, ties, missing, audit, flagged, spent_usd, stopped}`, `wins` counting the
     candidate's. The folder is the comparison's, made private by the caller."""
-    folder = Path(folder)
     ledger = Ledger(folder / LEDGER, cap_usd)
     system = SYSTEM.format(soul=parse_front_matter(cast.soul)[1].strip())
     rubric = hashlib.sha256(json.dumps([system, PROMPT, SCHEMA, MAX_TOKENS]).encode()).hexdigest()[:16]

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from dom.desktop.trace import (
     MAX_OBSERVATION_CHARS,
     TRACE_SCHEMA_VERSION,
@@ -24,7 +22,7 @@ def test_shorten_observation_collapses_whitespace_and_caps_length():
     assert short.endswith("…")
 
 
-def test_navigation_trace_json_round_trip():
+def test_navigation_trace_json():
     trace = NavigationTrace(
         scenario="invoice_pagination",
         variant="looping_next",
@@ -79,34 +77,3 @@ def test_navigation_trace_json_round_trip():
         "tool": "browse",
         "args": {"url": "http://127.0.0.1:9000/invoice_pagination/looping_next.html"},
     }
-
-    restored = NavigationTrace.from_json(raw)
-    assert restored == trace
-
-
-def test_navigation_trace_rejects_unknown_schema_version():
-    payload = NavigationTrace(
-        scenario="form_rerender",
-        variant="correct",
-        brief="Submit",
-        task_success=True,
-        worker_status="done",
-        worker_outcome="done",
-        stop_reason="finish",
-        tool_calls=1,
-        model_calls=1,
-        elapsed_seconds=0.1,
-        apparent_motion_steps=1,
-        verified_progress_steps=1,
-        records_created=1,
-        expected_records=1,
-    ).to_dict()
-    for bad in (99, None, True, False, "1"):
-        bad_payload = {**payload, "schema_version": bad}
-        with pytest.raises(ValueError, match="schema_version"):
-            NavigationTrace.from_dict(bad_payload)
-
-    missing = dict(payload)
-    missing.pop("schema_version")
-    with pytest.raises(ValueError, match="schema_version"):
-        NavigationTrace.from_dict(missing)

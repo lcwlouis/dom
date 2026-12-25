@@ -221,6 +221,7 @@ class Host:
     async def refusal(self, sandbox: LocalSandbox | RemoteSandbox, *, busy: Collection[str] = (), memory: bool = True) -> str | None:
         """Why `sandbox` may not start now, or None. `memory=False` skips a reading that would cost a request."""
         settings = self.config
+        holding = self.running(sandbox.name, busy)
         if settings.mode == "local":
             # Containers share the desktop bridge. A container that runs pages nobody vetted (Dom's own tasks, a task
             # for a chat) runs only while every other local container is stopped, and nothing starts beside it.
@@ -231,12 +232,10 @@ class Host:
                     who = "Dom's own tasks" if sandbox.name == SELF_WORK else "Tasks for a chat"
                     return f"{who} run only while no other desktop container is running ({', '.join(others)})"
             else:
-                holding = self.running(sandbox.name, busy)
                 if SELF_WORK in holding:
                     return "Dom's own task is using the desktop; cancel it on the Own work page or wait for it to finish"
                 if GUEST in holding:
                     return "Dom is on a task for a chat; try again when it has finished"
-        holding = self.running(sandbox.name, busy)
         if len(holding) >= settings.max_containers:
             return (
                 f"host {settings.name} already runs its limit of {settings.max_containers} desktop "
@@ -386,16 +385,6 @@ class RemoteSandbox:
 class LocalSandbox:
     memory_mb = CONTAINER_MEMORY_MB
 
-    @property
-    def workspace_mounted(self) -> bool:
-        """Whether the running container has the workspace at /workspace: only after a start that checked it."""
-        return self._workspace_mounted
-
-    @property
-    def projects_mounted(self) -> bool:
-        """Whether the running container has the projects folder at /projects, where builds work."""
-        return self._projects_mounted
-
     def __init__(
         self, config: Config, run=asyncio.create_subprocess_exec, *, http=None, clock=time.monotonic,
         name: str = DEFAULT, host: Host | None = None,
@@ -416,8 +405,9 @@ class LocalSandbox:
         self._lock = asyncio.Lock()
         self._idle_task: asyncio.Task | None = None
         self._status: Status = "off" if config.desktop_mode == "off" else "stopped"
-        self._workspace_mounted = False
-        self._projects_mounted = False
+        # Both are True only after a start that checked the mount: /workspace, and /projects, where builds work.
+        self.workspace_mounted = False
+        self.projects_mounted = False
         self.start_admitted = False
         self._prepared_for: int | None = None
         self._prepared_until: float | None = None
@@ -779,8 +769,8 @@ class LocalSandbox:
             # Nothing is mounted: no browser profile (so no logins, and nothing survives the container) and no
             # workspace, the shared folder included.
             mount = ()
-            self._workspace_mounted = False
-            self._projects_mounted = False
+            self.workspace_mounted = False
+            self.projects_mounted = False
             profile_mount: tuple[str, ...] = ()
         else:
             self._stage("folders")
@@ -849,7 +839,7 @@ class LocalSandbox:
         reason kept for the doctor and the Files page. A bind mount shows the host's owner, so a container user that is
         not the folder's owner cannot write there (or leaves files Dom cannot read), and the desktop is better off
         without it than with a folder that fails halfway through a task."""
-        self._workspace_mounted = False
+        self.workspace_mounted = False
         mount = workspace_volume(self.config, self.name)
         if not mount:
             return ()
@@ -857,7 +847,7 @@ class LocalSandbox:
         writable, code, words, owner = await self._probe(folder, workspace.MOUNT)
         if writable:
             workspace.set_mount_problem(self.config.home, None)
-            self._workspace_mounted = True
+            self.workspace_mounted = True
             return mount
         who = words[0].decode(errors="replace")[:12] if words and words[0].isdigit() else "unknown"
         if who == str(owner):  # the right user, yet the write failed: the folder's mode, a read-only mount, or the probe
@@ -890,8 +880,8 @@ class LocalSandbox:
         only beside a workspace that passed its write probe (both folders are the home's, so the same container user can
         use both or neither). Dom's own container, which has no workspace, gets it once the folder passes the same probe
         itself: its staging folder holds own/ only, for a build night (dom.projects.kind_for). Never a guest's."""
-        self._projects_mounted = False
-        if self.name == GUEST or (self.name != SELF_WORK and not self._workspace_mounted):
+        self.projects_mounted = False
+        if self.name == GUEST or (self.name != SELF_WORK and not self.workspace_mounted):
             return ()
         try:
             folder = projects.stage(self.config.home, self.name)
@@ -902,7 +892,7 @@ class LocalSandbox:
             log.warning("Dom's own desktop starts without the projects folder: its user can't write there, so no build "
                         "night can run (docs/guides/desktop.md)")
             return ()
-        self._projects_mounted = True
+        self.projects_mounted = True
         return ("-v", f"{folder.resolve()}:{projects.MOUNT}")
 
     @staticmethod

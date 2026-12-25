@@ -601,8 +601,7 @@ async def _plugin_problems(build: Build, *, prior: tuple[str, str] | None = None
     decided = acceptance.requirement(plugin, build.page_spec)  # what the request needs that the plugin lacks
     if said := acceptance.problem(decided):
         problems.append(said)
-    if (page is not None and not problems and found["error"] is None and build.checker is not None
-            and build.home is not None):
+    if page is not None and not problems and found["error"] is None and build.checker is not None:
         # The loader just read every plugin file from disk. Neither the engine's
         # claims nor its edit history can establish that the bytes are unchanged.
         key = (plugin.hash, json.dumps(build.page_spec, sort_keys=True)) if preview or prior else None

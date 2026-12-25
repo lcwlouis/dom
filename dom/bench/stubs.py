@@ -54,14 +54,12 @@ class StubJev:
 
     def __init__(self, answers: dict[str, Any] | None = None):
         self.answers = dict(answers or {})
-        self.asked: list[tuple[str, dict]] = []
 
     @property
     def keys(self) -> tuple[str, ...]:
         return ()
 
     async def decide(self, state: str, questions: dict) -> dict[str, dict | None]:
-        self.asked.append((state, questions))
         return {name: self.answers.get(name) for name in questions}
 
 
@@ -75,10 +73,8 @@ class StubSearch:
     def __init__(self, results: dict[str, list[dict[str, str]]]):
         self.results = results
         self.providers = (self,)
-        self.queries: list[str] = []
 
     async def search_with_meta(self, query: str, *, timeout: float | None = None) -> SearchOutcome:
-        self.queries.append(query)
         items = tuple((item.get("title", ""), item.get("url", ""), item.get("snippet", ""))
                       for item in self.results.get(query, ()))
         text = "\n".join(f"{title} ({url}): {snippet}" for title, url, snippet in items)

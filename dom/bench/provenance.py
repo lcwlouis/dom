@@ -92,10 +92,6 @@ class Provenance:
     def to_json(self) -> dict:
         return asdict(self)
 
-    @classmethod
-    def from_json(cls, value: dict) -> Provenance:
-        return cls(**value)
-
 
 def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
     """The provenance of `outcome.delivered` among `calls` (the sample's captured calls), read with the turn's `steps`."""
