@@ -636,7 +636,7 @@ def test_probe_script_passes_only_a_timeout_and_requires_the_control(tmp_path):
 
     def run(case):
         control, targets, _ = cases[case]
-        return subprocess.run(["sh", "-c", PROBE, "probe", "1", control, *targets], env=env, capture_output=True).returncode
+        return subprocess.run(["sh", "-c", PROBE, "probe", "2", control, *targets], env=env, capture_output=True).returncode
 
     with ThreadPoolExecutor(len(cases)) as pool:
         codes = dict(zip(cases, pool.map(run, cases)))

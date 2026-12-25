@@ -280,14 +280,15 @@ async function filterWaiting(page: Page, kind: string) {
 }
 
 // CI skips the screenshots, so there a phone in the dark and a desktop in the light check both layouts and both color
-// schemes. A run against the baselines takes all four.
+// schemes. A page only one device has is still checked in both schemes. A run against the baselines takes all four.
 for (const scheme of ["dark", "light"] as const) {
   for (const [device, viewport] of Object.entries(viewports)) {
-    if (process.env.CI && (device === "phone") !== (scheme === "dark")) continue;
+    const second = Boolean(process.env.CI) && (device === "phone") !== (scheme === "dark");
     test.describe(`${device} ${scheme}`, () => {
       test.use({ viewport, colorScheme: scheme });
+      const once: (title: string, body: Parameters<typeof test>[2]) => void = second ? () => {} : test;
 
-      test("waiting: an imported reminder can be approved and assistant work can be dismissed", async ({ page }, info) => {
+      once("waiting: an imported reminder can be approved and assistant work can be dismissed", async ({ page }, info) => {
         const problems = await watch(page);
         await page.route(/\/api\/waiting\?kind=reminder/, async (route) => {
           const response = await route.fetch();
@@ -301,7 +302,7 @@ for (const scheme of ["dark", "light"] as const) {
         expect(problems).toEqual([]);
       });
 
-      test("memory review: an imported reminder can be approved and assistant work can be dismissed", async ({ page }, info) => {
+      once("memory review: an imported reminder can be approved and assistant work can be dismissed", async ({ page }, info) => {
         const problems = await watch(page);
         await page.route(/\/api\/memory$/, async (route) => {
           const response = await route.fetch();
@@ -314,7 +315,7 @@ for (const scheme of ["dark", "light"] as const) {
         expect(problems).toEqual([]);
       });
 
-      test("waiting: job card shows details, edit form with sleep glyph, preview, and Make it a job conversion", async ({ page }, info) => {
+      once("waiting: job card shows details, edit form with sleep glyph, preview, and Make it a job conversion", async ({ page }, info) => {
         const problems = await watch(page);
         let cards = [
           {
@@ -449,7 +450,7 @@ for (const scheme of ["dark", "light"] as const) {
         expect(problems).toEqual([]);
       });
 
-      test("waiting: a small note edit is one line with its changed words struck through and underlined", async ({ page }, info) => {
+      once("waiting: a small note edit is one line with its changed words struck through and underlined", async ({ page }, info) => {
         const problems = await watch(page);
         await page.route(/\/api\/waiting\?kind=memory_edit/, async (route) => {
           const response = await route.fetch();
@@ -482,7 +483,7 @@ for (const scheme of ["dark", "light"] as const) {
         expect(problems).toEqual([]);
       });
 
-      test("waiting: a message waiting out its undo window can be cancelled", async ({ page }) => {
+      once("waiting: a message waiting out its undo window can be cancelled", async ({ page }) => {
         const problems = await watch(page);
         const cancelled: number[] = [];
         await page.clock.setFixedTime(PREVIEW_NOW);
@@ -499,7 +500,7 @@ for (const scheme of ["dark", "light"] as const) {
         expect(problems).toEqual([]);
       });
 
-      test("waiting: a message not yet shown in the DM has no countdown, only the cancel", async ({ page }) => {
+      once("waiting: a message not yet shown in the DM has no countdown, only the cancel", async ({ page }) => {
         const problems = await watch(page);
         await page.clock.setFixedTime(PREVIEW_NOW);
         await pendingSend(page, [], { ...SEND, seconds_left: null });
@@ -511,7 +512,7 @@ for (const scheme of ["dark", "light"] as const) {
         expect(problems).toEqual([]);
       });
 
-      test("provider preset picker fills editable cloud and local fields", async ({ page }) => {
+      once("provider preset picker fills editable cloud and local fields", async ({ page }) => {
         const problems = await watch(page);
         await page.goto("/app/system");
         await page.getByRole("tab", { name: "Providers" }).click();
@@ -563,6 +564,7 @@ for (const scheme of ["dark", "light"] as const) {
       });
 
       for (const { name, path, heading, tab, click, fill, link, menu, phoneOnly, desktopOnly, folded, soul, region, sending, strip, peek, long, all, full, job } of pages) {
+        if (second && !phoneOnly && !desktopOnly) continue;
         if (phoneOnly && device !== "phone") continue;
         if (desktopOnly && device !== "desktop") continue;
         test(name, async ({ page }) => {

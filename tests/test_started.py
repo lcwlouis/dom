@@ -689,6 +689,14 @@ async def test_one_forgotten_while_it_goes_out_is_not_noted_again(make_app, part
 RAIN = "rain's coming in tonight, bring a brolly"
 
 
+async def test_forgetting_and_pruning_find_a_follow_ups_row_by_index(make_app):
+    app = make_app()
+    plan = app.store._conn.execute(
+        "EXPLAIN QUERY PLAN DELETE FROM mind WHERE NOT EXISTS (SELECT 1 FROM started_messages s WHERE s.mind_id = mind.id)"
+    ).fetchall()
+    assert any("idx_started_messages_mind" in row["detail"] for row in plan)
+
+
 def asked(choice, confidence=0.9):
     return Jev(asked_off={"type": "choice", "choice": choice, "confidence": confidence})
 

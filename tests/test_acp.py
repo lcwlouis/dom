@@ -405,6 +405,15 @@ async def test_claude_is_started_with_its_tools_switched_off_in_the_session(make
 # ---- routing: which roles, switched off by default --------------------------------------------------------------------
 
 
+async def test_codex_is_refused_before_it_starts_so_its_settings_never_reach_a_process(make_app, tmp_path):
+    app = make_app()
+    config, log = agent_config(app, tmp_path, name="codex")
+    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
+    with model_request("escalation", OWNER, allowed), pytest.raises(AcpError, match="its own sign-in"):
+        await client.complete([{"role": "user", "content": "hi"}], [])
+    assert not log.exists() and usage_rows(app) == []
+
+
 def role_config(tmp_path, **agents):
     endpoint = ModelEndpoint(base_url="https://llm.test/v1", model="m", api_key_env=None)
     return Config(
@@ -497,6 +506,14 @@ def test_the_config_reads_each_agent_table_and_names_its_secrets(tmp_path):
     assert config.acp.claude.enabled is False and config.acp.antigravity.enabled is False
     assert "CODEX_API_KEY" in config.secret_names()
     assert [name for name, _ in config.acp.agents("escalation")] == ["codex"]
+
+
+def test_an_unknown_agent_table_is_refused(tmp_path):
+    (tmp_path / "config.toml").write_text(
+        '[models.chat]\nbase_url = "https://llm.test/v1"\nmodel = "m"\n[acp.gemini]\nenabled = true\n'
+    )
+    with pytest.raises((ValidationError, ValueError)):
+        load_config(tmp_path)
 
 
 async def test_the_escalation_card_says_the_agent_is_billed_to_the_subscription(make_app, tmp_path):

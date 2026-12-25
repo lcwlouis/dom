@@ -56,3 +56,16 @@ for (const theme of ["light", "dark"] as const) {
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--scroll-thumb"))).toBe("");
   });
 }
+
+test.describe("touch", () => {
+  test.use({hasTouch:true});
+  test("touch scrolling and hidden breadcrumb scrollbars stay native", async ({page}) => {
+    await page.setViewportSize({width:375,height:568});
+    await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
+    await page.goto("/app/work/files");
+    const folder = page.getByRole("navigation", {name:"Folder",exact:true});
+    await expect(folder).toBeVisible();
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--scroll-thumb"))).toBe("");
+    await expect(folder).toHaveCSS("scrollbar-width","none");
+  });
+});

@@ -8,7 +8,7 @@ import httpx
 import pytest
 from aiogram.types import CallbackQuery, User
 
-from dom.config import WebConfig
+from dom.config import DesktopConfig, WebConfig
 from dom.desktop.worker import ENDED_SHORT, REPOSITORY_NOTE, WORKER_SYSTEM_PROMPT, DesktopWorker
 from dom.llm import ChatClient
 from dom.store.store import StoredMessage
@@ -498,6 +498,18 @@ async def test_calls_to_a_model_on_the_owners_own_network_are_free_for_the_ceili
     assert await app.dispatch.desktop_pause(OWNER, started) is None
     await app.store.record_usage(now, "desktop", "x", "openrouter.ai", OWNER, 200000, 50000, 0, 1)  # unpriced, remote
     assert await app.dispatch.desktop_pause(OWNER, started) == "task cost cap of $0.50 reached"
+
+
+def test_fallback_price_default_and_validation():
+    assert DesktopConfig().fallback_usd_per_1k_tokens == 0.002
+    with pytest.raises(ValueError):
+        DesktopConfig(fallback_usd_per_1k_tokens=-1)
+
+
+def test_task_cost_cap_default():
+    assert DesktopConfig().task_cost_cap_usd == 0.5
+    with pytest.raises(ValueError):
+        DesktopConfig(task_cost_cap_usd=-1)
 
 
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "chrome://settings", "https://", "example.org", ""])

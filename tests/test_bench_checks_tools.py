@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timezone
+from pathlib import Path
 
 from dom.bench.capture import Outcome
-from dom.bench.cases import Case, Check
+from dom.bench.cases import Case, Check, load_cases
 from dom.bench.checks.core import Sample, run_check
 from dom.plugins.tools import PAGE_CAPABILITIES_TOOL
 from dom.tools import MESSAGE_CHAT, REMIND_TOOL, TASK_MODE_TOOL
@@ -103,6 +104,14 @@ def test_tool_called_can_leave_out_refused_calls():
     both = sample(tools=[refused, filed])
     assert not check("tool_called", both, name="message_chat", count=1)["pass"]
     assert check("tool_called", both, name="message_chat", count=1, skip_results=[RESOLVE_REFUSAL_RESULT])["pass"]
+
+
+def test_the_refusal_the_case_skips_is_dom_s_own_text():
+    source = (Path(__file__).resolve().parents[1] / "dom" / "cross_chat.py").read_text()
+    assert RESOLVE_REFUSAL in source
+    message_chat = next(case for case in load_cases("quick") if case.id == "tools.message-chat")
+    once = next(each for each in message_chat.checks if each.id == "message-chat-once")
+    assert once.args["skip_results"] == [RESOLVE_REFUSAL_RESULT]
 
 
 # ---- reminders, cards and results ---------------------------------------------------------------------------------

@@ -141,6 +141,21 @@ async def test_turn_timing_bar_and_call_details_are_owner_only(make_app, browser
         assert denied.status_code == 403 and "systemhash" not in denied.text
 
 
+@pytest.mark.parametrize("kind,source,label", [
+    ("soul_edit", "reflection", "Soul edit, suggested in reflection"),
+    ("soul_edit", "dashboard", "Soul edit, asked for in the dashboard"),
+    ("memory_fact", "import:chatgpt", "Memory imported from ChatGPT"),
+    ("memory_fact", "import:muse", "Memory imported from Muse"),
+    ("skill", "desktop", "Skill proposed after a desktop task"),
+    ("plugin", "draft_plugin", "Plugin draft"),
+    ("plugin", "build", "Plugin made by a build"),
+])
+def test_proposal_labels_are_sentences(kind, source, label):
+    from dom.web.shared import _proposal_label
+
+    assert _proposal_label(kind, source) == label
+
+
 async def test_the_days_figures_read_usage_turns_and_reminders(make_app, browser):
     app = make_app()
     now = app.dispatch.now()

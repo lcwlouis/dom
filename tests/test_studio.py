@@ -391,6 +391,16 @@ async def test_studio_command_is_owner_only(make_app, studio_server):
     assert "memory" not in reply.lower() and "worker" not in reply.lower() and "since" not in reply
 
 
+@pytest.mark.parametrize("bad", [
+    {"voice": 1}, {"voice": "x" * 601}, {"image": "x" * 301},
+    {"video_note": {"text": "x", "special": "true"}}, {"video_note": {"text": "x" * 601}},
+    {"video_note": {"text": "x", "extra": 1}}, {"outfit": "x" * 65},
+])
+def test_studio_action_fields_are_strict_and_bounded(bad):
+    with pytest.raises(ValidationError):
+        Actions.model_validate(bad)
+
+
 async def test_a_slow_render_fails_only_that_request_and_a_missing_portrait_pauses_nothing():
     clock = [0.0]
 

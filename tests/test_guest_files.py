@@ -485,6 +485,15 @@ async def test_the_dashboard_lists_serves_and_deletes_guest_screenshots_apart_fr
         assert (await client.get("/api/guest-files/list")).json()["tasks"] == []
 
 
+async def test_an_expired_picture_is_refused_by_the_dashboard_before_any_sweep(make_app, browser):
+    app = make_app()
+    guest_files.save(app.home.root, TOKEN, [SendFile("old.png", SHOT)], keep_days=14)
+    age(app.home.root, TOKEN, 15, now=app.dispatch.now().timestamp())  # the dashboard ages pictures on Dom's clock
+    async with browser(app) as client:
+        refused = await client.get("/api/guest-files/raw", params={"token": TOKEN, "name": "1-old.png"})
+        assert refused.status_code == 404
+
+
 async def test_the_dashboard_ages_guest_screenshots_on_dom_s_clock_not_the_machine_s(make_app, browser):
     # The screenshot preview pins Dom's clock to a fixed day and dates its pictures from it: they must stay listed and
     # served while that clock says they are fresh, however far the real date has moved on.
