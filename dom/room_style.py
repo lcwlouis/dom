@@ -189,6 +189,19 @@ def state_line(lines: Sequence[Line], now: datetime, *, usual_quarter: float | N
     return out + "."
 
 
+def reply_note(state: str) -> str:
+    """The turn note's guidance for answering in a group, which holds with or without a triage verdict. `state` is
+    `state_line`'s measure of how much Dom has been talking, or "" when it couldn't be taken."""
+    measured = f" {state}" if state else ""
+    return (
+        'group manners: silence is the default here ({"no_response":true}). Stay out when people are talking between '
+        "themselves, the point is already answered, it is only an acknowledgment or the chat is winding down. Answer "
+        "when someone seeks your input by name, tags you, replies with a question or clearly follows up with you. "
+        "A passing mention or a closing thanks needs no reply. Speak up with "
+        "fresh, useful help or an important correction. The more you have already said, the higher that bar." + measured
+    )
+
+
 def hold_back(triage: Triage, *, addressed: bool, share: Share) -> Literal["react", "skip"] | None:
     """The over-share rule (room style §4.3). In a group where Dom is not addressed and his share of the last hour is
     more than OVER_SHARE fair shares, a verdict that would have him reply (a reply, or any verdict Jev was unsure of)

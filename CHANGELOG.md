@@ -4,6 +4,12 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.20.3] - 2026-12-25
+
+- **More room for others in group chats.** Dom is less likely to jump in when people are talking to each other or
+  someone has already answered. He can still help when asked or add an important correction.
+- **More natural replies.** Dom can give a practical answer in one message and leave the joke for another time.
+
 ## [0.20.2] - 2026-12-25
 
 - **Faster desktop startup on Raspberry Pi.** Dom saves the browser's font index after the first desktop session ends. Reusing it cut about 12 seconds from startup in a Pi test. The first start after a desktop image update still takes longer.

@@ -24,6 +24,22 @@ _ACTION_CRITERIA = {
     "react": "Just react with an emoji; acknowledgement or a goodbye is enough.",
     "ignore": "Stay silent; nothing for him here, or the conversation is already over.",
 }
+# A group has its own question: talk between people is theirs, and silence is the default. DMs keep the one above.
+_GROUP_ACTION_INSTRUCTIONS = (
+    "This is a group chat. What should Dom do with the newest messages? Stay silent unless there is a clear reason to "
+    "join in. The more of the recent talking Dom has already done, the better that reason has to be."
+)
+_GROUP_ACTION_CRITERIA = {
+    "reply": (
+        "Someone wants an answer from Dom (called him by name, tagged him, replied to him or is clearly following up with him), or "
+        "he has fresh, useful help nobody has given, or an important correction."
+    ),
+    "react": "Just react with an emoji: a small nod is welcome and words would add nothing.",
+    "ignore": (
+        "Stay silent: people are talking between themselves, the point is already answered, it is only an "
+        "acknowledgment, or the conversation is winding down or over. A passing mention alone needs no answer."
+    ),
+}
 _DONE_CRITERIA = {
     "yes": "The latest message completes the thought or request. Dom can answer now.",
     "no": "The sender looks likely to send a continuation, more details or an attachment shortly.",
@@ -250,6 +266,7 @@ async def triage_online(
     window_xml: str,
     *,
     owner_dm: bool = False,
+    group: bool = False,
     skills: Sequence[tuple[str, str]] = (),
     min_confidence: float = DEFAULT_ACTION_CONFIDENCE,
     owner: str | None = None,
@@ -264,8 +281,8 @@ async def triage_online(
     questions = {
         "action": {
             "type": "choice",
-            "instructions": "What should Dom do with the newest messages?",
-            "criteria": _ACTION_CRITERIA,
+            "instructions": _GROUP_ACTION_INSTRUCTIONS if group else "What should Dom do with the newest messages?",
+            "criteria": _GROUP_ACTION_CRITERIA if group else _ACTION_CRITERIA,
         },
         "emoji": {
             "type": "choice",
