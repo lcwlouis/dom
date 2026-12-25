@@ -43,6 +43,7 @@
     onstartthread,
     onthread,
     owner = undefined,
+    takeEarly,
   }: {
     /** null: the owner's DM. */
     chatId: number | null;
@@ -68,6 +69,8 @@
     onthread?: (thread: number) => void;
     /** The new look: the signed-in owner (their DM's id), for the drafts' and scroll positions' keys. */
     owner?: number;
+    /** The first page, if Chat already asked for it. */
+    takeEarly?: (path: string) => Promise<TalkData> | undefined;
   } = $props();
 
   // The new look (Chat's workspace) pins a side thread's message above its log, keeps each view's scroll position and
@@ -214,7 +217,10 @@
     try {
       const anchor = !latest && source ? "message=" + source + "&" : "";
       const signal = latest ? AbortSignal.any([abort.signal, AbortSignal.timeout(15000)]) : abort.signal;
-      const data = await getJSON<TalkData>(`/api/talk?${query}${anchor}${traceOn ? "trace=1" : ""}`, signal);
+      const path = `/api/talk?${query}${anchor}${traceOn ? "trace=1" : ""}`;
+      const read = () => getJSON<TalkData>(path, signal);
+      // An early read that failed is made again, as if there had been none.
+      const data = await (takeEarly?.(path)?.catch(read) ?? read());
       if (disposed || current !== page) return;
       if (latest) {
         const url = new URL(location.href);
