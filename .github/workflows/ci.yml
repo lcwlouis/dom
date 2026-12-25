@@ -253,17 +253,3 @@ jobs:
               sys.exit("Not every page preview Docker test passed.")
           PYTHON
           test -z "$(docker ps -aq --filter label=dom.pages.run=test)" || { echo "a page preview container was left behind"; exit 1; }
-
-  temporary-timeout-proof:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Hangs
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
-        run: sleep 150
-      - name: Runs only after the hang was stopped
-        if: steps.checkout.outcome == 'failure'
-        run: echo "retried"
-      - name: The job goes on
-        run: test "${{ steps.checkout.outcome }}/${{ steps.checkout.conclusion }}" = failure/success
