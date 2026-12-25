@@ -39,8 +39,8 @@ def _emails(person: dict[str, Any], limit: int) -> list[str]:
     for item in (items if isinstance(items, list) else [])[:limit]:
         if isinstance(item, dict) and item.get("value"):
             value = str(item["value"]).strip()
-            if len(value) <= EMAIL_CAP:
-                found.append(value)
+            # Retain the slot so multiple addresses never become a single invitee.
+            found.append(value if len(value) <= EMAIL_CAP else "[address too long]")
     return found
 
 

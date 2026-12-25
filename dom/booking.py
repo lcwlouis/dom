@@ -435,6 +435,8 @@ class Booking:
             return None
         when = parse_when(raw, zone, field="after/before")
         if end and not isinstance(when, datetime):
+            if when == date.max:
+                raise ValueError("before must be earlier than 9999-12-31.")
             when += timedelta(days=1)
         return _as_dt(when, zone)
 

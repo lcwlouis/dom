@@ -2385,6 +2385,8 @@ async def test_offset_timestamps_are_shown_in_the_owners_timezone(setup):
     from dom.google_tools import parse_when
 
     sg = ZoneInfo("Asia/Singapore")
+    with pytest.raises(ValueError, match="outside the supported date range"):
+        parse_when("9999-12-31T23:59Z", sg, field="start")
     parsed = parse_when("2026-12-28T06:00Z", sg, field="start")
     assert isinstance(parsed, datetime) and parsed.tzinfo == sg and parsed.hour == 14
 

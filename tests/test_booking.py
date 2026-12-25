@@ -1198,3 +1198,6 @@ async def test_date_only_before_includes_the_whole_named_day(setup):
     # Inverted date-only range is still refused.
     bad = await _booking({"action": "offer", "after": "2026-12-06", "before": "2026-12-05"}, friend_ctx(app))
     assert bad == "error: before must be after after."
+
+    extreme = await _booking({"action": "offer", "before": "9999-12-31"}, friend_ctx(app))
+    assert extreme.startswith("error:")

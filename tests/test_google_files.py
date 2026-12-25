@@ -490,6 +490,8 @@ async def test_contact_email_does_not_truncate_long_addresses_and_drops_overlong
     fake.contacts = [person("Long Valid", long_valid), person("Too Long", overlong)]
     assert await contact_email(app.google, "Long Valid") == long_valid
     assert await contact_email(app.google, "Too Long") is None
+    fake.contacts = [person("Two Emails", long_valid, overlong)]
+    assert await contact_email(app.google, "Two Emails") is None
 
 
 async def test_the_scope_names_are_exactly_the_narrow_ones(setup):
