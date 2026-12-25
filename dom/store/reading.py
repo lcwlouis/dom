@@ -54,14 +54,24 @@ _ROW_CURSOR = (  # the cursor of the topic the row `m` is in
 )
 # For every topic at once, the one bound that excludes only read rows: the lowest topic cursor, or lower where a topic
 # without a row has unread messages under it (they are unread from id 1, and only a scan can tell). That scan stops at
-# the first such message, counts only rows a read could count, and is skipped when no cursor is above 0.
+# the first such message, counts only rows a read could count, and is skipped when no cursor is above 0. It is also skipped
+# when every topic has a row, as in nearly every chat, where it would find nothing and so read the whole history.
 _LOWEST = "(SELECT MIN(t.last_read_msg_id) FROM chat_topic_reads t WHERE t.chat_id = :chat)"
+_TOPICS_WITH_ROW = "(SELECT t.thread_id FROM chat_topic_reads t WHERE t.chat_id = :chat)"
+# The topics come one index step each, however many messages they hold. General is not all in that index (its thread is
+# NULL as a rule), so it counts as there.
+_ROWLESS_TOPIC = (
+    f"(0 NOT IN {_TOPICS_WITH_ROW} OR EXISTS (WITH RECURSIVE topic(id) AS ("
+    "SELECT MIN(a.thread_id) FROM messages a INDEXED BY idx_messages_thread WHERE a.chat_id = :chat AND a.thread_id IS NOT NULL "
+    "UNION ALL SELECT (SELECT MIN(b.thread_id) FROM messages b INDEXED BY idx_messages_thread "
+    "WHERE b.chat_id = :chat AND b.thread_id > topic.id) FROM topic WHERE topic.id IS NOT NULL) "
+    f"SELECT 1 FROM topic WHERE topic.id IS NOT NULL AND topic.id NOT IN {_TOPICS_WITH_ROW}))"
+)
 _FIRST_ROWLESS = (
-    "(SELECT u.msg_id FROM messages u WHERE u.chat_id = :chat AND u.msg_id > 0 "
-    f"AND u.msg_id <= {_LOWEST} "
-    "AND COALESCE(u.thread_id, 0) NOT IN (SELECT t.thread_id FROM chat_topic_reads t WHERE t.chat_id = :chat) "
+    f"(CASE WHEN {_ROWLESS_TOPIC} THEN (SELECT u.msg_id FROM messages u WHERE u.chat_id = :chat AND u.msg_id > 0 "
+    f"AND u.msg_id <= {_LOWEST} AND COALESCE(u.thread_id, 0) NOT IN {_TOPICS_WITH_ROW} "
     "AND u.is_deleted = 0 AND u.is_command = 0 AND u.role = 'user' "
-    "ORDER BY u.msg_id LIMIT 1)"
+    "ORDER BY u.msg_id LIMIT 1) END)"
 )
 _FLOOR = (
     f"(CASE WHEN {_LOWEST} IS NULL THEN {_CHAT_CURSOR} "
