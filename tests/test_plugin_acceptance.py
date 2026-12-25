@@ -36,16 +36,102 @@ from dom.plugins.runner import PluginRunner, exchange
 FIXTURES = Path(__file__).parent / "fixtures" / "acceptance"
 
 
+def reference() -> dict[str, bytes]:
+    """The reference plugin's files."""
+    return {str(path.relative_to(FIXTURES / "tally")): path.read_bytes()
+            for path in (FIXTURES / "tally").rglob("*") if path.is_file()}
+
+
+# The controls: each is the reference with these (old, new) replacements, per file (see the fixtures' README).
+ADD = 'addEventListener("click", () => press(1));'
+TAKE_PRESS = 'addEventListener("click", () => press(-1));'
+DEAD_ADD = (ADD, 'addEventListener("click", () => {});')
+CHANGE = 'await dom.call("change", { op: pending[by], by })'
+PRESS = 'const press = async (by) => {\n'
+NO_DEDUPE = [("the press ids kept, to count a retried press once",
+              "the press ids are kept, but never checked: a retried press counts again"),
+             ('    if op and op in state["ops"]:\n        return json.dumps({"count": state["count"]})\n', "")]
+CONTROL_EDITS: dict[str, dict[str, list[tuple[str, str]]]] = {
+    "tally": {},
+    "missing_page": {"plugin.toml": [('\n[page]\nentry = "page/index.html"\ntitle = "Group tally"\n'
+                                      'scopes = ["group"]\n', "")]},
+    "no_storage": {
+        "plugin.toml": [("storage = true\n", "")],
+        "page/index.html": [DEAD_ADD],
+        "main.py": [
+            ("import load_storage, run, save_storage, self_test,", "import run, self_test,"),
+            ('KEPT = 50  # the press ids kept, to count a retried press once\n\n\ndef _state():\n'
+             '    return load_storage() or {"count": 0, "ops": []}\n\n', ""),
+            ('def tally():\n    return json.dumps({"count": _state()["count"]})',
+             'def tally():\n    return json.dumps({"count": 0})'),
+            ('    state = _state()\n    if op and op in state["ops"]:\n'
+             '        return json.dumps({"count": state["count"]})\n    state["count"] += 1 if by > 0 else -1\n'
+             '    if op:\n        state["ops"] = (state["ops"] + [op])[-KEPT:]\n    save_storage(state)\n'
+             '    return json.dumps({"count": state["count"]})', '    return json.dumps({"count": 0})'),
+            ('change(op="x", by=1))["count"] == 1', 'change())["count"] == 0'),
+        ],
+    },
+    "inert": {"page/index.html": [DEAD_ADD]},
+    "local_only": {"page/index.html": [(ADD, 'addEventListener("click", () => { count.textContent = '
+                                             'String(Number(count.textContent) + 1); });')]},
+    "lost_write": {"main.py": [("save_storage(state)\n", "pass  # never saved\n")]},
+    "wrong_way": {"page/index.html": [(ADD, TAKE_PRESS)]},
+    "minus_adds": {"page/index.html": [(TAKE_PRESS, ADD)]},
+    "double_display": {"page/index.html": [
+        ("String(JSON.parse(text).count)", "String(2 * JSON.parse(text).count)"),
+        (TAKE_PRESS, 'addEventListener("click", () => {});')]},
+    "per_viewer": {
+        "plugin.toml": [
+            ("properties = {}}", 'properties = {who = {type = "string", maxLength = 64}}}'),
+            ("enum = [1, -1]}}}", 'enum = [1, -1]}, who = {type = "string", maxLength = 64}}}')],
+        "page/index.html": [
+            (CHANGE, 'await dom.call("change", { op: pending[by], by, who: dom.viewer.id })'),
+            ('dom.call("tally", {})', 'dom.call("tally", { who: dom.viewer.id })')],
+        "main.py": [
+            ('def _state():\n    return load_storage() or {"count": 0, "ops": []}\n',
+             'def _all():\n    return load_storage() or {}\n\n\n'
+             'def _state(who):\n    return _all().get(who) or {"count": 0, "ops": []}\n'),
+            ('def tally():\n    return json.dumps({"count": _state()["count"]})',
+             'def tally(who=""):\n    return json.dumps({"count": _state(who)["count"]})'),
+            ('def change(op="", by=1):\n    state = _state()\n',
+             'def change(op="", by=1, who=""):\n    state = _state(who)\n'),
+            ("save_storage(state)\n", "save_storage({**_all(), who: state})\n")],
+    },
+    "absolute": {
+        "plugin.toml": [("\n[page]\n", '\n[[tools]]\nname = "set"\ndescription = "Set the tally"\n'
+                                       'parameters = {type = "object", properties = {count = {type = "integer"}}}\n'
+                                       'scopes = ["group"]\n\n[page]\n')],
+        "page/index.html": [(CHANGE, 'await dom.call("set", { count: Number(count.textContent) + by })')],
+        "main.py": [("@self_test\n", '@tool\ndef set(count=0):\n    state = _state()\n    state["count"] = int(count)\n'
+                                     '    save_storage(state)\n    return json.dumps({"count": state["count"]})\n\n\n'
+                                     "@self_test\n")],
+    },
+    "no_dedupe": {"main.py": NO_DEDUPE},
+    "no_dedupe_read_first": {"main.py": NO_DEDUPE[1:],
+                             "page/index.html": [('    try {\n', '    try {\n      await dom.call("tally", {});\n')]},
+    "hidden_take": {"page/index.html": [('<button id="take" type="button">',
+                                         '<button id="take" type="button" hidden>')]},
+    "retry_read_only": {"main.py": NO_DEDUPE, "page/index.html": [(PRESS, PRESS +
+        '    if (pending[by]) { await dom.call("tally", {}); return; }  // a retry only reads, and shows nothing\n')]},
+    "read_back": {"main.py": NO_DEDUPE, "page/index.html": [(PRESS, PRESS +
+        "    if (pending[by]) {  // a retry reads the stored count back and shows it, instead of sending the press"
+        " again\n"
+        '      show(await dom.call("tally", {}));\n      delete pending[by];\n      note.textContent = "";\n'
+        "      return;\n    }\n")]},
+}
+
+
 def plugin_of(control: str = "tally"):
-    """The reference plugin, with a control's files over it (missing_page has no page at all)."""
-    files = {str(path.relative_to(FIXTURES / "tally")): path.read_bytes()
-             for path in (FIXTURES / "tally").rglob("*") if path.is_file()}
+    """The reference plugin with a control's edits (missing_page has no page at all)."""
+    files = reference()
+    for name, edits in CONTROL_EDITS[control].items():
+        text = files[name].decode()
+        for old, new in edits:
+            assert text.count(old) == 1, (control, name, old)  # a stale edit must not leave a plain tally
+            text = text.replace(old, new)
+        files[name] = text.encode()
     if control == "missing_page":
-        files = {name: data for name, data in files.items() if not name.startswith("page/")}
-    if control != "tally":
-        for path in (FIXTURES / control).rglob("*"):
-            if path.is_file():
-                files[str(path.relative_to(FIXTURES / control))] = path.read_bytes()
+        del files["page/index.html"]
     return validate_plugin("group_tally", files)
 
 
@@ -342,15 +428,10 @@ def test_late_reply_restarts_the_full_quiet_wait(monkeypatch):
     assert calls.timings == {"quiet": [1.1], "settle": [2.0]}
 
 
-CONTROLS = ("tally", "missing_page", "no_storage", "inert", "local_only", "lost_write", "wrong_way", "minus_adds",
-            "double_display", "per_viewer", "absolute", "no_dedupe", "no_dedupe_read_first", "hidden_take",
-            "retry_read_only", "read_back")
-
-
 def test_every_control_passes_its_own_trial():
     """The builder's own checks are green for every control: the loader takes it and its self-test passes."""
     runner = LocalPlugins()
-    for control in CONTROLS:
+    for control in CONTROL_EDITS:
         found: dict = {"error": None}
         built.trial(runner, plugin_of(control), found)
         assert found["error"] is None, (control, found)
@@ -388,8 +469,7 @@ HOSTILE = {
 
 def hostile(layout: str):
     """The reference tally with its "Take one" laid out as HOSTILE says."""
-    files = {str(path.relative_to(FIXTURES / "tally")): path.read_bytes()
-             for path in (FIXTURES / "tally").rglob("*") if path.is_file()}
+    files = reference()
     page = files["page/index.html"].decode()
     assert TAKE in page
     files["page/index.html"] = page.replace(TAKE, HOSTILE[layout]).encode()

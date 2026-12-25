@@ -1,7 +1,8 @@
 Acceptance fixtures (dom/desktop/acceptance.py). `tally` is the reference plugin: a tally a group shares, with a page
 showing "Count: N" and the buttons "Add one" (+1) and "Take one" (-1), as the owner's page spec in
-tests/test_plugin_acceptance.py asks. Every other folder is a deliberately broken control: its files replace the
-reference's files of the same name, and its own self-test still passes, so only acceptance can catch it.
+tests/test_plugin_acceptance.py asks. The controls below have no folders: each is the reference with the text
+replacements in `CONTROL_EDITS` in that test file. Each is deliberately broken (except `read_back`) while its own
+self-test still passes, so only acceptance can catch it. `records` and `expenses` are separate plugins.
 
 - `missing_page`: no page, when the request asked for one.
 - `no_storage`: storage = false, stub tools and a dead button: a valid manifest that keeps no state, when the request
