@@ -396,6 +396,23 @@ def test_csv_negative_formulas_are_neutralised_while_plain_numbers_stay():
     assert rows[5] == ["'-1\n", "ok"]
 
 
+@pytest.mark.parametrize(("cell", "expected"), [
+    ("-1.5e-05", "-1.5e-05"),
+    ("-2E+3", "-2E+3"),
+    ("-.5e2", "-.5e2"),
+    ("-2E+", "'-2E+"),
+    ("-1.5e", "'-1.5e"),
+    ("-2e--3", "'-2e--3"),
+    ("-2E+3+1", "'-2E+3+1"),
+    ("-1.5e-05*2", "'-1.5e-05*2"),
+])
+def test_csv_preserves_only_complete_negative_scientific_numbers(cell, expected):
+    from dom.plugins import page_media
+
+    media = page_media.prepare_send(f"{cell},ok\n".encode(), "export.csv")
+    assert media.data == f"{expected},ok\n".encode()
+
+
 def test_csv_leading_bom_cannot_hide_first_cell_formula():
     import csv
 
