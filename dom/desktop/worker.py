@@ -37,7 +37,7 @@ from dom.desktop.files import (
     OUTBOX_DIR, EmptyExport, InvalidExport, bind_inbox, discard_bound, download_results, drop_stale, inbox_dir, safe_filename, upload_inbox,
 )
 from dom.desktop.permissions import ALLOWANCE_ACTIONS, DesktopAction, host_matches_site, normalize_site
-from dom.desktop.sandbox import DEFAULT, NetworkUntouched, Refused
+from dom.desktop.sandbox import DEFAULT, NetworkUntouched, Refused, container_name
 from dom import allowances, guard, projects, workspace
 from dom.workspace import MOUNT as WORKSPACE_MOUNT
 from dom.desktop.vnc_type import vnc_type_text
@@ -416,8 +416,8 @@ async def stop_sweep(app) -> None:
 
 async def _sweep_then_clear(app, ready: asyncio.Event) -> str | None:
     """The sweep, then the staging folders cleared (none held stays as it is: `clear_staging`). What to tell the owner."""
-    text = await sweep_sandboxes(app)  # never raises; if it did, the task's error keeps every desktop held
     await ready.wait()
+    text = await sweep_sandboxes(app)  # never raises; if it did, the task's error keeps every desktop held
     for container in await asyncio.to_thread(_staging_containers, app.home.root):
         try:
             await clear_staging(app, container)
@@ -460,10 +460,8 @@ async def sweep_sandboxes(app) -> str | None:
     tell the owner, once the sweep has ended (`_swept`), or None. Never raises."""
     settings, home = app.config.desktop.builds.subscription, app.home.root
     swept = await subscription.sweep(settings, home)
-    waiting: list[str] = []
-    if swept.names is not None:
-        _, kept = await asyncio.to_thread(projects.release, home, swept.names, subscription.NAME_PREFIX)
-        waiting = [_still_held(container, sandbox) for container, sandbox in kept]
+    _, kept = await asyncio.to_thread(projects.release, home, swept.names, subscription.NAME_PREFIX)
+    waiting = [_still_held(home, container, sandbox) for container, sandbox in kept]
     problem, done = swept.problem, []
     if problem is not None:
         try:
@@ -475,7 +473,8 @@ async def sweep_sandboxes(app) -> str | None:
             done = []
             for name in await asyncio.to_thread(_staging_containers, home):
                 if await asyncio.to_thread(_has_project, home, name):
-                    _hold(app, name, f"after a restart, {problem}")
+                    if staging_held(app, name) is None:
+                        _hold(app, name, f"after a restart, {problem}")
                     done.append(f"held the {name} staging folder")
         if not settings.enabled and not done:
             log.info("engine B is off and its sandboxes could not be checked (%s); no project waits on one", problem)
@@ -494,15 +493,18 @@ def _hold(app, container: str, why: str, sandbox: str | None = None) -> None:
         app.staging_holds[container] = why
 
 
-def _still_held(container: str, sandbox: str | None) -> str:
-    """For the owner: a held staging folder the sweep could not release, and what releases it."""
+def _still_held(home: Path, container: str, sandbox: str | None) -> str:
+    """Describe an outstanding hold and how the owner can release it."""
+    start = f"The {container} desktop stays held."
+    if sandbox is not None and not sandbox.startswith(subscription.NAME_PREFIX):
+        markers = ", ".join(path for path, _ in projects.hold_markers(home, container))
+        message = f"Docker container {sandbox} may still be using its project. Check it with docker ps -a."
+        if markers:
+            return f"{start} {message} Once all containers named by the hold are gone, clear {markers}."
+        return f"{start} {message}"
     if sandbox is not None:
-        return (f"The {container} desktop stays held: the Docker sandbox {sandbox} that may still mount its project is "
-                f"still there. Remove it (sbx rm --force {sandbox}), then restart Dom or delete "
-                f"projects/{projects.HELD}/{container}.")
-    return (f"The {container} desktop stays held: a build's Docker sandbox ({subscription.NAME_PREFIX}…) is still "
-            "listed and Dom cannot tell whether its project is mounted in it. Remove the ones no build is using (sbx ls, "
-            f"then sbx rm --force <name>), then restart Dom or delete projects/{projects.HELD}/{container}.")
+        return f"{start} If sandbox {sandbox} is still listed, remove it with sbx rm --force {sandbox}. Then restart Dom."
+    return f"{start} Check for build sandboxes with sbx ls. Once they are gone, restart Dom."
 
 
 def _staging_containers(home) -> list[str]:
@@ -520,6 +522,8 @@ def _has_project(home, container: str) -> bool:
     try:
         entries = os.listdir(folder)
         return any(entry != kind for entry in entries) or (kind in entries and bool(os.listdir(folder / kind)))
+    except FileNotFoundError:
+        return False
     except OSError:
         return True
 
@@ -540,6 +544,9 @@ async def _keep_out_staged(app) -> list[str]:
         if not os.path.lexists(projects.projects_dir(home).joinpath(*projects.staged(container, kind, name))):
             continue
         project = projects.rel(kind, name)
+        if staging_held(app, container) is not None:
+            done.append(f"left {project} held in its staging folder")
+            continue
         ref = row.get("public_id")
         sandbox = subscription.sandbox_name(home, ref) if isinstance(ref, str) and ref else None
         if await asyncio.to_thread(projects.quarantine, home, container, kind, name):
@@ -1056,11 +1063,14 @@ class DesktopWorker:
         """Why this container takes no task now, its staging folder held (dom.projects.hold), or None."""
         if (waiting := sweep_holds(self.app)) is not None:
             return f"the {self.container} desktop is held: {waiting}"
-        why = staging_held(self.app, self.container)
-        if why is None:
-            return None
-        return (f"the {self.container} desktop is held: {why}. Remove the sandbox (sbx rm --force), then delete "
-                f"projects/{projects.HELD}/{self.container} or restart Dom")
+        markers = projects.hold_markers(self.app.home.root, self.container)
+        if markers:
+            paths = ", ".join(path for path, _ in markers)
+            return (f"the {self.container} desktop is held: {markers[0][1]}. "
+                    f"Once the containers named by the hold are gone, clear {paths}")
+        if why := self.app.staging_holds.get(self.container):
+            return f"the {self.container} desktop is held: {why}. Restart Dom once the container is stopped"
+        return None
 
     def _launch(self, task_id: int, chat_id: int, *, guest: bool = False) -> None:
         # Do not inherit the caller's chat request or turn-log context.
@@ -1075,11 +1085,16 @@ class DesktopWorker:
         if (stop := getattr(self.sandbox, "stop", None)) is not None:
             try:
                 await stop()  # a container left by a previous process has no owner and no known API key
-            except SandboxError as exc:
+            except (SandboxError, OSError) as exc:
                 log.warning("could not stop a stray desktop container (%s)", exc)
                 stray = True
             else:
                 self.screen_reset()  # a build's cut of the container went with it
+        hold_reason = None
+        if stray and await asyncio.to_thread(_has_project, self.app.home.root, self.container):
+            name = container_name(self.container)
+            hold_reason = f"Docker container {name} could not be stopped at startup and may still be using a staged project"
+            self.app.staging_holds[self.container] = hold_reason
         if rows is None:  # a worker on its own (DesktopFleet starts one sweep for all of them before recovering each)
             # In the background; it gives back the project a build the previous process never finished, once safe.
             start_sweep(self.app).set()
@@ -1087,7 +1102,9 @@ class DesktopWorker:
         if rows is None:
             rows = await self.app.store.desktop_tasks(chat_id, active=True, container=self.container) if chat_id is not None else []
             drop_stale(self.app.home.root, {row["id"] for row in rows if row["status"] == "queued"})
-        if stray and any(row["status"] != "queued" and row.get("build_json") for row in rows):
+        if hold_reason:
+            await self._report_not_removed("At startup", held=hold_reason)
+        elif stray and any(row["status"] != "queued" and row.get("build_json") for row in rows):
             await self._report_not_removed("After a build that was running when Dom last stopped")
         if chat_id is None:
             return
@@ -1731,22 +1748,23 @@ class DesktopWorker:
         raise SandboxError(f"the build's sandbox ({name}) could not be removed, so its project was {where} and not "
                            "checked")
 
-    async def _keep_out(self, build: building.Build) -> None:
-        """A project an engine B sandbox may still mount: to projects/.quarantine, or, when it cannot be moved, held in
-        the staging folder (dom.projects.hold), so no later task or restart sends it home while the sandbox may live;
-        the owner is told. Never raises."""
-        name = subscription.sandbox_name(build.home, build.ref)
-        why = f"{build.project} may still be mounted by the Docker sandbox {name} of build {build.ref}"
+    async def _keep_out(self, build: building.Build, *, desktop: bool = False) -> None:
+        """Quarantine a project a sandbox may still be using, or hold it in staging if it cannot be moved."""
+        agent = subscription.sandbox_name(build.home, build.ref)
+        name = container_name(self.container) if desktop else agent
+        also = agent if desktop and build.sandbox.get("removed") is False else None
+        names = f"{name} and {also}" if also is not None else name
+        why = f"{build.project} may still be mounted by Docker ({names}) after build {build.ref}"
         holds = self.app.staging_holds
         holds[self.container] = why  # before the first await: a cancel during the move still leaves the project held
         if await asyncio.to_thread(projects.quarantine, build.home, self.container, build.kind, build.name):
             holds.pop(self.container, None)
             return
-        if projects.hold(build.home, self.container, why, name):
+        if projects.hold(build.home, self.container, why, name, also=also):
             holds.pop(self.container, None)  # the marker holds it now, across restarts too
         text = (f"Dom could not move {build.project} to projects/.quarantine either, so it is held in its staging "
                 f"folder (projects/{projects.BUILDING}/{self.container}) and that desktop takes no task until it is "
-                f"cleared. Once the sandbox is gone (sbx rm --force {name}), restart Dom, or delete "
+                f"cleared. Once the containers are gone ({names}), clear "
                 f"projects/{projects.HELD}/{self.container}.")
         try:
             await self.app.store.record_owner_event(text)
@@ -1855,6 +1873,16 @@ class DesktopWorker:
 
     async def _move_in(self, client: SandboxClient, row: dict, build: building.Build) -> building.Build:
         previous = [item for item in await self.app.store.project_builds(build.project, limit=20) if item["id"] != row["id"]]
+        if execute := getattr(self.sandbox, "exec_helper", None):
+            try:
+                snapshot = await building.helper(client, {"action": "reap", "mount": build.mount, "snapshot": True},
+                                                 via=execute)
+                unreadable = snapshot.get("unreadable")
+                if isinstance(unreadable, dict):
+                    build.reap_baseline = {pid: start for pid, start in unreadable.items()
+                                           if isinstance(start, str) and start.isdecimal()}
+            except (SandboxError, OSError, ValueError, TimeoutError) as exc:
+                log.warning("build %s: could not record the desktop process baseline (%s)", build.ref, type(exc).__name__)
         # Synchronous on purpose: no await between the move in and the protection that moves it back, so a cancel or
         # a timeout can never leave the project in the container's folder.
         try:
@@ -1883,10 +1911,9 @@ class DesktopWorker:
         """End a build in the container, once: check from inside it that its internet was still cut, then remove the
         container, so nothing the build left running there outlives it (the next task starts a fresh one, with its
         usual network), and only then move the project out. When the container can't be removed it stays cut, the
-        owner and Dom are told, and Dom kills what still touches /projects before moving the project (best effort:
-        the reap is housekeeping, not a boundary, and nothing the checks rely on is read in the container). Then,
-        with the project back here, record the test fingerprints the next build compares; a project that could not
-        come back records nothing, which the next build reads as unknown."""
+        owner and Dom are told. Dom tries to reap processes still using /projects and keeps the project out of its
+        home folder if the reap is incomplete. The reap is housekeeping; committed checks run outside the desktop.
+        Record test fingerprints only once the project is back."""
         if build.returned:
             return
         build.returned = True
@@ -1898,29 +1925,50 @@ class DesktopWorker:
                 except (SandboxError, OSError, ValueError, TimeoutError) as exc:
                     log.warning("build %s: the cut could not be checked at the end (%s)", build.ref, exc)
                     build.offline["held"] = None
-            removed = await asyncio.shield(self._remove_after_build(build))
+            removal = asyncio.create_task(self._remove_after_build(build))
+            try:
+                removed = await asyncio.shield(removal)
+            except asyncio.CancelledError:
+                removed = await removal  # let the removal finish before deciding whether to reap
+                raise
         finally:
             try:
                 if not removed:
-                    await self._reap(client, build)
+                    build.reap_failed = True
+                    build.reap_failed = not await self._reap(client, build)
             finally:
-                if build.sandbox.get("removed") is False:  # an engine B sandbox may still mount it: never home
-                    await self._keep_out(build)
+                if build.reap_failed or build.sandbox.get("removed") is False:
+                    await self._keep_out(build, desktop=build.reap_failed)
                 else:
                     projects.check_in(build.home, self.container, build.kind, build.name)
-        if build.sandbox.get("removed") is False or projects.staged_in(build.home, build.kind, build.name) is not None:
+        if build.reap_failed or build.sandbox.get("removed") is False:
+            return
+        if projects.staged_in(build.home, build.kind, build.name) is not None:
             return
         end = await asyncio.to_thread(projects.fingerprint, build.home, build.home_parts)
         await self.app.store.set_build_end(task_id, json.dumps({"tests": end}))
 
-    async def _reap(self, client: SandboxClient, build: building.Build) -> None:
-        """Kill whatever in a container that could not be removed still touches /projects, with `docker exec` from
-        this machine on a local desktop. Never raises."""
+    async def _reap(self, client: SandboxClient, build: building.Build) -> bool:
+        """Reap processes using /projects through the local desktop's host-side helper."""
         try:
-            await building.helper(client, {"action": "reap", "mount": build.mount},
-                                  via=getattr(self.sandbox, "exec_helper", None))
+            execute = getattr(self.sandbox, "exec_helper", None)
+            if execute is None:
+                raise SandboxError("the host-side reap helper is unavailable")
+            result = await building.helper(
+                client, {"action": "reap", "mount": build.mount, "baseline": build.reap_baseline}, via=execute,
+            )
         except (SandboxError, OSError, ValueError, TimeoutError) as exc:
             log.warning("build %s: processes left in /projects could not be stopped (%s)", build.ref, exc)
+            return False
+        left = result.get("left")
+        unreadable = result.get("unreadable", {})
+        if result.get("verified") is True and left == [] and unreadable == {}:
+            return True
+        pids = [pid for pid in left if type(pid) is int] if isinstance(left, list) else []
+        unknown = sorted(pid for pid in unreadable if pid.isdecimal()) if isinstance(unreadable, dict) else []
+        log.warning("build %s: could not verify that /projects was clear (remaining PIDs: %s, unreadable PIDs: %s)",
+                    build.ref, pids, unknown)
+        return False
 
     async def _remove_after_build(self, build: building.Build) -> bool:
         """Remove the container a build ran in (or was cut for), so its cut and anything the build left running go
@@ -1944,11 +1992,12 @@ class DesktopWorker:
             build.offline["removed"] = True
         return True
 
-    async def _report_not_removed(self, when: str) -> None:
-        text = (f"{when}, Dom could not remove the {self.container} desktop container. It stays as the build left it, "
-                "cut off from the internet, and runs nothing. When a desktop task is next asked for there, Dom tries to "
-                "remove it again: if that works, the task starts in a fresh container; if Docker still can't remove "
-                "it, the task is refused with that reason.")
+    async def _report_not_removed(self, when: str, *, held: str | None = None) -> None:
+        text = f"{when}, Dom could not remove the {self.container} desktop container. Dom starts no new tasks in it."
+        if held:
+            text += f" Its staging folder stays held because {held}. Restart Dom after stopping the container."
+        else:
+            text += " The next desktop request tries removal again before starting a fresh container."
         try:
             await self.app.store.record_owner_event(text)
         except Exception as exc:
@@ -2184,8 +2233,7 @@ class DesktopWorker:
         if name in PAGE_TOOLS:
             url = await self._browser_url(client)
             if url not in (None, "", *tools.BLANK) and (port is None or building.loopback_port(url) != port):
-                await self._close_page(client)
-                return OFFLINE_REFUSAL.format(port=port or "(none)") + " The page was closed."
+                return await self._refuse_page(client, OFFLINE_REFUSAL.format(port=port or "(none)"))
         return result
 
     async def _loop(
@@ -2968,18 +3016,43 @@ class DesktopWorker:
         return None
 
     @staticmethod
-    async def _clear_login_field(client: SandboxClient) -> None:
-        """Best-effort: erase whatever sits in the focused field, then in the stamped password field (focus may
-        have been stolen). Never raises a sandbox error."""
+    async def _clear_login_field(client: SandboxClient) -> bool:
+        """Send clearing keystrokes to the focused field and try the stamped field as well.
+        Report whether the attempts ran without a sandbox error. VNC cannot confirm what was erased."""
+        sent = True
         try:
             await vnc_type_text(client, "", clear=True, submit=False)
         except SandboxError:
-            pass
+            log.warning("could not send clearing keystrokes to the focused field")
+            sent = False
         try:
             if await client.focus_stamped_login_target():
                 await vnc_type_text(client, "", clear=True, submit=False)
         except SandboxError:
-            pass
+            log.warning("could not finish the clear attempt for the stamped password field")
+            sent = False
+        return sent
+
+    async def _warn_password_exposure(self, what: str, site: str, reason: str, warning: str) -> None:
+        text = f"Security alert for {what} on {site}. {reason} {warning}"
+        try:
+            await self.app.store.record_owner_event(text)
+        except Exception:
+            log.warning("could not record the password exposure alert")
+        try:
+            await self._alert_owner(f"{text} Check the browser and clear any remaining input.")
+        except Exception:
+            log.warning("could not send the password exposure alert to the owner")
+
+    async def _clear_aborted_password(self, client: SandboxClient, what: str, site: str) -> str:
+        try:
+            if await self._clear_login_field(client):
+                return ""
+        except Exception:
+            log.warning("could not finish clearing after aborted password entry")
+        warning = "Typed input may still be on the page."
+        await self._warn_password_exposure(what, site, "A password clear attempt failed after entry stopped.", warning)
+        return f" {warning}"
 
     async def _fill_saved_login(self, run: Run, client: SandboxClient, args: dict) -> str:
         """Fill a saved login into the active HTTPS page strictly over VNC keystrokes (zero model/HTTP exposure)."""
@@ -3010,7 +3083,7 @@ class DesktopWorker:
         if password:
             run.redactions.add(password)
         register_redaction(username, password)
-        exposed = False
+        what = f"saved login #{login_id}"
         try:
             if username:
                 focused_user = await client.focus_login_field("username", args.get("username_selector"))
@@ -3024,33 +3097,36 @@ class DesktopWorker:
                     await vnc_type_text(client, username, clear=True, submit=False)
             if err := await self._type_password(
                 run, client, site, password, args.get("password_selector"), match_subdomains=match_subdomains,
-                action="fill_login", label=f"login #{login_id}", what=f"saved login #{login_id}",
+                action="fill_login", label=f"login #{login_id}", what=what,
             ):
                 return err
-            # From here until the form is submitted (or cleared below) the password sits in the field: the `finally`
-            # clears it on every other exit, including errors and cancellation.
-            exposed = True
-            # B2(a): Always submit: the model cannot leave the password sitting in the field.
-            await vnc_type_text(client, "", clear=False, submit=True)
-            exposed = False
-            # B2(b): If a password field still holds a value after submit (e.g. failed login), clear it over VNC.
+            try:
+                await vnc_type_text(client, "", clear=False, submit=True)
+            except SandboxError:
+                warning = await self._clear_aborted_password(client, what, site)
+                return f"Could not submit the saved login.{warning}"
+            except BaseException:
+                await self._clear_aborted_password(client, what, site)
+                raise
+
+            # A failed login can leave the password in its input after a submission attempt.
             try:
                 if await client.password_field_has_value():
                     await vnc_type_text(client, "", clear=True, submit=False)
             except SandboxError:
-                pass
+                warning = "Typed input may still be on the page."
+                reason = "Could not check or clear the password field after attempting to submit."
+                log.warning(reason)
+                await self._warn_password_exposure(what, site, reason, warning)
+                return f"{reason} {warning}"
+            except asyncio.CancelledError:
+                await self._clear_aborted_password(client, what, site)
+                raise
         except ValueError:
             return "Blocked: invalid login field selector."
         except SandboxError:
             return "Could not type the saved login into the browser."
         finally:
-            if exposed:
-                # Any exit after typing the password and before submitting (a failed check, timeout, cancel):
-                # the model must not be able to reveal it, so erase it over VNC first. Best effort.
-                try:
-                    await self._clear_login_field(client)
-                except Exception:
-                    log.warning("could not clear the password field after an aborted saved-login fill")
             username = ""
             password = ""
         return f"Filled saved login #{login_id} for {site}."
@@ -3063,7 +3139,7 @@ class DesktopWorker:
         pressing Enter: the step a saved login and a saved secret share. Focuses `selector` (else the page's password
         field), checks the page's own claim and the tabs API right before typing (S1), and after typing that the field
         never lost focus (S2). Returns a refusal, or None with the value in the field. Any exit between the first
-        keystroke and a passed check, cancellation included, clears the field. Raises ValueError for a bad selector."""
+        keystroke and a passed check, cancellation included, attempts to clear the field. Raises ValueError for a bad selector."""
         perms = self.app.desktop_permissions
         if not await client.focus_login_field("password", selector):
             return "Could not find or focus a visible top-level password input on this page."
@@ -3073,7 +3149,6 @@ class DesktopWorker:
             return err
         if err := await self._check_tab_origin(client, state, site, match_subdomains=match_subdomains):
             return err
-        exposed = True
         try:
             await vnc_type_text(client, value, clear=True, submit=False)
             post = await client.check_login_target_after_typing()
@@ -3084,43 +3159,43 @@ class DesktopWorker:
                 and post.get("topLevel") is True
                 and host_matches_site(post.get("href"), site, match_subdomains=match_subdomains)
             )
+            refusal = None
             if post_ok:
-                # The page's own claim passed; the tabs API, which no page can forge, must agree (else `finally` clears).
-                if err := await self._check_tab_origin(client, post, site, match_subdomains=match_subdomains):
-                    return err
-                exposed = False
+                refusal = await self._check_tab_origin(client, post, site, match_subdomains=match_subdomains)
+        except SandboxError:
+            warning = await self._clear_aborted_password(client, what, site)
+            if warning:
+                return f"Could not finish typing the {what}.{warning}"
+            raise
+        except BaseException:
+            await self._clear_aborted_password(client, what, site)
+            raise
+
+        if post_ok:
+            if refusal is None:
                 return None
-            # S2: Focus was stolen mid-typing! Do NOT submit; clear active input + original target over VNC,
-            # and alert the owner DM with a security event.
-            await self._clear_login_field(client)
-            exposed = False
-            await perms.record_decision(
-                action=action,
-                site=site,
-                detail=f"Security alert: focus left password field mid-typing ({label})",
-                status="blocked",
-                decided_via="policy",
-                task_id=run.task_id,
-            )
-            await self.app.store.record_owner_event(
-                f"Security alert: aborted {what} on {site} because focus left the password field mid-typing."
-            )
-            try:
-                await self._alert_owner(
-                    f"Security alert: aborted {what} on {site} because focus left the password "
-                    "field while typing. Typed input was cleared and the form was not submitted."
-                )
-            except Exception:
-                log.warning("could not send focus-theft security alert to owner DM")
-            return "Blocked: focus left the password field while typing; cleared input and aborted."
-        finally:
-            if exposed:
-                # A failed check, an error or a cancel after the first keystroke: the model must not be able to
-                # reveal what was typed, so erase it over VNC first. Best effort.
-                try:
-                    await self._clear_login_field(client)
-                except Exception:
-                    log.warning("could not clear the password field after an aborted fill")
+            warning = await self._clear_aborted_password(client, what, site)
+            return refusal + warning
+
+        # Focus left the password field, so try both the currently focused input and the stamped target.
+        try:
+            sent = await self._clear_login_field(client)
+        except BaseException:
+            await self._clear_aborted_password(client, what, site)
+            raise
+        clear_status = ("Dom sent clearing keystrokes and could not verify their effect." if sent
+                        else "An attempt to clear the typed input failed.")
+        warning = f"{clear_status} Typed input may still be on the page."
+        await self._warn_password_exposure(what, site, "Focus left the password field while typing.", warning)
+        await perms.record_decision(
+            action=action,
+            site=site,
+            detail=f"Security alert: focus left password field mid-typing ({label})",
+            status="blocked",
+            decided_via="policy",
+            task_id=run.task_id,
+        )
+        return f"Blocked: focus left the password field while typing. {warning}"
 
     async def _type_secret(self, run: Run, client: SandboxClient, args: dict) -> str:
         """Type one of the owner's saved secrets, by name, into a password field on the active HTTPS page (stage 5 §4.5):
@@ -3637,30 +3712,28 @@ class DesktopWorker:
         """After a page action, why the page the browser is on now may not be there, or None. A link, a form, a
         redirect or a late navigation can reach a site this run was not cleared for: it gets the same Ask, Allow or
         Never as opening it with browse (credentials spec §5.1). Checked after every page tool, so a host that could
-        not be read once is caught by the next one. A refusal closes the page, and the result of the action, which
-        may be that page's text, is dropped for the refusal. A build's own app, on its declared port of the
-        container's localhost, is the one exception; any other local address is closed."""
+        not be read once is caught by the next one. A refusal attempts to close the page and discards the action's
+        result. A build's own app, on its declared port of the container's localhost, is the one local address allowed."""
         if run.build is not None:
             local = building.loopback_port(await self._browser_url(client))
             if local is not None:
                 if local == run.build.manifest.port:
                     return None
-                await self._close_page(client)
-                return building.LOCAL_REFUSAL.format(port=run.build.manifest.port or "(none)") + " The page was closed."
+                reason = building.LOCAL_REFUSAL.format(port=run.build.manifest.port or "(none)")
+                return await self._refuse_page(client, reason)
         host = await self._browser_host(client) if landed is None else url_host(landed)
         canonical = normalize_site(host) or host if host else None  # an IP literal is its own site, as for browse
         if not canonical:
             if run.guest:  # a task for a chat never keeps a page whose site could not be checked
-                await self._close_page(client)
-                return "Blocked: the page's address could not be read, so it was closed."
+                return await self._refuse_page(client, "Blocked: the page's address could not be read.")
             return None
         if await self.app.desktop_permissions.resolve("visit_site", canonical) == "never":
-            await self._close_page(client)
+            refusal = await self._refuse_page(client, f"Blocked: {canonical} is set to Never.")
             await self.app.desktop_permissions.record_decision(
                 action="visit_site", site=canonical, detail="Redirected to blocked site",
                 status="blocked", decided_via="policy", task_id=run.task_id,
             )
-            return f"Blocked: {canonical} is set to Never, so the page was closed."
+            return refusal
         if canonical in run.sites:
             return None
         has_rule = bool(await self.app.store.get_desktop_site_permission(canonical, "visit_site"))
@@ -3668,14 +3741,13 @@ class DesktopWorker:
             run, "visit_site", host, f"Reached {canonical} after {name}", log_auto=has_rule,
         )
         if refusal is not None:
-            await self._close_page(client)
-            return f"{refusal} The page was closed."
+            return await self._refuse_page(client, refusal)
         run.sites.add(canonical)
         return None
 
     async def _guest_tool(self, run: Run, own: OwnRun, client: SandboxClient, name: str, args: dict) -> object:
         """A task for a chat: the self-directed browser, held to the owner's site rules on every page action, not only
-        on `browse`. A page it may not be on is closed and the model hears only the refusal."""
+        on `browse`. Dom tries to close a blocked page and gives the model the refusal."""
         if name == "browse" and (refusal := await self._open_refusal(run, args["url"])) is not None:
             return refusal
         if name == "save_screenshot":
@@ -3683,8 +3755,7 @@ class DesktopWorker:
                 return refusal
             host_before = await self._browser_host(client)
             if host_before is None:
-                await self._close_page(client)
-                return "Blocked: the page's address could not be verified for a screenshot, so the page was closed."
+                return await self._refuse_page(client, "Blocked: the page's address could not be verified for a screenshot.")
             stem = PurePosixPath(safe_filename(args.get("name"))).stem or "screenshot"
             path = f"{OUTBOX_DIR}/{'' if self.container == DEFAULT else self.container + '-'}{stem}.png"
             data = await client.screenshot()
@@ -3700,12 +3771,19 @@ class DesktopWorker:
             return refusal
         return result
 
+    async def _refuse_page(self, client: SandboxClient, reason: str) -> str:
+        if await self._close_page(client):
+            return f"{reason} The page was closed."
+        return f"{reason} Could not close the page. It may still be open."
+
     @staticmethod
-    async def _close_page(client: SandboxClient) -> None:
+    async def _close_page(client: SandboxClient) -> bool:
         try:
             await client.navigate("about:blank")
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("could not navigate away from a blocked page (%s)", type(exc).__name__)
+            return False
+        return True
 
     async def _close_secret_page(self, client: SandboxClient) -> None:
         """Close every page a saved secret may have been typed on: the other tabs (a popup may have taken the typed

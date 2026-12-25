@@ -8,7 +8,7 @@
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Plus from "@lucide/svelte/icons/plus";
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { getJSON, remembered, send, type SttView, type TestResult } from "$lib/api";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
@@ -39,6 +39,7 @@
   let saving = $state(false);
   let testing = $state(false);
   let testResult = $state<TestResult | null>(null);
+  let testTicket = 0;
   const scope = useLookScope();
   const id = "stt-provider";
 
@@ -79,15 +80,24 @@
         apiKeyEnv.trim() !== view.api_key_env),
   );
 
+  function clearTest() {
+    testTicket += 1;
+    testing = false;
+    testResult = null;
+  }
+
+  onDestroy(clearTest);
+
   function open() {
     if (view) sync(view);
-    testResult = null;
+    clearTest();
     editing = true;
     queueMicrotask(() => document.getElementById(`${id}-url`)?.focus());
   }
 
   function cancel() {
     if (view) sync(view);
+    clearTest();
     editing = false;
   }
 
@@ -95,7 +105,7 @@
     event.preventDefault();
     if (!view || !changed) return;
     saving = true;
-    testResult = null;
+    clearTest();
     try {
       const saved = await send<SttView>("/api/media/stt", {
         revision,
@@ -118,19 +128,22 @@
   /** Test what the form holds while editing, or the saved server from its card. */
   async function runTest() {
     if (!baseUrl.trim() || testing) return;
+    const ticket = ++testTicket;
     testing = true;
     testResult = null;
     try {
-      testResult = await send<TestResult>("/api/media/stt/test", {
+      const answer = await send<TestResult>("/api/media/stt/test", {
         base_url: baseUrl.trim(),
         model: model.trim() || "whisper-1",
         language: language.trim(),
         api_key_env: apiKeyEnv.trim(),
-      });
-    } catch {
-      // send() already showed why
+      }, { quiet: true, reads: true });
+      if (ticket !== testTicket) return;
+      testResult = answer;
+    } catch (error) {
+      if (ticket === testTicket && error instanceof Error) toast.show("error", error.message);
     } finally {
-      testing = false;
+      if (ticket === testTicket) testing = false;
     }
   }
 </script>

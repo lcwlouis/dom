@@ -55,6 +55,8 @@ async def main(home: Path, runs: int) -> int:
         latencies: list[float] = []
         together: dict[str, list[bool]] = {}
         alone: dict[str, list[bool]] = {}
+        full_errors = 0
+        alone_errors = 0
         for _ in range(runs):
             for case in cases:
                 state = reading.PacInput(texts=[reading.OwnerText(1, case["text"], "")], local_time="Sat 19:00").state()
@@ -63,7 +65,9 @@ async def main(home: Path, runs: int) -> int:
                     answers = await client.decide(state, questions)
                 except Exception:
                     answers = None
-                latencies.append(monotonic() - started)
+                    full_errors += 1
+                else:
+                    latencies.append(monotonic() - started)
                 for key in questions:
                     if (ok := _score(case, answers, key)) is not None:
                         together.setdefault(key, []).append(ok)
@@ -71,15 +75,21 @@ async def main(home: Path, runs: int) -> int:
                             single = await client.decide(state, {key: questions[key]})
                         except Exception:
                             single = None
+                            alone_errors += 1
                         alone.setdefault(key, []).append(bool(_score(case, single, key)))
     p95 = statistics.quantiles(latencies, n=20)[-1] if len(latencies) >= 2 else (latencies or [0])[0]
     print(f"full read call: {len(latencies)} calls, p95 {p95:.2f} s (target <= 3 s)")
+    print(f"errors: {full_errors} full, {alone_errors} alone")
     worst = 0.0
     for key in sorted(together):
         a = 100 * sum(together[key]) / len(together[key])
         b = 100 * sum(alone[key]) / len(alone[key])
         worst = max(worst, b - a)
         print(f"  {key:18} together {a:5.1f}%  alone {b:5.1f}%  ({len(together[key])} answers)")
+    total_answers = sum(len(values) for values in together.values())
+    if full_errors or alone_errors or not latencies or total_answers == 0:
+        print(f"FAIL: {full_errors} full and {alone_errors} alone call error(s), {total_answers} scored answers")
+        return 1
     ok = p95 <= 3.0 and worst <= 2.0
     print("PASS" if ok else "MISS: split the read into two calls and measure again")
     return 0 if ok else 1

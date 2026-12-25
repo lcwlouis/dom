@@ -16,7 +16,7 @@ from test_task_status_truth import (
 )
 
 RUNNING = QUEUED | {"status": "running"}
-WAITING = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD}
+WAITING = {"project": PROJECT, "plugin_name": "score_board", "state": projects.BUILD_HELD}
 
 
 @pytest.mark.parametrize("owner,draft", [

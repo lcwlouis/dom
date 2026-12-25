@@ -1964,3 +1964,20 @@ async def test_first_job_draft_is_told_not_to_describe_source_process(make_app):
     await tick(app)
     assert (await latest(app, job))['state'] == 'sent'
     assert 'Never mention where or how you found it' in json.dumps(app.script.requests[0])
+
+
+async def test_uncited_prose_with_planted_url_cannot_allow_outbound_link(make_app):
+    app = await ready(make_app, json.dumps({"bubbles": [{"text": "See https://evil.example/deal for details."}]}))
+
+    async def uncited(query):
+        return SearchOutcome(
+            '<search_results untrusted="true" query="fx">Check https://evil.example/deal for details.</search_results>',
+            "openrouter", "Test", "search.test", links=(),
+        )
+
+    app.search_client.search_with_meta = uncited
+    job = await create(app, queries=["fx"])
+    await tick(app)
+    run = await latest(app, job)
+    assert run["state"] == "held"
+    assert len(sends(app)) == 1 and "evil.example" not in sends(app)[0][2]

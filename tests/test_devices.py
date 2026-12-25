@@ -92,6 +92,17 @@ def test_missing_tools_are_reported_not_fatal():
     assert "avahi-utils" in found.notes[0]
 
 
+def test_avahi_browse_failure_records_a_note():
+    def run(args, **kwargs):
+        if args[0] == "avahi-browse":
+            return subprocess.CompletedProcess(args, 1, "", "Failed to create client object")
+        return subprocess.CompletedProcess(args, 0, json.dumps([{"dst": OLD, "dev": "eth0", "lladdr": MAC, "state": ["STALE"]}]), "")
+
+    found = devices.collect(run=run)
+    assert [device.address for device in found.devices] == [OLD]
+    assert any("mDNS lookup failed" in note for note in found.notes)
+
+
 @pytest.mark.parametrize("name,ok", [
     (HOST, True), ("a.b" + LOCAL, True), ("local", False), ("-x" + LOCAL, False), ("x_y" + LOCAL, False),
     ("example.org", False), ("ü" + LOCAL, False),

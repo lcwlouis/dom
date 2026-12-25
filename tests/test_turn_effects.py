@@ -888,3 +888,16 @@ async def _restart_local_effect(make_app, monkeypatch, tool, args, line, method,
             assert "pottery.txt" not in {item["name"] for item in tree.list("")["entries"]}
         if action != "delete":
             assert tree.read_bytes("clay.txt" if action == "move" else "pottery.txt")[1] == b"clay"
+
+
+def test_files_combine_receipt_counts_as_a_mutation():
+    refused = receipt(
+        {"name": "files", "arguments": json.dumps({"action": "combine", "parts": ["a.txt"], "to": "out.pdf"})},
+        "error: Nothing was saved. combine takes PDF, Word, Excel and PowerPoint files and saves a .pdf.",
+    )
+    done = receipt(
+        {"name": "files", "arguments": json.dumps({"action": "combine", "parts": ["a.pdf", "b.pdf"], "to": "out.pdf"})},
+        "ok: made out.pdf (2 pages).",
+    )
+    assert refused.mutation is True and refused.outcome == "refused"
+    assert done.mutation is True and done.outcome == "done"

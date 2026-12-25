@@ -333,6 +333,11 @@
     <!-- On a wide screen the list and the preview sit side by side, each filling the workspace and scrolling inside. -->
     <div class="grid gap-6 lg:h-full lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:grid-rows-[minmax(0,1fr)] lg:gap-5">
       <div class={cn("min-w-0 lg:h-full lg:pr-1", pinScroll)}>
+        {#if failed}
+          <StatusNote class="mb-4" tone="error" title="Couldn't load the files" detail={`Dom's dashboard answered: ${failed}.`}>
+            <Button variant="outline" onclick={() => load(retryPath)}>Try again</Button>
+          </StatusNote>
+        {/if}
         {#if listing.entries.length === 0}
           <StatusNote
             title={path ? "This folder is empty" : area === "workspace" ? "Nothing in the workspace yet" : "Nothing to show yet"}

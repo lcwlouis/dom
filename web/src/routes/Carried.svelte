@@ -36,15 +36,28 @@
   const DELETE = "Deleting the record doesn't hide Dom's replies from then. Withdraw first if you want them hidden.";
   const DAY = 86_400_000;
 
-  const isoDay = (at: Date) => at.toISOString().slice(0, 10);
+  function defaultFrom(timeZone = "UTC") {
+    const now = Date.now();
+    try {
+      const today = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+      return new Date(Date.parse(today) - 30 * DAY).toISOString().slice(0, 10);
+    } catch {
+      return new Date(now - 30 * DAY).toISOString().slice(0, 10);
+    }
+  }
   let chat = $state("");
   let ended = $state<"any" | "live" | "ended" | "withdrawn">("any");
-  let from = $state(isoDay(new Date(Date.now() - 30 * DAY)));
+  let from = $state(defaultFrom());
   let to = $state("");
   let data = $state<CarriedData | null>(null);
   let failed = $state("");
   let busy = $state(false);
+  let loading = $state(false);
   let loadingMore = $state(false);
+  let requestTicket = 0;
+  let fromTouched = false;
+  let defaultZone = "UTC";
+  let shownQuery = $state("");
   let older = $state<30 | 90 | 365>(90);
   type Ask =
     | { kind: "withdraw-row"; status: CarriedStatus; row: CarriedHeard }
@@ -57,33 +70,57 @@
   function query(cursor?: number | null): string {
     const params = new URLSearchParams({ ended });
     if (chat) params.set("chat_id", chat);
-    if (from) params.set("start", `${from}T00:00:00Z`);
-    if (to) params.set("end", `${to}T23:59:59Z`);
+    if (from) params.set("start", from);
+    if (to) params.set("end", to);
     if (cursor) params.set("cursor", String(cursor));
     return `/api/memory/carried?${params}`;
   }
 
   async function load() {
+    const ticket = ++requestTicket;
+    const requested = query();
+    loading = true;
+    loadingMore = false;
+    failed = "";
     try {
-      data = await getJSON<CarriedData>(query());
-      failed = "";
+      const answer = await getJSON<CarriedData>(requested);
+      if (ticket !== requestTicket) return;
+      // The first response supplies the owner's time zone. Leave any explicit From edit alone.
+      if (!fromTouched && answer.tz && answer.tz !== defaultZone) {
+        defaultZone = answer.tz;
+        const ownerFrom = defaultFrom(defaultZone);
+        if (ownerFrom !== from) {
+          from = ownerFrom;
+          void load();
+          return;
+        }
+      }
+      data = answer;
+      shownQuery = requested;
       if (data.statuses.length) shell.carried = true;
     } catch (error) {
+      if (ticket !== requestTicket) return;
       failed = error instanceof Error ? error.message : "Unknown error";
+    } finally {
+      if (ticket === requestTicket) loading = false;
     }
   }
   onMount(load);
 
   async function more() {
-    if (!data?.next || loadingMore) return;
+    if (!data?.next || loadingMore || loading || shownQuery !== query()) return;
+    const ticket = ++requestTicket;
     loadingMore = true;
+    const { next, statuses } = data;
     try {
-      const page = await getJSON<CarriedData>(query(data.next));
-      data = { ...page, statuses: [...data.statuses, ...page.statuses] };
+      const page = await getJSON<CarriedData>(query(next));
+      if (ticket !== requestTicket) return;
+      data = { ...page, statuses: [...statuses, ...page.statuses] };
     } catch {
+      if (ticket !== requestTicket) return;
       toast.show("error", "Couldn't load more. Try again.");
     } finally {
-      loadingMore = false;
+      if (ticket === requestTicket) loadingMore = false;
     }
   }
 
@@ -188,7 +225,7 @@
   </div>
   <div class="grid gap-1.5">
     <Label for="carried-from">From</Label>
-    <Input id="carried-from" type="date" bind:value={from} onchange={load} class="sm:w-40" />
+    <Input id="carried-from" type="date" bind:value={from} oninput={() => (fromTouched = true)} onchange={load} class="sm:w-40" />
   </div>
   <div class="grid gap-1.5">
     <Label for="carried-to">Until</Label>
@@ -212,11 +249,11 @@
   </div>
 </form>
 
-{#if data === null && failed}
+{#if failed}
   <StatusNote tone="error" title="Couldn't load the Carried history" detail={`Dom's dashboard answered: ${failed}.`}>
     <Button variant="secondary" onclick={load}>Retry</Button>
   </StatusNote>
-{:else if data === null}
+{:else if data === null || shownQuery !== query()}
   <Skeleton shape="rows" />
 {:else}
   {#if data.mode === "shadow"}
@@ -320,7 +357,7 @@
       {/each}
     </ol>
     {#if data.next}
-      <div class="mt-4 flex justify-center"><Button variant="outline" disabled={loadingMore} onclick={more}>Load more</Button></div>
+      <div class="mt-4 flex justify-center"><Button variant="outline" disabled={loadingMore || loading} onclick={more}>Load more</Button></div>
     {/if}
   {/if}
 {/if}

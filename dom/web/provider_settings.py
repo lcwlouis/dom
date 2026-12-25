@@ -35,6 +35,7 @@ from dom.config import (
     ProviderEndpoint,
     ProviderKind,
     ProviderType,
+    _ENV_VALUE,
     _read_dotenv,
     default_type,
     set_dotenv,
@@ -484,7 +485,10 @@ class EnvKeyUpdate(BaseModel):
             return None
         if "\n" in value or "\r" in value or "\x00" in value:
             raise ValueError("Key value must be a single line.")
-        return value.strip() or None
+        clean = value.strip()
+        if clean and not _ENV_VALUE.fullmatch(clean):
+            raise ValueError("Key value must contain at most 512 printable ASCII characters without spaces.")
+        return clean or None
 
 
 def _env_keys_view(app: App) -> dict:

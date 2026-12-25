@@ -161,7 +161,30 @@ async def advance_to(world: World, target: datetime, *, event_first: bool = Fals
 # ---- events -------------------------------------------------------------------------------------------------------
 
 
+async def _seed_delivered_reply(world: World, event: Event) -> None:
+    """Seed a sent cross_chat row for `event.reply_to` so `store.delivered_here` treats it as a delivery."""
+    if not event.reply_to or event.reply_to not in world.event_ids:
+        raise RunIncomplete(f"event {event.id!r}: delivered_reply needs a known reply_to message")
+    target_key, sent_msg_id = world.event_ids[event.reply_to]
+    target_id = world.chat_id(target_key)
+    source_id = next(
+        (world.chat_id(key) for key in world.cast.groups if key != target_key),
+        world.cast.owner.telegram_id,
+    )
+    original = world.built[(target_key, sent_msg_id)]
+    at = original.date.isoformat()
+    await world.app.store._run(
+        world.app.store._conn.execute,
+        "INSERT INTO cross_chat (kind, source_chat_id, target_chat_id, text, reason, status, "
+        "sent_msg_id, created_at, updated_at, status_history) "
+        "VALUES ('message', ?, ?, ?, 'seeded delivered reply', 'sent', ?, ?, ?, '[]')",
+        (source_id, target_id, original.text or "", sent_msg_id, at, at),
+    )
+
+
 async def _play_message(world: World, event: Event) -> None:
+    if event.delivered_reply:
+        await _seed_delivered_reply(world, event)
     message = build_message(world, event.chat, event.sender, event.text, world.clock(), event.reply_to)
     if event.id:
         world.event_ids[event.id] = (event.chat, message.message_id)

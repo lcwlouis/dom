@@ -40,16 +40,17 @@ API_BACKUPS = {
 
 def _apply_studio_path(
     home: Path, path: StudioPath, *, base_url: str = "", token: str | None = None, media_key: str | None = None,
-    expected=None,
+    keep_token: bool = False, expected=None,
 ) -> tuple[bool, list[str]]:
     """Write the `[studio]` settings for a path and the token to .env; returns what is still left to do.
 
     local: the studio at `base_url` (default on this machine). cloud: a remote `base_url` and its token, both
-    required. apis: the studio off, the voice and photo switches on, and cloud backups added for any chain without one.
+    required. With keep_token, the existing token is enough for an unchanged address. apis: the studio off, the voice
+    and photo switches on, and cloud backups added for any chain without one.
     A config that would not validate is left untouched."""
     if path not in STUDIO_PATHS:
         raise ValueError("choose local, cloud or apis")
-    if path == "cloud" and (not base_url or not token):
+    if path == "cloud" and (not base_url or not (token or keep_token)):
         raise ValueError("a studio on a cloud GPU needs its address and its token")
     from dom.config import load_config
 
@@ -70,8 +71,11 @@ def _apply_studio_path(
                 todo.append(f"Put your OpenRouter media key in .env as {MEDIA_KEY} (a separate key from the chat one).")
         else:
             address = StudioConfig(base_url=base_url or LOCAL_URL).base_url
+            existing = current.secret(current.studio.token_env)
+            if path == "cloud" and not (token or (keep_token and address == current.studio.base_url and existing)):
+                raise SetupError("A cloud studio needs its token. Enter it for this address.", "token")
             studio["enabled"], studio["base_url"] = True, address
-            if token is None and not current.secret(current.studio.token_env):
+            if token is None and not existing:
                 todo.append(f"Put the studio's token in .env as {current.studio.token_env}, then restart Dom.")
 
     keys = {current.studio.token_env: token} if token else {}
@@ -228,7 +232,7 @@ def _studio_save(ctx: Context, values: Values) -> Changes:
     address, _ = _studio_candidate(ctx, values)
     changed, todo = _apply_studio_path(
         ctx.home, values["path"], base_url=address, token=values.get("token") or None,
-        media_key=values.get("media_key") or None, expected=ctx.config,
+        media_key=values.get("media_key") or None, keep_token=True, expected=ctx.config,
     )
     return Changes(changed, " ".join(todo))
 

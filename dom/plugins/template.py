@@ -18,7 +18,7 @@ SCRIPT = r"""(() => {
   const sheet = byId("sheet"), preview = byId("preview"), picker = byId("upload");
   const fields = byId("fields"), review = byId("review"), confirm = byId("confirm");
   const summary = byId("summary"), notice = byId("notice"), status = byId("status");
-  const reviewUnits = byId("review-units");
+  const reviewUnits = byId("review-units"), conflictHelp = byId("conflict-help");
   const editor = byId("editor"), rows = byId("rows"), back = byId("back"), cancel = byId("cancel");
   const api = async (url, body) => {
     const response = await fetch(url, {method:"POST", credentials:"omit", cache:"no-store",
@@ -61,7 +61,19 @@ SCRIPT = r"""(() => {
   const main = inputs(editor);
   const centFields = config.fields.filter(f => f.type === "money" && !decimalMoney(f)).map(f => f.name);
   let editing = null, draft = [], snapshot = null, pending = null, local = false, busy = false, generation = 0;
+  const staleEdit = "Copy any draft values you want to keep, then select Edit on the current record or choose New record.";
+  const staleRefresh = "Refresh to load the current records before editing again.";
+  const showConflict = help => {
+    status.textContent = "revision conflict";
+    conflictHelp.textContent = help;
+  };
+  const clearConflict = () => {
+    if (!editing?.stale) return;
+    status.textContent = "";
+    conflictHelp.textContent = "";
+  };
   const reset = () => {
+    clearConflict();
     editing = null;
     main.forEach(input => input.value = "");
     byId("mode").textContent = "New record";
@@ -74,7 +86,8 @@ SCRIPT = r"""(() => {
       total.textContent = "List total (" + config.list_total + "): " + decimal(data.total_cents) + " units";
       total.hidden = false;
     }
-    status.textContent = data.message;
+    if (editing?.stale) showConflict(staleEdit);
+    else status.textContent = data.message;
     rows.replaceChildren();
     data.records.forEach((row, i) => {
       const card = document.createElement("article");
@@ -108,6 +121,7 @@ SCRIPT = r"""(() => {
       }
       const edit = element("button", "Edit");
       edit.onclick = () => {
+        clearConflict();
         editing = {binding:row.binding, label:"Record " + (i+1) + " · revision " + row.revision};
         byId("mode").textContent = "Editing " + editing.label;
         byId("new").hidden = false;
@@ -120,7 +134,10 @@ SCRIPT = r"""(() => {
   };
   const refresh = async () => {
     try { show(JSON.parse((await api(config.call, {tool:config.read, args:{}})).result)); }
-    catch { status.textContent = "Could not load records. Refresh to try again."; }
+    catch {
+      if (editing?.stale) showConflict(staleRefresh);
+      else status.textContent = "Could not load records. Refresh to try again.";
+    }
   };
   if (config.read) {
     byId("list").hidden = false;
@@ -208,6 +225,7 @@ SCRIPT = r"""(() => {
     confirm.focus();
   }
   byId("save").onclick = () => {
+    if (editing?.stale) { status.textContent = "revision conflict"; return; }
     const values = checkedValues(main);
     if (values) { begin(false); reviewValues(values); }
   };
@@ -260,11 +278,16 @@ SCRIPT = r"""(() => {
       snapshot = {...snapshot, retry:true};
       const answer = await api(config.call, {...body, confirmation:grant.confirmation});
       let data = config.read ? JSON.parse(answer.result) : {};
-      if (config.read && data.message === "revision conflict" && !data.records) {
-        // Fetch the current rows without submitting the stale draft a second time.
+      if (config.read && data.message === "revision conflict") {
         pending = null;
-        const current = await api(config.call, {tool:config.read, args:{}});
-        data = {...JSON.parse(current.result), message:data.message};
+        if (!local && editing) editing.stale = true;
+        if (!data.records) {
+          // The server invalidated the old bindings. Fetch the current rows before offering Edit again.
+          rows.replaceChildren();
+          byId("list-total").hidden = true;
+          const current = await api(config.call, {tool:config.read, args:{}});
+          data = {...JSON.parse(current.result), message:data.message};
+        }
       }
       if (config.read) show(data);
       pending = null;
@@ -278,7 +301,8 @@ SCRIPT = r"""(() => {
       }
     } catch {
       if (local) { notice.textContent = "Could not verify save. Confirm again to retry."; return; }
-      status.textContent = "Save not confirmed. Press Save again to retry.";
+      if (editing?.stale) showConflict(staleRefresh);
+      else status.textContent = "Save not confirmed. Press Save again to retry.";
     } finally {
       busy = back.disabled = confirm.disabled = cancel.disabled = false;
     }
@@ -302,6 +326,7 @@ table { width:100%; table-layout:fixed; border-collapse:collapse; margin-bottom:
 th { text-align:left }
 td { text-align:right; font-variant-numeric:tabular-nums }
 #dom-list-total { margin-top:10px; font-weight:bold }
+#dom-conflict-help:empty { margin:0 }
 section,article { margin:16px 0; padding:16px; border:1px solid var(--line); border-radius:14px }
 button,input::file-selector-button { min-height:44px; font:inherit; font-weight:600; background:var(--action);
 color:var(--on); border:0; border-radius:10px; padding:8px 12px }
@@ -334,6 +359,7 @@ def document(title, config, audience=""):
 <section><h2>Private image preview</h2><p>Manual entry only. Images stay on this device.</p>
 <label>Choose a JPEG, PNG or WebP up to 5 MB<input id="dom-upload" type="file" accept="image/jpeg,image/png,image/webp"></label></section>
 <p id="dom-status" role="status" data-message></p>
+<p id="dom-conflict-help" role="status"></p>
 <section id="dom-list" hidden><h2>Records</h2><button id="dom-refresh">Refresh</button>
 <p id="dom-list-total" role="status" hidden></p><div id="dom-rows"></div></section>
 <section id="dom-form" hidden><h2 id="dom-mode">New record</h2><div id="dom-editor"></div>

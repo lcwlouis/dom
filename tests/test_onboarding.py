@@ -1404,3 +1404,41 @@ def test_dashboard_reached_through_a_public_address_says_where(fresh):
     ctx = Context(fresh, ctx.config.model_copy(update={"web": ctx.config.web.model_copy(
         update={"public_url": "https://dom.example.com"})}), lambda _p: None)
     assert DASHBOARD.current(ctx).detail == "This machine and dom.example.com"
+
+
+def test_studio_resave_on_cloud_path_keeps_saved_token(fresh):
+    STUDIO.apply(ctx_for(fresh), {"path": "cloud", "url": "https://gpu.example.com", "token": STUDIO_TOKEN})
+    assert _read_dotenv(fresh / ".env")["STUDIO_TOKEN"] == STUDIO_TOKEN
+
+    # Re-saving the unchanged cloud address without re-entering the token keeps the saved token.
+    resaved = STUDIO.apply(ctx_for(fresh), {"path": "cloud", "url": "https://gpu.example.com"})
+    assert resaved.changed is False
+    assert _read_dotenv(fresh / ".env")["STUDIO_TOKEN"] == STUDIO_TOKEN
+
+    # Changing the address without a new token is still refused.
+    with pytest.raises(SetupError, match="token"):
+        STUDIO.apply(ctx_for(fresh), {"path": "cloud", "url": "https://gpu-2.example.com"})
+    assert load_config(fresh).studio.base_url == "https://gpu.example.com"
+
+    # A local studio on a custom port defaults to the cloud choice on revisit and must save cleanly too.
+    STUDIO.apply(ctx_for(fresh), {"path": "local", "url": "http://localhost:9000", "token": STUDIO_TOKEN})
+    kept_default = STUDIO.apply(ctx_for(fresh), {"path": "cloud", "url": "http://localhost:9000"})
+    assert kept_default.changed is False
+    assert load_config(fresh).studio.base_url == "http://localhost:9000"
+
+    # In `dom setup studio`, declining to replace the saved token finishes cleanly without re-asking.
+    code, out, prompts = setup_run(fresh, module="studio", answers=["cloud", "http://localhost:9000", "n", "y"])
+    assert code == 0, out
+    assert sum("Replace it?" in prompt for prompt in prompts) == 1
+    assert _read_dotenv(fresh / ".env")["STUDIO_TOKEN"] == STUDIO_TOKEN
+
+
+def test_studio_resave_keeps_an_environment_only_token_out_of_dotenv(fresh, monkeypatch):
+    STUDIO.apply(ctx_for(fresh), {"path": "cloud", "url": "https://gpu.example.com", "token": STUDIO_TOKEN})
+    env = fresh / ".env"
+    env.write_text("")
+    monkeypatch.setenv("STUDIO_TOKEN", STUDIO_TOKEN)
+
+    resaved = STUDIO.apply(ctx_for(fresh), {"path": "cloud", "url": "https://gpu.example.com"})
+    assert resaved.changed is False
+    assert env.read_text() == ""

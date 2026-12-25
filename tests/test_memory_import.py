@@ -1901,3 +1901,38 @@ async def test_a_key_in_the_replied_to_export_never_reaches_the_importer(make_ap
     monkeypatch.setattr(app.memory_import, "run", spy)
     await handlers.handle_message(app, tg(OWNER, OWNER, "/import ChatGPT", msg_id=3, reply_to=export))
     assert seen and key not in seen[0] and "[redacted]" in seen[0]
+
+
+async def test_known_imported_fact_still_proposes_its_reminder(make_app):
+    app = make_app()
+    await downtime(app)
+    put(app.home, "private/NOTES.md", "- Dentist appointment on 2027-01-15 at 10am")
+    await stage_all(app, "Dentist appointment on 2027-01-15 at 10am")
+    app.script.contents = [json.dumps({
+        "known": [{"fact": 1, "line": "- Dentist appointment on 2027-01-15 at 10am"}],
+        "reminders": [{"text": "Dentist appointment", "when": "2027-01-15T10:00",
+                       "assistant_task": False, "facts": [1]}],
+    })]
+    await app.memory_import.tick()
+    assert await app.memory_import.staged() == []
+    assert await app.dispatch.reminders.active() == []
+    pending = [row for row in await app.proposals.pending() if row["kind"] == "reminder"]
+    assert len(pending) == 1
+    assert "Dentist appointment" in pending[0]["title"]
+
+
+async def test_import_duplicate_check_ignores_note_metadata_tags(make_app):
+    app = make_app()
+    put(
+        app.home,
+        "private/NOTES.md",
+        "- Likes tea {any}\n"
+        "- Drinks matcha {entities place:cafe}\n"
+        "- Loves jazz {core owner 2026-11-25}\n"
+        "- Runs daily {chat -100123}",
+    )
+    parsed = await app.memory_import.preview(
+        "- Likes tea\n- Drinks matcha\n- Loves jazz\n- Runs daily\n- Plays chess"
+    )
+    assert parsed.facts == ["Plays chess"]
+    assert parsed.duplicates == 4

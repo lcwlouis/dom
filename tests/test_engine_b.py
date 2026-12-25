@@ -544,3 +544,56 @@ def test_a_release_never_follows_a_linked_held_folder(tmp_path):
     os.symlink(elsewhere, projects.projects_dir(tmp_path) / projects.HELD)
     assert projects.release(tmp_path, [], "dom-build-") == ([], [])
     assert (elsewhere / "precious").read_text() == "keep me"
+
+
+def test_hold_uses_dot_held_and_preserves_legacy_held_markers(tmp_path):
+    from dom import projects
+
+    canonical = projects.ensure_projects(tmp_path) / ".held"
+    canonical.mkdir()
+    (canonical / "work").write_text("pre-upgrade hold\nsandbox: dom-build-old-d4\n")
+    assert projects.held(tmp_path, "work") == "pre-upgrade hold"
+
+    assert projects.HELD == ".held"
+    assert projects.BUILD_HELD == "held"
+    assert projects.status_line({"project": "owner/app", "state": projects.BUILD_HELD}, []).startswith(
+        "the app build is waiting on your ok"
+    )
+
+    # New holds go to projects/.held/<container>, not projects/held/<container>.
+    assert projects.hold(tmp_path, "default", "new hold", sandbox="dom-build-aaaa-d1")
+    assert (projects.projects_dir(tmp_path) / ".held" / "default").is_file()
+    assert not (projects.projects_dir(tmp_path) / "held" / "default").exists()
+
+    # Existing legacy markers written to projects/held/<container> stay protected and release cleanly.
+    legacy = projects.projects_dir(tmp_path) / "held"
+    legacy.mkdir(parents=True, exist_ok=True)
+    (legacy / "work").write_text("legacy active\nsandbox: dom-build-keep-d2\n")
+    (legacy / "other").write_text("legacy gone\nsandbox: dom-build-gone-d3\n")
+    (legacy / "unnamed").write_text("legacy unnamed\n")
+    assert projects.held(tmp_path, "work") == "pre-upgrade hold"
+    assert projects.held(tmp_path, "other") == "legacy gone"
+    assert projects.held(tmp_path, "unnamed") == "legacy unnamed"
+
+    released, kept = projects.release(tmp_path, ["dom-build-keep-d2"], "dom-build-")
+    assert released == ["default", "other"]
+    assert kept == [("unnamed", None), ("work", "dom-build-keep-d2")]
+    assert not (canonical / "work").exists()
+    assert projects.held(tmp_path, "default") is None
+    assert projects.held(tmp_path, "other") is None
+    assert projects.held(tmp_path, "work") == "legacy active"
+    assert projects.held(tmp_path, "unnamed") == "legacy unnamed"
+
+    released2, kept2 = projects.release(tmp_path, [], "dom-build-")
+    assert released2 == ["unnamed", "work"] and kept2 == []
+    assert projects.held(tmp_path, "work") is None and projects.held(tmp_path, "unnamed") is None
+
+    # A symlinked legacy projects/held folder is never followed.
+    elsewhere = tmp_path / "legacy-elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "precious").write_text("keep me")
+    legacy.rmdir()
+    os.symlink(elsewhere, legacy)
+    assert projects.held(tmp_path, "precious") == "it was marked held"
+    assert projects.release(tmp_path, [], "dom-build-") == ([], [])
+    assert (elsewhere / "precious").read_text() == "keep me"

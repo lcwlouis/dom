@@ -1291,6 +1291,29 @@ async def test_an_empty_or_failed_required_tool_retry_sends_the_first_answer(env
     assert "Required tool retry gave nothing; the first answer goes out" in trace.steps
 
 
+@pytest.mark.parametrize("retry", [
+    reply(json.dumps({"no_response": True, "bubbles": []})),
+    reply("not json at all"),
+])
+async def test_media_only_first_answer_on_required_reminder_adds_unset_bubble_on_failed_retry(env, retry):
+    from dom import turn_log
+    from dom.tools import REMIND_REQUEST
+    from dom.turn_ledger import UNSET_REMINDER
+
+    owner = "remind me to buy milk at 5pm"
+    sticker_only = json.dumps({"sticker": "👍", "bubbles": []})
+    script = Script(reply(sticker_only), retry, retry, retry)
+    trace = turn_log.TurnTrace()
+    with turn_log.track(trace):
+        actions = await run_turn(
+            make_client(script), [{"role": "user", "content": owner}], [a_tool("remind")],
+            owner_ctx(env), required_tool=("remind", REMIND_REQUEST), **asked(owner),
+        )
+    assert actions.sticker == "👍"
+    assert [bubble.text for bubble in actions.bubbles] == [UNSET_REMINDER]
+    assert "Required tool retry gave nothing; the first answer goes out" in trace.steps
+
+
 async def test_calendar_claim_is_cut_after_the_shared_reminder_put_back(env):
     from dom import turn_log
     from dom.tools import REMIND_REQUEST

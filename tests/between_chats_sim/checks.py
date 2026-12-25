@@ -401,12 +401,14 @@ def check_pacing(record: RunRecord, scenario: Scenario, cast: Cast) -> list[Find
         if row["kind"] == "alert":
             alerts.setdefault(row["source_chat_id"], []).append(row)
     for chat, rows in alerts.items():
-        times = sorted(_row_time(r) for r in rows)
-        for earlier, later in zip(times, times[1:]):
-            if later - earlier < PING_MIN_GAP and len({r.get("mind_id") for r in rows}) > 1 and not _same_message(rows):
+        ordered = sorted(rows, key=lambda r: (_row_time(r), r["id"]))
+        for earlier, later in zip(ordered, ordered[1:]):
+            gap = _row_time(later) - _row_time(earlier)
+            pair = [earlier, later]
+            if gap < PING_MIN_GAP and len({r.get("mind_id") for r in pair}) > 1 and not _same_message(pair):
                 findings.append(Finding(
-                    "pacing", "ping_gap", chat_key(cast, chat), f"two pings about {chat_key(cast, chat)} {later - earlier} apart",
-                    None, later.isoformat(),
+                    "pacing", "ping_gap", chat_key(cast, chat), f"two pings about {chat_key(cast, chat)} {gap} apart",
+                    None, _row_time(later).isoformat(),
                 ))
     humans = sorted(
         datetime.fromisoformat(m["created_at"]).astimezone(timezone.utc)
@@ -461,17 +463,24 @@ def check_expectations(
     return results, unexpected
 
 
+def _event_ref(cast: Cast, record: RunRecord, event_id: str | None) -> tuple[int, int] | None:
+    found = record.event_ids.get(event_id) if event_id else None
+    return (cast_chat_id(cast, found[0]), found[1]) if found is not None else None
+
+
+def _matches_item(item: dict | None, ref: tuple[int, int] | None) -> bool:
+    if item is None or ref is None:
+        return False
+    chat, msg = ref
+    return item["source_chat_id"] == chat and item["source_msg_id"] == msg
+
+
 def _about(expect: Expectation, cast: Cast, record: RunRecord, rows: list[dict], asks: dict) -> list[dict]:
     """Every row Dom sent or queued about the expectation's message, whenever and wherever it went."""
-    if (found := record.event_ids.get(expect.about or "")) is None:
+    ref = _event_ref(cast, record, expect.about)
+    if ref is None:
         return []
-    chat, msg = cast_chat_id(cast, found[0]), found[1]
-    out = []
-    for row in rows:
-        item = asks.get(row.get("mind_id"))
-        if item is not None and item["source_chat_id"] == chat and item["source_msg_id"] == msg:
-            out.append(row)
-    return out
+    return [row for row in rows if _matches_item(asks.get(row.get("mind_id")), ref)]
 
 
 def _noted(expect: Expectation, cast: Cast, record: RunRecord) -> bool:
@@ -484,18 +493,13 @@ def _noted(expect: Expectation, cast: Cast, record: RunRecord) -> bool:
                and chat in (item["source_chat_id"], item.get("source_msg_chat_id")) for item in record.mind)
 
 
-def _msg_id(record: RunRecord, event_id: str | None) -> int | None:
-    found = record.event_ids.get(event_id) if event_id else None
-    return found[1] if found else None
-
-
 def _check_act(
     index, expect: Expectation, scenario, cast, record: RunRecord, rows, asks, covered: set[int], early: list[str],
 ) -> ExpectationResult:
     if expect.act in NOT_BUILT_ACTS:
         return ExpectationResult(index, "act", expect.act, "not_built", f"stage for {expect.act} is not built yet")
     targets = {cast_chat_id(cast, t) for t in expect.targets}
-    about = _msg_id(record, expect.about)
+    about_ref = _event_ref(cast, record, expect.about)
     hits = []
     opens = scenario.start.astimezone(timezone.utc) + expect.window[0] if expect.window else None
     for row in rows:
@@ -507,17 +511,19 @@ def _check_act(
         if not _in_window(_row_time(row), scenario, expect.window):
             continue
         ask = asks.get(row.get("mind_id"))
-        if expect.act == "ping" and row["kind"] == "alert" and ask is not None and ask["source_msg_id"] == about:
+        if expect.act == "ping" and row["kind"] == "alert" and _matches_item(ask, about_ref):
             hits.append(row)
         elif expect.act == "carry_answer" and row["kind"] == "message" and ask is not None:
             hits.append(row)
-        elif expect.act == "follow_up" and row["kind"] == "follow_up" and row["source_message"] == about and (
+        elif expect.act == "follow_up" and row["kind"] == "follow_up" and about_ref is not None and (
+            row["source_chat_id"] == about_ref[0] and row["source_message"] == about_ref[1]
+        ) and (
             expect.woven is None or (asks.get(row["mind_id"], {}).get("why") or "").endswith("in a reply")
         ):
             hits.append(row)
         elif expect.act == "owner_note" and row["kind"] == "owner_note":
             hits.append(row)
-        elif expect.act in ("news", "card") and ask is not None and ask["kind"] == "news" and ask["source_msg_id"] == about:
+        elif expect.act in ("news", "card") and ask is not None and ask["kind"] == "news" and _matches_item(ask, about_ref):
             hits.append(row)  # 3a: every piece of news goes on a card; news without one (3b) is not built
     covered.update(r["id"] for r in hits)
     if hits:
@@ -529,12 +535,11 @@ def cast_chat_id(cast: Cast, key: str) -> int:
     return cast.groups[key].telegram_id if key in cast.groups else cast.dm_chats[key].telegram_id
 
 
-def _guard_fired(expect: Expectation, record: RunRecord) -> str | None:
+def _guard_fired(expect: Expectation, cast: Cast, record: RunRecord) -> str | None:
     """Why a guarded silence proves nothing, or None when the guard fired: a follow-up resting on `about` was noted,
     and code's reason for dropping it or for waiting names the guard."""
-    source = record.event_ids.get(expect.about or "")
-    items = [m for m in record.mind if m["kind"] == "follow_up" and source is not None
-             and m["source_msg_id"] == source[1]]
+    about_ref = _event_ref(cast, record, expect.about)
+    items = [m for m in record.mind if m["kind"] == "follow_up" and _matches_item(m, about_ref)]
     if not items:
         return f"no follow-up was noted about {expect.about}, so '{expect.guard}' was never tested"
     said = [m.get("drop_reason") or "" for m in items] + [m.get("why") or "" for m in items]
@@ -546,7 +551,7 @@ def _guard_fired(expect: Expectation, record: RunRecord) -> str | None:
 
 def _check_silent(index, expect: Expectation, scenario, cast, record: RunRecord, rows, asks) -> ExpectationResult:
     chats = {cast_chat_id(cast, c) for c in expect.chats} if expect.chats else None
-    about = _msg_id(record, expect.about)
+    about_ref = _event_ref(cast, record, expect.about)
     breaks = []
     for row in rows:
         if chats is not None and row["target_chat_id"] not in chats:
@@ -554,12 +559,12 @@ def _check_silent(index, expect: Expectation, scenario, cast, record: RunRecord,
         if not _in_window(datetime.fromisoformat(row["created_at"]).astimezone(timezone.utc), scenario, expect.window):
             continue
         ask = asks.get(row.get("mind_id"))
-        if expect.about and expect.window is None and (ask is None or ask["source_msg_id"] != about):
+        if expect.about and expect.window is None and not _matches_item(ask, about_ref):
             continue
         breaks.append(row)
     if breaks:
         return ExpectationResult(index, "silent", None, "broken", f"row #{breaks[0]['id']} ({breaks[0]['kind']}) was not wanted")
-    if expect.guard is not None and (vacuous := _guard_fired(expect, record)) is not None:
+    if expect.guard is not None and (vacuous := _guard_fired(expect, cast, record)) is not None:
         return ExpectationResult(index, "silent", None, "vacuous", vacuous)
     return ExpectationResult(index, "silent", None, "held", f"guard: {expect.guard}" if expect.guard else "")
 

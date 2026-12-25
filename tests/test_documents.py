@@ -619,3 +619,20 @@ async def test_new_documents_stay_out_of_shared_and_chats_only_read(make_app):
     for action in ("fill", "combine", "write"):
         answer = await files(app, {"action": action, "path": "menu.docx"}, chat=GROUP, scope="group")
         assert "action must be one of list, read" in answer
+
+
+async def test_word_fill_handles_empty_text_runs(make_app):
+    from docx.oxml.parser import OxmlElement
+
+    def build(document):
+        p = document.add_paragraph()
+        for _ in range(2):
+            run = OxmlElement("w:r")
+            run.append(OxmlElement("w:t"))
+            p._p.append(run)
+
+    app = make_app()
+    home = put(app, "empty_run.docx", docx_bytes(build))
+    result = await files(app, fill("empty_run.docx", {"P3": "Alex"}, to="filled.docx"))
+    assert result.startswith("ok: filled in"), result
+    assert Document(home / "filled.docx").paragraphs[-1].text == "Alex"

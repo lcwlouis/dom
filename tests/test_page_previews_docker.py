@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
 import shutil
 import struct
 import subprocess
@@ -28,7 +29,14 @@ def _built() -> str | None:
 
 
 IMAGE = _built()
-pytestmark = pytest.mark.skipif(IMAGE is None, reason="Docker or the page image is not here")
+REQUIRE_IMAGE = os.environ.get("DOM_TEST_REQUIRE_PAGE_IMAGE") == "1"
+pytestmark = pytest.mark.skipif(IMAGE is None and not REQUIRE_IMAGE, reason="Docker or the page image is not here")
+
+
+@pytest.fixture(autouse=True)
+def _need_image():
+    if IMAGE is None:
+        pytest.fail("Docker or the page image is not built here")
 
 # Made inside the container: a picture and a text file a document might try to pull in.
 CANARIES = """

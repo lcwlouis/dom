@@ -68,7 +68,7 @@ async def test_a_held_plugin_build_keeps_a_true_waiting_line():
 
 
 async def test_a_build_held_on_an_earlier_turns_card_is_not_made_either():
-    held = {"id": "p1234567890abcde", "project": PROJECT, "plugin_name": "score_board", "state": projects.HELD}
+    held = {"id": "p1234567890abcde", "project": PROJECT, "plugin_name": "score_board", "state": projects.BUILD_HELD}
     assert await said("I've built the plugin", builds=[held], owner="is it ready?") == [HELD_LINE]
 
 
@@ -178,7 +178,7 @@ def test_the_status_line_of_a_card_waiting_for_review_and_of_one_that_was_not_ke
 
 
 async def test_a_card_filed_while_composing_is_read_before_the_reply_goes():
-    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD}
+    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.BUILD_HELD}
 
     async def now():
         return (), (held,)
@@ -188,7 +188,7 @@ async def test_a_card_filed_while_composing_is_read_before_the_reply_goes():
 
 async def test_a_build_that_passed_while_composing_may_be_called_ready():
     waiting = WORKED | {"live": False, "review": True}
-    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD}
+    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.BUILD_HELD}
 
     async def now():
         return (), (waiting,)
@@ -281,7 +281,7 @@ async def test_recent_builds_put_a_waiting_start_card_first(make_app):
     await DRAFT_PLUGIN_TOOL.handler({"name": "score_board", "brief": "Keep a score.", "why": "Scores"},
                                     owner_turn(app, outside=True))
     first, *_ = await app.dispatch._recent_builds(OWNER)
-    assert (first["project"], first["state"], first["plugin_name"]) == (PROJECT, projects.HELD, "score_board")
+    assert (first["project"], first["state"], first["plugin_name"]) == (PROJECT, projects.BUILD_HELD, "score_board")
     assert first["id"] == ref(app, "p", (await app.proposals.pending())[0]["id"])
 
 
@@ -430,14 +430,14 @@ async def test_nothing_running_is_claimed_about_plain_words():
 
 async def test_a_held_v2_still_says_the_live_v1_is_live():
     assert await said("the plugin is live", HELD, [WORKED]) == [HELD_LINE + STILL_LIVE]  # v1, never the held v2
-    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD}
+    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.BUILD_HELD}
     assert projects.status_line(held, [held, WORKED]) == HELD_LINE + STILL_LIVE
     gone = held | {"state": projects.NOT_STARTED}
     assert projects.status_line(gone, [gone, WORKED]) == NOT_STARTED_LINE + STILL_LIVE
 
 
 async def test_another_projects_held_card_never_answers_an_unnamed_claim_about_the_latest_build():
-    dice = {"project": "owner/plugin-dice-cup", "plugin_name": "dice_cup", "state": projects.HELD}
+    dice = {"project": "owner/plugin-dice-cup", "plugin_name": "dice_cup", "state": projects.BUILD_HELD}
     waiting = WORKED | {"live": False, "review": True}
     # Most recently changed first (dispatch sorts by time): score_board passed after dice_cup's card went up.
     assert await said("the plugin is ready", builds=[waiting, dice], owner="how's it going?") == ["the plugin is ready"]
@@ -534,7 +534,7 @@ def ago(**delta) -> str:
 @pytest.mark.parametrize("owner", TERSE)
 @pytest.mark.parametrize("draft", CLAIMS)
 async def test_a_short_ask_is_about_a_held_build(owner, draft):
-    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD, "at": ago(minutes=3)}
+    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.BUILD_HELD, "at": ago(minutes=3)}
     assert await said(draft, builds=[held], owner=owner) == [HELD_LINE]
 
 
@@ -602,7 +602,7 @@ async def test_card_now_reads_an_approved_card_with_no_task_noted_as_starting(ma
 
 
 def in_flight_states():
-    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.HELD, "at": ago(minutes=3)}
+    held = {"project": PROJECT, "plugin_name": "score_board", "state": projects.BUILD_HELD, "at": ago(minutes=3)}
     running = {"id": "d333333333333333", "project": PROJECT, "status": "running", "title": "Make the plugin score_board."}
     return [dict(builds=[held]), dict(active_desktop_tasks=(running,)), dict(builds=[FAILED | {"at": ago(minutes=10)}])]
 

@@ -270,19 +270,23 @@ class Drafts:
             heard = await self.ac.notes.summary_lines(would=True, pending=False)
             who = "chats you've turned on" if heard else "no chat yet"
             second = f"If approved, {who} would hear 'is {_bare(general or predicate)}'."
-            title = f"New activity: \"The owner {predicate}\" (a new kind)"
+            title = _draft_title(predicate)
         else:
             parent = await self.app.store.pac_read(db.general_of, family)
             parent_text = _bare(parent["predicate"]) if parent else family
             second = f"No chat hears this until you allow it per chat; meanwhile they hear \"{parent_text}\"."
-            title = f"New activity: \"The owner {predicate}\" (under \"{parent_text}\")"
+            title = _draft_title(predicate, parent_text)
         body = {"entry_id": entry_id, "rev": rev, "family": family, "predicate": predicate, "new_family": new_family}
         proposal_id = await self.app.store.create_proposal("activity_draft", title, body, f"pac:{entry_id}",
                                                            self.ac.now().isoformat())
         if proposal_id is None:
             return
-        await self.app.store.pac_tx(lambda c: c.execute(
-            "UPDATE pac_entries SET proposal_id = ? WHERE id = ?", (proposal_id, entry_id)))
+
+        def link(conn: sqlite3.Connection) -> None:
+            conn.execute("UPDATE pac_entries SET proposal_id = ? WHERE id = ?", (proposal_id, entry_id))
+            sync_pending_cards(conn)
+
+        await self.app.store.pac_tx(link)
         await self.app.store.record_owner_event(f"Proposed #{await self.app.store.public_id('p', proposal_id)}: a new activity sentence")
         await self.send_card(proposal_id, title, second, entry_id, rev)
 
@@ -417,6 +421,8 @@ class Drafts:
             if current is None or current["rev"] != rev:
                 raise db.Refused("stale", "That changed since; see the dashboard")
             conn.execute("UPDATE pac_entries SET predicate = ?, rev = rev + 1 WHERE id = ?", (predicate, entry_id))
+            if current["status"] == "pending":
+                sync_pending_cards(conn)
             event_id = db.event(conn, "entry_edit", now, stage=via, entry_id=entry_id,
                                 target=f"entry|{entry_id}", prior={"predicate": current["predicate"], "rev": rev})
             ctx = db.Ctx(now, event_id=event_id)
@@ -514,6 +520,10 @@ class Drafts:
             elif op == "restore":
                 if row["status"] not in ("rejected", "expired", "archived"):
                     raise db.Refused("bad", "Only a rejected, expired or archived entry is restored")
+                if row["level"] == "specific" and len(db.specifics(conn, row["family"])) >= MAX_SPECIFICS:
+                    raise db.Refused(
+                        "full", f"{MAX_SPECIFICS} of {MAX_SPECIFICS} in '{row['family']}': archive or merge one to add more",
+                    )
                 conn.execute("UPDATE pac_entries SET status = 'active', merged_into = NULL, rev = rev + 1 WHERE id = ?",
                              (entry_id,))
             elif op == "delete":
@@ -645,6 +655,30 @@ def _parse(reply: str | None) -> dict | None:
     except ValueError:
         return None
     return data if isinstance(data, dict) else None
+
+
+def sync_pending_cards(conn: sqlite3.Connection) -> None:
+    """Keep Waiting's wording and review revision tied to the entry, including edits from older versions."""
+    for row in conn.execute(
+        "SELECT p.id, p.body_json, e.family, e.predicate, e.rev FROM proposals p "
+        "JOIN pac_entries e ON e.proposal_id = p.id "
+        "WHERE p.kind = 'activity_draft' AND p.status = 'pending' AND e.status = 'pending' AND json_valid(p.body_json)",
+    ).fetchall():
+        body = json.loads(row["body_json"])
+        if not isinstance(body, dict) or body.get("rev", 0) == row["rev"]:
+            continue
+        parent_text = None
+        if not body.get("new_family"):
+            parent = db.general_of(conn, row["family"])
+            parent_text = _bare(parent["predicate"]) if parent else row["family"]
+        body.update(predicate=row["predicate"], rev=row["rev"], family=row["family"])
+        conn.execute("UPDATE proposals SET title = ?, body_json = ? WHERE id = ?",
+                     (_draft_title(row["predicate"], parent_text), json.dumps(body, ensure_ascii=False), row["id"]))
+
+
+def _draft_title(predicate: str, parent_text: str | None = None) -> str:
+    kind = "a new kind" if parent_text is None else f'under "{parent_text}"'
+    return f'New activity: "The owner {predicate}" ({kind})'
 
 
 def _bare(predicate: str) -> str:

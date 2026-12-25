@@ -567,7 +567,8 @@ class GoalsMixin:
                 return []
             return [dict(row) for row in self._conn.execute(
                 "SELECT msg_id, role, authored, text, created_at FROM messages "
-                "WHERE chat_id = ? AND is_deleted = 0 AND is_command = 0 AND pac_seen = 0 AND msg_id IS NOT NULL "
+                "WHERE chat_id = ? AND is_deleted = 0 AND is_command = 0 AND pac_seen = 0 "
+                "AND excluded_from_memory = 0 AND msg_id IS NOT NULL "
                 "AND julianday(created_at) > julianday(?) AND julianday(created_at) <= julianday(?) "
                 "AND ((role = 'user' AND authored = 1) OR role = 'assistant') AND COALESCE(text, '') != '' "
                 "ORDER BY julianday(created_at) DESC, id DESC LIMIT ?",

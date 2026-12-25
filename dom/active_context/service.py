@@ -135,9 +135,11 @@ class ActiveContext:
             self._pinned_key = key
         return self._pinned
 
-    async def _decide(self, state: str, questions: dict, *, timeout: float | None = None) -> dict | None:
+    async def _decide(
+        self, state: str, questions: dict, *, timeout: float | None = None, client: JevClient | None = None,
+    ) -> dict | None:
         """One pinned-Jev call under the guard's attribution and spend cap. None when it can't answer."""
-        client = self.jev()
+        client = self.jev() if client is None else client
         if client is None or self.owner_id is None:
             return None
         try:
@@ -156,9 +158,12 @@ class ActiveContext:
     # ---- lifecycle -----------------------------------------------------------------------------------------------
 
     async def start(self) -> None:
+        from dom.active_context.drafting import sync_pending_cards
+
         now = self.now()
         try:
             await self.app.store.pac_tx(db.ensure_seeds, now)
+            await self.app.store.pac_tx(sync_pending_cards)
             reset = await self.app.store.pac_tx(db.restart, now)
             self._has_history = await self.app.store.pac_read(_has_history)
             self._capability = await self._capability_now()

@@ -46,7 +46,9 @@
   let linked = $state(linkedId("id"));
   let gone = $state(false);
   let creating = $state(false);
-  let editingId = $state<string | null>(null);
+  let editing = $state<ScheduledJob | null>(null);
+  let editError = $state("");
+  let loadingLatest = $state(false);
   let deleting = $state<ScheduledJob | null>(null);
   let previewingId = $state<string | null>(null);
   let previews = $state<Record<string, { revision: string; state: string; text: string | null; cost: number; detail: string }>>({});
@@ -171,15 +173,35 @@
     if (answer?.ok) creating = false;
   }
 
+  async function latest(original: ScheduledJob) {
+    if (loadingLatest || page.busy) return;
+    loadingLatest = true;
+    const loaded = await page.load();
+    loadingLatest = false;
+    if (editing !== original) return;
+    if (!loaded) {
+      editError = "Couldn't load the latest job. Your draft is still here.";
+      return;
+    }
+    const fresh = page.data?.jobs.find((item) => item.id === original.id) ?? null;
+    editing = fresh;
+    editError = "";
+    if (!fresh) gone = true;
+  }
+
   async function updateJob(job: ScheduledJob, draft: JobDraft) {
     const ok = await page.write("/api/work/jobs/update", {
       id: job.id,
       expected: job.updated_at,
       ...draft,
     });
+    if (editing?.id !== job.id) return;
     if (ok) {
-      editingId = null;
+      editing = null;
+      editError = "";
       if (expanded[job.id]) void loadRuns(job.id);
+    } else {
+      editError = page.lastError?.message ?? "Unable to save this revision.";
     }
   }
 
@@ -193,7 +215,10 @@
   async function deleteJob(job: ScheduledJob) {
     const ok = await page.write("/api/work/jobs/delete", { id: job.id, expected: job.updated_at });
     if (ok) {
-      if (editingId === job.id) editingId = null;
+      if (editing?.id === job.id) {
+        editing = null;
+        editError = "";
+      }
       const { [job.id]: _, ...rest } = previews;
       previews = rest;
     } else await page.load();
@@ -282,7 +307,7 @@
         <Button
           size="sm"
           disabled={!data.enabled || !data.setup.jev || atActiveLimit || page.busy}
-          onclick={() => { creating = true; editingId = null; }}
+          onclick={() => { creating = true; editing = null; editError = ""; }}
         >
           <Plus data-icon="inline-start" aria-hidden="true" /> New job
         </Button>
@@ -315,25 +340,36 @@
   {:else if jobs.length > 0}
     <ul class="grid gap-3" aria-label="Scheduled jobs">
       {#each jobs as job (job.id)}
-        {@const isEditing = editingId === job.id}
+        {@const isEditing = editing?.id === job.id}
         {@const isExpanded = Boolean(expanded[job.id])}
         {@const isPreviewing = previewingId === job.id}
         {@const preview = previews[job.id]?.revision === job.updated_at ? previews[job.id] : undefined}
         {@const allRuns = runsByJob[job.id] ?? []}
         {@const visibleRuns = showAllRuns[job.id] ? allRuns : allRuns.slice(0, 10)}
         <li id={`job-row-${job.id}`} tabindex="-1" class={job.id === linked ? LINKED : "rounded-xl outline-none"}>
-          {#if isEditing}
-            <JobForm
-              initial={job}
-              timezone={data.timezone}
-              sleep={data.sleep}
-              nowLocalTime={data.now_local_time}
-              nowWeekday={data.now_weekday}
-              searchAvailable={data.setup.search}
-              busy={page.busy}
-              onsubmit={(draft) => updateJob(job, draft)}
-              oncancel={() => (editingId = null)}
-            />
+          {#if isEditing && editing}
+            {@const original = editing}
+            <div class="grid gap-2">
+              {#if editError}
+                <div class="flex flex-wrap items-center gap-2">
+                  <p role="alert" class="text-sm text-coral">{editError}</p>
+                  <Button variant="outline" size="sm" disabled={loadingLatest || page.busy} onclick={() => latest(original)}>Load latest</Button>
+                </div>
+              {/if}
+              {#key original.updated_at}
+                <JobForm
+                  initial={original}
+                  timezone={data.timezone}
+                  sleep={data.sleep}
+                  nowLocalTime={data.now_local_time}
+                  nowWeekday={data.now_weekday}
+                  searchAvailable={data.setup.search}
+                  busy={page.busy || loadingLatest}
+                  onsubmit={(draft) => updateJob(original, draft)}
+                  oncancel={() => { editing = null; editError = ""; }}
+                />
+              {/key}
+            </div>
           {:else}
             <Card.Root>
               <Card.Content class="grid gap-3">
@@ -429,7 +465,7 @@
                       icon={Pencil}
                       label={`Edit ${job.title}`}
                       disabled={page.busy || isPreviewing}
-                      onclick={() => { editingId = job.id; creating = false; }}
+                      onclick={() => { editing = job; editError = ""; creating = false; }}
                     />
                     <IconButton
                       icon={isPreviewing ? LoaderCircle : Eye}

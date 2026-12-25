@@ -950,6 +950,8 @@ async def run_turn(
         if required_reminder and not (ledger.reminder_created() or ledger.job_proposed()):
             # The first answer was written before any reminder was set, and none was: it says so ("you're all sorted"
             # is cut by the claim check; what is left never reads as set).
+            if not required_first.bubbles:
+                return required_first.model_copy(update={"bubbles": [Bubble(text=UNSET_REMINDER)]}), None
             last = required_first.bubbles[-1]
             if UNSET_REMINDER not in last.text:
                 bubbles = [*required_first.bubbles[:-1], last.model_copy(update={"text": f"{last.text}\n{UNSET_REMINDER}"})]

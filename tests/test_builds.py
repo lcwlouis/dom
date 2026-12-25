@@ -810,13 +810,14 @@ def test_reap_finds_every_process_that_touches_the_projects_folder(tmp_path):
         for n, target in enumerate(fds):
             os.symlink(target, folder / "fd" / str(n))
         (folder / "maps").write_text(maps)
+        (folder / "stat").write_text(f"{pid} (process) S " + "0 " * 16 + "1 0 101")
 
     process(10, cwd="/projects/owner/x")  # a server left running in the project
     process(11, fds=["/projects/owner/x/test_calc.py"])  # a file held open
     process(12, maps="7f0-7f1 rw-s 0 08:01 9 /projects/owner/x/data.bin\n")  # a shared writable map
     process(13, cwd="/tmp", fds=["/projectsx/other"])  # not inside: a prefix is not a folder
     answer = build_helper.reap({"mount": "/projects", "proc": str(proc), "dry": True})
-    assert answer == {"verified": True, "killed": [], "left": [10, 11, 12]}
+    assert answer == {"verified": True, "killed": [], "left": [10, 11, 12], "unreadable": {}}
     assert build_helper.reap({"mount": "/projects", "proc": str(tmp_path / "none")})["verified"] is False
 
 
@@ -842,7 +843,7 @@ async def test_every_build_ends_by_removing_its_container_and_reaps_one_that_sta
 
     worker.sandbox.exec_helper = unsure
 
-    async def build_once(name):
+    async def build_once(name, *, returned):
         projects.prepare(app.home.root, projects.build_spec({"project": name, "why": "Charts", "test_command": "true"}))
         projects.check_out(app.home.root, "default", "owner", name)
         snapshot = {"kind": "owner", "name": name, "checks": "build_test", "manifest": {}, "created": False}
@@ -850,13 +851,17 @@ async def test_every_build_ends_by_removing_its_container_and_reaps_one_that_sta
         build = building.Build("owner", name, "build_test", projects.Manifest(name, "y", "true"), "d1",
                                container="default", home=app.home.root)
         await worker._return_build(Unsure(), task_id, build)
-        assert json.loads((await task_row(app, task_id))["build_end_json"])["tests"] == {}
-        assert (app.home.root / "projects" / "owner" / name).is_dir()  # back, and recorded only once it was
+        end = (await task_row(app, task_id))["build_end_json"]
+        assert (app.home.root / "projects" / "owner" / name).is_dir() is returned
+        if returned:
+            assert json.loads(end)["tests"] == {}
+        else:
+            assert end is None
         await app.store.update_desktop_task(task_id, OWNER, ("queued",), "done")  # one queued task at a time
 
-    await build_once("tides")
+    await build_once("tides", returned=True)
     assert stopped == [True] and not reaped  # removed: nothing of the build is left to reap
-    await build_once("charts")
+    await build_once("charts", returned=False)
     assert len(stopped) == 2 and len(reaped) == 1  # not removed: what still touches /projects is killed first
     assert "could not remove the default desktop container" in str(app.bot.calls)
 

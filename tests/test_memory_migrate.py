@@ -5,6 +5,7 @@ import json
 import os
 import stat
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -447,6 +448,39 @@ def test_forget_also_scrubs_the_old_notes_and_their_backup(home, store):
     for path in (home / "memory/people/42.md", home / first["backup"] / "memory/people/42.md"):
         text = path.read_text(encoding="utf-8")
         assert "Oslo" not in text and "Vegetarian" in text
+
+
+@pytest.mark.parametrize("failure", ["read", "write"])
+def test_scrub_notes_continues_past_file_errors_and_reports_failures(home, store, monkeypatch, failure):
+    write(home, "private/USER.md", "- Secret holiday in Bergen\n- Lives in London\n")
+    write(home, "memory/MEMORY.md", "- Secret holiday in Bergen\n- Drinks tea\n")
+    first = run(home, store)
+    bad = home / "private/USER.md"
+    real_read_text = Path.read_text
+    real_write_atomic = migrate.write_atomic
+
+    def failing_read(self, *args, **kwargs):
+        if self == bad:
+            raise PermissionError("denied")
+        return real_read_text(self, *args, **kwargs)
+
+    def failing_write(path, *args, **kwargs):
+        if path == bad:
+            raise PermissionError("denied")
+        return real_write_atomic(path, *args, **kwargs)
+
+    if failure == "read":
+        monkeypatch.setattr(Path, "read_text", failing_read)
+    else:
+        monkeypatch.setattr(migrate, "write_atomic", failing_write)
+    removed, failed = migrate.scrub_notes(home, {"Secret holiday in Bergen"})
+    assert failed == ["private/USER.md"]
+    assert removed == 3
+    assert "Bergen" in real_read_text(bad, encoding="utf-8")
+    assert "Bergen" not in (home / "memory/MEMORY.md").read_text(encoding="utf-8")
+    assert "Bergen" not in (home / first["backup"] / "memory/MEMORY.md").read_text(encoding="utf-8")
+    assert "Bergen" not in (home / first["private_backup"] / "private/USER.md").read_text(encoding="utf-8")
+    assert "Drinks tea" in (home / "memory/MEMORY.md").read_text(encoding="utf-8")
 
 
 def test_an_impossible_end_date_stays_in_the_words_and_a_heading_is_kept_as_context(home, store):

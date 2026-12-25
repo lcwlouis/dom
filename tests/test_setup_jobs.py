@@ -108,6 +108,20 @@ def test_budgets_must_be_amounts_or_unlimited_and_a_bad_answer_saves_nothing(hom
     assert (home / "config.toml").read_bytes() == before
 
 
+def test_budget_errors_keep_the_specific_limit_and_field_message(home):
+    with pytest.raises(SetupError) as over:
+        SWITCH.apply(ctx_for(home), {"enabled": "yes", "day_usd": "200000", "run_usd": "0.1"})
+    assert "the daily budget" in str(over.value) and "$100,000" in str(over.value)
+
+    with pytest.raises(SetupError) as bad_num:
+        SWITCH.apply(ctx_for(home), {"enabled": "yes", "day_usd": "0.3", "run_usd": "abc"})
+    assert "one run" in str(bad_num.value) and "USD" in str(bad_num.value)
+
+    with pytest.raises(SetupError) as negative:
+        SWITCH.apply(ctx_for(home), {"enabled": "yes", "day_usd": "-1", "run_usd": "0.1"})
+    assert "0 or more" in str(negative.value)
+
+
 def test_the_switch_needs_an_explicit_on_or_off(home):
     before = (home / "config.toml").read_bytes()
     for enabled in ("", "maybe"):

@@ -1607,7 +1607,7 @@ def sandbox_unproven(receipt: dict) -> bool:
 
 def quarantine(home: Path, container: str, kind: str, name: str) -> bool:
     """Move a staged project into projects/.quarantine/ instead of back home, when something may still be writing to
-    it (an engine B sandbox that could not be removed still mounts it). Whether it moved. Never raises."""
+    it. Whether it moved. Never raises."""
     try:
         _quarantine(home, (BUILDING, container, kind), name, container)
     except (OSError, ProjectError) as error:
@@ -1619,20 +1619,21 @@ def quarantine(home: Path, container: str, kind: str, name: str) -> bool:
 
 
 HELD = ".held"  # projects/.held/<container>: a staging folder Dom must not clear, its reason inside
+_HOLD_FOLDERS = (HELD, "held")  # releases with a conflicting constant wrote markers to projects/held
 SANDBOX_LINE = "sandbox: "  # the marker's line naming the sandbox that caused the hold
 _SANDBOX = re.compile(r"[a-z0-9][a-z0-9.-]{0,127}")
 
 
-def hold(home: Path, container: str, why: str, sandbox: str | None = None) -> bool:
-    """Mark a container's staging folder held: a project in it may still be mounted by an engine B sandbox that could
-    not be removed, and could not be quarantined either. `sandbox` is that sandbox's name, recorded in the marker so
-    that only its absence releases the hold (`release`). Nothing clears or builds in that folder until then, or until
-    the owner deletes the marker. Whether it was written. ProjectError for a container name `stage` would refuse;
-    otherwise never raises."""
+def hold(home: Path, container: str, why: str, sandbox: str | None = None, *,
+         also: str | None = None) -> bool:
+    """Mark a staging folder held when a sandbox may still be using its project and quarantine failed.
+    Record every sandbox that may be using the project. The subscription sweep releases a marker only when
+    it can account for all its sandboxes. Return whether the marker was written."""
     _check_container(container)
     text = why.strip().replace("\n", " ") + "\n"
-    if sandbox is not None and _SANDBOX.fullmatch(sandbox):
-        text += f"{SANDBOX_LINE}{sandbox}\n"
+    for name in (sandbox, also):
+        if name is not None and _SANDBOX.fullmatch(name):
+            text += f"{SANDBOX_LINE}{name}\n"
     try:
         root = os.open(ensure_projects(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -1659,71 +1660,91 @@ def _marker(folder: int, name: str) -> list[str]:
         return handle.read(4096).splitlines()
 
 
-def _held_folder(home: Path) -> int:
-    """A descriptor for projects/.held, with no link followed on the way. OSError when it is missing or a link."""
+def _held_folder(home: Path, directory: str) -> int:
+    """A descriptor for a hold directory, opened without following links."""
     root = os.open(projects_dir(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        return os.open(HELD, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+        return os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
     finally:
         os.close(root)
 
 
-def held(home: Path, container: str) -> str | None:
-    """Why a container's staging folder is held, or None. Anything at the marker's place counts, unreadable or not.
-    ProjectError for a container name `stage` would refuse."""
+def hold_markers(home: Path, container: str) -> list[tuple[str, str]]:
+    """Return the path relative to home and reason for each hold, including legacy markers."""
     _check_container(container)
-    if not os.path.lexists(projects_dir(home) / HELD / container):
-        return None
-    try:
-        folder = _held_folder(home)
+    markers = []
+    for directory in _HOLD_FOLDERS:
         try:
-            lines = _marker(folder, container)
+            folder = _held_folder(home, directory)
+            try:
+                lines = _marker(folder, container)
+            finally:
+                os.close(folder)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            lines = []
+        reason = (lines[0].strip() if lines else "") or "it was marked held"
+        markers.append((f"projects/{directory}/{container}", reason))
+    return markers
+
+
+def held(home: Path, container: str) -> str | None:
+    """Why a container's staging folder is held, or None."""
+    markers = hold_markers(home, container)
+    return markers[0][1] if markers else None
+
+
+def release(home: Path, listed: Collection[str] | None, family: str) -> tuple[list[str], list[tuple[str, str | None]]]:
+    """Release subscription holds in either marker directory and report outstanding holds.
+    An unavailable listing, an unreadable marker or an unaccounted container cannot release a hold.
+    Unnamed legacy holds wait for the whole family to be gone.
+    """
+    cleared: set[str] = set()
+    kept: set[tuple[str, str | None]] = set()
+    present = set(listed or ())
+    any_build = any(name.startswith(family) for name in present)
+    for directory in _HOLD_FOLDERS:
+        try:
+            folder = _held_folder(home, directory)
+        except OSError:
+            continue
+        try:
+            for name in os.listdir(folder):
+                if not CONTAINER.fullmatch(name):
+                    continue
+                try:
+                    lines = _marker(folder, name)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    kept.add((name, None))
+                    continue
+                sandboxes = [line[len(SANDBOX_LINE):].strip() for line in lines[1:]
+                             if line.startswith(SANDBOX_LINE)]
+                waiting = [sandbox for sandbox in sandboxes if
+                           listed is None or not sandbox.startswith(family) or sandbox in present]
+                if waiting:
+                    kept.update((name, sandbox) for sandbox in waiting)
+                    continue
+                if not sandboxes and (listed is None or any_build):
+                    kept.add((name, None))
+                    continue
+                try:
+                    os.unlink(name, dir_fd=folder)
+                except OSError as error:
+                    log.warning("the hold on the %s staging folder could not be cleared (%s)", name, type(error).__name__)
+                    kept.update((name, sandbox) for sandbox in sandboxes or [None])
+                    continue
+                cleared.add(name)
+        except OSError as error:
+            log.warning("the held staging folders could not be read (%s)", type(error).__name__)
         finally:
             os.close(folder)
-    except OSError:
-        return "it was marked held"
-    return (lines[0].strip() if lines else "") or "it was marked held"
-
-
-def release(home: Path, listed: Collection[str], family: str) -> tuple[list[str], list[tuple[str, str | None]]]:
-    """Clear each hold (`hold`) whose sandbox is gone, given the machine's sandboxes as `sbx ls` listed them after a
-    sweep: a marker naming its sandbox is cleared once that name is not listed; one naming none (written before names
-    were recorded) only once no sandbox of the `family` (any Dom's builds) is listed. The containers released, and
-    those kept with the sandbox each waits on (None: unnamed). The .held folder and its markers are opened without
-    following a link. Never raises."""
-    released: list[str] = []
-    kept: list[tuple[str, str | None]] = []
-    present = set(listed)
-    any_build = any(name.startswith(family) for name in present)
-    try:
-        folder = _held_folder(home)
-    except OSError:
-        return released, kept
-    try:
-        for name in sorted(os.listdir(folder)):
-            try:
-                lines = _marker(folder, name)
-            except OSError:
-                lines = []
-            named = [line[len(SANDBOX_LINE):].strip() for line in lines[1:] if line.startswith(SANDBOX_LINE)]
-            sandbox = named[0] if named else None
-            if (sandbox in present) if sandbox is not None else any_build:
-                kept.append((name, sandbox))
-                continue
-            try:
-                os.unlink(name, dir_fd=folder)
-            except OSError as error:
-                log.warning("the hold on the %s staging folder could not be cleared (%s)", name, type(error).__name__)
-                kept.append((name, sandbox))
-                continue
-            released.append(name)
-    except OSError as error:
-        log.warning("the held staging folders could not be read (%s)", type(error).__name__)
-    finally:
-        os.close(folder)
+    released = sorted(name for name in cleared if held(home, name) is None)
     if released:
         log.warning("released the held staging folder%s of %s", "s" if len(released) > 1 else "", ", ".join(released))
-    return released, kept
+    return released, sorted(kept, key=lambda item: (item[0], item[1] or ""))
 
 
 def rechecked(receipt: dict) -> bool:
@@ -2162,6 +2183,8 @@ CHECK_ERRORS = {
     "checks": "the checks stopped before they finished.",
     "runner": "Dom could not start its check container on this computer.",
     "sandbox": "the build's sandbox could not be removed, so its project was quarantined instead of checked.",
+    "desktop_cleanup": "Dom could not confirm that the desktop stopped using the project. The project stayed out "
+    "of its home folder and was not checked.",
 }
 
 
@@ -2268,7 +2291,7 @@ def named(text: str, project: object, plugin: object = None) -> bool:
 
 
 # A build the owner asked for that has no receipt yet (a summary's "state"): its start card waits, or it did not start.
-HELD = "held"
+BUILD_HELD = "held"
 NOT_STARTED = "not started"
 # Words that say the live version is an earlier one than the build a reply is about ("the old one is still live").
 _EARLIER = re.compile(r"\b(?:still|earlier|previous|older|old|existing|v1)\b", re.I)
@@ -2321,7 +2344,7 @@ def status_line(item: dict, summaries: list[dict]) -> str:
     name = item.get("plugin_name") or project.rsplit("/", 1)[-1].removeprefix(PLUGIN_PREFIX) or "that"
     live = _live_version(item, summaries)
     still = " the earlier version is still live." if live is not None and live is not item else ""
-    if item.get("state") == HELD:
+    if item.get("state") == BUILD_HELD:
         return f"the {name} build is waiting on your ok to start. nothing is built yet.{still}"
     if item.get("state") == NOT_STARTED:
         return f"the {name} build didn't start, so nothing is built.{still}"

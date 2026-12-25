@@ -3958,7 +3958,7 @@ class Dispatcher:
             if now - _when(card["created_at"]) >= CARD_LIFETIME:
                 continue  # it can only expire now: nothing waits on it
             held.append({"id": card["public_id"], "project": projects.rel(build.get("kind") or projects.OWNER, build["name"]),
-                         "plugin_name": (build.get("create") or {}).get("plugin"), "state": projects.HELD,
+                         "plugin_name": (build.get("create") or {}).get("plugin"), "state": projects.BUILD_HELD,
                          "at": card["created_at"]})
         rows = await app.store.desktop_tasks(chat_id, limit=15)
         found = [

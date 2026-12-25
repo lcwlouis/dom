@@ -553,7 +553,10 @@ class SandboxClient:
     async def password_field_has_value(self, *, timeout: int = 5) -> bool:
         """Check whether a password input still holds a value after submit (focusing it if so) and clear stamp."""
         data = await self._eval_dict(_PASSWORD_HAS_VALUE_JS, timeout=timeout)
-        return isinstance(data, dict) and data.get("hasValue") is True
+        has_value = data.get("hasValue") if isinstance(data, dict) else None
+        if type(has_value) is not bool:
+            raise SandboxError("the browser did not report the password field state")
+        return has_value
 
     async def forget_login_target(self, *, timeout: int = 5) -> None:
         """Drop the stamp `verify_login_field(stamp=True)` left on the page, once the typed value has been checked."""

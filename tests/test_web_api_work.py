@@ -465,6 +465,43 @@ async def test_reminders_bulk_cancel_never_cancels_a_new_reminder_that_reused_a_
     assert (await app.store.get_reminder(OWNER, reused))["status"] == "active"
 
 
+@pytest.mark.parametrize(("action", "verb", "status"), [
+    ("cancel", "Cancelled", "cancelled"),
+    ("reinstate", "Reinstated", "active"),
+    ("delete", "Deleted", None),
+])
+async def test_reminders_bulk_counts_each_missing_reminder_separately(make_app, browser, action, verb, status):
+    app = make_app()
+    live = await app.dispatch.reminders.create("2026-06-01T12:00", "Live reminder")
+    app.store._conn.execute("UPDATE id_cutover SET max_id = ? WHERE tbl = 'reminders'", (live,))
+    if action == "reinstate":
+        assert await app.dispatch.reminders.cancel(live)
+    stamp = (await app.store.get_reminder(OWNER, live))["created_at"]
+    missing_a, missing_b = "r" + "a" * 15, "r" + "b" * 15
+
+    async with browser(app) as client:
+        response = await client.post("/api/work/reminders/bulk", headers=JSON, json={
+            "action": action,
+            "items": [
+                {"id": ref(app, "r", live), "expected": stamp},
+                {"id": live, "expected": stamp},  # the legacy and public IDs name the same row
+                {"id": missing_a, "expected": "t1"},
+                {"id": missing_b, "expected": "t2"},
+            ],
+        })
+        assert response.status_code == 200
+        body = response.json()
+    assert body["ok"] is False
+    assert body["message"].startswith(f"{verb} 1 of 3 reminders.")
+    if action == "delete":
+        assert body["message"].count("Reminder not found.") == 2
+    else:
+        assert f"Reminder #{missing_a}" in body["message"]
+        assert f"Reminder #{missing_b}" in body["message"]
+    row = await app.store.get_reminder(OWNER, live)
+    assert (row["status"] if row else None) == status
+
+
 async def test_desk_cancel_stops_an_active_task_once_and_refuses_without_a_desktop(make_app, browser):
     off = make_app()
     async with browser(off) as client:

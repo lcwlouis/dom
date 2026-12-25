@@ -150,7 +150,9 @@ class Build:
     git_before: dict[str, str] = field(default_factory=dict)  # projects.git_settings once the build's repo was ready
     tests_between: list[str] = field(default_factory=list)  # test files changed since the last build ended
     served: tuple[int, str] | None = None  # the app serve started: its process id and the folder it runs in
-    returned: bool = False  # the project is back in the projects folder, out of the container
+    returned: bool = False  # the project return or quarantine has been started
+    reap_failed: bool = False  # removal failed and the desktop's project processes could not be cleared
+    reap_baseline: dict[str, str] = field(default_factory=dict)  # unreadable process identities observed before checkout
     # The container's internet for the build (dom.desktop.offline): what the check inside it found once cut, whether
     # it was still cut at the end ("held"), and whether the container was removed afterwards ("removed").
     offline: dict = field(default_factory=dict)
@@ -719,6 +721,8 @@ async def verify(
     files: tuple[SendFile, ...] = ()
     archive = None
     try:
+        if build.reap_failed and build.sandbox.get("removed") is not False:
+            closed = "desktop_cleanup"
         if closed:
             receipt["error"] = closed
             raise _Stop
@@ -743,7 +747,9 @@ async def verify(
         # Touched on the way and put back by `close`: information only, and the next build is not blocked.
         receipt["manifest_restored"] = bool(answer.get("manifest_touched")) and not receipt["manifest_changed"]
         written = [path for status, path in changed if status != "D"]
-        receipt["secrets"] = await asyncio.to_thread(projects.scan_secrets, home, parts, written, is_secret)
+        hits = await asyncio.to_thread(projects.scan_secrets, home, parts, written, is_secret)
+        # Git names may include raw bytes. Keep them for filesystem lookup and escape them for receipt storage.
+        receipt["secrets"] = [path.encode("utf-8", "backslashreplace").decode("utf-8") for path in hits]
         settings = await asyncio.to_thread(projects.git_settings, home, parts)
         receipt["git_settings_changed"] = settings != build.git_before
         if build.tests_between:

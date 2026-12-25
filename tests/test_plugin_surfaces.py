@@ -604,3 +604,33 @@ async def test_command_private_reference_read_off_loop_or_refused(make_app, brow
     assert threads and loop not in threads and len(calls) == 1
     await command(app, "/weather Verona", msg_id=41)
     assert len(calls) == 1 and "private source details" not in str(app.bot.of("send", OWNER))
+
+
+@pytest.mark.parametrize(("failure", "expected_reason"), [
+    ("timeout", "because the plugin timed out"),
+    ("crash", "because the plugin crashed"),
+    ("reported", "because the plugin reported an error"),
+    ("protocol", "because the plugin returned invalid data"),
+])
+async def test_failed_command_records_accurate_plugin_error_reason(make_app, browser, monkeypatch, failure, expected_reason):
+    from subprocess import TimeoutExpired
+    from unittest.mock import Mock
+
+    with pytest.raises(PluginError) as raised:
+        if failure in ("timeout", "crash"):
+            process = Mock(stdin=None, stdout=None)
+            process.poll.return_value = process.wait.return_value = 1
+            if failure == "timeout":
+                process.wait.side_effect = TimeoutExpired("plugin", 1)
+            runner.exchange(process, b"", 1)
+        elif failure == "reported":
+            runner.parse_output(b'{"ok":false,"error":"Plugin timed out."}\n')
+        else:
+            runner.parse_output(b'invalid\n')
+
+    app = make_app()
+    await approve(app, browser, monkeypatch=monkeypatch)
+    fake_runner(app, monkeypatch, raised.value)
+    await command(app, "/weather", msg_id=80)
+    rows = app.store._conn.execute("SELECT text FROM messages WHERE role = 'event' ORDER BY id").fetchall()
+    assert rows[-1]["text"].endswith(expected_reason)

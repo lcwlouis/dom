@@ -169,8 +169,11 @@
           <Label for={`${id}-key`}>Key variable</Label>
           <Input
             id={`${id}-key`}
-            bind:value={keyEnv}
-            oninput={() => (error = "")}
+            bind:value={() => keyEnv, (value) => {
+              custom = true;
+              keyEnv = value;
+              error = "";
+            }}
             required
             pattern={KEY_PATTERN}
             class="font-mono"

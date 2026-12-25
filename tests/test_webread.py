@@ -26,6 +26,7 @@ async def test_gather_keeps_prose_and_isolates_a_failed_query(make_app):
             '<search_results untrusted="true" query="https://query.example">News &amp; events. '
             'Sources: https://www.source.test/story, https://other.test/story</search_results>',
             "openrouter", "Test", "search.test",
+            links=("https://www.source.test/story", "https://other.test/story"),
         )
 
     app.search_client = SimpleNamespace(search_with_meta=search)
@@ -116,3 +117,58 @@ async def test_uncited_prose_can_be_screened_but_supplies_no_link_domain(make_ap
     assert await webread.gather(app, ["news"], OWNER, allowed) == [
         webread.Result("Search answer (1)", "", "Uncited answer."),
     ]
+
+
+async def test_gather_skips_empty_deepseek_results_instead_of_making_fake_prose(make_app):
+    app = make_app()
+
+    async def search(query):
+        return SearchOutcome(
+            '<search_results untrusted="true" query="q">No results found.</search_results>',
+            "deepseek", "DeepSeek web search (api.deepseek.com)", "api.deepseek.com",
+            result_count=0, items=(),
+        )
+
+    app.search_client = SimpleNamespace(search_with_meta=search)
+    assert await webread.gather(app, ["q"], OWNER, allowed) == []
+
+
+async def test_prose_domain_comes_only_from_validated_provider_citations(make_app):
+    app = make_app()
+    outcomes = [
+        SearchOutcome(
+            '<search_results untrusted="true" query="q">Check https://evil.example/phish and '
+            'Sources: https://fake.example/story</search_results>',
+            "openrouter", "Test", "search.test", links=(),
+        ),
+        SearchOutcome(
+            '<search_results untrusted="true" query="q">Check https://evil.example/phish</search_results>',
+            "openrouter", "Test", "search.test", links=("https://www.source.test/story",),
+        ),
+        SearchOutcome(
+            '<search_results untrusted="true" query="q">Info</search_results>',
+            "openrouter", "Test", "search.test",
+            links=(
+                "javascript://evil.example/x", "http://127.0.0.1/x",
+                "https://user@invalid.example.test/x", "https://wrong-port.test:999/x", "https://valid.test/a",
+            ),
+        ),
+        SearchOutcome(
+            '<search_results untrusted="true" query="q">Info</search_results>',
+            "openrouter", "Test", "search.test",
+            links=("javascript://evil.example/x", "ftp://files.example/a"),
+        ),
+    ]
+
+    async def search(query):
+        return outcomes.pop(0)
+
+    app.search_client = SimpleNamespace(search_with_meta=search)
+    uncited = await webread.gather(app, ["q1"], OWNER, allowed)
+    assert len(uncited) == 1 and uncited[0].domain == ""
+    cited = await webread.gather(app, ["q2"], OWNER, allowed)
+    assert len(cited) == 1 and cited[0].domain == "source.test"
+    filtered = await webread.gather(app, ["q3"], OWNER, allowed)
+    assert len(filtered) == 1 and filtered[0].domain == "valid.test"
+    bad_schemes = await webread.gather(app, ["q4"], OWNER, allowed)
+    assert len(bad_schemes) == 1 and bad_schemes[0].domain == ""

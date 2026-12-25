@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 Allowed = Callable[[], Awaitable[bool]]
 HEADLINE_MAX = 120
-_HTTP_URL = re.compile(r"https?://[^\s<>()\[\]\"']+", re.IGNORECASE)
 _WRAPPED_ANSWER = re.compile(r'<search_results\b[^>]*>(.*)</search_results>', re.DOTALL)
 _DOMAIN = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9]{1,59})$")
 # A headline that reads as an instruction or as role text is dropped, never rewritten. Conservative on purpose: a
@@ -84,9 +83,17 @@ def _norm(text: str) -> str:
     return _flat(text).casefold()
 
 
-def _domain(url: str) -> str:
+def _domain(url: str, *, citation: bool = False) -> str:
+    """Normalize a result host. Citations must be usable as scheduled outbound links."""
     try:
-        host = (urlsplit(url).hostname or "").lower()
+        parts = urlsplit(url)
+        if citation:
+            port = {"http": 80, "https": 443}.get(parts.scheme)
+            if (port is None or parts.username is not None or parts.port not in (None, port)
+                    or parts.netloc.endswith(":") or any(char.isspace() for char in url)
+                    or not url.isprintable() or "\\" in url):
+                return ""
+        host = (parts.hostname or "").lower()
         if not host.isascii():
             host = host.encode("idna").decode("ascii").lower()
         host = host.removeprefix("www.")
@@ -173,13 +180,13 @@ async def gather(
             continue
         if outcome.items:
             found.extend(results([outcome.items]))
-        elif include_prose and getattr(outcome, "provider", None) in ("openrouter", "deepseek"):
+        elif include_prose and outcome.provider == "openrouter":
             # The outer tag includes the query, not a source. An uncited answer allows no outbound links.
             text = outcome.text.strip()
             wrapped = _WRAPPED_ANSWER.fullmatch(text)
             if prose := _flat(unescape(wrapped[1] if wrapped else text)):
-                first = _HTTP_URL.search(prose)
-                domain = _domain(first[0].rstrip(".,;!?")) if first else ""
+                domains = (_domain(url, citation=True) for url in outcome.links)
+                domain = next((domain for domain in domains if domain), "")
                 found.append(Result(f"Search answer ({number})", domain, prose))
     return _distinct(found)
 

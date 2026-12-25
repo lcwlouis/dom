@@ -155,10 +155,20 @@ test("a revision stays pinned to its version through Trace and the submitted req
   const trace = page.getByRole("button", { name: "Trace" });
   await trace.click();
   await expect(trace).toHaveAttribute("aria-pressed", "true");
+  // Trace remounts the conversation. Keep the return load pending while checking the restored draft.
+  const reload = Promise.withResolvers<void>();
+  await page.route("**/api/talk?*", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (!params.has("trace") && !params.has("after")) await reload.promise;
+    await route.fallback();
+  });
   await trace.click();
   await expect(trace).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByText("Revising Weekend itinerary · v2")).toBeVisible();
   await expect(draft).toHaveValue("Add a train ride");
+  await expect(draft).toBeDisabled();
+  reload.resolve();
+  await expect(draft).toBeEnabled();
   await page.route("**/api/talk/send", route => route.fulfill({ json: { ok: true, msg_id: 555 } }));
   const sent = page.waitForRequest("**/api/talk/send");
   await draft.press("Enter");

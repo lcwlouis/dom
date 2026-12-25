@@ -655,3 +655,32 @@ async def test_a_list_only_route_never_asks_a_prose_provider_and_leaves_the_whol
         assert [call.fallback for call in trace.model_calls] == [False]
         assert (await router.search_with_meta("python")).provider == "searxng"  # and its answer ends the cool-off
     assert calls == ["192.0.2.10", "192.0.2.10"]
+
+
+@pytest.mark.parametrize("bad_payload", [
+    {"choices": []},
+    {"choices": [{}]},
+    {"choices": None},
+])
+async def test_router_falls_through_when_openrouter_returns_empty_choices(make_app, bad_payload):
+    from dom.search import SearchClient, SearchRouter
+
+    app = make_app()
+    await online(app)
+    seen = []
+
+    def respond(request):
+        seen.append(request.url.host)
+        if request.url.host == "openrouter.ai":
+            return httpx.Response(200, json=bad_payload)
+        return httpx.Response(200, json=TAVILY_REPLY)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        router = SearchRouter(
+            SearchClient(OPENROUTER_ENDPOINT, "or-key", http, usage=app.dispatch.usage),
+            SearchClient(TAVILY_ENDPOINT, "tv-key", http, usage=app.dispatch.usage),
+        )
+        outcome = await router.search_with_meta("weather singapore")
+    assert seen == ["openrouter.ai", "api.tavily.com"]
+    assert outcome.provider == "tavily"
+    assert "Singapore Weather" in outcome.text

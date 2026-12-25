@@ -141,19 +141,21 @@ def tree_of(env, head):
 
 def changes(env, base, head):
     files = insertions = deletions = 0
-    numstat = git(env, "diff", "--numstat", "--no-renames", "--no-textconv", "--no-ext-diff", base, head)
-    names = git(env, "diff", "--name-status", "--no-renames", "--no-textconv", "--no-ext-diff", base, head)
+    options = ("-z", "--no-renames", "--no-textconv", "--no-ext-diff", base, head)
+    numstat = git(env, "diff", "--numstat", *options)
+    names = git(env, "diff", "--name-status", *options)
     if numstat.returncode or names.returncode:
         raise Failed("commit")
-    for line in numstat.stdout.decode("utf-8", "replace").splitlines():
-        added, removed, _ = (line.split("\t", 2) + ["", ""])[:3]
+    for line in numstat.stdout.split(b"\0")[:-1]:
+        added, removed, _ = line.split(b"\t", 2)
         files += 1
         insertions += int(added) if added.isdigit() else 0
         deletions += int(removed) if removed.isdigit() else 0
     changed = []
-    for line in names.stdout.decode("utf-8", "replace").splitlines()[:500]:
-        status, _, path = line.partition("\t")
-        changed.append([status[:1], path])
+    # With renames disabled, Git returns one status and one path per entry.
+    fields = iter(names.stdout.split(b"\0", 1000)[:1000])
+    for status, raw_path in zip(fields, fields):
+        changed.append([status[:1].decode("ascii"), raw_path.decode("utf-8", errors="surrogateescape")])
     commits = []
     for line in git(env, "log", "-n", "8", "--format=%H%x1f%s%x1f%cI", head).stdout.decode("utf-8", "replace").splitlines():
         sha, subject, when = (line.split("\x1f") + ["", "", ""])[:3]

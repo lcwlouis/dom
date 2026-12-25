@@ -1042,6 +1042,8 @@ async def test_jobs_limits_need_owner_auth_same_origin_and_valid_values(dashboar
             {**body, "day_usd": -0.01},
             {**body, "day_usd": "nope"},
             {**body, "day_usd": True},
+            {**body, "day_usd": 10**400},
+            {**body, "run_usd": -(10**400)},
             {**body, "run_usd": -1},
             {**body, "active_limit": -1},
             {**body, "active_limit": 1.5},
@@ -1051,6 +1053,17 @@ async def test_jobs_limits_need_owner_auth_same_origin_and_valid_values(dashboar
             response = await client.post(JOBS_LIMITS, headers=ORIGIN_HEADER, json=bad)
             assert response.status_code == 422, bad
     assert path.read_text() == START
+
+
+def test_jobs_limits_model_rejects_huge_integers_without_overflow():
+    from pydantic import ValidationError
+
+    from dom.web.model_settings import JobsLimitsUpdate
+
+    for field, huge in (("day_usd", 10**400), ("run_usd", 10**400), ("day_usd", -(10**400))):
+        data = {"revision": "0" * 64, "day_usd": 1.0, "run_usd": 1.0, "active_limit": 1, field: huge}
+        with pytest.raises(ValidationError):
+            JobsLimitsUpdate(**data)
 
 
 async def test_jobs_switch_and_limits_save_including_unlimited_and_zero(dashboard):
@@ -1160,6 +1173,24 @@ async def test_env_keys_endpoint_is_write_only_and_protects_system_credentials(d
         listed = await client.get(ENV_KEYS_PATH)
         assert listed.status_code == 200 and FAKE_ANTHROPIC_KEY not in listed.text
     assert app.config.secret("ANTHROPIC_API_KEY") == FAKE_ANTHROPIC_KEY
+
+
+@pytest.mark.parametrize("bad_value", [
+    "key with spaces",
+    "sk-café-secret",
+    "x" * 513,
+    "tab\tsecret",
+])
+async def test_env_keys_endpoint_rejects_invalid_dotenv_values_with_422(dashboard, bad_value):
+    app, path, browser = dashboard
+    before = (path.parent / ".env").read_text()
+    async with browser() as client:
+        response = await client.post(ENV_KEYS_PATH, headers=ORIGIN_HEADER, json={
+            "name": "ANTHROPIC_API_KEY", "value": bad_value,
+        })
+    assert response.status_code == 422, response.text
+    assert bad_value not in response.text
+    assert (path.parent / ".env").read_text() == before
 
 
 async def test_save_says_when_the_provider_budget_is_spent(dashboard, monkeypatch):

@@ -255,10 +255,12 @@ class Bridge:
             if tool == "coding_overview":
                 return await self.overview(machines)
             if requested:
-                machines = [m for m in machines if requested.casefold() in
-                            (m["label"].casefold(), m["environmentId"].casefold())]
-                if len(machines) != 1:
-                    raise SelectionError("Select one machine by ID.", [(m["label"], m["environmentId"]) for m in machines])
+                matched = [m for m in machines if requested.casefold() in
+                           (m["label"].casefold(), m["environmentId"].casefold())]
+                if len(matched) != 1:
+                    candidates = matched or machines
+                    raise SelectionError("Select one machine by ID.", [(m["label"], m["environmentId"]) for m in candidates])
+                machines = matched
                 if machines[0]["status"] != REACHABLE:
                     label = display(machines[0]["label"])
                     ctx.t3_notes[-1] += f". {label} is unreachable."

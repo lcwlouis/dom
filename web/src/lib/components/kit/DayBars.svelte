@@ -17,7 +17,8 @@
     inspecting = $bindable(null),
   }: { days: Day[]; selected?: string; label: string; inspecting?: string | null } = $props();
 
-  const top = $derived(Math.max(...days.map((day) => day.value), 1));
+  const maxVal = $derived(Math.max(...days.map((day) => day.value), 0));
+  const top = $derived(maxVal > 0 ? maxVal : 1);
   const picked = $derived(days.find((day) => day.ref === selected));
   const looked = $derived(inspecting && inspecting !== selected ? days.find((day) => day.ref === inspecting) : undefined);
 </script>

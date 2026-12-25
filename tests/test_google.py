@@ -2376,3 +2376,33 @@ async def test_calendar_recovery_requires_event_evidence(setup, monkeypatch, act
         "connection": await app.google.connection_id(), "line": "Changed.", "calendar": DOM_CAL, "event": "e9",
     })
     assert outcome.kind == expected
+
+
+async def test_offset_timestamps_are_shown_in_the_owners_timezone(setup):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from dom.google_tools import parse_when
+
+    sg = ZoneInfo("Asia/Singapore")
+    with pytest.raises(ValueError, match="outside the supported date range"):
+        parse_when("9999-12-31T23:59Z", sg, field="start")
+    parsed = parse_when("2026-12-28T06:00Z", sg, field="start")
+    assert isinstance(parsed, datetime) and parsed.tzinfo == sg and parsed.hour == 14
+
+    app, fake, _ = await ready(setup, "calendar_write")
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    await _calendar({"action": "add", "title": "UTC Sync", "start": "2099-12-28T06:00Z"}, owner_ctx(app))
+    await pending(app)
+    card = app.bot.of("send", OWNER)[-1][2]
+    assert "14:00-15:00 (Asia/Singapore)" in card
+    assert "06:00" not in card
+    await tap(app, "reject")
+
+    fake.events = [event("e_tz", "Move Sync", "2099-12-28T02:00:00+00:00", "2099-12-28T03:00:00+00:00")]
+    await _calendar({"action": "move", "event_id": "e_tz", "start": "2099-12-28T06:00Z"}, owner_ctx(app))
+    await pending(app)
+    move_card = app.bot.of("send", OWNER)[-1][2]
+    assert "To: Mon 28 Dec 14:00-15:00 (Asia/Singapore)" in move_card
+    assert "06:00" not in move_card
+    await tap(app, "reject")

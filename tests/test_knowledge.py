@@ -1,9 +1,10 @@
 import asyncio
 import json
+from datetime import datetime, timezone
 
 import httpx
 
-from dom import global_search, notes
+from dom import global_search, knowledge, notes
 from dom.config import ProviderEndpoint
 from dom.embedding import EmbeddingProvider, EmbeddingRouter
 from dom.knowledge import KnowledgeIndex, PROBE_TEXT
@@ -1044,3 +1045,27 @@ async def test_a_dashboard_save_drops_the_notes_old_search_rows(make_app, browse
         "SELECT COUNT(*) FROM knowledge_facts WHERE file = ? AND private = 0", (rel,)).fetchone()[0]
     assert public == 0
     assert not await app.knowledge.search("Japan", requester_chat_id=GROUP, mode="keyword")
+
+
+async def test_year_month_dated_notes_lose_rank_with_age(make_app, monkeypatch):
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 25, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(knowledge, "datetime", FixedDateTime)
+    app = make_app()
+    rows = [
+        {"id": i, "text": text, "file": "private/NOTES.md", "source_chat": None,
+         "at": at, "entities": (), "pinned": 0, "score": 1.0}
+        for i, (text, at) in enumerate((
+            ("Old month note", "2024-01"),
+            ("Old day note", "2024-01-01"),
+            ("Recent month note", "2026-12"),
+        ))
+    ]
+    hits = app.knowledge._blend(rows, [], limit=10)
+    by_text = {hit.text: hit.score for hit in hits}
+    assert by_text["Old month note"] == by_text["Old day note"]
+    assert by_text["Old month note"] < by_text["Recent month note"]
+    assert hits[0].text == "Recent month note"

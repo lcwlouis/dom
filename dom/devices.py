@@ -127,6 +127,8 @@ def collect(
     notes = []
     try:
         browse = _command(run, BROWSE, "mDNS unavailable: avahi-browse is not installed (sudo apt install avahi-utils)")
+        if browse is None:
+            notes.append("mDNS lookup failed")
         for line in (browse or "").splitlines():
             parts = line.split(";")
             if len(parts) < 9 or parts[0] != "=" or parts[2] != "IPv4" or not _ipv4(parts[7]):

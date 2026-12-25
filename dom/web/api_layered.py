@@ -174,16 +174,26 @@ async def merge_pages(request: Request) -> dict:
     return {"unit": unit, "page": kept, "message": "Merged."}
 
 
+def _forget_result(unit: int, failed_files: list[str] | None) -> dict:
+    if failed_files is None:
+        message = "Removed from memory. Cleanup of old notes and backups could not finish."
+    elif failed_files:
+        message = "Removed from memory. Could not clean up " + ", ".join(failed_files) + "."
+    else:
+        message = "Forgotten."
+    return {"unit": unit, "message": message, "failed_files": failed_files}
+
+
 @router.post(PREFIX + "/forget")
 async def forget(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, Forget, 1024)
     try:
-        unit = await service.forget(app, body.id, exclude_messages=body.exclude_messages)
+        unit, failed_files = await service.forget(app, body.id, exclude_messages=body.exclude_messages)
     except engine.Refused as refused:
         raise _refused(refused) from None
     await owner.record_event(app, "Forgot a memory fact in the dashboard")
-    return {"unit": unit, "message": "Forgotten."}
+    return _forget_result(unit, failed_files)
 
 
 @router.post(PREFIX + "/undo")
@@ -217,14 +227,16 @@ async def answer(request: Request) -> dict:
     body = await _input(request, InboxAnswer, 1024)
     if body.action == "forget":  # it reaches the old notes too, which a transaction can't
         try:
-            unit = await service.forget_asked(app, body.id)
+            unit, failed_files = await service.forget_asked(app, body.id)
         except engine.Refused as refused:
             raise _refused(refused) from None
+        result = _forget_result(unit, failed_files)
     else:
         unit = await _call(app, dashboard.resolve, _owner(app), body.id, body.action, body.page, app.dispatch.now(),
                            write=True)
+        result = {"unit": unit}
     await owner.record_event(app, "Answered a memory Inbox card in the dashboard")
-    return {"unit": unit}
+    return result
 
 
 @router.get(PREFIX + "/dom")

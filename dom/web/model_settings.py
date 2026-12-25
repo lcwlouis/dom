@@ -1265,6 +1265,8 @@ class JobsLimitsUpdate(BaseModel):
         if isinstance(value, bool):
             raise ValueError("Enter an amount or unlimited.")
         if isinstance(value, int):
+            if not 0 <= value <= MAX_JOB_SPEND_USD:
+                raise ValueError(f"Enter an amount from 0 to ${MAX_JOB_SPEND_USD:,.0f}, or unlimited.")
             return float(value)
         return value
 

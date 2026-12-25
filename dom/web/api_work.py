@@ -555,11 +555,13 @@ async def bulk_reminders(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Bulk)
     reminders = app.dispatch.reminders
-    stamps = {await ref_key(app, "r", item.id): (item.id, item.expected) for item in update.items}
-    ids = list(stamps)
+    stamps = {}
+    for item in update.items:
+        reminder_id = await ref_key(app, "r", item.id)
+        # Old numeric links and public IDs can name the same row. Keep each missing ref distinct.
+        stamps[reminder_id or item.id] = (reminder_id, item.id, item.expected)
     failed: list[str] = []
-    for reminder_id in ids:
-        ref, expected = stamps[reminder_id]
+    for reminder_id, ref, expected in stamps.values():
         if update.action == "cancel":
             if not await reminders.cancel(reminder_id, expected):
                 failed.append(f"Reminder #{ref} is no longer active or has changed.")
@@ -567,9 +569,9 @@ async def bulk_reminders(request: Request) -> dict:
         ok, message = await (reminders.delete if update.action == "delete" else reminders.reinstate)(reminder_id, expected)
         if not ok:
             failed.append(f"Reminder #{ref}: {message}" if update.action == "reinstate" else message)
-    done = len(ids) - len(failed)
+    done = len(stamps) - len(failed)
     verb = {"cancel": "Cancelled", "delete": "Deleted", "reinstate": "Reinstated"}[update.action]
-    message = f"{verb} {done} of {len(ids)} reminders." + (" " + " ".join(failed) if failed else "")
+    message = f"{verb} {done} of {len(stamps)} reminders." + (" " + " ".join(failed) if failed else "")
     if not failed:
         message = f"{verb} {done} reminder{'' if done == 1 else 's'}."
     return {"ok": not failed, "message": message, **await _reminder_rows(app)}

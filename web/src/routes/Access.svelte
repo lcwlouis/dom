@@ -70,6 +70,14 @@
   // History filters.
   let filterAction = $state("");
   let filterStatus = $state("");
+  const historyQuery = $derived.by(() => {
+    const params = new URLSearchParams();
+    if (filterAction) params.set("action", filterAction);
+    if (filterStatus) params.set("status", filterStatus);
+    return params.size ? `?${params}` : "";
+  });
+  let shownHistoryQuery = $state("");
+  let loadTicket = 0;
 
   // Confirm dialogs.
   let deletingLogin = $state<SavedLogin | null>(null);
@@ -99,10 +107,15 @@
   };
 
   async function load(query = "") {
+    const ticket = ++loadTicket;
+    failed = "";
     try {
-      data = await getJSON<AccessData>(`/api/access${query}`, undefined, { keep: !query });
-      failed = "";
+      const answer = await getJSON<AccessData>(`/api/access${query}`, undefined, { keep: !query });
+      if (ticket !== loadTicket) return;
+      data = answer;
+      shownHistoryQuery = query;
     } catch (error) {
+      if (ticket !== loadTicket) return;
       failed = error instanceof Error ? error.message : "Unknown error";
     }
   }
@@ -139,7 +152,16 @@
     busy = true;
     try {
       const result = await send<T>(path, body);
-      data = result;
+      loadTicket++;
+      if (historyQuery) {
+        // Writes return unfiltered history. Keep the last read until the selected filters are loaded.
+        data = { ...result, history: data?.history ?? [] };
+        void reloadHistory();
+      } else {
+        data = result;
+        shownHistoryQuery = "";
+        failed = "";
+      }
       toast.show((result as { ok?: boolean }).ok === false ? "error" : "ok", result.message || fallbackMsg);
       return true;
     } catch {
@@ -203,12 +225,8 @@
     if (ok) ruleSite = "";
   }
 
-  async function reloadHistory() {
-    const params = new URLSearchParams();
-    if (filterAction) params.set("action", filterAction);
-    if (filterStatus) params.set("status", filterStatus);
-    const qs = params.toString();
-    await load(qs ? `?${qs}` : "");
+  function reloadHistory() {
+    return load(historyQuery);
   }
 
   function statusBadgeVariant(status: string): "secondary" | "destructive" | "outline" {
@@ -646,7 +664,15 @@
             </div>
           </div>
 
-          {#if data.history.length === 0}
+          {#if failed}
+            <StatusNote tone="error" title="Couldn't load approvals history" detail={`Dom's dashboard answered: ${failed}.`}>
+              <Button variant="outline" onclick={reloadHistory}>Try again</Button>
+            </StatusNote>
+          {/if}
+
+          {#if historyQuery !== shownHistoryQuery}
+            {#if !failed}<Skeleton shape="rows" />{/if}
+          {:else if data.history.length === 0}
             <p class="text-sm text-muted-foreground">No permission events recorded yet.</p>
           {:else}
             <ul class="grid gap-2" aria-label="Approvals history">

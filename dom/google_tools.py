@@ -108,7 +108,10 @@ def parse_when(text: object, zone: ZoneInfo, *, field: str) -> datetime | date:
         moment = datetime.fromisoformat(raw)
     except ValueError:
         raise ValueError(f"{field} must be ISO 8601, like 2026-12-01T14:00 or 2026-12-01.") from None
-    return moment.replace(tzinfo=zone) if moment.tzinfo is None else moment
+    try:
+        return moment.replace(tzinfo=zone) if moment.tzinfo is None else moment.astimezone(zone)
+    except OverflowError:
+        raise ValueError(f"{field} is outside the supported date range.") from None
 
 
 def _as_dt(value: datetime | date, zone: ZoneInfo) -> datetime:

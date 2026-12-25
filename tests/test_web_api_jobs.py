@@ -245,6 +245,23 @@ async def test_delete_archives_job_checks_stamp_and_refuses_delivering(make_app,
         assert again.status_code == 404
 
 
+async def test_delete_delivering_job_named_not_found_returns_409(make_app, browser):
+    app = await ready(make_app, BRIEF)
+    job = await app.scheduled.create(
+        JobSpec(title="Check 404 Not Found pages", instruction="Check broken links", queries=[], days=127, at="11:00"),
+        source="dashboard",
+    )
+    run = await app.store.claim_job_run(job, "2026-12-01", NOW.isoformat())
+    assert await app.store.begin_job_delivery(run, job, "All clear")
+    async with browser(app) as client:
+        busy = await client.post("/api/work/jobs/delete", headers=JSON, json={"id": job["public_id"], "expected": job["updated_at"]})
+        assert busy.status_code == 409, busy.text
+        assert "delivered" in busy.json()["detail"]
+        assert await app.store.get_job(job["id"]) is not None
+        missing = await client.post("/api/work/jobs/delete", headers=JSON, json={"id": FAKE_ID, "expected": job["updated_at"]})
+        assert missing.status_code == 404
+
+
 async def test_usage_and_spend_surface_job_kind(make_app, browser):
     app = make_app()
     now = app.dispatch.usage.now()

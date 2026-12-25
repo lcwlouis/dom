@@ -257,8 +257,9 @@ def test_v5_the_other_ordinary_sense_words_stay(text, kind):  # only "ill" and "
     ("the protest march on saturday", "politics"), ("join the march on saturday", "politics"),
     ("the climate march", "politics"), ("march for climate on 5 March", "politics"),  # one month use, one march
     ("in march for climate", "politics"), ("we march 5 miles tomorrow", "politics"), ("march 20 on parliament", "politics"),
-    ("dinner on March 5", "politics"),  # a bare day after the month could be a count: errs sensitive (round 4) ("thousands march 1000 strong", "politics"), ("by mid march", "politics"), ("see you in march", "politics"),  # no date:
-    # a month without a day could be a march, so it errs sensitive (review of #386)
+    ("dinner on March 5", "politics"),  # a bare day after the month could be a count: errs sensitive (round 4)
+    ("thousands march 1000 strong", "politics"), ("by mid march", "politics"), ("see you in march", "politics"),
+    # no date: a month without a day could be a march, so it errs sensitive (review of #386)
     ("I am going to fast tomorrow", "religion"), ("fasting for ramadan", "religion"), ("we fast for lent", "religion"),
     ("the hearing is friday", "legal"), ("did you hear his hearing got moved", "legal"), ("he got fired", "job_change"),
 ])

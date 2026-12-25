@@ -29,7 +29,8 @@ FORMATS = UPLOAD_IMAGES
 UPLOAD_EXTENSIONS = {"png": ".png", "jpeg": ".jpg", "webp": ".webp", "pdf": ".pdf"}
 _STEM = re.compile(r"[^A-Za-z0-9 _-]+")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_FORMULA = re.compile(r"[=+@\t\r]|-(?![0-9.])")  # a spreadsheet would run a cell that starts so
+_FORMULA = re.compile(r"[=+@\t\r-]")  # a spreadsheet would run a cell that starts so
+_NEGATIVE_NUMBER = re.compile(r"-(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 class Refused(ValueError):
@@ -53,7 +54,7 @@ def sniff(data: bytes) -> str | None:
     if data.startswith(b"%PDF-"):
         return "pdf"
     try:
-        text = data.decode("utf-8")
+        text = data.decode("utf-8-sig").lstrip("\ufeff")
     except UnicodeDecodeError:
         return None
     return "csv" if text.strip() and not _CONTROL.search(text) else None
@@ -158,14 +159,20 @@ def _rebuild_pdf(data: bytes, with_text: bool) -> tuple[bytes, str]:
 def clean_csv(data: bytes) -> tuple[bytes, str]:
     """The CSV rewritten, with each cell a spreadsheet would run as a formula (=, +, -, @, tab, return) prefixed with
     an apostrophe, and all of its text."""
-    text = data.decode("utf-8")
+    text = data.decode("utf-8-sig").lstrip("\ufeff")
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     try:
         for count, row in enumerate(csv.reader(io.StringIO(text)), 1):
             if count > CSV_ROWS:
                 raise ValueError(f"A CSV can have at most {CSV_ROWS} rows.")
-            writer.writerow(["'" + cell if _FORMULA.match(cell) else cell for cell in row])
+            cleaned = []
+            for cell in row:
+                visible = cell.lstrip("\ufeff")
+                if _FORMULA.match(visible) and not _NEGATIVE_NUMBER.fullmatch(cell):
+                    cell = "'" + cell
+                cleaned.append(cell)
+            writer.writerow(cleaned)
     except csv.Error as error:
         raise ValueError("The CSV couldn't be read.") from error
     return out.getvalue().encode("utf-8"), text

@@ -104,9 +104,8 @@ async def start(app: App) -> None:
         )
 
 
-async def forget(app: App, fact_id: int, *, exclude_messages: bool = False) -> int:
-    """Forget a fact (M6) everywhere: the tables (`engine.forget_fact`), then the old note files and the move's
-    backups (`migrate.scrub_notes`). Returns the forget unit's id."""
+async def forget(app: App, fact_id: int, *, exclude_messages: bool = False) -> tuple[int, list[str] | None]:
+    """Forget the fact in the tables and scrub old notes. Return the unit id and the note cleanup result."""
     from dom.memory import engine
 
     def both(conn: sqlite3.Connection) -> tuple[int, set[str]]:
@@ -114,30 +113,33 @@ async def forget(app: App, fact_id: int, *, exclude_messages: bool = False) -> i
         return engine.forget_fact(conn, fact_id, exclude_messages=exclude_messages), wordings
 
     unit_id, wordings = await app.store.pac_tx(both)
-    await scrub_notes(app, wordings)
-    return unit_id
+    return unit_id, await scrub_notes(app, wordings)
 
 
-async def forget_asked(app: App, item_id: int) -> int:
+async def forget_asked(app: App, item_id: int) -> tuple[int, list[str] | None]:
     """The owner chose Forget on the card someone's request made (`forget_request.answer`), everywhere as `forget`."""
     from dom.memory import forget_request
 
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
     unit_id, wordings = await app.store.pac_tx(forget_request.answer, owner_id, item_id)
-    await scrub_notes(app, wordings)
+    failed_files = await scrub_notes(app, wordings)
     try:
         await app.proposals.close_stale()
     except Exception:
         log.exception("could not close the edit cards on a forgotten fact")
-    return unit_id
+    return unit_id, failed_files
 
 
-async def scrub_notes(app: App, wordings: set[str]) -> None:
-    """Take forgotten wordings out of the old notes and the move's backups. A failure is logged, never raised."""
+async def scrub_notes(app: App, wordings: set[str]) -> list[str] | None:
+    """Return the paths where note cleanup failed, or None if it stopped unexpectedly."""
     try:
-        await asyncio.to_thread(migrate.scrub_notes, app.home.root, wordings, today=owner_today(app))
+        _, failed_files = await asyncio.to_thread(migrate.scrub_notes, app.home.root, wordings, today=owner_today(app))
     except Exception:
         log.exception("forgot a fact but could not scrub the old notes; it is gone from memory")
+        return None
+    if failed_files:
+        log.warning("forgot a fact but could not scrub %d old note or backup path(s)", len(failed_files))
+    return failed_files
 
 
 def export_pages(conn: sqlite3.Connection, owner_id: int) -> dict[str, bytes]:

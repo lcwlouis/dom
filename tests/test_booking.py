@@ -1179,3 +1179,25 @@ def test_mask_offered_masks_only_the_text_booking_rendered(said, masked):
 
 def test_mask_offered_leaves_text_alone_without_slots():
     assert booking_module.mask_offered("Tue 1 Dec 19:00", [], ZoneInfo("UTC")) == "Tue 1 Dec 19:00"
+
+
+async def test_date_only_before_includes_the_whole_named_day(setup):
+    app, fake, _ = await make(setup)
+    # Single-day request for Saturday 5 Dec 2026 must succeed and offer Saturday slots.
+    one_day = await _booking({"action": "offer", "after": "2026-12-05", "before": "2026-12-05"}, friend_ctx(app))
+    assert not one_day.startswith("error:")
+    assert "counter-proposal" not in one_day
+    assert "Sat 05 Dec 13:00-14:00 (UTC)" in one_day
+
+    # Date-only range ending on Saturday includes Saturday when earlier days are full.
+    busy(fake, ("2026-11-30T00:00:00+00:00", "2026-12-05T00:00:00+00:00"))
+    range_offer = await _booking({"action": "offer", "after": "2026-12-01", "before": "2026-12-05"}, friend_ctx(app))
+    assert "counter-proposal" not in range_offer
+    assert "Sat 05 Dec " in range_offer
+
+    # Inverted date-only range is still refused.
+    bad = await _booking({"action": "offer", "after": "2026-12-06", "before": "2026-12-05"}, friend_ctx(app))
+    assert bad == "error: before must be after after."
+
+    extreme = await _booking({"action": "offer", "before": "9999-12-31"}, friend_ctx(app))
+    assert extreme.startswith("error:")
