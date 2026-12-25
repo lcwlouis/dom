@@ -254,6 +254,25 @@
   }
 </script>
 
+<!-- Ask, Allow or Never, as one row of buttons. The current one is not sent again. -->
+{#snippet policyChoice(label: string, current: PermissionPolicy, padding: string, dimmed: string, disabled: (value: PermissionPolicy) => boolean, pick: (value: PermissionPolicy) => void)}
+  <div class="inline-flex rounded-lg border bg-raised/40 p-0.5" role="group" aria-label={label}>
+    {#each POLICY_OPTIONS as opt (opt.value)}
+      <button
+        type="button"
+        disabled={disabled(opt.value)}
+        aria-pressed={current === opt.value}
+        class={current === opt.value
+          ? ["rounded-md bg-primary text-xs font-medium text-primary-foreground", padding]
+          : ["rounded-md text-xs font-medium text-muted-foreground hover:text-foreground", padding, dimmed]}
+        onclick={() => current !== opt.value && pick(opt.value)}
+      >
+        {opt.label}
+      </button>
+    {/each}
+  </div>
+{/snippet}
+
 <PageHeader kicker={destination.label} title={tab.label} subtitle={tab.blurb}>
   {#snippet aside()}
     {#if shell.session}
@@ -506,21 +525,11 @@
                   </p>
                 {/if}
               </div>
-              <div class="inline-flex rounded-lg border bg-raised/40 p-0.5" role="group" aria-label={`Policy for ${item.label}`}>
-                {#each POLICY_OPTIONS as opt (opt.value)}
-                  <button
-                    type="button"
-                    disabled={busy || (item.asks_every_time && opt.value === "allow")}
-                    aria-pressed={item.policy === opt.value}
-                    class={item.policy === opt.value
-                      ? "rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
-                      : "rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground disabled:opacity-40"}
-                    onclick={() => item.policy !== opt.value && post("/api/access/policy", { action: item.id as DesktopAction, policy: opt.value })}
-                  >
-                    {opt.label}
-                  </button>
-                {/each}
-              </div>
+              {@render policyChoice(
+                `Policy for ${item.label}`, item.policy, "px-3 py-1.5", "disabled:opacity-40",
+                (value) => busy || (item.asks_every_time && value === "allow"),
+                (policy) => post("/api/access/policy", { action: item.id as DesktopAction, policy }),
+              )}
             </div>
           {/each}
         </Card.Content>
@@ -566,21 +575,11 @@
                     </p>
                   </div>
                   <div class="flex items-center gap-1.5">
-                    <div class="inline-flex rounded-lg border bg-raised/40 p-0.5" role="group" aria-label={`Rule for ${rule.site} ${rule.action}`}>
-                      {#each POLICY_OPTIONS as opt (opt.value)}
-                        <button
-                          type="button"
-                          disabled={busy}
-                          aria-pressed={rule.policy === opt.value}
-                          class={rule.policy === opt.value
-                            ? "rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
-                            : "rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"}
-                          onclick={() => rule.policy !== opt.value && post("/api/access/site-rule", { site: rule.site, action: rule.action, policy: opt.value })}
-                        >
-                          {opt.label}
-                        </button>
-                      {/each}
-                    </div>
+                    {@render policyChoice(
+                      `Rule for ${rule.site} ${rule.action}`, rule.policy, "px-2.5 py-1", "",
+                      () => busy,
+                      (policy) => post("/api/access/site-rule", { site: rule.site, action: rule.action, policy }),
+                    )}
                     <IconButton
                       label={`Remove rule for ${rule.site}`}
                       icon={Trash}

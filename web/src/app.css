@@ -172,19 +172,19 @@
   --bar: #73a28b;
 }
 
-/* shadcn-svelte's names resolve where they are declared, so the scope maps them again onto its own tokens. */
+/* shadcn-svelte's names resolve where they are declared, so the scope maps them again onto its own tokens (below). */
 .dashboard-new {
   background: var(--canvas);
   color: var(--text);
 }
+/* shadcn-svelte's names, mapped onto Quiet Orbit: on the root, and again in the new look, on its own tokens. */
+:root,
 .dashboard-new,
 [data-look="new"] {
-  --radius: 1.125rem;
   --background: var(--canvas);
   --foreground: var(--text);
   --card: var(--surface);
   --card-foreground: var(--text);
-  --popover: var(--overlay);
   --popover-foreground: var(--text);
   --primary: var(--primary-fill);
   --primary-foreground: var(--on-primary);
@@ -197,6 +197,17 @@
   --border: var(--line);
   --input: var(--line);
   --ring: var(--focus);
+}
+:root {
+  --radius: 0.95rem;
+  --popover: var(--raised);
+  --destructive: var(--coral);
+  --destructive-foreground: var(--on-coral);
+}
+.dashboard-new,
+[data-look="new"] {
+  --radius: 1.125rem;
+  --popover: var(--overlay);
 }
 
 /* One focus treatment inside the new look: a solid blue ring outside the control, kept apart from every selected,
@@ -230,30 +241,6 @@
     --motion-calm: 0ms;
     --motion-slow: 0ms;
   }
-}
-
-/* shadcn-svelte's names, mapped onto Quiet Orbit. */
-:root {
-  --radius: 0.95rem;
-  --background: var(--canvas);
-  --foreground: var(--text);
-  --card: var(--surface);
-  --card-foreground: var(--text);
-  --popover: var(--raised);
-  --popover-foreground: var(--text);
-  --primary: var(--primary-fill);
-  --primary-foreground: var(--on-primary);
-  --secondary: var(--tint);
-  --secondary-foreground: var(--signal-strong);
-  --muted: var(--raised);
-  --muted-foreground: var(--text-muted);
-  --accent: var(--tint);
-  --accent-foreground: var(--text);
-  --destructive: var(--coral);
-  --destructive-foreground: var(--on-coral);
-  --border: var(--line);
-  --input: var(--line);
-  --ring: var(--focus);
 }
 
 @theme inline {

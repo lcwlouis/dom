@@ -44,11 +44,16 @@
     shell.carried = shell.carried || settings.mode !== "off";
   }
 
+  // A read or a save also says whether there is history, which settles whether the card is carried.
+  function takeAll(page: ActivitiesData) {
+    take(page.settings);
+    shell.carried = page.has_history || page.settings.mode !== "off";
+  }
+
   async function load() {
     try {
       const page = await getJSON<ActivitiesData>("/api/memory/activities");
-      take(page.settings);
-      shell.carried = page.has_history || page.settings.mode !== "off";
+      takeAll(page);
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -73,8 +78,7 @@
     saving = true;
     try {
       const answer = await send<ActivitiesData & { message: string }>("/api/memory/activities/settings", { revision: saved.revision, ...form });
-      take(answer.settings);
-      shell.carried = answer.has_history || answer.settings.mode !== "off";
+      takeAll(answer);
       revision = answer.settings.revision;
       toast.show("ok", `Activity sharing: ${MODE[answer.settings.mode].label.toLowerCase()}.`);
     } catch (error) {

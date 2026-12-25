@@ -1,13 +1,11 @@
+import { readStored, writeStored } from "./storage";
+
 export type Theme = "dark" | "light";
 const KEY = "dom-theme";
 
 function stored(): Theme | null {
-  try {
-    const value = localStorage.getItem(KEY);
-    return value === "dark" || value === "light" ? value : null;
-  } catch {
-    return null;
-  }
+  const value = readStored(KEY);
+  return value === "dark" || value === "light" ? value : null;
 }
 
 function system(): Theme {
@@ -24,11 +22,7 @@ class ThemeState {
 
   toggle() {
     this.value = this.value === "dark" ? "light" : "dark";
-    try {
-      localStorage.setItem(KEY, this.value);
-    } catch {
-      // Private windows may refuse storage; the theme still switches for this visit.
-    }
+    writeStored(KEY, this.value);
     this.apply();
   }
 }

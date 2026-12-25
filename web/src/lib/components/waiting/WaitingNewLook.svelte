@@ -387,6 +387,12 @@
   }
 
   async function decideProposal(card: Proposal, approve: boolean) {
+    // Open the settled list on this card, where what became of it now shows.
+    const showSettled = () => {
+      settledOpen = true;
+      settledProposalId = card.id;
+      lastSettledId = card.id;
+    };
     if (editingJob === card.id) editingJob = null;
     const shownRevision = inspectedSnapshot?.proposal?.id === card.id ? inspectedSnapshot.revision : card.revision;
     const answer = await page.answer<{ approval?: string; delivery?: string | null; current?: Proposal | null }>(
@@ -436,11 +442,7 @@
       if (outcome.deliveryNote) {
         deliveryNotes = { ...deliveryNotes, [card.id]: outcome.deliveryNote };
       }
-      if (settledRow) {
-        settledOpen = true;
-        settledProposalId = card.id;
-        lastSettledId = card.id;
-      }
+      if (settledRow) showSettled();
       announce(`${card.title}: ${outcome.announcement}`);
       return;
     }
@@ -467,19 +469,13 @@
     if (answer?.ok) {
       const text = answer.message || (approve ? "Approved." : "Rejected.");
       inspectResult = { tone: approve ? "ok" : "refused", text };
-      if (settledRow) {
-        settledOpen = true;
-        settledProposalId = card.id;
-        lastSettledId = card.id;
-      }
+      if (settledRow) showSettled();
       announce(`${card.title}: ${text}`);
     } else if (answer === null) {
       if (!reconcileFailed && settledRow) {
         const text = `Connection dropped. Dom's records show this was settled: ${settledOutcomeLabel(settledRow)}.`;
         inspectResult = { tone: "unknown", text };
-        settledOpen = true;
-        settledProposalId = card.id;
-        lastSettledId = card.id;
+        showSettled();
         announce(text);
       } else if (!reconcileFailed && stillPending) {
         if (freshCard) inspectedSnapshot = snapshotForProposal(freshCard);
@@ -495,9 +491,7 @@
     } else if (settledRow) {
       const text = `Already settled: ${settledOutcomeLabel(settledRow)}.`;
       inspectResult = { tone: "unknown", text };
-      settledOpen = true;
-      settledProposalId = card.id;
-      lastSettledId = card.id;
+      showSettled();
       announce(text);
     } else if (stillPending) {
       const text = answer.message || "Could not decide this item. It is still pending.";
