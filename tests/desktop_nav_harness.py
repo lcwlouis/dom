@@ -734,6 +734,17 @@ class ChromiumSandbox:
             raise SandboxError(f"sandbox response exceeds {EVALUATE_LIMIT} bytes")
         return result
 
+    async def _landed(self, address: str) -> None:
+        """Wait for the page a click leads to. A look that the navigation itself cuts short means "not there yet"."""
+        for _ in range(100):
+            try:
+                if await self._run_sync(self._eval, f"{address} && document.readyState === 'complete'"):
+                    return
+            except RuntimeError as exc:
+                if "Inspected target navigated or closed" not in str(exc):
+                    raise
+            await asyncio.sleep(0.01)
+
     async def click(self, selector_or_index: str | int) -> dict[str, Any]:
         if selector_or_index == "#submit-btn":
             if self.fail_first_submit_click:
@@ -775,19 +786,9 @@ class ChromiumSandbox:
             if not isinstance(res, dict) or not res.get("clicked"):
                 raise SandboxError(f"could not click {selector_or_index!r}")
             if path := res.get("redirectPath"):
-                for _ in range(100):
-                    if await self._run_sync(
-                        self._eval, f"location.pathname === {json.dumps(path)} && document.readyState === 'complete'"
-                    ):
-                        break
-                    await asyncio.sleep(0.01)
+                await self._landed(f"location.pathname === {json.dumps(path)}")
             if destination := res.get("redirect"):
-                for _ in range(100):
-                    if await self._run_sync(
-                        self._eval, f"location.pathname + location.search === {json.dumps(destination)} && document.readyState === 'complete'"
-                    ):
-                        break
-                    await asyncio.sleep(0.01)
+                await self._landed(f"location.pathname + location.search === {json.dumps(destination)}")
             return {"success": True}
 
         return await self._tracked("click", {"selector_or_index": selector_or_index}, _action)
