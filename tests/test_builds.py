@@ -810,6 +810,7 @@ def test_reap_finds_every_process_that_touches_the_projects_folder(tmp_path):
         for n, target in enumerate(fds):
             os.symlink(target, folder / "fd" / str(n))
         (folder / "maps").write_text(maps)
+        (folder / "stat").write_text(f"{pid} (process) S " + "0 " * 16 + "1 0 101")
 
     process(10, cwd="/projects/owner/x")  # a server left running in the project
     process(11, fds=["/projects/owner/x/test_calc.py"])  # a file held open

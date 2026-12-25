@@ -397,14 +397,22 @@ def _touches(pid, mount, proc):
         return None
 
 
-def _process_start(pid, proc):
-    """The kernel start ticks distinguish a pre-build process from a reused PID."""
+def _process_stat(pid, proc):
+    """Read the process state, thread count and start ticks from a single proc stat record."""
     try:
-        with open(os.path.join(proc, pid, "stat")) as handle:
-            started = handle.read().rsplit(")", 1)[1].split()[19]
-    except (OSError, IndexError):
+        with open(os.path.join(proc, pid, "stat"), encoding="utf-8", errors="surrogateescape") as handle:
+            header, separator, tail = handle.read().rpartition(") ")
+    except OSError:
         return None
-    return started if started.isdecimal() else None
+    fields = tail.split()
+    if not separator or not header.startswith(f"{pid} (") or len(fields) < 20:
+        return None
+    state, threads, started = fields[0], fields[17], fields[19]  # Linux stat fields 3, 20 and 22.
+    if not re.fullmatch(r"[A-Za-z]", state) or not re.fullmatch(r"[1-9][0-9]*", threads):
+        return None
+    if not re.fullmatch(r"[0-9]+", started) or not all(re.fullmatch(r"-?[0-9]+", field) for field in fields[1:19]):
+        return None
+    return state, threads, started
 
 
 def _ancestors():
@@ -435,17 +443,25 @@ def reap(req):
             touches = _touches(pid, mount, proc)
             if touches is True:
                 found.add(int(pid))
-            elif touches is None:
+                continue
+            info = _process_stat(pid, proc)
+            if info is None:
                 try:
                     os.stat(os.path.join(proc, pid))
                 except (FileNotFoundError, ProcessLookupError):
                     continue  # it exited during the scan
                 except OSError:
-                    unreadable[pid] = None
-                    continue
-                started = _process_start(pid, proc)
-                if started is None or started != baseline.get(pid):
+                    pass  # if we cannot even verify its presence, it may still be there
+                unreadable[pid] = None
+                continue
+            state, threads, started = info
+            if state == "Z":
+                # A sole zombie has released its resources. A zombie leader can still have live threads, even
+                # when the leader's own fd and maps look empty.
+                if threads != "1":
                     unreadable[pid] = started
+            elif touches is None and started != baseline.get(pid):
+                unreadable[pid] = started
         return found, unreadable
 
     found, unreadable = scan()

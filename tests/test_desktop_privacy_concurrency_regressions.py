@@ -803,6 +803,49 @@ async def test_e003_dual_container_failure_keeps_staging_held(make_app, monkeypa
     assert staged.is_dir()
 
 
+def write_reap_stat(process, state, threads, started):
+    # Field 3 is the state, field 20 the thread count, and field 22 the kernel start time.
+    fields = [state, *(["0"] * 16), threads, "0", started]
+    (process / "stat").write_text(f"{process.name} (worker with ) in its name) " + " ".join(fields))
+
+
+@pytest.mark.parametrize(
+    "state, threads, started, inspection, baseline, verified",
+    [
+        pytest.param("Z", "1", "101", None, {}, True, id="sole-zombie"),
+        pytest.param("Z", "2", "101", None, {"10": "101"}, False, id="unreadable-zombie-leader"),
+        pytest.param("Z", "2", "101", False, {}, False, id="readable-zombie-leader"),
+        pytest.param("S", "1", "202", None, {"10": "101"}, False, id="reused-live-pid"),
+        pytest.param("Z", "bad", "101", None, {"10": "101"}, False, id="malformed-thread-count"),
+        pytest.param("Z", "1", "bad", None, {}, False, id="malformed-start-time"),
+    ],
+)
+def test_e003_reap_checks_the_current_process_after_kill(
+    tmp_path, monkeypatch, state, threads, started, inspection, baseline, verified,
+):
+    proc = tmp_path / "proc"
+    process = proc / "10"
+    process.mkdir(parents=True)
+    killed = []
+    write_reap_stat(process, "S", "1", "101")
+
+    def inspect(pid, mount, proc):
+        return inspection if killed else True
+
+    def kill(pid, signum):
+        killed.append(pid)
+        write_reap_stat(process, state, threads, started)
+
+    monkeypatch.setattr(build_helper, "_touches", inspect)
+    monkeypatch.setattr(build_helper.os, "kill", kill)
+    result = build_helper.reap({"mount": "/projects", "proc": str(proc), "baseline": baseline})
+
+    assert killed == [10]
+    assert result["killed"] == [10] and result["left"] == []
+    assert result["verified"] is verified
+    assert set(result["unreadable"]) == (set() if verified else {"10"})
+
+
 def test_e003_unreadable_process_requires_matching_baseline_identity(tmp_path, monkeypatch):
     proc = tmp_path / "proc"
     process = proc / "10"
@@ -817,15 +860,14 @@ def test_e003_unreadable_process_requires_matching_baseline_identity(tmp_path, m
         return listdir(path)
 
     monkeypatch.setattr(build_helper.os, "listdir", inspect_fds)
-    # Field 22 is the kernel start time, which distinguishes a new process reusing a PID.
-    (process / "stat").write_text("10 (root service) S " + "0 " * 18 + "101")
+    write_reap_stat(process, "S", "1", "101")
     request = {"mount": "/projects", "proc": str(proc), "dry": True}
 
     assert build_helper.reap(request)["verified"] is False
     baseline = build_helper.reap({**request, "snapshot": True})["unreadable"]
     assert baseline == {"10": "101"}
     assert build_helper.reap({**request, "baseline": baseline})["verified"] is True
-    (process / "stat").write_text("10 (other process) S " + "0 " * 18 + "202")
+    write_reap_stat(process, "S", "1", "202")
     answer = build_helper.reap({**request, "baseline": baseline})
     assert answer["verified"] is False and answer["unreadable"] == {"10": "202"}
 
