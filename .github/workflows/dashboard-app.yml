@@ -61,27 +61,17 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dashboard-build
-          path: dom/web/static/app/
-          retention-days: 1
-          if-no-files-found: error
-
-  # The screens run in four parts at once, each against its own preview server: one part is a quarter of the tests,
-  # split test by test (fullyParallel in playwright.config.ts), since most live in one file.
+  # The screens run on ten machines, two parts on each at once (a part keeps one of the four cores busy), each against
+  # its own preview servers. The tests are dealt out one by one, since the slow ones sit together in the list. Each machine
+  # builds the dashboard itself, in seconds, so none waits for the build job.
   screens:
-    needs: build
     runs-on: ubuntu-latest
-    container:
-      image: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
-      options: --ipc=host
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
-    name: screens (${{ matrix.shard }}/4)
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    name: screens (${{ matrix.part }}/10)
     defaults:
       run:
         working-directory: web
@@ -89,22 +79,35 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: web/.nvmrc
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: dashboard-build
-          path: dom/web/static/app/
+      - run: npm run build
+      # The version web/package-lock.json pins; the libraries it needs are on the runner.
+      - run: npx playwright install --only-shell chromium
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           python-version: "3.12"
       - run: uv sync --locked
       - name: CSP, accessibility and navigation checks
-        run: npx playwright test --ignore-snapshots --shard=${{ matrix.shard }}/4
+        shell: bash  # with pipefail
         env:
           CI: "true"
+          PART: ${{ matrix.part }}
+        run: |
+          npx playwright test --list | grep ' › ' > "$RUNNER_TEMP/screens.txt"
+          screens() {
+            awk -v part="$1" 'NR % 20 == part' "$RUNNER_TEMP/screens.txt" > "$RUNNER_TEMP/part-$1.txt"
+            DOM_PREVIEW_PORT=$2 npx playwright test --ignore-snapshots --test-list="$RUNNER_TEMP/part-$1.txt" \
+              --output="$RUNNER_TEMP/results-$1"
+          }
+          screens $((PART + 9)) 8775 > "$RUNNER_TEMP/second.log" 2>&1 &
+          second=$!
+          failed=0
+          screens $((PART - 1)) 8765 || failed=1
+          wait "$second" || failed=1
+          cat "$RUNNER_TEMP/second.log"
+          exit "$failed"
