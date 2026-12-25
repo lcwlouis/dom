@@ -1,1 +1,0 @@
-- **Dashboard fonts are kept.** Your browser now keeps the dashboard's fonts, so it no longer downloads them again on every full load.
