@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import gc
 import hashlib
 import importlib
 import json
@@ -85,6 +86,16 @@ class Prompt:
 
 def sources(root: Path = DOM) -> list[tuple[str, ast.Module]]:
     """Every module under `root` (a folder named `dom`) but the bench itself, as (path from root's parent, tree)."""
+    return _own_sources() if root == DOM else _parse(root)
+
+
+@functools.cache
+def _own_sources() -> list[tuple[str, ast.Module]]:
+    """Dom's own modules, parsed once for the three scans of `_scanned`, which then lets the trees go: they are large."""
+    return _parse(DOM)
+
+
+def _parse(root: Path) -> list[tuple[str, ast.Module]]:
     found = []
     for path in sorted(root.rglob("*.py")):
         relative = path.relative_to(root.parent).as_posix()
@@ -447,13 +458,25 @@ def ambiguous(prompts: dict[str, Prompt]) -> list[list[str]]:
 
 
 @functools.cache
+def _scanned() -> tuple[dict[str, Call], dict[str, ToolSite], dict[str, Prompt]]:
+    """The three scans of Dom's own source, over one parse of it. The garbage collector waits: nothing here is garbage yet,
+    and it would go through millions of nodes again and again."""
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        return scan_calls(), scan_tools(), scan_prompts()
+    finally:
+        _own_sources.cache_clear()
+        if collecting:
+            gc.enable()
+
+
 def calls() -> dict[str, Call]:
-    return scan_calls()
+    return _scanned()[0]
 
 
-@functools.cache
 def tools() -> dict[str, ToolSite]:
-    return scan_tools()
+    return _scanned()[1]
 
 
 @functools.cache
@@ -467,9 +490,8 @@ def kinds() -> tuple[str, ...]:
     return tuple(f"kind:{kind}" for kind in known_kinds())
 
 
-@functools.cache
 def prompts() -> dict[str, Prompt]:
-    return scan_prompts()
+    return _scanned()[2]
 
 
 def registry(registries: tuple[dict, dict, dict] | None = None) -> list[str]:
