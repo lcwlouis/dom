@@ -1295,7 +1295,9 @@ test.describe("interactions under the CSP", () => {
     await info.click();
     await expect(info).toHaveAttribute("aria-expanded", "true");
     await expect(text).toBeVisible();
-    await page.mouse.move(5, 890);
+    // Away in steps, as a hand moves: the tooltip closes itself a moment after the pointer leaves, and pinned text must not.
+    await page.mouse.move(5, 890, { steps: 8 });
+    await page.waitForTimeout(600);
     await expect(text).toBeVisible();
     await info.click();
     await expect(info).toHaveAttribute("aria-expanded", "false");
