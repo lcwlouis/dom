@@ -625,19 +625,38 @@ async def test_password_focus_rejects_oversized_compressed_or_timed_out_sandbox_
                 assert resp.json() == {"password": False}
 
     # Hanging sandbox evaluation is bounded by a timeout and fails closed to False.
+    started = asyncio.Event()
+    timed_out = False
+
     async def hang(*, timeout=5):
-        await asyncio.sleep(10)
-        return True
+        nonlocal timed_out
+        started.set()
+        try:
+            await asyncio.sleep(10)
+            return True
+        except asyncio.CancelledError:
+            timed_out = True
+            raise
+
+    real_timeout = asyncio.timeout
+    seen_timeouts: list[float] = []
+
+    def short_timeout(seconds):
+        seen_timeouts.append(seconds)
+        return real_timeout(0.05)
 
     mock_client = MockSandboxClient()
     mock_client.is_password_focused = hang
     adopt(app, DesktopWorker(app, ViewerSandbox(mock_client)))
-    monkeypatch.setattr("dom.web.desktop.asyncio.timeout", lambda _: asyncio.timeout(0.05))
+    monkeypatch.setattr("dom.web.desktop.asyncio.timeout", short_timeout)
     web = dashboard(app, monkeypatch)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url=ORIGIN) as browser:
         resp = await browser.get("/desktop/viewer/password-focus", headers={"Authorization": f"Bearer {TOKEN}"})
         assert resp.status_code == 200
         assert resp.json() == {"password": False}
+    assert started.is_set()
+    assert timed_out
+    assert seen_timeouts == [3]
 
 
 async def test_phone_mode_resize_while_idle_and_refused_while_worker_active(make_app, monkeypatch):

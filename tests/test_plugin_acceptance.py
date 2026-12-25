@@ -88,14 +88,66 @@ def chromium() -> str | None:
 
 PROBE = """import sys, tempfile
 from dom.desktop import check_helper as helper
-cdp = helper.open_browser({"browser": sys.argv[1]}, tempfile.mkdtemp(prefix="dom-probe-"))
-try:
-    target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
-    session = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
-    print(cdp.call("Runtime.evaluate", {"expression": "6 * 7", "returnByValue": True}, session=session)["result"]["value"])
-finally:
-    cdp.close()
+with tempfile.TemporaryDirectory(prefix="dom-probe-") as work:
+    cdp = helper.open_browser({"browser": sys.argv[1]}, work)
+    try:
+        target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+        session = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+        print(cdp.call("Runtime.evaluate", {"expression": "6 * 7", "returnByValue": True}, session=session)["result"]["value"])
+    finally:
+        cdp.close()
 """
+
+
+@pytest.mark.parametrize("fail_eval", [False, True])
+def test_browser_probe_cleans_up_its_profile_dir(tmp_path, fail_eval):
+    stub_pkg = tmp_path / "dom" / "desktop"
+    stub_pkg.mkdir(parents=True)
+    (tmp_path / "dom" / "__init__.py").write_text("")
+    (stub_pkg / "__init__.py").write_text("")
+    log = tmp_path / "events.json"
+    (stub_pkg / "check_helper.py").write_text(
+        "import json, os\n"
+        f"LOG = {str(log)!r}\n"
+        f"FAIL_EVAL = {fail_eval!r}\n"
+        "events = []\n"
+        "class FakeCDP:\n"
+        "    def __init__(self, work):\n"
+        "        self.work = work\n"
+        "        events.append(('open', work, os.path.isdir(work)))\n"
+        "    def call(self, method, params=None, session=None):\n"
+        "        if method == 'Target.createTarget':\n"
+        "            return {'targetId': 't1'}\n"
+        "        if method == 'Target.attachToTarget':\n"
+        "            return {'sessionId': 's1'}\n"
+        "        if FAIL_EVAL:\n"
+        "            raise RuntimeError('eval boom')\n"
+        "        return {'result': {'value': 42}}\n"
+        "    def close(self):\n"
+        "        events.append(('close', self.work, os.path.isdir(self.work)))\n"
+        "        open(LOG, 'w').write(json.dumps(events))\n"
+        "def open_browser(cfg, work):\n"
+        "    return FakeCDP(work)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    done = subprocess.run(
+        [sys.executable, "-c", PROBE, "fake-browser"],
+        cwd=tmp_path, capture_output=True, text=True, env=env, timeout=15,
+    )
+    events = json.loads(log.read_text())
+    assert [e[0] for e in events] == ["open", "close"]
+    assert events[0][2] is True
+    assert events[1][2] is True
+    profile_dir = events[0][1]
+    assert events[1][1] == profile_dir
+    assert Path(profile_dir).name.startswith("dom-probe-")
+    assert not Path(profile_dir).exists()
+    if fail_eval:
+        assert done.returncode != 0
+        assert "eval boom" in done.stderr
+    else:
+        assert done.returncode == 0
+        assert done.stdout.strip() == "42"
 
 
 def browser_works(path: str | None) -> tuple[bool, str]:

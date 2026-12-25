@@ -135,6 +135,38 @@ jobs:
           PYTHON
           test -z "$(docker ps -aq --filter label=dom.plugin)" || { echo "a plugin container was left behind"; exit 1; }
 
+  page-previews:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Build the page preview image
+        run: |
+          home=$(mktemp -d "$RUNNER_TEMP/dom-pages.XXXXXX")
+          trap 'rm -rf "$home"' EXIT
+          uv run dom build-page-images "$home"
+      - name: Test page previews in Docker
+        env:
+          DOM_TEST_REQUIRE_PAGE_IMAGE: "1"
+        run: |
+          uv run pytest -q -rs -n0 tests/test_page_previews_docker.py --junitxml="$RUNNER_TEMP/page-previews-results.xml"
+          uv run python - "$RUNNER_TEMP/page-previews-results.xml" <<'PYTHON'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = list(ET.parse(sys.argv[1]).iter("testcase"))
+          nonpassing = ("skipped", "failure", "error")
+          if not cases or any(case.find(tag) is not None for case in cases for tag in nonpassing):
+              sys.exit("Not every page preview Docker test passed.")
+          PYTHON
+          test -z "$(docker ps -aq --filter label=dom.pages.run=test)" || { echo "a page preview container was left behind"; exit 1; }
+
   studio:
     runs-on: ubuntu-latest
     defaults:
