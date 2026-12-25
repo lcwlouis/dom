@@ -371,6 +371,62 @@ async def test_a_sweep_that_fails_cannot_stop_a_forgotten_chats_traces_going(mak
     assert traced == [str(GROUP)] and not gone.exists()
 
 
+async def removed(app, how) -> bool:
+    """Expire, wipe or delete the plugin's uploads as Dom does: whether it went through."""
+    if how == "delete":
+        row = next(row for row in await app.store.list_plugins() if row["name"] == "tally")
+        answer = await app.plugins.delete("tally", row["hash"])
+        assert answer in ("Deleted", "Could not delete plugin.")
+        return answer == "Deleted"
+    try:
+        await (uploads.expire(app) if how == "expire" else uploads.wipe(app, "tally"))
+    except OSError:
+        return False
+    return True
+
+
+PAST = timedelta(days=uploads.KEEP_DAYS, minutes=1)
+REMOVALS = ["expire", "wipe", "delete"]
+
+
+@pytest.mark.parametrize("how", REMOVALS)
+async def test_uploads_behind_an_unreachable_linked_root_wait_for_it(make_app, monkeypatch, tmp_path, how):
+    app, _, _, _, _ = await page_in_groups(make_app, monkeypatch)
+    target, away = tmp_path / "mounted", tmp_path / "away"
+    target.mkdir()
+    (app.home.root / uploads.FOLDER).symlink_to(target)
+    gone = await kept_from_before(app, "gone", age=PAST)
+    unrelated = gone.with_name("unrelated.png")
+    unrelated.write_bytes(b"x")
+    target.rename(away)
+
+    assert not await removed(app, how)
+    assert await app.store.plugin_upload_ids() == {"gone"}
+    assert [plugin.manifest.name for plugin in await app.plugins.approved()] == ["tally"]
+
+    away.rename(target)
+    assert await removed(app, how)
+    assert not gone.exists() and unrelated.exists()  # only what was recorded goes through a link
+    assert await app.store.plugin_upload_ids() == set()
+
+
+@pytest.mark.parametrize("how", REMOVALS)
+async def test_an_upload_file_that_will_not_go_keeps_its_row_to_try_again(make_app, monkeypatch, how):
+    app, _, _, _, _ = await page_in_groups(make_app, monkeypatch)
+    stuck = await kept_from_before(app, "stuck", age=PAST)
+    stuck.unlink()
+    stuck.mkdir()  # unlinking a folder raises OSError
+
+    assert not await removed(app, how)
+    assert await app.store.plugin_upload_ids() == {"stuck"} and stuck.is_dir()
+    assert [plugin.manifest.name for plugin in await app.plugins.approved()] == ["tally"]
+
+    stuck.rmdir()
+    stuck.write_bytes(b"data")
+    assert await removed(app, how)
+    assert not stuck.exists() and await app.store.plugin_upload_ids() == set()
+
+
 BROWSER_PROBE = """
 import json, sys, tempfile
 from dom.desktop import check_helper as h

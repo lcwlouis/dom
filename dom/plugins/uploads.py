@@ -44,9 +44,7 @@ def unlink(root: Path, rows: list) -> None:
 async def expire(app) -> None:
     """Delete every upload older than KEEP_DAYS."""
     before = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).isoformat()
-    rows = await app.store.delete_plugin_uploads(before=before)
-    if rows:
-        await asyncio.to_thread(unlink, app.home.root, rows)
+    await app.store.delete_plugin_uploads(before=before)
 
 
 async def wipe(app, plugin: str) -> None:
@@ -75,7 +73,9 @@ def move_chat(root: Path, old_chat: str, new_chat: str) -> None:
 
 
 def wipe_folder(root: Path, plugin: str) -> None:
-    shutil.rmtree(root / FOLDER / plugin, ignore_errors=True)
+    """Remove a plugin's whole folder, stray files too. Never through a linked root, where only recorded files go."""
+    if not (root / FOLDER).is_symlink():
+        shutil.rmtree(root / FOLDER / plugin, ignore_errors=True)
 
 
 ORPHAN_SECONDS = 600  # a file this new may have a row the sweep's list was read too early to see

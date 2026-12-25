@@ -10,6 +10,7 @@ from types import EllipsisType
 from typing import TYPE_CHECKING, Any
 
 from dom.deletion import stamp_matches
+from dom.plugins import uploads
 from dom.review import noticing_revision, require
 from dom.store.store import (
     _PRIVATE_SCOPES_SQL,
@@ -668,14 +669,19 @@ class GoalsMixin:
             "WHERE s.revoked_at IS NULL AND julianday(s.expires_at) > julianday(?) ORDER BY s.created_at DESC",
             (at,))])
 
-    async def delete_plugin_uploads(self, *, plugin: str | None = None,
-                                    before: str | None = None) -> list[dict[str, Any]]:
-        """Delete every upload of a plugin, or every upload made before `before`; the rows deleted."""
+    async def delete_plugin_uploads(self, *, plugin: str | None = None, before: str | None = None) -> None:
+        """Delete every upload of a plugin, or every upload made before `before`, rows and files together: a file that
+        won't go keeps every row, to be tried again."""
         where, value = (("plugin = ?", plugin) if plugin is not None
                         else ("julianday(created_at) < julianday(?)", before))
         assert value is not None
-        return await self._run(lambda: [dict(row) for row in self._conn.execute(
-            f"DELETE FROM plugin_uploads WHERE {where} RETURNING *", (value,))])
+
+        def delete() -> None:
+            with self._tx() as conn:
+                rows = conn.execute(f"DELETE FROM plugin_uploads WHERE {where} RETURNING *", (value,)).fetchall()
+                uploads.unlink(self.home, rows)  # last: raising rolls the rows back
+
+        await self._run(delete)
 
     async def plugin_upload_ids(self) -> set[str]:
         return await self._run(lambda: {row[0] for row in self._conn.execute("SELECT id FROM plugin_uploads")})

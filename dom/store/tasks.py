@@ -9,6 +9,7 @@ from typing import Any, Collection
 
 from dom import allowances
 from dom.deletion import hash_matches, stamp_matches
+from dom.plugins import uploads
 from dom.projects import OWN_CONTAINER
 from dom.store.store import (
     ACTIVE_BUILD,
@@ -732,6 +733,8 @@ class TasksMixin:
                     return "not_found"
                 if row is not None and not hash_matches(row["hash"], expected_hash):
                     return "stale"
+                # Its uploads' rows go with the plugin's (cascade): read them first, so their files can go by name.
+                uploaded = conn.execute("SELECT * FROM plugin_uploads WHERE plugin = ?", (name,)).fetchall()
                 conn.execute("DELETE FROM plugins WHERE name = ?", (name,))
                 self._stop_plugin_shares(conn, name)
                 where, params = _plugin_kv(name)
@@ -742,6 +745,7 @@ class TasksMixin:
                     (event_at, name),
                 )
                 self._insert_owner_event(conn, event_text, event_at)
+                uploads.unlink(self.home, uploaded)  # last: raising keeps the plugin and all of its rows
             self._append_owner_event_transcript(event_text, event_at)
             return "deleted"
 
