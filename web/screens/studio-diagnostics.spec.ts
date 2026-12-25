@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fetching";
 import type { Service, ServicesView, StudioDiagnostics } from "../src/lib/api";
 
 // Settings → Services → Local studio: its version and why it last refused a request. The fictional Dom has no studio,

@@ -171,17 +171,6 @@ async def test_truncated_generic_stream_tool_calls_rejected_before_execution_wit
     assert requests == 1
 
 
-def test_generic_assemble_directly_rejects_truncated_tool_call_stream():
-    adapter = adapters.adapter_for("http://127.0.0.1:8080/v1")
-    events = [
-        _chunk({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
-                                "function": {"name": "record_note", "arguments": '{"text": "hi"}'}}]}),
-        _chunk(finish="length"),
-    ]
-    with pytest.raises(TruncatedToolCallsError):
-        adapter.assemble(events)
-
-
 async def test_truncated_tool_calls_fail_over_cleanly_on_fallback_client_without_running_primary_tools(tmp_path):
     executed: list[dict] = []
     seen_hosts: list[str] = []

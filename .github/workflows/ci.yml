@@ -17,6 +17,8 @@ concurrency:
 permissions:
   contents: read
 
+# About one run in fifty, a job's checkout hung for five to ten minutes, then went on. It takes seconds, so each job stops it
+# after a minute and checks out once more.
 jobs:
   # A merge often holds exactly the files its pull request's run tested; testing them again finds nothing new. The jobs that
   # need this one skip then. Any doubt runs them all. The checks job always runs: it also saves the package
@@ -33,6 +35,13 @@ jobs:
       same: ${{ steps.look.outputs.same }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.checkout.outcome == 'failure'
         with:
           persist-credentials: false
       - id: look
@@ -46,6 +55,13 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.checkout.outcome == 'failure'
         with:
           persist-credentials: false
       - name: Run pinned plugin image on arm64
@@ -57,6 +73,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.checkout.outcome == 'failure'
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -65,6 +88,9 @@ jobs:
       - run: uv sync --locked
       - run: uv run python scripts/check_public.py
       - run: uv run python scripts/check_docs_links.py
+      - name: Test the studio host
+        working-directory: studio
+        run: uv run --locked pytest -q
       # What scripts/already_tested.py reads after the merge: github.sha is the trial merge this run checked out.
       - name: "Tested pull request #${{ github.event.pull_request.number }} as merge ${{ github.sha }}"
         if: github.event_name == 'pull_request'
@@ -83,6 +109,13 @@ jobs:
         part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.checkout.outcome == 'failure'
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -125,6 +158,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.checkout.outcome == 'failure'
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -180,6 +220,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.checkout.outcome == 'failure'
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -206,19 +253,3 @@ jobs:
               sys.exit("Not every page preview Docker test passed.")
           PYTHON
           test -z "$(docker ps -aq --filter label=dom.pages.run=test)" || { echo "a page preview container was left behind"; exit 1; }
-
-  studio:
-    needs: already-tested
-    if: ${{ !cancelled() && needs.already-tested.outputs.same != 'true' }}
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: studio
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
-        with:
-          python-version: "3.12"
-      - run: uv run --locked pytest -q

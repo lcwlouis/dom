@@ -263,17 +263,3 @@ def test_the_studio_package_version_matches_the_bot_and_its_health_endpoint():
 
 
 # ---- the hang: draining a dispatch whose finished tasks have not been removed yet --------------------------
-
-async def test_drain_dispatch_lets_the_done_callbacks_of_finished_tasks_run():
-    import asyncio
-    from types import SimpleNamespace
-
-    from tghelpers import drain_dispatch
-
-    dispatch = SimpleNamespace(_tasks=set())
-    task = asyncio.create_task(asyncio.sleep(0))
-    await task
-    dispatch._tasks.add(task)
-    task.get_loop().call_soon(dispatch._tasks.discard, task)  # what the task's done-callback does, one turn later
-    await asyncio.wait_for(drain_dispatch(dispatch), 5)
-    assert not dispatch._tasks

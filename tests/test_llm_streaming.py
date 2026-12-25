@@ -63,6 +63,13 @@ def quick(monkeypatch):
     monkeypatch.setattr(llm, "CHUNK_GAP_SECONDS", 0.1)
 
 
+@pytest.fixture
+def quick_gap(monkeypatch):
+    """Only the gap between chunks is short: a busy machine can take 0.1 seconds to begin."""
+    monkeypatch.setattr(llm, "FIRST_BYTE_RANGE", (5, 5))
+    monkeypatch.setattr(llm, "CHUNK_GAP_SECONDS", 0.1)
+
+
 async def traced(coro_fn):
     trace = turn_log.TurnTrace()
     with turn_log.track(trace):
@@ -148,7 +155,7 @@ async def test_a_server_that_never_answers_the_request_fails_at_the_first_byte_d
     assert trace.model_calls[0].deadline == "first_byte"
 
 
-async def test_a_stall_mid_stream_fails_over_at_the_chunk_gap(quick):
+async def test_a_stall_mid_stream_fails_over_at_the_chunk_gap(quick_gap):
     def handler(request):
         if request.url.host == "home":
             return streaming(sse(chunk({"content": "hel"}), chunk({"content": "lo"}), chunk(finish="stop")), {1: 5})
@@ -163,7 +170,7 @@ async def test_a_stall_mid_stream_fails_over_at_the_chunk_gap(quick):
     assert first.deadline == "between_chunks" and first.first_byte_ms is not None
 
 
-async def test_keep_alive_comments_and_blank_lines_do_not_renew_the_chunk_gap(quick):
+async def test_keep_alive_comments_and_blank_lines_do_not_renew_the_chunk_gap(quick_gap):
     """A stalled server that keeps sending SSE comments (`: ping`) and blank lines is still stalled: the gap runs from
     the last event, so it fails over at the deadline instead of waiting for the overall one."""
     def handler(request):
@@ -358,7 +365,7 @@ async def test_prefill_longer_than_the_first_byte_deadline_after_a_role_chunk_fa
 
 @pytest.mark.parametrize("delta", [{"reasoning": "hm"}, {"reasoning_content": "hm"}, {"content": "x"},
                                    {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "n", "arguments": ""}}]}])
-async def test_any_content_reasoning_or_tool_call_starts_the_gap_clock(quick, delta):
+async def test_any_content_reasoning_or_tool_call_starts_the_gap_clock(quick_gap, delta):
     def handler(request):
         return streaming(sse(chunk(delta), chunk({"content": "late"}), chunk(finish="stop")), {1: 5})
 

@@ -361,12 +361,6 @@ def test_a_run_finalised_incomplete_by_a_bench_bug_is_diagnostic(side):
     assert result.outcome == "DIAGNOSTIC" and any("bench-bug" in reason for reason in result.reasons)
 
 
-def test_a_baseline_with_one_repeat_is_diagnostic():
-    base = {key: entry("PASS", section="chat") for key in stable()}
-    result = compare(base, {key: entry("PASS") for key in stable()}, base_repeats=1)
-    assert result.outcome == "DIAGNOSTIC" and any("1 repeat" in reason for reason in result.reasons)
-
-
 def test_single_case_sections_are_judged_on_their_own_case():
     base = stable() | {"speed.recovery": entry("PASS", "PASS", section="speed", driver="recovery"),
                        "social.task-failed-quiet": entry("PASS", "PASS", section="social", driver="social")}

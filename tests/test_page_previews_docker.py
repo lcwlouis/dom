@@ -82,20 +82,24 @@ def seen(data: bytes, suffix: str, *, permissive: bool = False) -> tuple[str, in
     return text, int(pictures)
 
 
-def macro_ran_when_asked(data: bytes, *, permissive: bool = False) -> bool:
+def macro_ran_when_asked(data: bytes, *, permissive: bool = False, wait: float = 25) -> float | None:
     """Open the document and ask for its macro by name. LibreOffice fires no on-open event without a screen, so this is
-    the way to show that the macro is a working one, and that Dom's settings stop it even when something calls it."""
+    the way to show that the macro is a working one, and that Dom's settings stop it even when something calls it.
+    Returns the seconds until it ran, or None if it had not after `wait`."""
     steps = (
         "lib['profile'](lib['WORK'] + '/profile')\n"
-        "try:\n"
-        "    subprocess.run([lib['SOFFICE'], '--headless', '--norestore', '-env:UserInstallation=file://' + lib['WORK'] + "
+        "import time\n"
+        "started = time.monotonic()\n"
+        "office = subprocess.Popen([lib['SOFFICE'], '--headless', '--norestore', '-env:UserInstallation=file://' + lib['WORK'] + "
         "'/profile', source, 'vnd.sun.star.script:Standard.Module1.Main?language=Basic&location=document'], "
-        "capture_output=True, timeout=25, env={'HOME': lib['WORK'], 'PATH': '/usr/bin:/bin'})\n"
-        "except subprocess.TimeoutExpired:\n"
-        "    pass\n"
-        "print(os.path.exists('/tmp/ran'))\n"
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={'HOME': lib['WORK'], 'PATH': '/usr/bin:/bin'})\n"
+        f"while not os.path.exists('/tmp/ran') and time.monotonic() - started < {wait}:\n"
+        "    time.sleep(0.1)\n"
+        "print('RAN', time.monotonic() - started if os.path.exists('/tmp/ran') else '')\n"
+        "office.kill()\n"
     )
-    return probed(data, ".odt", steps, permissive=permissive).strip().endswith("True")
+    seconds = probed(data, ".odt", steps, permissive=permissive).rpartition("RAN")[2].strip()
+    return float(seconds) if seconds else None
 
 
 def convert(data: bytes, suffix: str):
@@ -179,8 +183,9 @@ def fetching_sheet() -> bytes:
 
 
 def test_a_macro_that_runs_on_opening_does_not_run():
-    assert macro_ran_when_asked(with_macro(), permissive=True)  # the trap is a working one
-    assert not macro_ran_when_asked(with_macro())
+    seconds = macro_ran_when_asked(with_macro(), permissive=True)
+    assert seconds is not None  # the trap is a working one
+    assert macro_ran_when_asked(with_macro(), wait=max(8, 4 * seconds)) is None  # given far longer, it still hasn't run
     text, _ = seen(with_macro(), ".odt")
     assert "Made-up letter." in text and "MACRORAN" not in text
 

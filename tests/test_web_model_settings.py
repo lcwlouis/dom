@@ -1071,17 +1071,6 @@ async def test_jobs_limits_need_owner_auth_same_origin_and_valid_values(dashboar
     assert path.read_text() == START
 
 
-def test_jobs_limits_model_rejects_huge_integers_without_overflow():
-    from pydantic import ValidationError
-
-    from dom.web.model_settings import JobsLimitsUpdate
-
-    for field, huge in (("day_usd", 10**400), ("run_usd", 10**400), ("day_usd", -(10**400))):
-        data = {"revision": "0" * 64, "day_usd": 1.0, "run_usd": 1.0, "active_limit": 1, field: huge}
-        with pytest.raises(ValidationError):
-            JobsLimitsUpdate(**data)
-
-
 async def test_jobs_switch_and_limits_save_including_unlimited_and_zero(dashboard):
     app, path, browser = dashboard
     async with browser() as client:

@@ -677,11 +677,6 @@ async def test_background_work_under_the_owners_chat_id_never_reaches_an_agent(m
     assert await refused_in(make_app, tmp_path, role, kind, OWNER)
 
 
-async def test_the_desktop_skill_drafting_call_is_refused_and_falls_through(make_app, tmp_path):
-    """Desktop skill publishing drafts under a `desktop` request for the owner's chat (dom/desktop/worker.py)."""
-    assert await refused_in(make_app, tmp_path, "drafting", "desktop", OWNER)
-
-
 async def test_the_chat_kinds_do_not_cross_roles(make_app, tmp_path):
     assert await refused_in(make_app, tmp_path, "escalation", "chat", OWNER)  # an escalation is only an escalation request
 
@@ -1115,7 +1110,7 @@ async def test_an_updated_agent_is_given_images_again(make_app, tmp_path):
 @pytest.mark.parametrize("mode", ["vision_limit", "vision_auth", "vision_hang", "vision_crash"])
 async def test_a_usage_limit_sign_in_error_crash_or_timeout_is_not_retried(make_app, tmp_path, mode):
     app = make_app()
-    config, log = agent_config(app, tmp_path, mode, timeout_seconds=2)  # the hang waits this out: it is the test's whole time
+    config, log = agent_config(app, tmp_path, mode, timeout_seconds=0.5 if mode == "vision_hang" else 5)  # the hang waits it out
     client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
     with model_request("escalation", OWNER, allowed):
         with pytest.raises(AcpError) as info:

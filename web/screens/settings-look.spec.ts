@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fetching";
 import type { SpendView } from "../src/lib/api";
 
 const system = "/app/system";

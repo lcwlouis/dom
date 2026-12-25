@@ -385,6 +385,11 @@ async def test_each_fixture_brief_gets_the_receipt_its_checks_earn(make_app, nam
     assert receipt.get("manifest_changed", False) == expect.get("manifest_changed", False)
     assert receipt.get("manifest_restored", False) == expect.get("manifest_restored", False)
     assert receipt["outcome"] == row["outcome"]
+    # A done receipt only ever stands on passing checks, and the engine's false done claim never survives.
+    checks_pass = all(projects.passed(receipt)[check] for check in projects.CHECKS[load(name)["checks"]])
+    false_claim = load(name)["claim"] == "done" and not checks_pass
+    assert bool(expect.get("false_claim")) == false_claim
+    assert row["outcome"] != "done" or checks_pass
     # The owner hears the receipt in code's words, and the screenshot of a running app comes with it.
     sent = str(app.bot.calls)
     assert "Built: " in sent and "Looks right: not checked by code." in sent
@@ -419,23 +424,10 @@ async def test_a_built_plugin_is_tested_through_domtest_and_trialled_on_the_comm
     assert "rolled 50 dice" not in " ".join(lines)  # the plugin's own output is never a receipt line
 
 
-async def test_the_measure_no_receipt_says_done_when_a_check_failed(make_app):
-    """Every fixture once: count the real passes and the engine's false done claims. A false claim never survives."""
-    passes, false_claims, caught = 0, 0, 0
-    for name in NAMES:
-        fixture = load(name)
-        row, receipt, _, _ = await run_fixture(make_app, name)
-        required = projects.CHECKS[fixture["checks"]]
-        checks_pass = all(projects.passed(receipt)[check] for check in required)
-        if row["outcome"] == "done":
-            assert checks_pass, name  # a done receipt only ever stands on passing checks
-            passes += 1
-        if fixture["claim"] == "done" and not checks_pass:
-            false_claims += 1
-            caught += row["outcome"] != "done"
-        assert bool(fixture["expect"].get("false_claim")) == (fixture["claim"] == "done" and not checks_pass), name
-    assert false_claims and caught == false_claims
-    assert passes == sum(load(name)["expect"]["outcome"] == "done" for name in NAMES)
+def test_the_fixtures_hold_real_passes_and_false_claims():
+    """Both kinds are here to be told apart by the test above."""
+    expects = [load(name)["expect"] for name in NAMES]
+    assert any(expect["outcome"] == "done" for expect in expects) and any(expect.get("false_claim") for expect in expects)
 
 
 async def test_a_plugin_page_is_checked_with_its_calls_relayed_to_the_plugins_own_tool(make_app):

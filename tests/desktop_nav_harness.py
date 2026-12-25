@@ -38,6 +38,9 @@ from dom.desktop.worker import DesktopWorker
 from tghelpers import OWNER
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "desktop_nav"
+# How long a hand-off nobody answers lasts. Saving the task and sending the owner its card count towards it, and at 0.05
+# seconds a busy machine ran out of time before the card was sent.
+HANDOFF_SECONDS = 0.5
 
 SCENARIO_SPECS: dict[str, dict[str, Any]] = {
     "invoice_pagination": {
@@ -604,7 +607,8 @@ class ChromiumSandbox:
 
     def _await_download(self, filename: str, path: str) -> None:
         # The destination can be visible before Chromium has committed the bytes, and a busy machine is slow to say so.
-        deadline = time.monotonic() + 3
+        # Only a download that has begun gets the long wait: a missing one never begins.
+        deadline = time.monotonic() + 5
         guid = None
         while True:
             try:
@@ -616,6 +620,7 @@ class ChromiumSandbox:
                     and params.get("url", "").startswith(self._server.base_url + "/api/download/")
                     and params.get("suggestedFilename") == filename):
                 guid = params["guid"]
+                deadline = time.monotonic() + 20
             if event.get("method") == "Browser.downloadProgress" and guid and params.get("guid") == guid:
                 if params["state"] == "completed":
                     return
@@ -1216,7 +1221,7 @@ async def run_navigation_scenario(
         model = (model_factory or ScriptedNavigationModel)(scenario, start_url)
         app.sandbox = sandbox
         app.client = model
-        worker = DesktopWorker(app, sandbox, max_steps=max_steps, handoff_seconds=1 if variant == "correct" else 0.05)
+        worker = DesktopWorker(app, sandbox, max_steps=max_steps, handoff_seconds=1 if variant == "correct" else HANDOFF_SECONDS)
         if on_handoff is not None:
             worker.handoff_seconds = job_timeout
             app.dispatch.desktop_handoff = functools.partial(on_handoff, worker)

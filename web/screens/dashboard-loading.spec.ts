@@ -1,5 +1,9 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fetching";
 import type { ModelSettings, ProviderSetup } from "../src/lib/api";
+
+// Several tests here leave a read unanswered, which never ends by itself.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
 
 function reads(page: Page) {
   const paths: string[] = [];

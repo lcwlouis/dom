@@ -45,10 +45,6 @@ def test_the_auth_server_asks_for_the_key_on_every_request_but_ping():
     assert "server_name" not in text  # one server on the public port, so it is the one every Host reaches
 
 
-def test_the_host_name_port_routing_server_is_gone():
-    assert without_comments((GATEWAY / "nginx-server-port-proxy.conf.template").read_text()) == ""
-
-
 def test_both_files_are_mounted_read_only_over_the_images_and_packaged():
     assert GATEWAY_MOUNTS == tuple(
         arg for name in GATEWAY_FILES for arg in ("-v", f"{GATEWAY / name}:/opt/gem/{name}:ro")

@@ -44,11 +44,11 @@ def test_the_starter_table_covers_every_journal_mood_exactly_once(make_app):
     assert all(load_preset(app.home, name).overlay for name in TABLE if name != "classic")
 
 
-@pytest.mark.parametrize("mood", reflection.MOODS)
-def test_each_mood_picks_its_own_preset(make_app, mood):
-    app = make_app()
-    expected = next(name for name, moods in TABLE.items() if mood in moods)
-    assert {mood_choice(choices(app), mood, rng=random.Random(seed)).name for seed in range(20)} == {expected}
+def test_each_mood_picks_its_own_preset(make_app):
+    found = choices(make_app())
+    for mood in reflection.MOODS:
+        expected = next(name for name, moods in TABLE.items() if mood in moods)
+        assert {mood_choice(found, mood, rng=random.Random(seed)).name for seed in range(20)} == {expected}, mood
 
 
 def test_an_unknown_or_missing_mood_falls_back_to_classic(make_app):

@@ -13,7 +13,7 @@ from dom import skills
 from dom.jev import JevClient, JevUnavailable
 from dom.presence import parse_habits
 from dom.telegram.handlers import handle_message
-from dom.tools import SKILL_VIEW_TOOL, TurnCtx, enabled_tools
+from dom.tools import SKILL_VIEW_TOOL, TurnCtx
 from dom.traits import SwitchRefused, start_task_mode, switch_blocker, switch_vibe
 from dom.triage import NO_SKILL, Triage, triage_online, triage_stay
 from dom.web.shared import _turn_timings
@@ -96,12 +96,6 @@ async def test_triage_only_accepts_a_confident_approved_skill_name(choice, confi
     stub = Stub({"action": {"type": "choice", "choice": "reply", "confidence": 1}, "skill": answer})
     verdict = await triage_online(stub, "card", "<chat_window/>", skills=[("report", "Summarise a table")])
     assert verdict.skill is None
-
-
-async def test_triage_without_skills_asks_nothing_new():
-    stub = Stub({"action": {"type": "choice", "choice": "reply", "confidence": 1}})
-    await triage_online(stub, "card", "<chat_window/>")
-    assert "skill" not in stub.calls[0]
 
 
 @pytest.mark.parametrize("scope,chat,sender", [("owner_dm", OWNER, OWNER), ("friend_dm", FRIEND, FRIEND), ("group", GROUP, FRIEND)])
@@ -273,15 +267,6 @@ HABITS = parse_habits("")
 
 async def online_for(dispatch, minutes, chat=GROUP):
     return await dispatch.presence.go_online(chat, HABITS, minutes=minutes)
-
-
-async def test_extend_online_is_no_longer_a_tool(setup_dispatch):
-    app, dispatch, _ = await setup_dispatch()
-    await dispatch.presence.go_online(GROUP, HABITS)
-    await deliver(app)
-    assert "extend_online" not in tool_names(app) and "extend_online" not in note(app)
-    for scope in ("owner_dm", "friend_dm", "group"):
-        assert "extend_online" not in [t.name for t in await enabled_tools(app, scope)]
 
 
 async def test_jev_extends_the_session_after_the_reply(setup_dispatch):
@@ -538,4 +523,3 @@ async def test_a_reply_during_a_stay_decision_waits_for_it(setup_dispatch, first
     assert len(jev.stay_calls) == calls
     assert (await dispatch.presence.state(GROUP, HABITS))[1] == until + timedelta(minutes=added)
     assert GROUP not in dispatch._stay_running and GROUP not in dispatch._stay_pending
-

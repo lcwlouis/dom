@@ -1,13 +1,11 @@
 """The old server-rendered dashboard is gone: its addresses redirect to the app, Dom's links point at the app,
 and nothing but the desktop viewer still serves a server-rendered page."""
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
-import dom.web
 from dom.web.app import create_app
 from dom.web.auth import Auth
 from test_plugin_tools import draft, review_path, status
@@ -75,27 +73,6 @@ async def test_a_plugin_review_redirect_checks_the_name_and_hash_like_the_api(we
     async with client(web) as http:
         response = await http.get(f"/plugins/{name}/{digest}")
         assert response.status_code == 404 and "location" not in response.headers
-
-
-async def test_no_old_route_still_serves_html(web):
-    gone = [
-        "/desktop/state", "/desktop/tile", "/desktop/history", "/own-work/1/files/shot.png", "/plugin-panels/convert/summary",
-        "/chats/1/wake", "/memory/save", "/proposals/1/approve", "/skills/notes/retire", "/static/dashboard.js",
-        "/static/dashboard.css", "/static/htmx.min.js", "/static/model-settings.js", "/static/htmx-LICENSE",
-    ]
-    async with client(web) as http:
-        for path in gone:
-            response = await http.get(path)
-            assert response.status_code in (404, 405), path
-            assert "text/html" not in response.headers.get("content-type", ""), path
-        for path in ("/chats/1/wake", "/memory/save", "/proposals/1/approve", "/stickers", "/plugins/convert/delete"):
-            assert (await http.post(path, headers=POST_HEADERS)).status_code == 403, path
-    # The only server-rendered pages left are the desktop viewer and the Google file picker (the one page with its own CSP
-    # for Google's scripts, so they never load into the app); the built app is static files.
-    templates = {path.name for path in (Path(dom.web.__file__).parent / "templates").iterdir()}
-    assert templates == {"desktop_viewer.html", "google_picker.html"}
-    statics = {path.name for path in (Path(dom.web.__file__).parent / "static").iterdir()} - {"app"}  # app: the ignored build
-    assert statics == {"desktop-viewer.css", "desktop-viewer.js", "google-picker.css", "google-picker.js", "login", "novnc"}
 
 
 async def test_the_plugin_review_link_dom_sends_opens_the_app_page(make_app, browser):

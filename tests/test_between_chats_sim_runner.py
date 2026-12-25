@@ -20,7 +20,7 @@ from between_chats_sim.runner import RunRecord, run_scenario, scripted_answerer
 from between_chats_sim.schema import Scenario
 from between_chats_sim.scripted import Faults
 from between_chats_sim.shadow import Parity, compare, run_shadow
-from between_chats_sim.simbot import BotAction, SimBot
+from between_chats_sim.simbot import BotAction
 from between_chats_sim.suite import run_suite, select
 from between_chats_sim.transport import ModelCall, SimTransport
 from dom.dispatch import Dispatcher
@@ -638,22 +638,6 @@ def test_scenarios_for_stages_dom_does_not_have_wait(tmp_path):
 
 
 # ---- the fake Telegram and the model door -------------------------------------------------------------------------
-
-
-async def test_the_sim_bot_knows_the_cast_and_logs_with_times():
-    now = datetime(2027, 3, 2, 12, tzinfo=timezone.utc)
-    bot = SimBot(lambda: now, {-900101: frozenset({900001, 900011})}, frozenset({(-900101, 900012)}))
-    assert (await bot.get_chat_member(-900101, 900011)).status == "member"
-    assert (await bot.get_chat_member(-900101, 900013)).status == "left"
-    with pytest.raises(Exception, match="simulated failure"):
-        await bot.get_chat_member(-900101, 900012)
-    sent = await bot.send_message(900001, "hello")
-    await bot.edit_message_text("edited", chat_id=900001, message_id=sent.message_id)
-    await bot.delete_message(900001, sent.message_id)
-    assert [(a.kind, a.chat_id, a.text, a.at) for a in bot.actions] == [
-        ("send", 900001, "hello", now), ("edit", 900001, "edited", now), ("delete", 900001, "", now),
-    ]
-    assert [a.kind for a in bot.sends_to(900001)] == ["send", "edit"]
 
 
 async def test_a_host_outside_the_routes_is_refused_and_noted():

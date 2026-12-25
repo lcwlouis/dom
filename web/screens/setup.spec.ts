@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fetching";
 
 // The setup wizard against the preview Dom, with the server's answers to the wizard's writes canned: nothing here
 // saves a key anywhere. What matters is what the page does with a secret it is given.

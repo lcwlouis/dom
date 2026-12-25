@@ -519,26 +519,6 @@ async def test_moving_a_goals_date_on_the_dashboard_says_its_reminder_moved(make
     assert answer["message"] == f"Updated goal #{goal['public_id']}. Moved 1 linked reminder with its date."
 
 
-async def test_the_unused_goal_routes_are_gone(make_app, browser):
-    """The dashboard reads the list and creates, updates and sets the status of a goal. Notes, reminder links and
-    deleting are Dom's `goals` tool; a single goal is read from the list."""
-    from dom.web.api_goals import JSON_POSTS
-
-    assert JSON_POSTS == {"/api/goals/create", "/api/goals/update", "/api/goals/status"}
-    app = make_app()
-    goal = await app.goals.create("Read more")
-    async with browser(app) as client:
-        assert (await client.get(f"/api/goals/{goal['public_id']}")).status_code == 404
-        for name, body in (
-            ("note", {"id": goal["public_id"], "note": "x"}), ("delete", {"id": goal["public_id"], "expected": "x"}),
-            ("link-reminder", {"goal_id": goal["public_id"], "reminder_id": "r000000000000000"}),
-            ("unlink-reminder", {"goal_id": goal["public_id"], "reminder_id": "r000000000000000"}),
-        ):
-            assert (await client.post(f"/api/goals/{name}", json=body, headers=JSON)).status_code in (403, 404, 405), name  # the guard refuses a POST nobody lists
-        [kept] = (await client.get("/api/goals")).json()["goals"]
-        assert kept["text"] == "Read more" and kept["progress_note"] == ""
-
-
 async def test_a_reminder_move_is_claimed_only_when_the_goal_move_moved_it(make_app):
     """F-1, live: after a goal's date moved, Dom said its check-in "slid along… Sat 26 Dec, 20:00 now". It was never
     linked, the move result listed no reminder, and the claim check let it through."""

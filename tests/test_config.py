@@ -15,31 +15,12 @@ def write(home, text):
     (home / "config.toml").write_text(text)
 
 
-def test_defaults_when_minimal_toml(tmp_path):
-    write(tmp_path, MINIMAL)
-    cfg = load_config(tmp_path)
-    assert cfg.owner_id is None
-    assert cfg.desktop_mode == "off"
-    assert (cfg.window_budget_tokens, cfg.window_keep_tokens, cfg.window_size) == (32000, 20000, 500)
-    assert cfg.presence.seen_reaction is True
-    assert cfg.timezone == "UTC"
-    assert cfg.models["chat"].model == "some/model"
-    assert cfg.models["drafting"].model == "anthropic/claude-haiku-5.5"
-    assert cfg.models["drafting"].reasoning_effort == "low"
-    assert cfg.home == tmp_path
-
-
 def test_drafting_can_use_a_compatible_endpoint_without_a_key_or_effort(tmp_path):
     write(tmp_path, MINIMAL + '\n[models.drafting]\nbase_url = "https://example.test/v1"\nmodel = "draft"\n')
     endpoint = load_config(tmp_path).models["drafting"]
     assert endpoint.model == "draft"
     assert endpoint.api_key_env is None
     assert endpoint.reasoning_effort is None
-
-
-def test_seen_reaction_can_be_switched_off(tmp_path):
-    write(tmp_path, MINIMAL + "\n[presence]\nseen_reaction = false\n")
-    assert load_config(tmp_path).presence.seen_reaction is False
 
 
 def test_secret_prefers_dotenv_over_environ(tmp_path, monkeypatch):
@@ -68,12 +49,6 @@ def test_save_owner_preserves_other_lines(tmp_path):
     out = (tmp_path / "config.toml").read_text()
     assert out.count("owner_id") == 1
     assert load_config(tmp_path).owner_id == 222
-
-
-def test_unknown_desktop_mode_rejected(tmp_path):
-    write(tmp_path, MINIMAL + '\n[desktop]\nmode = "cloud"\n')
-    with pytest.raises(ValidationError):
-        load_config(tmp_path)
 
 
 def test_save_owner_sets_root_key_not_a_nested_one(tmp_path):

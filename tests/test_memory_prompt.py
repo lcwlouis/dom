@@ -361,11 +361,3 @@ async def test_a_reminder_never_loads_the_old_notes_into_the_shared_prompt_cache
     monkeypatch.setattr(app.client, "complete", complete)
     await app.dispatch.reminders._in_character(OWNER, "Water the plants", app.dispatch.now().isoformat())
     assert seen and read == [] and "OLD-MEMORY-LINE" not in seen[0]
-
-
-def test_the_layered_frame_replaced_both_sentences():
-    from dom.prompt import FRAME
-
-    assert FRAME_LAYERED != FRAME
-    assert "Files below are your own notes and memory." not in FRAME_LAYERED
-    assert "<recalled_memory> are your memory." in FRAME_LAYERED

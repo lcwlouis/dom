@@ -35,7 +35,8 @@
 </script>
 
 <!-- The trigger's click handler cancels any pending hover timer before our handler toggles the pin. -->
-<Tooltip.Root {open} onOpenChange={(value) => (open = value || pinned)}>
+<!-- Bound, not only listened to: the tooltip closes its own copy of `open` when the pointer leaves, and reads this one back. -->
+<Tooltip.Root bind:open={() => open, (value) => (open = value || pinned)}>
   <Tooltip.Trigger bind:ref={trigger}>
     {#snippet child({ props })}
       <button

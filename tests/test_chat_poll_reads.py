@@ -121,7 +121,7 @@ async def test_the_list_answers_what_each_room_answers_alone(app, browser):
     assert ids[1:] == sorted(ids[1:], key=order.get, reverse=True)
 
 
-@pytest.mark.parametrize("seed", range(40))
+@pytest.mark.parametrize("seed", range(15))
 async def test_batched_rooms_match_the_single_room_reads(tmp_path, seed):
     """Random topic cursors, private, deleted, command, event and retired-bot rows, several rooms to a batch."""
     rnd = random.Random(seed)

@@ -12,10 +12,6 @@ def _app(zone: str, now: datetime) -> SimpleNamespace:
     return SimpleNamespace(config=SimpleNamespace(timezone=zone), dispatch=SimpleNamespace(now=lambda: now))
 
 
-def test_zone_is_the_configured_timezone():
-    assert owner_zone(SimpleNamespace(timezone="Asia/Singapore")) == ZoneInfo("Asia/Singapore")
-
-
 def test_now_is_the_dispatcher_clock_in_the_owners_zone():
     app = _app("Asia/Singapore", datetime(2026, 12, 8, 17, 30, tzinfo=timezone.utc))
     now = owner_now(app)

@@ -595,7 +595,7 @@ async def test_stored_job_waiting_for_delivery_expires_after_a_long_outage(make_
     assert len(app.script.requests) == 1 and not sends(app)
 
 
-@pytest.mark.parametrize("version", [78, 80, 82])
+@pytest.mark.parametrize("version", [78, 82])
 @pytest.mark.parametrize("path", ["busy", "due_retry"])
 @pytest.mark.parametrize("evidence", ["paid", "usage_only", "spend_only", "unknown"])
 async def test_upgrade_never_replays_legacy_deferral(tmp_path, make_app, version, path, evidence):

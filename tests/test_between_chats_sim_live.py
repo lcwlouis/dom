@@ -87,10 +87,15 @@ class Network:
         return httpx.AsyncClient(transport=httpx.MockTransport(self))
 
 
+SCRIPTED: dict[str, dict] = {}  # what the scripted model answered, by scenario: the same every time, so asked once
+
+
 async def scripted_network(sc: Scenario, tmp_path: Path) -> Network:
     """A network that answers exactly what the scripted model says to this scenario's requests (run on the live routes)."""
-    record = await run_scenario(sc, CAST, workdir=tmp_path / "script", routes=ROUTES)
-    return Network({c.request_hash: c.answer for c in record.calls if c.answer is not None})
+    if sc.id not in SCRIPTED:
+        record = await run_scenario(sc, CAST, workdir=tmp_path / "script", routes=ROUTES)
+        SCRIPTED[sc.id] = {c.request_hash: c.answer for c in record.calls if c.answer is not None}
+    return Network(dict(SCRIPTED[sc.id]))
 
 
 def settings(network: Network, tmp_path: Path, mode: str = "gate", *, cap: float = 0.5, recordings: Path | None = None) -> LiveSettings:

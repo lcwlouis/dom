@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fetching";
 import { LAYERED_PORT } from "./preview";
 
 const layered = `http://127.0.0.1:${LAYERED_PORT}/app/memory`;
@@ -285,6 +286,7 @@ test("a stalled media refresh expires the open preview and thumbnail", async ({p
   await page.clock.fastForward(12000);
   await expect(page.getByAltText(/^Gate/)).toHaveCount(0);
   await expect(page.locator('a[download][href*="/api/media/"]')).toHaveCount(0);
+  await page.unrouteAll({ behavior: "ignoreErrors" }); // the stalled read never ends by itself
 });
 
 test("Back protects fact wording and a conflicted drawer reloads the current fact", async ({page}) => {

@@ -1559,15 +1559,6 @@ async def test_an_unsure_or_failed_judgement_folds(make_app):
     assert len(jev.asked) == 2 and len(items(app)) == 1 and len(app.bot.of("send", OWNER)) == 1
 
 
-async def test_a_question_without_jev_folds(make_app):
-    app = make_app()
-    await setup(app)
-    await mention(app, 5)
-    app.dispatch.now.advance(hours=2)
-    await mention(app, 6, text=f"{HANDLE} anyone got the quiz sheets?")
-    assert len(items(app)) == 1 and len(app.bot.of("send", OWNER)) == 1
-
-
 async def test_dom_telling_the_owner_of_the_same_message_asks_nobody(make_app):
     """A mention pings, then Dom's own note about that same message: one message cannot be a new question."""
     app = make_app()

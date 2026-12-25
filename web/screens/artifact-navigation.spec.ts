@@ -1,4 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+import { expect, test } from "./fetching";
 
 // History around the artifact reader: unsaved edits survive Back and search, closing leaves no duplicate entry,
 // and a direct link still closes to the conversation.

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fetching";
 
 test("Today and Inspect use the same wording for a task needing the owner", async ({ page }) => {
   await page.setViewportSize({width: 390, height: 720});

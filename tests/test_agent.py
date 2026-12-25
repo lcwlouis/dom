@@ -549,9 +549,8 @@ def test_reaction_list_matches_the_bot_api_list_in_aiogram():
     assert len(REACTIONS) > 60
 
 
-@pytest.mark.parametrize("emoji", REACTIONS)
-def test_every_allowed_reaction_is_kept(emoji):
-    assert Actions(react=emoji).react == emoji
+def test_every_allowed_reaction_is_kept():
+    assert [Actions(react=emoji).react for emoji in REACTIONS] == list(REACTIONS)
 
 
 @pytest.mark.parametrize("emoji", ["😏", "👍👍", "thumbs up", "", " ", 1, True, ["👍"], {"a": 1}])

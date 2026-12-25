@@ -1,7 +1,7 @@
 <script lang="ts">
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
-  import { onMount, untrack } from "svelte";
+  import { untrack } from "svelte";
   import { getJSON, send, type AssistantView } from "$lib/api";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -21,24 +21,29 @@
   let saving = $state(false);
   const changed = $derived(view !== null && view.messages.some((message) => message.time !== draft[message.id]));
 
+  let newest = 0; // the last read started: an earlier one that answers after it is out of date
+  let reading: Promise<void> = Promise.resolve();
+
   async function load() {
+    const turn = ++newest;
     try {
       const loaded = await getJSON<AssistantView>("/api/assistant");
+      if (turn !== newest) return;
       if (view === null || !changed) {
         draft = Object.fromEntries(loaded.messages.map((message) => [message.id, message.time])) as typeof draft;
       }
       view = loaded;
       failed = "";
     } catch (error) {
+      if (turn !== newest) return;
       failed = error instanceof Error ? error.message : "Unknown error";
     }
   }
-  onMount(load);
-  // Another save on the page, or the switch above, moved the file: read the schedule and the outcomes again.
+  // Read when the card opens, and again when another save on the page, or the switch above, moved the file, even if the first
+  // read is still on its way. The switch shows its new side before it is saved, so only the revision says that it was.
   $effect(() => {
     void revision;
-    void enabled;
-    untrack(() => view !== null && load());
+    untrack(() => (reading = load()));
   });
 
   async function save(event: SubmitEvent) {
@@ -46,6 +51,8 @@
     if (!view || !changed || saving) return;
     saving = true;
     try {
+      await reading; // with the revision from before the switch, the save would be refused as out of date
+      if (failed) return;
       const result = await send<AssistantView>("/api/assistant/schedule", {
         revision: view.revision, morning: draft.morning, evening: draft.evening,
       });

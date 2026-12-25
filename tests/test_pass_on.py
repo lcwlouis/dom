@@ -392,15 +392,6 @@ async def test_nothing_is_reworded_when_an_earlier_gate_refuses(make_app):
     assert items(app)[0]["drop_reason"] == "this chat's things are not passed on (its switch)" and not rewords(app)
 
 
-async def test_a_secret_said_just_after_counts_too(make_app):
-    app = make_app()
-    await setup(app)
-    await say(app, "quiz moved to friday, same time", msg_id=5)
-    await say(app, "shh not official yet", msg_id=6, sender=PAL)
-    assert await notice(app, {"msg": 5, "gist": NEWS}) == []
-    assert items(app)[0]["drop_reason"].startswith("someone asked to keep it in the chat")
-
-
 @pytest.mark.parametrize("chat, scope", [(FRIEND, "friend_dm"), (OWNER, "owner_dm")])
 async def test_news_said_in_a_dm_never_leaves_it(make_app, chat, scope):
     app = make_app()

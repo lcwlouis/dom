@@ -526,10 +526,6 @@ def _flaky_health(script):
     return respond
 
 
-async def test_the_health_deadline_defaults_to_ten_seconds():
-    assert StudioConfig().timeouts.health == 10
-
-
 def test_local_studio_exempt_from_daily_budget_still_obeys_per_chat_limits_and_gaps():
     from dom.config import StudioLimits
     from dom.studio.policy import standing

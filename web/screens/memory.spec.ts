@@ -87,13 +87,10 @@ test.describe("layered memory", () => {
     await expect(page.getByRole("heading", { name: "Memory", level: 1 })).toBeVisible();
   });
 
-  test("the tabs: Inbox with its count, Dom's life, and no World or Review", async ({ page }) => {
+  test("the tabs: Inbox and Dom's life", async ({ page }) => {
     await page.goto("/app/memory");
-    const tabs = page.getByRole("navigation", { name: /Memory|Library/ });
     await expect(page.getByRole("link", { name: /^Inbox/ }).first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Dom's life" }).first()).toBeVisible();
-    await expect(tabs.getByRole("link", { name: "World" })).toHaveCount(0);
-    await expect(tabs.getByRole("link", { name: /^Review/ })).toHaveCount(0);
   });
 
   test("Review's old address opens the Inbox, whose pills filter its cards and the edits waiting for you", async ({ page }) => {

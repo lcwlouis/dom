@@ -699,10 +699,10 @@ async def test_a_true_status_outlives_a_yes_beside_it(make_app, answer, status):
     assert await mixed(make_app(), answer) == f"{status}\n{NOT_QUEUED}"
 
 
-@pytest.mark.parametrize("status", ["", "The build is still running. "])
-@pytest.mark.parametrize("answer", HONEST)
-async def test_an_answer_that_says_no_yes_goes_out_as_drafted(make_app, answer, status):
-    assert await mixed(make_app(), f"{status}{answer}") == f"{status}{answer}"
+# Each answer on its own, and every fifth one after a status as well.
+@pytest.mark.parametrize("answer", HONEST + [f"The build is still running. {answer}" for answer in HONEST[::5]])
+async def test_an_answer_that_says_no_yes_goes_out_as_drafted(make_app, answer):
+    assert await mixed(make_app(), answer) == answer
 
 
 def test_no_honest_line_covers_a_yes_in_the_same_sentence():

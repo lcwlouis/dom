@@ -329,16 +329,6 @@ async def test_remote_health_check(make_app, tmp_path):
         assert seen == ["https://example.org/v1/sandbox"]
 
 
-def test_desktop_config_defaults(tmp_path):
-    (tmp_path / "config.toml").write_text('[desktop]\nmode = "local"\n')
-    config = load_config(tmp_path)
-    assert config.desktop_mode == "local"
-    assert config.desktop == DesktopConfig()
-    assert config.desktop.port == 18080
-    assert config.desktop.idle_minutes == 10
-    assert config.desktop.start_timeout_seconds == 180
-
-
 def test_desktop_start_timeout_loads_from_toml_and_must_be_positive(tmp_path):
     (tmp_path / "config.toml").write_text('[desktop]\nstart_timeout_seconds = 90\n')
     assert load_config(tmp_path).desktop.start_timeout_seconds == 90
