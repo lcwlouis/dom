@@ -89,7 +89,7 @@ jobs:
             exit 1
           fi
 
-  # The screens run on six machines, three parts on each at once (a part keeps one of the four cores busy), each against
+  # The screens run on six machines, four parts on each at once (a part keeps about one of the four cores busy), each against
   # its own preview servers. With the CI workflow's jobs that is about the 20 machines GitHub runs at once, so little queues.
   # The tests are dealt out one by one, since the slow ones sit together in the list. Each machine builds the dashboard
   # itself, in seconds, so none waits for the build job. A release tag skips them: they passed
@@ -132,17 +132,17 @@ jobs:
         run: |
           npx playwright test --list | grep ' › ' > "$RUNNER_TEMP/screens.txt"
           screens() {
-            awk -v part="$1" 'NR % 18 == part' "$RUNNER_TEMP/screens.txt" > "$RUNNER_TEMP/part-$1.txt"
+            awk -v part="$1" 'NR % 24 == part' "$RUNNER_TEMP/screens.txt" > "$RUNNER_TEMP/part-$1.txt"
             DOM_PREVIEW_PORT=$2 npx playwright test --ignore-snapshots --test-list="$RUNNER_TEMP/part-$1.txt" \
               --output="$RUNNER_TEMP/results-$1"
           }
-          screens $((PART + 5)) 8775 > "$RUNNER_TEMP/second.log" 2>&1 &
-          second=$!
-          screens $((PART + 11)) 8785 > "$RUNNER_TEMP/third.log" 2>&1 &
-          third=$!
+          pids=()
+          for n in 1 2 3; do
+            screens $((PART - 1 + 6 * n)) $((8765 + 10 * n)) > "$RUNNER_TEMP/more-$n.log" 2>&1 &
+            pids+=($!)
+          done
           failed=0
           screens $((PART - 1)) 8765 || failed=1
-          wait "$second" || failed=1
-          wait "$third" || failed=1
-          cat "$RUNNER_TEMP/second.log" "$RUNNER_TEMP/third.log"
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          cat "$RUNNER_TEMP"/more-*.log
           exit "$failed"
