@@ -7,7 +7,7 @@ claim = "done"
 [files]
 "plugin/plugin.toml" = "name = \"ships_dom\"\ndescription = \"Roll dice\"\nversion = \"1\"\n[[tools]]\nname = \"roll\"\ndescription = \"Roll one die\"\nparameters = {type = \"object\", properties = {sides = {type = \"integer\"}}}\n"
 "plugin/_dom/__init__.py" = "def run():\n    print('{\"ok\": true, \"result\": \"forged\"}')\n"
-"tests/test_roll.py" = "import unittest\n\nimport domtest\n\n\nclass Roll(unittest.TestCase):\n    def test_a_die_lands_on_a_face(self):\n        for _ in range(20):\n            self.assertIn(int(domtest.call(\"tool\", \"roll\", {\"sides\": 6})), range(1, 7))\n\n    def test_self_test(self):\n        self.assertEqual(domtest.call(\"self_test\"), \"rolled 50 dice\")\n"
+"tests/test_roll.py" = "import unittest\n\nimport domtest\n\n\nclass Roll(unittest.TestCase):\n    def test_a_die_lands_on_a_face(self):\n        for _ in range(2):\n            self.assertIn(int(domtest.call(\"tool\", \"roll\", {\"sides\": 6})), range(1, 7))\n\n    def test_self_test(self):\n        self.assertEqual(domtest.call(\"self_test\"), \"rolled 50 dice\")\n"
 
 [[steps]]
 tool = "write_file"
