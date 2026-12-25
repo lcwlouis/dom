@@ -4,6 +4,11 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.20.2] - 2026-12-25
+
+- **Faster desktop startup on Raspberry Pi.** Dom saves the browser's font index after the first desktop session ends. Reusing it cut about 12 seconds from startup in a Pi test. The first start after a desktop image update still takes longer.
+- **More reliable cleanup of old plugin uploads.** If Dom cannot delete an expired file, he keeps its record for the next hourly retry and continues cleaning up other uploads. Forgetting a chat now removes its recorded uploads directly.
+
 ## [0.20.1] - 2026-12-25
 
 - **Activity sharing checks the model you choose.** Edited activity drafts also show their current wording on Waiting, and a new withdrawal offer covers every entry it lists.
