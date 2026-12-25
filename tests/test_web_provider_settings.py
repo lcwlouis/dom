@@ -619,8 +619,8 @@ async def test_a_role_save_error_never_quotes_a_cached_effort_label_holding_a_se
     leaky = model_lists.ListedModel(id="acme/leaky", name="Leaky", reasoning=True, efforts=("low", f"x{SECRET}"))
     await model_lists.remember(app.store, backup["base_url"], backup["api_key_env"], (leaky,))
     async with browser() as client:
-        bad = await _save(client, "fallback", dict(backup, model="acme/leaky", reasoning_effort="turbo"))
-    assert bad.status_code == 422
+        bad = await _save(client, "chat", PRIMARY, [dict(backup, model="acme/leaky", reasoning_effort="turbo")])
+    assert bad.status_code == 422 and bad.json()["errors"][0]["index"] == 1
     assert SECRET not in bad.text
 
 

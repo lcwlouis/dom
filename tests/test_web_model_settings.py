@@ -661,6 +661,27 @@ def test_a_chat_save_replaces_the_legacy_role_and_keeps_its_input_override(tmp_p
     assert "fallback" not in tomllib.loads(cleared.text)["models"]
 
 
+def test_kept_overrides_merge_field_by_field_across_the_chat_and_legacy_tables():
+    import tomlkit
+
+    from dom.config import ProviderEndpoint
+    from dom.web.model_settings import set_role
+
+    # The same backup listed twice: chat's own entry holds one override, the legacy role the other.
+    address = 'base_url = "https://fallback.example.test/v1"\nmodel = "m"\n'
+    document = tomlkit.parse(
+        '[models.chat]\nbase_url = "http://localhost:8000/v1"\nmodel = "p"\n'
+        f'[[models.chat.fallbacks]]\n{address}input = ["text"]\n'
+        f'[models.fallback]\n{address}input = ["image"]\nstream_draft_page = false\n'
+    )
+    slots = [ProviderEndpoint(base_url="http://localhost:8000/v1", model="p"),
+             ProviderEndpoint(base_url="https://fallback.example.test/v1", model="m")]
+    set_role(document, "chat", slots)
+    saved = document["models"]["chat"]["fallbacks"][0]
+    assert list(saved["input"]) == ["text"]  # chat's own value wins
+    assert saved["stream_draft_page"] is False  # and the legacy role still supplies the other
+
+
 async def test_search_settings_round_trip_test_and_data_retention_display(dashboard):
     app, path, browser = dashboard
     searx = {"provider": "searxng", "base_url": "http://127.0.0.1:8888", "model": ""}
