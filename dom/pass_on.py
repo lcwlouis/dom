@@ -233,19 +233,24 @@ def judge(answers: dict | None, offered: set[str], lessons: bool) -> Verdict:
 
 
 def names(text: str, name: str) -> bool:
-    """Match a chat title case-insensitively as whole words, with an exception for unspaced CJK titles."""
-    if len(name.strip().lstrip("@")) < 2:
+    """Match whole words, or a substring ignoring whitespace for titles containing CJK characters."""
+    name = name.strip().lstrip("@")
+    if len(name) < 2:
         return False
-    needle = _TITLE_WORD.findall(name.casefold())
+    name = name.casefold()
+    needle = _TITLE_WORD.findall(name)
     if not needle:
         return False
-    words = _TITLE_WORD.findall(text.casefold())
-    if len(needle) == 1 and len(needle[0]) >= 2:
-        title = needle[0]
-        # CJK sentences can run a complete title and neighboring words together into one regex word.
-        if all(unicode_name(char, "").startswith(_CJK_LETTER_NAMES) for char in title):
-            return any(title in word for word in words)
-    return f" {' '.join(needle)} " in f" {' '.join(words)} "
+    text = text.casefold()
+    words = _TITLE_WORD.findall(text)
+    if f" {' '.join(needle)} " in f" {' '.join(words)} ":
+        return True
+    letters = "".join(needle)
+    if len(letters) < 2 or not any(unicode_name(char, "").startswith(_CJK_LETTER_NAMES) for char in letters):
+        return False
+    # Adjacent words may run into a title containing CJK. A title with just one word can also be decorated.
+    title = needle[0] if len(needle) == 1 else "".join(name.split())
+    return title in "".join(text.split())
 
 
 def _tokens(text: str) -> list[str]:

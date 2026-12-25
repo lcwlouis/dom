@@ -1252,29 +1252,37 @@ def test_names_matches_unicode_titles_and_never_matches_wordless_titles():
     assert names("hello @@ world", "🎉@@🎉") is False
     assert names("forget the Group chat", "group") is True
     assert names("groupwork starts now", "group") is False
+    assert names("ss, see you tonight", "ß") is False
     assert names("家人群说周六聚餐", "家") is False
     assert names("家人群说周六聚餐", "家!") is False
+    assert names("家人群今晚聚餐", "[家人群]") is True
     assert names("明日はサークルで集まる", "サークル") is True
     assert names("가족모임에 가요", "가족") is True
 
 
-@pytest.mark.parametrize("draft, names_group", [
-    ("the 家人群 is planning dinner", True),
-    ("家人群说周六聚餐", True),
-    ("他们说家人群周六聚餐", True),
-    ("周六和家人一起聚餐", False),
-    ("周六一起吃饭吧", False),
+@pytest.mark.parametrize("title, draft, names_group", [
+    ("家人群", "the 家人群 is planning dinner", True),
+    ("家人群", "家人群说周六聚餐", True),
+    ("家人群", "他们说家人群周六聚餐", True),
+    ("家人群", "周六和家人一起聚餐", False),
+    ("家人群", "周六一起吃饭吧", False),
+    ("NUS同学群", "nus同学群今晚聚餐", True),
+    ("家人群2024", "家人群2024今晚聚餐", True),
+    ("家人 群组", "家人群组今晚聚餐", True),
+    ("家人 群组", "家 人\t群组今晚聚餐", True),
+    ("家人 群组", "家人，群组今晚聚餐", False),
+    ("家人群2024", "家人群2025今晚聚餐", False),
 ])
-async def test_non_latin_group_name_blocks_naming_draft_and_allows_harmless_draft(make_app, draft, names_group):
+async def test_non_latin_group_name_blocks_naming_draft_and_allows_harmless_draft(make_app, title, draft, names_group):
     app = make_app(contents=[json.dumps({"bubbles": [draft]})])
     await setup(app, Jev(), mode="on")
     await say(app, "see you all thursday", msg_id=4, sender=PAL)
     await say(app, "quiz moved to friday, same time", msg_id=5)
-    await approve_chat(app, GROUP, "家人群")
+    await approve_chat(app, GROUP, title)
     await notice(app, {"msg": 5, "gist": NEWS})
     await tick(app)
     [item] = items(app)
-    assert item["source_title"] == "家人群"
+    assert item["source_title"] == title
     cards = await app.proposals.pending()
     if names_group:
         assert cards == []
