@@ -144,6 +144,12 @@ it estimates nothing. When the start ends, one log line gives the time each stag
 it ended in. The line holds stage names and times only, never an address, a key or a container name you chose. A reused
 container, a refused start and a remote host log nothing.
 
+Chromium needs a newer font index than the image ships, and without one it reads every font in the image (870 MB) at
+each start. After a desktop stops, Dom makes that index once for each image, in a throwaway container with no network
+and no mounts, and keeps it in `desktop-fonts` in its home (4 MB). Every later start mounts it read-only. On a Raspberry
+Pi 4 with a memory card, the 2026-12-25 test measured 38–41 seconds with the index and 50–54 seconds without, for the
+container, its services and the browser. You can delete the folder at any time; Dom makes it again.
+
 On a Raspberry Pi running Debian 13 (aarch64) with Docker’s iptables backend
 and `ghcr.io/agent-infra/sandbox:latest`, the 2026-11-19 bring-up measured
 about 22–67 seconds for the API with Jupyter disabled and about 4–5 minutes per
