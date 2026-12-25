@@ -102,7 +102,7 @@ async def test_a_full_report_still_goes_out_with_its_footer(make_app, monkeypatc
     app = make_app()
     app.client = says("one", "two", "three", "four")
     sent = sent_bubbles(monkeypatch)
-    monkeypatch.setattr("dom.dispatch.report_footer", lambda row, ref: "Receipt.")
+    monkeypatch.setattr("dom.desktop.reports.report_footer", lambda row, ref: "Receipt.")
     await app.dispatch.report_desktop_task(failed_row())
     assert sent == [["one", "two", "three\n\nfour", "Receipt."]] and len(sent[0]) == MAX_BUBBLES
 
@@ -112,8 +112,8 @@ async def test_a_bubble_that_redacts_to_nothing_is_dropped(make_app, monkeypatch
     app = make_app()
     app.client = says(*words)
     sent = sent_bubbles(monkeypatch)
-    monkeypatch.setattr("dom.dispatch.redact_secrets", lambda text, config=None: "" if text == "hidden" else text)
-    monkeypatch.setattr("dom.dispatch.report_footer", lambda row, ref: "Receipt.")
+    monkeypatch.setattr("dom.desktop.reports.redact_secrets", lambda text, config=None: "" if text == "hidden" else text)
+    monkeypatch.setattr("dom.desktop.reports.report_footer", lambda row, ref: "Receipt.")
     await app.dispatch.report_desktop_task(failed_row())
     if len(words) > 1:
         assert sent == [["here is the map", "Receipt."]]

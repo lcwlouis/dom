@@ -5,6 +5,8 @@ import asyncio
 import io
 import json
 import os
+import shlex
+import signal
 import tarfile
 from pathlib import Path
 import subprocess
@@ -499,6 +501,50 @@ def test_loopback_listeners_include_ipv4_mapped_addresses():
     assert loopback.match(v4) and loopback.match("0" * 24 + "01" + "0" * 6)
     assert loopback.match("0" * 16 + "FFFF" + "0" * 4 + v4)  # ::ffff:127.0.0.1
     assert not loopback.match("0" * 8) and not loopback.match("0" * 16 + "FFFF" + "0" * 4 + "0200A8C0")
+
+
+@pytest.mark.parametrize("case", ["loopback", "every_interface", "early_exit"])
+def test_serve_keeps_only_a_loopback_app_running(tmp_path, monkeypatch, case):
+    from test_build_fixtures import free_port
+    from dom.desktop import build_helper
+
+    port = free_port()
+
+    def kill_and_reap(pid, wait=3.0):  # the app is this process's child here: macOS refuses a signal to its zombie
+        os.killpg(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        return True
+
+    monkeypatch.setattr(build_helper, "kill_group", kill_and_reap)
+    if case == "every_interface":  # /proc/net/tcp is read in the container: stand in for a 0.0.0.0 listener
+        monkeypatch.setattr(build_helper, "_listeners", lambda port: ["00000000"])
+    command = ("echo broke; exit 3" if case == "early_exit"
+               else f"exec {shlex.quote(sys.executable)} -m http.server $PORT --bind 127.0.0.1")
+    request = {"root": str(tmp_path), "command": command, "port": port, "seconds": 20, "log": str(tmp_path / "log")}
+    answer = build_helper.serve(request)
+    try:
+        if case == "loopback":
+            assert answer["status"] == 200 and answer["pid"] > 1 and answer["error"] == ""
+            assert build_helper._answers(port)
+        else:
+            assert answer["status"] is None and "pid" not in answer
+            assert ("must bind 127.0.0.1" if case == "every_interface" else "exited with 3") in answer["error"]
+            assert not build_helper._answers(port)
+            assert "log" in answer
+    finally:
+        build_helper.stop({"pid": answer.get("pid"), "root": str(tmp_path)})
+
+
+def test_the_helper_close_answers_only_what_the_host_reads(tmp_path):
+    from dom.desktop import build_helper
+
+    (tmp_path / "a").write_text("1")
+    started = build_helper.start({"root": str(tmp_path), "message": "Start"})
+    (tmp_path / "a").write_text("2")
+    closed = build_helper.close({"root": str(tmp_path), "base": started["base"], "message": "Dom build #1"})
+    assert set(closed) == {"head"} and closed["head"] != started["base"]
+    gone = build_helper.close({"root": str(tmp_path), "base": "0" * 40, "message": "Dom build #1"})
+    assert set(gone) == {"head", "error"}
 
 
 async def test_a_redirect_is_never_followed_and_never_counts_as_running(tmp_path):

@@ -298,7 +298,7 @@ def prune(home: Path, keep_days: int, *, max_total: int = MAX_TOTAL_BYTES, now: 
     """Drop the pictures older than `keep_days` (the tasks set aside too), then the oldest tasks while the total is over
     `max_total`, the ones set aside first. Returns how many pictures went."""
     removed = 0
-    kept: list[tuple[bool, float, int, str, int]] = []  # live, newest picture, place, task, bytes
+    kept: list[tuple[bool, float, int, str, int, int]] = []  # live, newest picture, place, task, bytes, pictures
     try:
         with _WRITING, _open(home) as place:
             places = [(place, True)]
@@ -310,24 +310,27 @@ def prune(home: Path, keep_days: int, *, max_total: int = MAX_TOTAL_BYTES, now: 
                 for where, live in places:
                     for token, files in _scan(where).items():
                         folder = _enter(where, token)
+                        left = []
                         try:
                             for file in files:
                                 if _expired(file["modified"], keep_days, now):
                                     os.unlink(file["name"], dir_fd=folder)
                                     removed += 1
+                                else:
+                                    left.append(file)
                         finally:
                             os.close(folder)
-                        left = [file for file in files if not _expired(file["modified"], keep_days, now)]
                         if left:
-                            kept.append((live, max(file["modified"] for file in left), where, token, sum(file["size"] for file in left)))
+                            kept.append((live, max(file["modified"] for file in left), where, token,
+                                         sum(file["size"] for file in left), len(left)))
                         else:
                             _remove(where, token)
                 total = sum(item[4] for item in kept)
-                for live, _, where, token, size in sorted(kept):  # set aside first, then oldest first
+                for live, _, where, token, size, count in sorted(kept):  # set aside first, then oldest first
                     if total <= max_total:
                         break
                     total -= size
-                    removed += len(_scan_one(where, token))
+                    removed += count
                     _remove(where, token)
             finally:
                 for where, live in places[1:]:
@@ -335,17 +338,6 @@ def prune(home: Path, keep_days: int, *, max_total: int = MAX_TOTAL_BYTES, now: 
     except GuestFileError:
         return removed
     return removed
-
-
-def _scan_one(place: int, token: str) -> list[dict]:
-    try:
-        folder = _enter(place, token)
-    except OSError:
-        return []
-    try:
-        return _pictures(folder)
-    finally:
-        os.close(folder)
 
 
 def total_bytes(listing: dict[str, list[dict]]) -> int:

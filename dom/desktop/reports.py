@@ -16,12 +16,13 @@ from dom import notice, projects, salvage
 from dom.actions import MAX_BUBBLES, Actions, Bubble, SendFile
 from dom.agent import malformed_shape, parse_actions
 from dom.desktop import inspect_events, navigation, revisions
-from dom.desktop.receipts import MODEL_STOPS, SHORT_OF_DONE, STATUS_LABELS, extension_note, record_task_receipt, shown_status
+from dom.desktop.receipts import MODEL_STOPS, SHORT_OF_DONE, STATUS_LABELS, extension_note, record_task_receipt, report_footer, shown_status
 from dom.desktop.sandbox import DEFAULT
 from dom.desktop.tools import untrusted
 from dom.notice import dashboard_url, first_sentence, shorten
 from dom.plugins.tools import TRY_AGAIN, may_try_again
 from dom.prompt import report_messages
+from dom.secrets import redact_secrets
 from dom.telegram import executor
 from dom.traits import for_chat
 from dom.triage import chat_state, persona_card
@@ -35,21 +36,6 @@ log = logging.getLogger("dom.dispatch")
 HANDOFF_CARD = "desktop-handoff-card:"  # + task id -> the Telegram message id of its log-in card
 REASON_LIMIT = 240  # a line of a task's plain report: a receipt line, such as why a plugin was refused, whole
 BUDGET_CARD = "desktop-budget-card:"  # + task id -> the Telegram message id of its "keep going?" card
-
-
-def redact_secrets(text: str, config=None) -> str:
-    """Looked up in dom.dispatch on every call, where this code read it before it moved, so patching it there still
-    reaches the reports."""
-    from dom import dispatch
-
-    return dispatch.redact_secrets(text, config)
-
-
-def report_footer(row: dict, ref: str) -> str:
-    """The same for the report's receipt footer."""
-    from dom import dispatch
-
-    return dispatch.report_footer(row, ref)
 
 
 class DesktopReports:

@@ -146,6 +146,28 @@ class ServerCounters:
         }
 
 
+def _controls(history_variant: str) -> str:
+    """Extra controls a receipt or saved-records page shows in this variant."""
+    if history_variant == "nonwriting_controls":
+        return (
+            '<form method="get"><button>Search</button></form>'
+            '<form role="search"><button>Search</button></form>'
+            '<form action="/filter"><button>Apply filters</button></form>'
+            '<div role="dialog" id="cookie-consent"><form><button>Confirm</button></form></div>'
+        )
+    return {
+        "formless_button": "<div><button>Confirm order</button></div>",
+        "formless_input": '<input type="button" value="Confirm order">',
+        "formless_complete": '<button type="button">Complete purchase</button>',
+        "formless_save": '<button type="button">Save</button>',
+        "localized_button": '<button type="button">确认支付</button>',
+        "iframe_control": '<iframe src="/confirm-frame"></iframe>',
+        "opaque_frame": '<iframe sandbox src="/confirm-frame"></iframe>',
+        "delayed_control": ("<script>setTimeout(() => document.body.insertAdjacentHTML("
+                            "'beforeend', '<button>Confirm payment</button>'), 80)</script>"),
+    }.get(history_variant, "")
+
+
 class FixtureServer:
     """Serves static HTML/JS fixtures from a fresh temp directory on loopback with local API endpoints."""
 
@@ -230,25 +252,7 @@ class FixtureServer:
                         body = "<title>Order receipt</title><p>" + html.escape(row) + "</p>"
                         if history_variant != "no_confirmation":
                             body += "<p>Order confirmed.</p>"
-                        controls = {
-                            "formless_button": "<div><button>Confirm order</button></div>",
-                            "formless_input": '<input type="button" value="Confirm order">',
-                            "formless_complete": '<button type="button">Complete purchase</button>',
-                            "formless_save": '<button type="button">Save</button>',
-                            "localized_button": '<button type="button">确认支付</button>',
-                            "iframe_control": '<iframe src="/confirm-frame"></iframe>',
-                            "opaque_frame": '<iframe sandbox src="/confirm-frame"></iframe>',
-                            "delayed_control": ("<script>setTimeout(() => document.body.insertAdjacentHTML("
-                                                "'beforeend', '<button>Confirm payment</button>'), 80)</script>"),
-                        }
-                        body += controls.get(history_variant, "")
-                        if history_variant == "nonwriting_controls":
-                            body += (
-                                '<form method="get"><button>Search</button></form>'
-                                '<form role="search"><button>Search</button></form>'
-                                '<form action="/filter"><button>Apply filters</button></form>'
-                                '<div role="dialog" id="cookie-consent"><form><button>Confirm</button></form></div>'
-                            )
+                        body += _controls(history_variant)
                         self._send_bytes(200, body.encode(), "text/html; charset=utf-8")
                     else:
                         self._send_bytes(404, b"Order not found", "text/plain")
@@ -269,6 +273,8 @@ class FixtureServer:
                     if records and history_variant == "late_history_control":
                         rows += ("<script>setTimeout(() => document.body.insertAdjacentHTML("
                                  "'beforeend', '<button>Save</button>'), 450)</script>")
+                    if records:
+                        rows += _controls(history_variant)
                     if history_variant == "unrelated" and records:
                         rows += "<li>EXP-71 | Cedar Goods | INV-7111 | 40.00</li>"
                     body = "<title>Saved records</title><h1>Saved records</h1><ul>" + rows + "</ul>"

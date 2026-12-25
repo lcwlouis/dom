@@ -86,6 +86,18 @@ def test_zero_days_keeps_none(home):
     assert guest_files.tasks(home) == {} and not (home.parent / guest_files.FOLDER).exists()
 
 
+def test_a_sweep_over_the_total_drops_the_oldest_task_and_counts_each_picture_once(home):
+    guest_files.save(home, TOKEN, [SendFile("old.png", SHOT), SendFile("a.png", SHOT), SendFile("b.png", SHOT)], keep_days=5)
+    guest_files.save(home, OTHER, [SendFile("new.png", SHOT)], keep_days=5)
+    stale = time.time() - 10 * 86400
+    os.utime(guest_files.root(home) / TOKEN / "1-old.png", (stale, stale))
+    for name in ("2-a.png", "3-b.png"):
+        earlier = time.time() - 3600
+        os.utime(guest_files.root(home) / TOKEN / name, (earlier, earlier))
+    assert guest_files.prune(home, 5, max_total=len(SHOT)) == 3  # one past its time, two over the total
+    assert list(guest_files.tasks(home)) == [OTHER]
+
+
 # ---- only a real picture is kept --------------------------------------------------------------------------------------
 
 

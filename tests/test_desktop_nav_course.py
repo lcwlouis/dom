@@ -1044,3 +1044,24 @@ async def test_authorization_keeps_payment_protected(make_app, cdp_browser, tmp_
     assert trace.stop_reason == "submit_unverified"
     assert "before trying again" in " ".join(trace.metadata["owner_messages"])
     assert any("submit_unverified" in step.observation for step in trace.steps if step.action.tool == "click")
+
+
+@pytest.mark.parametrize("history", [
+    "formless_button", "formless_input", "formless_complete", "formless_save", "localized_button",
+    "iframe_control", "opaque_frame", "delayed_control",
+])
+async def test_saved_records_page_with_active_unknown_or_late_control_cannot_confirm(
+    make_app, cdp_browser, tmp_path, history,
+):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "correct", history_variant=history,
+    )
+    assert trace.records_created == 1
+    assert trace.stop_reason == "submit_unverified", trace.metadata
+
+
+async def test_saved_records_page_with_read_only_and_consent_forms_still_confirms(make_app, cdp_browser, tmp_path):
+    trace = await run_navigation_scenario(
+        make_app, cdp_browser, tmp_path, "form_rerender", "correct", history_variant="nonwriting_controls",
+    )
+    assert trace.records_created == 1 and trace.task_success, trace.metadata

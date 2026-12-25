@@ -29,7 +29,7 @@ from dom import (
     notice, preferred_name, projects, room_style, salvage, secret_guard, selftest, side_threads, turn_effects, turn_ledger,
     turn_log, workspace,
 )
-from dom.secrets import redact_secrets  # noqa: F401  read from here by dom.desktop.reports, so patches here reach it
+from dom.secrets import redact_secrets
 from dom import window as chat_window
 from dom.actions import SEEN, Actions, Bubble, SendFile, asked_media, asks_for_media, asks_for_sticker
 from dom.active_context.service import PacTurn, View
@@ -41,7 +41,6 @@ from dom.cross_chat import CrossChat
 from dom.agent import NoFinalAnswer, TurnRepairState, execute_tool_call, parse_actions, run_turn, tool_invocation
 from dom.desktop import cancel_intent, revisions
 from dom.desktop.receipts import describe_task
-from dom.desktop.receipts import report_footer  # noqa: F401  read from here by dom.desktop.reports, likewise
 from dom.desktop.reports import DesktopReports
 from dom.desktop.sandbox import DEFAULT
 from dom.desktop.tools import OUTSIDE_RULE, _media_kind, history_carries_outside_content, unread_carries_outside_content

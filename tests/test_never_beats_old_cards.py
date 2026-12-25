@@ -489,3 +489,31 @@ async def test_a_restart_with_no_owner_yet_expires_cards_without_an_owner_event(
     before = await owner_events(app)
     assert await app.desktop_permissions.expire_pending() == 1
     assert await owner_events(app) == before
+
+
+# ---- an expiry settles only the card it expired ---------------------------------------------------------------------
+
+
+async def test_a_cancelled_wait_expires_the_request_and_settles_its_card(make_app):
+    app = make_app()
+    waiting, row = await ask(app, "visit_site", site="example.org")
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert await request_status(app, row["id"]) == "expired"
+    assert settled_labels(app)[-1] == "Expired"
+
+
+async def test_an_expiry_that_lost_to_a_decision_neither_relabels_the_card_nor_wins(make_app):
+    app = make_app()
+    waiting, row = await ask(app, "visit_site", site="example.org")
+    decided = await app.store.decide_desktop_permission_request(
+        row["id"], "rejected", "dashboard", app.desktop_permissions._now())
+    assert decided
+    before = settled_labels(app)
+    assert await app.desktop_permissions._expire_or_committed(row["id"]) == "rejected"
+    assert settled_labels(app) == before and await request_status(app, row["id"]) == "rejected"
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert settled_labels(app) == before

@@ -939,15 +939,14 @@ class DesktopWorker:
             if not self.can_resize_screen():
                 raise ScreenBusy("screen size can only change while idle or during a handoff")
             client = getattr(self.sandbox, "client", None)
-            setter = getattr(client, "set_browser_resolution", None)
-            if setter is None:
+            if client is None:
                 raise SandboxError("desktop is not ready")
             target = PHONE_RESOLUTION if phone else DEFAULT_RESOLUTION
             stops = self._stops
             if target != DEFAULT_RESOLUTION:
                 self._needs_screen_restore = True
             async with asyncio.timeout(10):
-                await setter(target, timeout=10)
+                await client.set_browser_resolution(target, timeout=10)
             if self._stops != stops:
                 # The container stopped meanwhile and its next start is 1280x1024: keep the reset state, so the viewer
                 # does not show phone mode on a desktop that no longer has it.
@@ -969,14 +968,13 @@ class DesktopWorker:
         if self.screen_resolution == DEFAULT_RESOLUTION and not self._needs_screen_restore:
             return
         client = client or getattr(self.sandbox, "client", None)
-        setter = getattr(client, "set_browser_resolution", None)
-        if setter is None:
+        if client is None:
             self.screen_resolution = DEFAULT_RESOLUTION
             self._needs_screen_restore = False
             return
         try:
             async with asyncio.timeout(10):
-                await setter(DEFAULT_RESOLUTION, timeout=10)
+                await client.set_browser_resolution(DEFAULT_RESOLUTION, timeout=10)
         except Exception as exc:
             log.warning("could not restore desktop resolution to %s (%s)", DEFAULT_RESOLUTION, type(exc).__name__)
         else:
@@ -986,12 +984,11 @@ class DesktopWorker:
     async def _clear_clipboard(self, client: SandboxClient | None = None) -> None:
         """Clear the sandbox X11 clipboard outside any lock, bounded by a timeout."""
         client = client or getattr(self.sandbox, "client", None)
-        clearer = getattr(client, "clear_clipboard", None)
-        if clearer is None:
+        if client is None:
             return
         try:
             async with asyncio.timeout(5):
-                await clearer(timeout=5)
+                await client.clear_clipboard(timeout=5)
         except Exception as exc:
             log.warning("could not clear desktop clipboard (%s: %s)", type(exc).__name__, exc)
 
@@ -1767,28 +1764,25 @@ class DesktopWorker:
                 f"folder (projects/{projects.BUILDING}/{self.container}) and that desktop takes no task until it is "
                 f"cleared. Once the containers are gone ({names}), clear "
                 f"projects/{projects.HELD}/{self.container}.")
+        await self._note_owner(text, "a held project")
+
+    async def _note_owner(self, text: str, what: str) -> None:
+        """Keep `text` as an owner event and send it to the owner; either may fail without stopping the other."""
         try:
             await self.app.store.record_owner_event(text)
         except Exception as exc:
-            log.warning("could not record a held project (%s)", type(exc).__name__)
+            log.warning("could not record %s (%s)", what, type(exc).__name__)
         try:
             await self._alert_owner(text)
         except Exception as exc:
-            log.warning("could not tell the owner about a held project (%s)", type(exc).__name__)
+            log.warning("could not tell the owner about %s (%s)", what, type(exc).__name__)
 
     async def _report_sandbox_not_removed(self, build: building.Build, name: str) -> None:
         text = (f"After build {build.ref}, Dom could not remove its Docker sandbox {name}, which may still hold the "
                 f"project {build.project} and the agent's processes. The project goes to projects/.quarantine "
                 "instead of back home, and is not checked. Remove the sandbox with sbx rm --force " + name +
                 ", then move the project back if you want it. Dom also tries to remove it when it next starts.")
-        try:
-            await self.app.store.record_owner_event(text)
-        except Exception as exc:
-            log.warning("could not record a sandbox that was not removed (%s)", type(exc).__name__)
-        try:
-            await self._alert_owner(text)
-        except Exception as exc:
-            log.warning("could not tell the owner about a sandbox that was not removed (%s)", type(exc).__name__)
+        await self._note_owner(text, "a sandbox that was not removed")
 
     async def _ask_again(self, row: dict, build: building.Build, why: str) -> str:
         """A subscription build that may not run on the agent configured now: a fresh card asks the owner again, and
@@ -1999,14 +1993,7 @@ class DesktopWorker:
             text += f" Its staging folder stays held because {held}. Restart Dom after stopping the container."
         else:
             text += " The next desktop request tries removal again before starting a fresh container."
-        try:
-            await self.app.store.record_owner_event(text)
-        except Exception as exc:
-            log.warning("could not record a desktop that was not removed (%s)", type(exc).__name__)
-        try:
-            await self._alert_owner(text)
-        except Exception as exc:
-            log.warning("could not tell the owner about a desktop that was not removed (%s)", type(exc).__name__)
+        await self._note_owner(text, "a desktop that was not removed")
 
     async def _close_build(self, client: SandboxClient, run: Run, progress: Progress) -> tuple[SendFile, ...]:
         """Dom's own checks once the engine stopped: commit what it left in the container, move the project back here,
@@ -3285,12 +3272,9 @@ class DesktopWorker:
 
     @staticmethod
     async def _browser_url(client: SandboxClient) -> str | None:
-        reader = getattr(client, "current_url", None)
-        if reader is None:
-            return None
         try:
             async with asyncio.timeout(5):
-                url = await reader()
+                url = await client.current_url()
             return url if isinstance(url, str) else None
         except Exception as exc:
             log.warning("could not read the browser URL (%s)", type(exc).__name__)
@@ -3424,14 +3408,12 @@ class DesktopWorker:
             next_page = name == "click" and navigation.is_next(element)
             if next_page and url:
                 state.page(url, await self._navigation_text(run, client, url))
-            submits = name == "click" and navigation.is_submit(element)
-            if activation:
-                submits = navigation.is_submit(element)
-                if key not in ("space", "spacebar", " "):
-                    if element.get("tag") == "input" and element.get("hasForm"):
-                        submits |= navigation.is_submit({**element, "type": "submit"})
-                    elif state.typed and element.get("tag") in ("body", "html"):
-                        submits |= navigation.game_entry(run.brief, element)
+            submits = (name == "click" or activation) and navigation.is_submit(element)
+            if activation and key not in ("space", "spacebar", " "):
+                if element.get("tag") == "input" and element.get("hasForm"):
+                    submits |= navigation.is_submit({**element, "type": "submit"})
+                elif state.typed and element.get("tag") in ("body", "html"):
+                    submits |= navigation.game_entry(run.brief, element)
             if name == "click" or activation:
                 if (state.typed or state.filled) and navigation.game_key(element):
                     submits |= navigation.game_entry(run.brief, element)
