@@ -37,7 +37,7 @@ export function languageOf(nameOrPath: string | null | undefined): string | null
   if (!nameOrPath) return null;
   const word = nameOrPath.toLowerCase();
   const extension = word.includes(".") ? word.slice(word.lastIndexOf(".") + 1) : word;
-  return ALIASES[extension] ?? null;
+  return Object.hasOwn(ALIASES, extension) ? ALIASES[extension] : null;
 }
 
 /** Escaped, class-marked HTML for `text` in `language`, or null when the language is not bundled. */

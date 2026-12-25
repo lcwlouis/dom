@@ -69,8 +69,12 @@
     return clock >= start || clock < end;
   }
 
+  const codePointLength = (text: string) => Array.from(text).length;
+
   const trimmedTitle = $derived(title.trim());
   const trimmedInstruction = $derived(instruction.trim());
+  const titleLength = $derived(codePointLength(trimmedTitle));
+  const instructionLength = $derived(codePointLength(trimmedInstruction));
   const cleanedQueries = $derived(queries.map((q) => q.trim()).filter((q) => q.length > 0));
   const clockValid = $derived(/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(at));
   const sleepWarning = $derived(clockValid && inSleepHours(at));
@@ -85,19 +89,19 @@
   );
 
   const titleError = $derived(
-    trimmedTitle.length === 0 ? "" : trimmedTitle.length > 60 ? "Title must be 60 characters or fewer." : "",
+    titleLength > 60 ? "Title must be 60 characters or fewer." : "",
   );
   const instructionError = $derived(
-    trimmedInstruction.length > 1000 ? "Instruction must be 1,000 characters or fewer." : "",
+    instructionLength > 1000 ? "Instruction must be 1,000 characters or fewer." : "",
   );
   const queryError = $derived(
-    queries.some((q) => q.trim().length > 120) ? "Each search query must be 120 characters or fewer." : "",
+    cleanedQueries.some((q) => codePointLength(q) > 120) ? "Each search query must be 120 characters or fewer." : "",
   );
   const valid = $derived(
-    trimmedTitle.length > 0 &&
-      trimmedTitle.length <= 60 &&
-      trimmedInstruction.length > 0 &&
-      trimmedInstruction.length <= 1000 &&
+    titleLength > 0 &&
+      titleLength <= 60 &&
+      instructionLength > 0 &&
+      instructionLength <= 1000 &&
       days >= 1 &&
       days <= 127 &&
       clockValid &&
@@ -144,12 +148,11 @@
       <div class="grid gap-1.5">
         <div class="flex items-center justify-between gap-2">
           <label for={`${idPrefix}-title`} class="text-sm font-medium">Title</label>
-          <span class="font-mono text-xs text-muted-foreground">{trimmedTitle.length}/60</span>
+          <span class="font-mono text-xs text-muted-foreground">{titleLength}/60</span>
         </div>
         <Input
           id={`${idPrefix}-title`}
           type="text"
-          maxlength={60}
           placeholder="Morning tech brief"
           disabled={busy}
           aria-invalid={titleError ? true : undefined}
@@ -236,12 +239,11 @@
               Tell Dom what to write in his own voice, and when to stay quiet (for example “only tell me if it moved more than 1%”).
             </InfoGlyph>
           </span>
-          <span class="font-mono text-xs text-muted-foreground">{trimmedInstruction.length}/1000</span>
+          <span class="font-mono text-xs text-muted-foreground">{instructionLength}/1000</span>
         </div>
         <textarea
           id={`${idPrefix}-instruction`}
           rows={3}
-          maxlength={1000}
           placeholder="Summarise the top three tech headlines in 2–3 short sentences."
           disabled={busy}
           aria-invalid={instructionError ? true : undefined}
@@ -274,7 +276,6 @@
                 <Input
                   id={`${idPrefix}-query-${index}`}
                   type="text"
-                  maxlength={120}
                   placeholder={`Search query ${index + 1}, e.g. top tech headlines {today}`}
                   aria-label={`Search query ${index + 1}`}
                   disabled={busy}

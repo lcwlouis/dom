@@ -2,7 +2,7 @@
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import { onMount } from "svelte";
-  import { getJSON, remembered, send, type SpendArea, type SpendView } from "$lib/api";
+  import { ApiError, getJSON, remembered, send, type SpendArea, type SpendView } from "$lib/api";
   import EstimateMark from "$lib/components/kit/EstimateMark.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import PageHeader from "$lib/components/PageHeader.svelte";
@@ -25,6 +25,7 @@
   let view = $state<SpendView | null>(null);
   let failed = $state("");
   let saving = $state(false);
+  let conflict = $state(false);
   // The editor's text, so a half-typed number stays as typed. Empty means off (or no area limit).
   let draft = $state<{ daily: string; monthly: string; ownerDm: boolean; areas: Record<SpendArea, string> } | null>(null);
 
@@ -32,6 +33,7 @@
 
   function show(loaded: SpendView) {
     view = loaded;
+    conflict = false;
     draft = {
       daily: asText(loaded.today.cap),
       monthly: asText(loaded.month.cap),
@@ -100,13 +102,13 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!body || !changed || saving) return;
+    if (!body || !changed || saving || conflict) return;
     saving = true;
     try {
       show(await send<SpendView>("/api/spend/caps", body));
       toast.show("ok", "Spend limits saved. They apply at once.");
-    } catch {
-      // the toast says why; what was typed stays
+    } catch (error) {
+      conflict = error instanceof ApiError && error.status === 409;
     } finally {
       saving = false;
     }
@@ -333,10 +335,14 @@
           </div>
         </fieldset>
         <div class="flex flex-wrap items-center gap-3">
-          <Button type="submit" disabled={!valid || !changed || saving}>
+          <Button type="submit" disabled={!valid || !changed || saving || conflict}>
             {#if saving}<LoaderCircle class="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…{:else}Save caps{/if}
           </Button>
-          {#if changed}
+          {#if conflict}
+            <p role="alert" class="text-sm text-coral">Review the latest limits before saving again. Reloading replaces your draft.</p>
+            <Button type="button" variant="outline" onclick={load}>Reload limits</Button>
+            {#if failed}<p role="alert" class="text-sm text-coral">Could not reload limits.</p>{/if}
+          {:else if changed}
             <Button type="button" variant="ghost" onclick={() => show(data)} disabled={saving}>Undo changes</Button>
           {/if}
         </div>

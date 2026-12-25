@@ -135,6 +135,7 @@
 
   const filter = () => ({ kind, source });
   const reload = () => page.load(`?${new URLSearchParams({ kind, source })}`);
+  const poll = () => page.poll(`?${new URLSearchParams({ kind, source })}`);
 
   const proposals = $derived((page.data?.cards ?? []).filter((card): card is Proposal => card.type === "proposal"));
   const imports = $derived((page.data?.cards ?? []).filter((card): card is Imported => card.type === "import"));
@@ -468,7 +469,7 @@
           {@render heading("waiting-sending", "Sending soon", data.sending.length, data.sending.length === 1 ? "message" : "messages", sendingInfo)}
           <ul class="grid gap-4" aria-labelledby="waiting-sending">
             {#each data.sending as item (item.id)}
-              <li id={`waiting-send-${item.id}`} tabindex="-1" class="rounded-xl outline-none"><PendingSend {item} busy={page.busy} oncancel={cancelSend} ondue={reload} /></li>
+              <li id={`waiting-send-${item.id}`} tabindex="-1" class="rounded-xl outline-none"><PendingSend {item} busy={page.busy} oncancel={cancelSend} ondue={poll} /></li>
             {/each}
           </ul>
         </section>

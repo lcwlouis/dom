@@ -62,6 +62,12 @@
     clearing = {};
   }
 
+  function parseIntDraft(raw: Value): number {
+    if (raw === null || raw === "") return NaN;
+    if (typeof raw === "string" && raw.trim() === "") return NaN;
+    return Number(raw);
+  }
+
   /** Only what changed: a secret when a new value is typed or it is to be removed; anything else when it differs. */
   const changes = $derived.by(() => {
     const out: Record<string, Value> = {};
@@ -72,18 +78,17 @@
         if (typed) out[field.name] = typed;
         else if (clearing[field.name]) out[field.name] = null;
       } else if (field.name in drafts && drafts[field.name] !== field.value) {
-        out[field.name] = field.kind === "int" ? Number(drafts[field.name]) : drafts[field.name];
+        out[field.name] = field.kind === "int" ? parseIntDraft(drafts[field.name]) : drafts[field.name];
       }
     }
     return out;
   });
-  const invalid = $derived(
-    service.fields.some((field) => {
-      if (field.kind !== "int" || !(field.name in drafts)) return false;
-      const n = Number(drafts[field.name]);
-      return !Number.isInteger(n) || (field.min !== null && n < field.min) || (field.max !== null && n > field.max);
-    }),
-  );
+  const invalidField = (field: Service["fields"][number]) => {
+    if (field.kind !== "int" || !(field.name in drafts)) return false;
+    const n = parseIntDraft(drafts[field.name]);
+    return !Number.isInteger(n) || (field.min !== null && n < field.min) || (field.max !== null && n > field.max);
+  };
+  const invalid = $derived(service.fields.some(invalidField));
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
@@ -248,7 +253,7 @@
                 class={cn("h-9", field.kind === "int" ? "w-28" : "w-full", field.kind === "url" && "font-mono")}
                 readonly={!field.editable}
                 disabled={saving}
-                aria-invalid={field.kind === "int" && field.name in drafts && invalid ? true : undefined}
+                aria-invalid={invalidField(field) ? true : undefined}
                 bind:value={() => value(field.name, field.value) ?? "", (text) => (drafts[field.name] = text)}
               />
             {/if}

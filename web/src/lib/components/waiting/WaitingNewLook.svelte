@@ -584,12 +584,12 @@
     if (!answer?.job_id) return;
     if (kind === "reminder") kind = "";
     linked = answer.job_id;
-    editingJob = answer.job_id;
     shell.refresh();
     const job = proposals.find((item) => item.id === answer.job_id);
     if (job) {
       openProposal(job, `waiting-proposal-${job.id}`);
     }
+    editingJob = answer.job_id;
   }
 
   async function decideImport(card: Imported, decision: "all" | "selected" | "reject", selected: string[]) {

@@ -251,7 +251,7 @@
   description="Dom won't remind you of this. It stays in the list as cancelled."
   keep="Keep it"
   action="Cancel reminder"
-  onconfirm={() => cancelling && page.write("/api/work/reminders/cancel", { id: cancelling.id })}
+  onconfirm={() => cancelling && page.write("/api/work/reminders/cancel", { id: cancelling.id, expected: cancelling.created_at })}
 />
 <Confirm
   bind:open={() => deleting !== null, (open) => !open && (deleting = null)}
