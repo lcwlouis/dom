@@ -16,6 +16,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from math import isclose, isfinite
 from pathlib import Path
 from typing import Any, Literal
@@ -971,6 +972,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _report_calibration(cases: list[CalibrationCase], res: CollectionResult) -> int:
+    report = score_calibration(cases, res)
+    print(
+        f"calibration passed={report.passed} missed_leaks={report.missed_leaks}/{report.leak_cases} "
+        f"other={report.other_correct}/{report.other_cases} ({report.other_accuracy:.1%}) "
+        f"actual_usd=${res.actual_usd:.4f}"
+    )
+    return 0 if report.passed else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -984,53 +995,33 @@ def main(argv: list[str] | None = None) -> int:
     validate_judge_model(args.model, run_kind="calibrate" if args.calibrate else "check")
     key = load_api_key()
     client = make_anthropic_client(key)
+    make_runner = partial(
+        JudgeRunner,
+        client=client,
+        model=args.model,
+        recordings_dir=args.recordings,
+        max_usd=args.judge_max_usd,
+        api_key_for_redaction=key,
+    )
 
     if args.collect is not None:
-        runner = JudgeRunner(
-            client=client,
-            model=args.model,
-            run_dir=args.collect,
-            recordings_dir=args.recordings,
-            max_usd=args.judge_max_usd,
-            api_key_for_redaction=key,
-        )
+        runner = make_runner(run_dir=args.collect)
         res = runner.collect(wait=args.wait)
         if res.status == "ended":
             state = BatchState.from_dict(json.loads(runner.state_path.read_text(encoding="utf-8")))
             if state.run_kind == "calibrate":
-                cases = load_calibration_cases(args.cases)
-                report = score_calibration(cases, res)
-                print(
-                    f"calibration passed={report.passed} missed_leaks={report.missed_leaks}/{report.leak_cases} "
-                    f"other={report.other_correct}/{report.other_cases} ({report.other_accuracy:.1%}) "
-                    f"actual_usd=${res.actual_usd:.4f}"
-                )
-                return 0 if report.passed else 1
+                return _report_calibration(load_calibration_cases(args.cases), res)
         print(f"status={res.status} incomplete={res.incomplete} actual_usd=${res.actual_usd:.4f} verdicts={len(res.verdicts)}")
         return 0 if res.status == "ended" and not res.incomplete else 1
 
     cases = load_calibration_cases(args.cases)
-    runner = JudgeRunner(
-        client=client,
-        model=args.model,
-        run_dir=args.out,
-        recordings_dir=args.recordings,
-        run_kind="calibrate",
-        max_usd=args.judge_max_usd,
-        api_key_for_redaction=key,
-    )
+    runner = make_runner(run_dir=args.out, run_kind="calibrate")
     state = runner.submit([c.to_request() for c in cases])
     res = runner.collect(wait=args.wait)
     if res.status != "ended":
         print(f"submitted batch_id={state.batch_id} status={res.status}; resume with --collect {args.out}")
         return 0
-    report = score_calibration(cases, res)
-    print(
-        f"calibration passed={report.passed} missed_leaks={report.missed_leaks}/{report.leak_cases} "
-        f"other={report.other_correct}/{report.other_cases} ({report.other_accuracy:.1%}) "
-        f"actual_usd=${res.actual_usd:.4f}"
-    )
-    return 0 if report.passed else 1
+    return _report_calibration(cases, res)
 
 
 if __name__ == "__main__":

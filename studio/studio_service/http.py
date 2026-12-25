@@ -160,6 +160,28 @@ def create_app(studio, sources, token):
             return error(503, "portrait-unavailable")
         return Response(content, media_type="image/png", headers={"Cache-Control": "no-store"})
 
+    async def run_job(request, kind, payload, respond):
+        """Run one admitted job until it finishes or the client leaves; `respond` wraps a 200 result."""
+        # No await between the admission check and pending.add, and no job coroutine for a refused request.
+        if len(studio.pending) >= 3:
+            return error(503, "busy")
+        job = asyncio.create_task(studio.job(kind, payload))
+        studio.pending.add(job)
+        disconnect = asyncio.create_task(disconnected(request))
+        try:
+            done, _ = await asyncio.wait((job, disconnect), return_when=asyncio.FIRST_COMPLETED)
+            if disconnect in done:
+                return Response(status_code=499)
+            status, result = job.result()
+            if status != 200:
+                return error(status, result)
+            return respond(result)
+        finally:
+            job.cancel()
+            disconnect.cancel()
+            await asyncio.gather(job, disconnect, return_exceptions=True)
+            studio.pending.discard(job)
+
     async def submit(request, *, kind):
         denied = authorize(request)
         if denied is not None:
@@ -184,24 +206,8 @@ def create_app(studio, sources, token):
         payload = values.model_dump()
         if payload.get("special"):
             kind = "special"
-        if len(studio.pending) >= 3:
-            return error(503, "busy")
-        job = asyncio.create_task(studio.job(kind, payload))
-        studio.pending.add(job)
-        disconnect = asyncio.create_task(disconnected(request))
-        try:
-            done, _ = await asyncio.wait((job, disconnect), return_when=asyncio.FIRST_COMPLETED)
-            if disconnect in done:
-                return Response(status_code=499)
-            status, result = job.result()
-            if status != 200:
-                return error(status, result)
-            return Response(result, media_type=MIME[kind], headers={"Cache-Control": "no-store"})
-        finally:
-            job.cancel()
-            disconnect.cancel()
-            await asyncio.gather(job, disconnect, return_exceptions=True)
-            studio.pending.discard(job)
+        return await run_job(request, kind, payload, lambda content: Response(
+            content, media_type=MIME[kind], headers={"Cache-Control": "no-store"}))
 
     async def transcribe(request):
         denied = authorize(request)
@@ -244,24 +250,8 @@ def create_app(studio, sources, token):
                 return error(422, "invalid-language")
         finally:
             await form.close()
-        if len(studio.pending) >= 3:
-            return error(503, "busy")
-        job = asyncio.create_task(studio.job("stt", {"audio": audio, "language": language}))
-        studio.pending.add(job)
-        disconnect = asyncio.create_task(disconnected(request))
-        try:
-            done, _ = await asyncio.wait((job, disconnect), return_when=asyncio.FIRST_COMPLETED)
-            if disconnect in done:
-                return Response(status_code=499)
-            status, result = job.result()
-            if status != 200:
-                return error(status, result)
-            return JSONResponse({"text": result}, headers={"Cache-Control": "no-store"})
-        finally:
-            job.cancel()
-            disconnect.cancel()
-            await asyncio.gather(job, disconnect, return_exceptions=True)
-            studio.pending.discard(job)
+        return await run_job(request, "stt", {"audio": audio, "language": language}, lambda text: JSONResponse(
+            {"text": text}, headers={"Cache-Control": "no-store"}))
 
     return Starlette(lifespan=lifespan, routes=[
         Route("/v1/health", health),
