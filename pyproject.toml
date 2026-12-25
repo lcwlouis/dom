@@ -74,7 +74,8 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 # Parallel by default (pytest-xdist): one worker per core, each test file on one worker, so a file's module state and
-# fixtures stay together. `-n0` runs in this process, for a debugger or a single test.
+# fixtures stay together. Naming files starts at most one worker per file, and none for a single file (tests/conftest.py).
+# `-n0` always runs in this process, for a debugger.
 addopts = "-n auto --dist loadfile"
 # A test still running after five minutes is hung: print every thread's stack (it keeps running), so a hang in a
 # worker says where it is instead of a run that stops at 98%.

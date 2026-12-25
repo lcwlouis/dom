@@ -16,8 +16,9 @@ uv run python scripts/check_docs_links.py
 PYTHONPATH=. uv run python scripts/check_public.py
 ```
 
-The suite runs in parallel, one worker per core, with each test file kept on one worker (`pyproject.toml`). Add
-`-n0` to run in a single process, for a debugger, `breakpoint()` or one test. A new test must pass in parallel:
+The suite runs in parallel, one worker per core, with each test file kept on one worker (`pyproject.toml`). When you
+name files, `pytest` starts no more workers than files, and a single file runs in one process, so leave `-n` out. Add
+`-n0` for a debugger or `breakpoint()` in a longer run. A new test must pass in parallel:
 give anything it starts or binds its own name, port or folder (`tmp_path`, a free port), and stop only what it
 started itself, never by a name another test or worktree could share.
 
