@@ -26,6 +26,7 @@ import uvicorn
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import dom.lazy_telegram  # noqa: E402, F401  # first, as in dom/cli.py: before anything imports aiogram
 from dom import allowances, artifacts, capabilities, side_threads, traits  # noqa: E402
 from dom.active_context import control, db, learning  # noqa: E402
 from dom.config import load_config  # noqa: E402
