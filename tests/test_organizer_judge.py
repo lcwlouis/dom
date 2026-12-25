@@ -430,6 +430,12 @@ async def test_an_uncondensed_user_md_rewrite_never_spends_the_second_decision(m
     assert len(jev.calls) == 1  # the plan's decision only; the second is for a condensed rewrite
 
 
+def new_notes(*pairs):
+    """An organizer plan that files each (slug, text) as the next fact into a project note."""
+    return json.dumps({"entities": [{"kind": "projects", "slug": slug, "lines": [{"text": text, "facts": [n]}]}
+                                    for n, (slug, text) in enumerate(pairs, 1)]})
+
+
 async def test_a_batch_starts_only_a_few_new_entity_notes(make_app, monkeypatch):
     monkeypatch.setattr("dom.memory_import.MAX_NEW_ENTITY_NOTES", 1)
     app = make_app()
@@ -438,10 +444,6 @@ async def test_a_batch_starts_only_a_few_new_entity_notes(make_app, monkeypatch)
     put(app.home, "memory/projects/hobbies.md", "- Paints watercolours")
     facts = ["Fires pots in a kiln on weekends", "Plays chess at the club", "Sings in a choir"]
     await stage_all(app, *facts)
-
-    def new_notes(*pairs):
-        return json.dumps({"entities": [{"kind": "projects", "slug": slug, "lines": [{"text": text, "facts": [n]}]}
-                                        for n, (slug, text) in enumerate(pairs, 1)]})
 
     app.script.contents = [
         new_notes(("pottery", facts[0]), ("chess", facts[1]), ("choir", facts[2])),
@@ -469,10 +471,6 @@ async def test_a_fact_past_the_new_note_cap_twice_is_retried_not_held(make_app, 
     put(app.home, "private/NOTES.md", "- " + "n" * 2190)
     facts = ["Fires pots in a kiln on weekends", "Plays chess at the club", "Sings in a choir"]
     await stage_all(app, *facts)
-
-    def new_notes(*pairs):
-        return json.dumps({"entities": [{"kind": "projects", "slug": slug, "lines": [{"text": text, "facts": [n]}]}
-                                        for n, (slug, text) in enumerate(pairs, 1)]})
 
     app.script.contents = [
         new_notes(("pottery", facts[0]), ("chess", facts[1]), ("choir", facts[2])),

@@ -173,19 +173,24 @@ async def test_the_probes_observe_what_they_claim_to_cover(tmp_path, bench_templ
             assert modalities.PROBE_PROMPT in sent
 
 
-# ---- the settings Test and measuring ------------------------------------------------------------------------------
-
-
-async def test_a_cold_test_that_passes_on_its_retry_is_cold_slow_and_measure_runs_after(tmp_path, bench_template):
-    seen = []
-
+def time_out_first_dashboard_test(seen: list):
+    """A server rule: records each dashboard Test's body into `seen` and times out only the first."""
     def rule(body, request):
         if by_test():
             seen.append(body)
             if len(seen) == 1:
                 timeout(request)
 
-    server = Server(rule=rule)
+    return rule
+
+
+# ---- the settings Test and measuring ------------------------------------------------------------------------------
+
+
+async def test_a_cold_test_that_passes_on_its_retry_is_cold_slow_and_measure_runs_after(tmp_path, bench_template):
+    seen = []
+
+    server = Server(rule=time_out_first_dashboard_test(seen))
     result = await run(tmp_path, bench_template, server)
     cold = rows(result)["compat.settings-test.cold"]
     assert (cold["outcome"], cold["pass"], cold["hard"]) == ("cold-slow", True, True)
@@ -283,13 +288,7 @@ async def test_a_server_that_kept_every_level_cannot_be_forced(tmp_path, bench_t
 async def test_the_tests_carry_the_dashboard_s_token_caps(tmp_path, bench_template):
     seen = []
 
-    def rule(body, request):
-        if by_test():
-            seen.append(body)
-            if len(seen) == 1:
-                timeout(request)
-
-    server = Server(rule=rule)
+    server = Server(rule=time_out_first_dashboard_test(seen))
     await run(tmp_path, bench_template, server)
     # cold, its retry, measured (light = low), stale (light = minimal, refused, then retried without effort)
     assert [body["max_tokens"] for body in seen] == [256, 256, 2048, 2048, 2048]

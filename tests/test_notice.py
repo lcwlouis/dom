@@ -4,7 +4,6 @@ import pytest
 
 from dom import notice
 from dom.config import WebConfig
-from dom.telegram import handlers
 from dom.actions import utf16_len
 from test_cross_chat import approve_chat, process_ready
 from test_desktop_fleet import fleet_for
@@ -13,7 +12,7 @@ from dom.selfwork import parse_task
 from dom.review import SERVER
 from test_selfwork import NOTES, TASK, plan_reply, self_app
 from test_web_auth import POST_HEADERS
-from tghelpers import GROUP, OWNER, ref, tg, rev
+from tghelpers import GROUP, OWNER, ref, rev
 
 
 def with_url(app, url="https://example.org"):

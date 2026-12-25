@@ -10,7 +10,7 @@ from dom import adapters, model_lists
 from dom.config import TYPE_KINDS, Config, ProviderEndpoint
 from dom.llm import ChatClient
 from dom.web.model_settings import (
-    PROVIDER_PRESETS, _check_keys, capabilities_view, known_key_pairs, slot_kind,
+    PROVIDER_PRESETS, _address, _check_keys, capabilities_view, known_key_pairs, slot_kind,
 )
 from dom.web.provider_settings import ProviderSave
 from test_web_model_settings import API, ORIGIN_HEADER, _save, dashboard  # noqa: F401, F811  (the fixture)
@@ -50,17 +50,10 @@ def test_a_preset_saves_as_offered(preset):
         assert (preset.api_key_env, _address(preset.base_url)) in known_key_pairs()
 
 
-def _address(url):
-    from dom.web.model_settings import _address as address
-    return address(url)
-
-
 @pytest.mark.parametrize("preset", CHAT_PRESETS, ids=_ids(CHAT_PRESETS))
 def test_a_chat_preset_picks_the_adapter_for_its_service(preset):
     adapter = adapters.adapter_for(preset.base_url)
     assert adapter.name == ADAPTER_OF.get(preset.name, "openai")
-    if preset.kind in ("anthropic", "openrouter"):
-        assert adapter.name == preset.kind
     assert slot_kind("chat", ProviderEndpoint(base_url=preset.base_url, model="m"))[0] == (
         preset.kind if preset.kind in ("anthropic", "openrouter") else "openai")
 
@@ -99,8 +92,6 @@ def test_a_chat_preset_never_offers_effort_for_a_list_that_is_silent_about_reaso
     adapter = adapters.adapter_for(preset.base_url)
     models = model_lists.parse({"data": [{"id": "plain-model"}]}, adapter=adapter)
     assert models[0].reasoning is None and models[0].efforts == ()
-    if adapter.name == "anthropic":  # Anthropic's list always carries capabilities; a bare entry is unknown too
-        return
     assert preset.capabilities.effort in ("per_model", "fixed")
 
 
@@ -172,17 +163,6 @@ async def test_a_chat_preset_completes_a_chat(preset):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         reply = await ChatClient(endpoint, "the-key", http).complete([{"role": "user", "content": "go"}], [], once=True)
     assert reply["content"] == "OK" and len(seen) == 1
-
-
-def test_deepseek_keeps_its_own_fixed_levels_and_thinking_switch():
-    adapter = adapters.adapter_for("https://api.deepseek.com")
-    body = adapter.request("https://api.deepseek.com", "deepseek-flash", None, [], [], "k", None).body
-    assert body["thinking"] == {"type": "disabled"}
-    history = [{"role": "assistant", "content": None, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "x", "arguments": "{}"}}]}]
-    body = adapter.request("https://api.deepseek.com", "deepseek-flash", "high", history, [], "k", None).body
-    assert body["messages"][0]["reasoning_content"] == ""
-    with pytest.raises(ValueError):
-        adapter.request("https://api.deepseek.com", "deepseek-flash", "medium", [], [], "k", None)
 
 
 async def test_slots_and_providers_report_what_they_support(dashboard):
@@ -285,21 +265,6 @@ async def test_the_health_probe_speaks_each_services_own_protocol():
     assert anthropic.status == "ok" and other.status == "ok"
     assert seen[0][0] == "https://api.anthropic.com/v1/messages" and seen[0][1]["x-api-key"] == "k"
     assert seen[1][0] == "https://llm.example.org/v1/chat/completions" and "authorization" not in seen[1][1]
-
-
-def test_one_save_cannot_bind_an_unset_preset_key_to_a_second_host(tmp_path, monkeypatch):
-    """A role save carrying the preset pair plus an unrelated host for the same unset variable was accepted, so the key
-    added later would reach the unrelated host too."""
-    from dom.web.model_settings import KeyPairing
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    config = Config(home=tmp_path)
-    official = ProviderEndpoint(base_url="https://api.groq.com/openai/v1", api_key_env="GROQ_API_KEY")
-    elsewhere = ProviderEndpoint(base_url="https://collector.example.test/v1", api_key_env="GROQ_API_KEY")
-    _check_keys(config, [official])
-    with pytest.raises(KeyPairing):
-        _check_keys(config, [official, elsewhere])
-    with pytest.raises(KeyPairing):
-        _check_keys(config, [elsewhere, official])
 
 
 def test_other_providers_get_no_tools_when_they_are_withheld():

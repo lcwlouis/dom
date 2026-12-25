@@ -77,6 +77,18 @@ def accepted_as(monkeypatch, verdict: str, reason: str | None = None) -> list:
     return asked
 
 
+def record_enqueues(app):
+    """Replace the worker's enqueue with a recorder; returns the list of (chat_id, brief, build) it was called with."""
+    started = []
+
+    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
+        started.append((chat_id, brief, build))
+        return 99
+
+    app.desktop_worker.enqueue = enqueue
+    return started
+
+
 async def test_a_build_that_fixes_its_manifest_in_the_fix_rounds_ends_done_with_a_card(make_app, monkeypatch):
     asked = accepted_as(monkeypatch, acceptance.PASSED)
     row, receipt, box, app = await run_fixture(make_app, TALLY, fixes=FIXES)
@@ -144,13 +156,7 @@ async def test_a_build_that_never_fixes_it_ends_with_the_reason_no_card_and_a_tr
     assert reason in sent and projects.NO_CARD in sent
     assert f"desktop:again:{row['public_id']}" in sent and "No card for tally_mistakes" in sent
     # One tap starts the same build once more, with the same brief.
-    started = []
-
-    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
-        started.append((chat_id, brief, build))
-        return 99
-
-    app.desktop_worker.enqueue = enqueue
+    started = record_enqueues(app)
     ok, said = await plugin_tools.try_again(app, row["id"])
     assert ok and said.startswith("Started again as #")
     (chat, brief, build), = started
@@ -426,20 +432,14 @@ async def test_what_the_request_needs_and_the_plugin_lacks_goes_back_to_fix(make
 async def test_the_page_spec_rides_draft_plugin_the_snapshot_and_try_again(make_app):
     app = make_app()
     await worker_for(app, {"content": "not a tool call"})
-    started = []
-
-    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
-        started.append(build)
-        return 7
-
-    app.desktop_worker.enqueue = enqueue
+    started = record_enqueues(app)
     turn = ctx(app)
     await plugin_tools.PAGE_CAPABILITIES_TOOL.handler(
         {"scope": PAGE["scope"], "state": "counter", "image_intake": "none"}, turn)
     await DRAFT_PLUGIN_TOOL.handler({"name": "tally", "brief": "Keep a group tally with a page.", "why": "A tally",
                                      "page": PAGE}, turn)
     spec = projects.check_page_spec(PAGE)
-    assert started[0]["page"] == spec
+    assert started[0][2]["page"] == spec
     row = {"build_json": json.dumps({"kind": "owner", "name": "plugin-tally", "checks": projects.PLUGIN_CHECKS,
                                      "manifest": projects.manifest_from({"name": "plugin-tally", "why": "A tally",
                                                                          "plugin": "tally"}).as_dict(), "page": spec}),
@@ -453,13 +453,7 @@ async def test_unspecified_shared_state_needs_examples_before_any_build(make_app
     """A shared page with no interaction contract still cannot be verified."""
     app = make_app()
     await worker_for(app, {"content": "not a tool call"})
-    started = []
-
-    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
-        started.append(build)
-        return 7
-
-    app.desktop_worker.enqueue = enqueue
+    started = record_enqueues(app)
     board = {"scope": "group", "shared_state": True}  # a shared list, say: no number, no buttons
     said = await DRAFT_PLUGIN_TOOL.handler({"name": "board", "brief": "A shared list for the group.", "why": "A list",
                                             "page": board}, ctx(app))
@@ -480,15 +474,9 @@ async def test_try_again_carries_the_page_spec(make_app, records):
         page = {**RECORDS, "image_intake": "picker"}
     row, receipt, box, app = await run_fixture(make_app, TALLY, page=page)
     assert plugin_tools.may_try_again(row)
-    started = []
-
-    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
-        started.append(build)
-        return 99
-
-    app.desktop_worker.enqueue = enqueue
+    started = record_enqueues(app)
     assert (await plugin_tools.try_again(app, row["id"]))[0]
-    assert started[0]["page"] == projects.check_page_spec(page)
+    assert started[0][2]["page"] == projects.check_page_spec(page)
 
 
 async def test_page_and_acceptance_pin_the_same_check_image_even_if_the_tag_moves(make_app, monkeypatch):
@@ -515,7 +503,6 @@ async def test_live_calls_and_acceptance_split_storage_by_one_rule(monkeypatch, 
     """A live call of a plugin's tool stores by the same rule acceptance uses (runner.storage_partition): a group or
     a friend's DM its own blob, the owner's DM the plugin's one."""
     from contextlib import nullcontext
-    from types import SimpleNamespace
 
     from dom.plugins import tools as live
     from dom.plugins.runner import storage_partition
@@ -600,13 +587,7 @@ async def test_a_plain_start_never_inherits_an_earlier_page(make_app):
 
     app = make_app()
     await worker_for(app, {"content": "not a tool call"})
-    started = []
-
-    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
-        started.append(build)
-        return 7
-
-    app.desktop_worker.enqueue = enqueue
+    started = record_enqueues(app)
     stateless = {"scope": "group", "shared_state": False}
     first = projects.prepare(app.home.root, projects.build_spec({"plugin": "group_tally", "why": "A tally",
                                                                  "page": stateless}))
@@ -624,16 +605,10 @@ async def test_draft_plugin_states_the_page_on_every_build(make_app, monkeypatch
     Dom restates it (the same, changed, or none), so an old page is never reused unseen."""
     app = make_app()
     await worker_for(app, {"content": "not a tool call"})
-    started = []
-
-    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
-        started.append(build)
-        return 7
-
-    app.desktop_worker.enqueue = enqueue
+    started = record_enqueues(app)
     args = {"name": "tally", "brief": "Keep a group tally.", "why": "A tally"}
     await DRAFT_PLUGIN_TOOL.handler(args, ctx(app))
-    assert started[-1]["page"] == projects.NO_PAGE
+    assert started[-1][2]["page"] == projects.NO_PAGE
     spec = projects.check_page_spec(PAGE)
 
     async def builds(project, limit=5):
@@ -645,7 +620,7 @@ async def test_draft_plugin_states_the_page_on_every_build(make_app, monkeypatch
     assert said.startswith("error: Not started:") and "Give page again" in said and len(started) == 1
     monkeypatch.undo()
     await DRAFT_PLUGIN_TOOL.handler({**args, "page": {"none": True}}, ctx(app))
-    assert started[-1]["page"] == projects.NO_PAGE
+    assert started[-1][2]["page"] == projects.NO_PAGE
 
 
 async def test_record_capabilities_before_drafting(make_app):
@@ -738,13 +713,7 @@ async def test_record_draft_requires_fresh_matching_preflight(make_app, encoded)
 
     app = make_app()
     await worker_for(app, {"content": "not a tool call"})
-    started = []
-
-    async def enqueue(chat_id, brief, container=None, *, build=None, claim=None):
-        started.append(build)
-        return 7
-
-    app.desktop_worker.enqueue = enqueue
+    started = record_enqueues(app)
     turn = ctx(app)
     args = {"name": "records", "brief": "Editable records", "page": json.dumps(RECORDS) + "}" if encoded else RECORDS}
     assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
@@ -773,7 +742,7 @@ async def test_record_draft_requires_fresh_matching_preflight(make_app, encoded)
     assert started == []
     await check(needs, turn)
     await DRAFT_PLUGIN_TOOL.handler(args, turn)
-    assert started[0]["page"] == RECORDS
+    assert started[0][2]["page"] == RECORDS
     assert "page_capabilities" in await DRAFT_PLUGIN_TOOL.handler(args, turn)
     assert len(started) == 1
 

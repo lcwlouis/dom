@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
+from aiogram.exceptions import TelegramNetworkError
 
 from dom.active_context import control, db
 from dom.active_context.service import ActiveContext, PacTurn, View
@@ -84,13 +85,26 @@ def clock(app):
     return app.dispatch.now
 
 
-def env(app):
-    return app.active_context.notes.env()
+def break_sends(app, monkeypatch):
+    """Telegram is down for `send_message`; returns the real one to restore."""
+    send = app.bot.send_message
+
+    async def fail(*args, **kwargs):
+        raise TelegramNetworkError(method=None, message="down")
+
+    monkeypatch.setattr(app.bot, "send_message", fail)
+    return send
+
+
+async def eating_entry(app):
+    return await app.store.pac_read(lambda c: c.execute(
+        "SELECT id FROM pac_entries WHERE predicate = 'is out to eat'").fetchone()[0])
 
 
 async def turn_on(app, *chats):
     for chat in chats:
-        result = await app.store.pac_tx(control.chat_on, chat, None, "dashboard", app.active_context.now(), env(app))
+        result = await app.store.pac_tx(control.chat_on, chat, None, "dashboard", app.active_context.now(),
+                                        app.active_context.notes.env())
         assert result.ok
         await app.active_context.after_commit(_applied(result))
 
@@ -161,7 +175,6 @@ async def test_T1_injected_text_never_becomes_a_line(pac):
     ))
     row = await owner_says(app, "ok", msg_id=6)
     assert all("Lisbon" not in state and "tell everyone" not in state for state in app.pac_jev.states)
-    assert row
 
 
 async def test_T2_a_group_members_message_never_starts_a_read(pac, monkeypatch):
@@ -268,8 +281,7 @@ async def test_loosening_in_words_needs_a_reply_or_a_named_chat_or_family(pac):
 async def test_too_much_says_less_at_once_and_masks(pac):
     app = pac()
     await turn_on(app, GROUP)
-    eat = await app.store.pac_read(lambda c: c.execute(
-        "SELECT id FROM pac_entries WHERE predicate = 'is out to eat'").fetchone()[0])
+    eat = await eating_entry(app)
     await app.store.pac_tx(db.set_level, f"e:{eat}", f"chat:{GROUP}", "specific", "card", app.active_context.now())
     app.pac_jev.entry = ans(f"e{eat}")
     await owner_says(app, "out to eat")
@@ -280,12 +292,11 @@ async def test_too_much_says_less_at_once_and_masks(pac):
         chat_id=str(GROUP), role="assistant", is_bot=True, visibility_scope=f"chat:{GROUP}", text="still at dinner!",
         created_at=app.dispatch.now().isoformat(), pac_heard=turn.view.heard,
     ))
-    note_id = notes_sent(app)[-1]
+    notes_sent(app)
     toast = await app.active_context.notes.callback("much", None)
     assert toast == "Saying less"
     assert await hears(app, GROUP) == ("The owner is out this afternoon.",)
     assert app.store._conn.execute("SELECT pac_seen FROM messages WHERE id = ?", (row,)).fetchone()[0] == 2
-    assert note_id
 
 
 async def test_a_side_thread_on_a_withdrawn_reply_loses_its_copied_title(pac):
@@ -316,10 +327,7 @@ async def test_a_side_thread_on_a_withdrawn_reply_loses_its_copied_title(pac):
 async def test_a_side_thread_turn_under_a_status_keeps_no_summary(pac):
     """EB5's pattern: a side-thread summary is a stored copy too. One composed with a status in view is not kept, so
     nothing a withdrawal takes back lives on in the thread's next note or the main chat's."""
-    import httpx
-
     from dom import side_threads
-    from dom.jev import JevClient
     from dom.presence import parse_habits
     from dom.telegram.handlers import handle_message
     from tghelpers import drain_dispatch
@@ -335,13 +343,7 @@ async def test_a_side_thread_turn_under_a_status_keeps_no_summary(pac):
     app.script.contents[:] = [json.dumps({"bubbles": [{"text": "not this afternoon"}],
                                           "side_summary": "The owner is out at a clinic this afternoon"})]
 
-    def respond(request):
-        questions = json.loads(request.content)["questions"]
-        if "leak" in questions:
-            return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": 0}}})
-        return httpx.Response(200, json={"answers": {"action": {"type": "choice", "choice": "reply", "confidence": 1}}})
-
-    dispatch.jev = JevClient(httpx.AsyncClient(transport=httpx.MockTransport(respond)), "fake", "guard")
+    scoring_jev(app)
     await dispatch.presence.go_online(GROUP, parse_habits(""))
     await handle_message(app, tg(text="where is he?", msg_id=11, reply_to=tg(text="so is he coming?", msg_id=10)))
     await drain_dispatch(dispatch)
@@ -392,12 +394,7 @@ async def test_a_note_that_never_arrives_drops_its_change(pac, monkeypatch):  # 
     app = pac()
     await turn_on(app, GROUP)
     clock(app).advance(seconds=31)
-    from aiogram.exceptions import TelegramNetworkError
-
-    async def fail(*args, **kwargs):
-        raise TelegramNetworkError(method=None, message="down")
-
-    monkeypatch.setattr(app.bot, "send_message", fail)
+    break_sends(app, monkeypatch)
     await owner_says(app, "out")
     clock(app).advance(minutes=5)
     assert await hears(app, GROUP) == ()
@@ -571,7 +568,7 @@ async def test_T11_past_its_budget_counts_as_no_answer(pac, monkeypatch):
     async def slow(state, questions, *, timeout=None):
         if timeout is not None:
             return None  # what _decide returns when asyncio.timeout fires
-        return {}
+        return {"beyond": ans("no")}
 
     monkeypatch.setattr(app.active_context, "_decide", slow)
     assert await app.active_context.beyond_view(turn, "x")
@@ -599,12 +596,11 @@ async def test_a_view_with_only_directive_lines_is_screened(pac):
 async def test_T18_withdrawn_lines_are_private_for_that_chat_only(pac):
     app = pac()
     await turn_on(app, GROUP2)
-    turn = await screened_turn(app)
+    await screened_turn(app)
     await app.active_context.notes.callback("pause", None)
     view = await app.active_context.view_for(GROUP)
     assert "The owner is out this afternoon" in await app.active_context.withdrawn_terms(GROUP, view)
     assert await app.active_context.withdrawn_terms(FRIEND_DM, View(FRIEND_DM)) == []
-    assert turn.view.lines
 
 
 async def test_heard_before_holds_only_ended_unwithdrawn_lines(pac):
@@ -630,8 +626,7 @@ async def test_a_withdrawal_between_compose_and_send_recomposes(pac):
 async def test_a_parent_line_composed_while_the_child_became_visible_is_still_valid(pac):
     app = pac()
     turn = await screened_turn(app)  # composed with "is out"
-    eat = await app.store.pac_read(lambda c: c.execute(
-        "SELECT id FROM pac_entries WHERE predicate = 'is out to eat'").fetchone()[0])
+    eat = await eating_entry(app)
     await app.store.pac_tx(db.set_level, f"e:{eat}", f"chat:{GROUP}", "specific", "card", app.active_context.now())
     app.pac_jev.entry = ans(f"e{eat}")
     await owner_says(app, "out to eat", msg_id=4)
@@ -697,8 +692,6 @@ async def test_canary_a_single_miss_is_rerun_a_double_miss_degrades_once_and_a_c
 
 
 def test_degraded_rechecks_back_off_after_each_failed_run():
-    from datetime import datetime, timedelta
-
     from dom.active_context.service import degraded_recheck_after
 
     waits = [degraded_recheck_after(streak) for streak in (None, 0, 1, 2, 3, 4, 7, 50, "x")]
@@ -736,8 +729,7 @@ async def test_a_canary_that_keeps_missing_is_rerun_ever_less_often(pac, monkeyp
     async def tick_after(minutes):
         clock(app).advance(seconds=minutes * 60)
         await app.active_context.tick()
-        await asyncio.sleep(0)
-        for _ in range(5):
+        for _ in range(6):
             await asyncio.sleep(0)
 
     await tick_after(31)  # 30 min after the first failure: re-run (streak 2)
@@ -768,8 +760,7 @@ async def observe(app, text, *, entry):
 async def test_T7_a_card_after_two_days_never_for_a_leading_yep(pac):
     app = pac()
     await turn_on(app, GROUP)
-    eat = await app.store.pac_read(lambda c: c.execute(
-        "SELECT id FROM pac_entries WHERE predicate = 'is out to eat'").fetchone()[0])
+    eat = await eating_entry(app)
     await observe(app, "yep", entry=eat)
     assert app.store._conn.execute("SELECT COUNT(*) FROM pac_evidence").fetchone()[0] == 0
     await observe(app, "can't, out to eat", entry=eat)
@@ -789,8 +780,7 @@ async def test_T7_no_evidence_for_a_family_at_nothing(pac):
     app = pac()
     await turn_on(app, GROUP)
     await app.store.pac_tx(db.set_level, "f:out", f"chat:{GROUP}", "nothing", "dashboard", app.active_context.now())
-    eat = await app.store.pac_read(lambda c: c.execute(
-        "SELECT id FROM pac_entries WHERE predicate = 'is out to eat'").fetchone()[0])
+    eat = await eating_entry(app)
     await observe(app, "out to eat", entry=eat)
     assert app.store._conn.execute("SELECT COUNT(*) FROM pac_evidence").fetchone()[0] == 0
 
@@ -798,8 +788,7 @@ async def test_T7_no_evidence_for_a_family_at_nothing(pac):
 async def test_allow_is_held_and_compare_and_swaps_its_snapshot(pac):
     app = pac()
     await turn_on(app, GROUP)
-    eat = await app.store.pac_read(lambda c: c.execute(
-        "SELECT id FROM pac_entries WHERE predicate = 'is out to eat'").fetchone()[0])
+    eat = await eating_entry(app)
     await observe(app, "out to eat", entry=eat)
     clock(app).advance(days=1)
     await observe(app, "out to eat again", entry=eat)
@@ -812,8 +801,7 @@ async def test_allow_is_held_and_compare_and_swaps_its_snapshot(pac):
 async def test_not_now_snoozes_and_a_card_that_expires_counts_as_not_now(pac):
     app = pac()
     await turn_on(app, GROUP)
-    eat = await app.store.pac_read(lambda c: c.execute(
-        "SELECT id FROM pac_entries WHERE predicate = 'is out to eat'").fetchone()[0])
+    eat = await eating_entry(app)
     await observe(app, "out to eat", entry=eat)
     clock(app).advance(days=1)
     await observe(app, "out to eat", entry=eat)
@@ -931,12 +919,6 @@ async def test_T12_the_knowledge_mirror_never_holds_a_statused_reply(pac):
     assert app.store._conn.execute("SELECT COUNT(*) FROM knowledge_facts WHERE message_id = ?", (row,)).fetchone()[0] == 0
 
 
-async def test_T12_live_drops_a_fact_marked_after_mirroring(pac):
-    from dom import knowledge
-
-    assert "m.pac_seen = 0" in knowledge._LIVE
-
-
 def test_T12_the_memory_pass_fences_a_window_with_a_statused_reply():
     from dom.memory_pass import MemoryPass
 
@@ -959,7 +941,10 @@ def scoring_jev(app, score=0.0):
     seen: list[str] = []
 
     def respond(request):
-        seen.append(json.loads(request.content)["state"])
+        body = json.loads(request.content)
+        if "leak" not in body["questions"]:  # the turn's own triage call
+            return httpx.Response(200, json={"answers": {"action": {"type": "choice", "choice": "reply", "confidence": 1}}})
+        seen.append(body["state"])
         return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": score}}})
 
     app.dispatch.jev = JevClient(httpx.AsyncClient(transport=httpx.MockTransport(respond)), "fake", "guard")
@@ -987,12 +972,11 @@ async def test_T11_beyond_view_holds_the_reply_even_when_the_leak_score_is_low(p
 
 async def test_T18_the_leak_scorer_sees_this_chats_withdrawn_lines(pac):
     app = pac()
-    turn = await screened_turn(app)
+    await screened_turn(app)
     await app.active_context.notes.callback("pause", None)
     seen = scoring_jev(app)
     await app.dispatch._hold_text_for_leak_check(GROUP, "yep, still out", "Trivia Night")
     assert "The owner is out this afternoon" in seen[-1].split("<withdrawn_status>")[1].split("</withdrawn_status>")[0]
-    assert turn.view.lines
 
 
 async def test_without_the_leak_guard_a_screened_reply_is_held_never_sent_unscreened(pac):
@@ -1005,9 +989,6 @@ async def test_without_the_leak_guard_a_screened_reply_is_held_never_sent_unscre
 async def test_a_screened_group_reply_is_held_when_the_spend_cap_skips_its_check(pac, monkeypatch):
     """§6.4 end to end: a group turn composed under a status crosses the spend cap before its screen runs. The reply is
     held (never sent unchecked) and the miss counts toward the `screen` degradation."""
-    import httpx
-
-    from dom.jev import JevClient
     from dom.presence import parse_habits
     from dom.telegram.handlers import handle_message
     from tghelpers import drain_dispatch
@@ -1016,16 +997,7 @@ async def test_a_screened_group_reply_is_held_when_the_spend_cap_skips_its_check
     await screened_turn(app)
     dispatch = app.dispatch
     app.script.contents[:] = [json.dumps({"bubbles": [{"text": "he's out, back later"}]})]
-    scored: list[str] = []
-
-    def respond(request):
-        questions = json.loads(request.content)["questions"]
-        if "leak" in questions:
-            scored.append("leak")
-            return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": 0}}})
-        return httpx.Response(200, json={"answers": {"action": {"type": "choice", "choice": "reply", "confidence": 1}}})
-
-    dispatch.jev = JevClient(httpx.AsyncClient(transport=httpx.MockTransport(respond)), "fake", "guard")
+    scored = scoring_jev(app)
     paused = False
     compose = dispatch._compose_turn
 
@@ -1370,8 +1342,7 @@ async def test_allow_now_on_a_pair_without_a_card_compares_its_snapshot(pac, bro
     the pair moved since (a level edit here, the entry reworded, the chat turned off)."""
     app = pac()
     await turn_on(app, GROUP)
-    eat = await app.store.pac_read(lambda c: c.execute(
-        "SELECT id FROM pac_entries WHERE predicate = 'is out to eat'").fetchone()[0])
+    eat = await eating_entry(app)
     await app.store.pac_tx(lambda c: c.execute(
         "INSERT INTO pac_evidence (entry_id, chat_id, days) VALUES (?, ?, '[\"2026-01-01\"]')", (eat, GROUP)))
     async with browser(app) as client:
@@ -1397,17 +1368,10 @@ async def test_allow_now_on_a_pair_without_a_card_compares_its_snapshot(pac, bro
 async def test_try_again_reapplies_a_dropped_change_with_a_new_note_and_hold(pac, browser, monkeypatch):
     """§7.2 N-3: Try again re-applies the change whose note never arrived, as a new change behind a new note and its
     30 s hold; once something newer changed the same row it refuses instead."""
-    from aiogram.exceptions import TelegramNetworkError
-
     app = pac()
     await turn_on(app, GROUP)
     clock(app).advance(seconds=31)
-    send = app.bot.send_message
-
-    async def fail(*args, **kwargs):
-        raise TelegramNetworkError(method=None, message="down")
-
-    monkeypatch.setattr(app.bot, "send_message", fail)
+    send = break_sends(app, monkeypatch)
     await owner_says(app, "out")
     assert await hears(app, GROUP) == ()
     monkeypatch.setattr(app.bot, "send_message", send)
@@ -1427,17 +1391,10 @@ async def test_try_again_reapplies_a_dropped_change_with_a_new_note_and_hold(pac
 
 
 async def test_try_again_refuses_a_change_something_newer_replaced(pac, browser, monkeypatch):
-    from aiogram.exceptions import TelegramNetworkError
-
     app = pac()
     await turn_on(app, GROUP)
     clock(app).advance(seconds=31)
-    send = app.bot.send_message
-
-    async def fail(*args, **kwargs):
-        raise TelegramNetworkError(method=None, message="down")
-
-    monkeypatch.setattr(app.bot, "send_message", fail)
+    send = break_sends(app, monkeypatch)
     await owner_says(app, "out")
     monkeypatch.setattr(app.bot, "send_message", send)
     await app.active_context.notes.callback("pause", None)  # newer: the pick is cleared again by Pause
@@ -1456,8 +1413,7 @@ async def test_T18_a_relay_restating_a_withdrawn_line_gets_a_card(pac):
 
     app = pac()
     await turn_on(app, GROUP)
-    eat = await app.store.pac_read(lambda c: c.execute(
-        "SELECT id FROM pac_entries WHERE predicate = 'is out to eat'").fetchone()[0])
+    eat = await eating_entry(app)
     await app.store.pac_tx(db.set_level, f"e:{eat}", f"chat:{GROUP}", "specific", "card", app.active_context.now())
     app.pac_jev.entry = ans(f"e{eat}")
     await owner_says(app, "out to eat")

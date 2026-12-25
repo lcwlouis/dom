@@ -7,12 +7,15 @@ import tarfile
 
 import pytest
 
-from dom import backup, workspace
+from dom import backup, dispatch, workspace
 from dom.files_tools import OWNER_FILES_TOOL, SHARED_FILES_TOOL
 from dom.config import WorkspaceConfig
+from dom.telegram.handlers import handle_message
 from dom.workspace import Tree, WorkspaceError, ensure_workspace
-from test_workspace import ctx, shared_home
-from tghelpers import FRIEND, GROUP, OWNER
+from test_turn_effects import sent_texts
+from test_usage import online
+from test_workspace import ctx, document, serve_document, shared_home, stored_media
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
 
 
 @pytest.fixture
@@ -284,8 +287,7 @@ def pathological(kind):
         filter_ = b""
     else:
         packer = zlib.compressobj()
-        chunks = [packer.compress(b"BT " + b" " * 1_000_000) for _ in range(1)]
-        chunks += [packer.compress(b" " * 1_000_000) for _ in range(300)]
+        chunks = [packer.compress(b"BT " + b" " * 1_000_000), *(packer.compress(b" " * 1_000_000) for _ in range(300))]
         chunks.append(packer.flush())
         compressed = b"".join(chunks)
         filter_ = b"/Filter/FlateDecode"
@@ -504,16 +506,12 @@ async def start_sandbox(tmp_path, docker, name="default"):
     return sandbox, config
 
 
-def run_calls(docker):
-    return [call for call in docker.started()]
-
-
 async def test_the_workspace_is_mounted_when_the_containers_user_owns_the_folder(tmp_path):
     from test_desktop_sandbox import FakeDocker
 
     docker = FakeDocker()
     sandbox, config = await start_sandbox(tmp_path, docker)
-    started = run_calls(docker)[0]
+    started = docker.started()[0]
     assert f"{(tmp_path / 'home' / 'workspace').resolve()}:/workspace" in started and sandbox.workspace_mounted
     assert workspace.mount_problem(config.home) is None
     assert ((tmp_path / "home" / "workspace").stat().st_mode & 0o777) == 0o700  # still owner-only
@@ -532,7 +530,7 @@ async def test_an_unusable_mount_is_left_out_and_explained(tmp_path, caplog, pro
     docker = FakeDocker()
     docker.workspace_probe = probe
     sandbox, config = await start_sandbox(tmp_path, docker)
-    started = run_calls(docker)[0]
+    started = docker.started()[0]
     assert not any(":/workspace" in part for part in started) and not sandbox.workspace_mounted
     assert sandbox.status() == "ready"  # the desktop still works, without the workspace
     problem = workspace.mount_problem(config.home)
@@ -577,7 +575,7 @@ async def test_the_self_directed_container_never_gets_the_workspace(tmp_path):
     sandbox, config = await start_sandbox(tmp_path, docker, name=SELF_WORK)
     probes = [call for call in docker.calls if "--entrypoint" in call]
     assert len(probes) == 1 and not any(":/workspace" in part for part in probes[0])
-    assert not any(":/workspace" in part for part in run_calls(docker)[0]) and not sandbox.workspace_mounted
+    assert not any(":/workspace" in part for part in docker.started()[0]) and not sandbox.workspace_mounted
     await sandbox.close()
 
 
@@ -612,16 +610,7 @@ def slow_document(app, monkeypatch, gate):
     monkeypatch.setattr(app.bot, "download", download, raising=False)
 
 
-def sent_texts(app, chat=OWNER):
-    return [call[2] for call in app.bot.of("send", chat)]
-
-
 async def test_a_turn_with_a_document_waits_for_it_longer_than_other_media(make_app, monkeypatch):
-    from dom import dispatch
-    from test_workspace import document
-    from test_usage import online
-    from dom.telegram.handlers import handle_message
-    from tghelpers import drain_dispatch, tg
 
     app = make_app()
     monkeypatch.setattr(dispatch, "MEDIA_WAIT_SECONDS", 0.05)  # a photo would be given up on by now
@@ -663,13 +652,15 @@ def read_the_file_on_the_second_turn(app, monkeypatch, path="inbox/plan.txt"):
     monkeypatch.setattr(ModelScript, "__call__", respond)
 
 
-async def test_a_document_still_arriving_is_said_so_and_when_it_lands_dom_takes_a_real_turn_once(make_app, monkeypatch):
-    from dom import dispatch
-    from test_workspace import document, stored_media
-    from test_usage import online
-    from dom.telegram.handlers import handle_message
-    from tghelpers import drain_dispatch, tg
+async def first_request(app):
+    for _ in range(200):
+        if app.script.requests:
+            break
+        await asyncio.sleep(0.01)
 
+
+
+async def test_a_document_still_arriving_is_said_so_and_when_it_lands_dom_takes_a_real_turn_once(make_app, monkeypatch):
     app = make_app()
     monkeypatch.setattr(dispatch, "DOCUMENT_WAIT_SECONDS", 0.05)
     gate = asyncio.Event()
@@ -677,10 +668,7 @@ async def test_a_document_still_arriving_is_said_so_and_when_it_lands_dom_takes_
     read_the_file_on_the_second_turn(app, monkeypatch)
     await online(app, OWNER)
     await handle_message(app, tg(OWNER, OWNER, text=None, caption="answer the questions in this", document=document("plan.txt")))
-    for _ in range(200):  # the turn goes ahead without the file, then waits for its slot
-        if app.script.requests:
-            break
-        await asyncio.sleep(0.01)
+    await first_request(app)  # the turn goes ahead without the file, then waits for its slot
     assert "the file is still arriving" in json_prompt(app)
     assert len(app.script.requests) == 1
     gate.set()
@@ -701,12 +689,6 @@ async def test_a_document_still_arriving_is_said_so_and_when_it_lands_dom_takes_
 
 
 async def test_a_turn_that_already_had_the_file_means_no_late_turn(make_app, monkeypatch):
-    from dom import dispatch
-    from test_workspace import document
-    from test_usage import online
-    from dom.telegram.handlers import handle_message
-    from tghelpers import drain_dispatch, tg
-
     app = make_app()
     monkeypatch.setattr(dispatch, "DOCUMENT_WAIT_SECONDS", 0.05)
     gate = asyncio.Event()
@@ -733,12 +715,6 @@ async def test_a_turn_that_already_had_the_file_means_no_late_turn(make_app, mon
 
 
 async def test_the_late_turn_keeps_the_topic_and_the_chats_scope(make_app, monkeypatch):
-    from dom import dispatch
-    from test_workspace import document
-    from dom.telegram.handlers import handle_message
-    from tghelpers import drain_dispatch, tg
-    from test_usage import online
-
     app = make_app()
     app.config = app.config.model_copy(update={"workspace": WorkspaceConfig(share_with_chats=True)})
     monkeypatch.setattr(dispatch, "DOCUMENT_WAIT_SECONDS", 0.05)
@@ -749,10 +725,7 @@ async def test_the_late_turn_keeps_the_topic_and_the_chats_scope(make_app, monke
     message = tg(GROUP, FRIEND, text=None, caption="@dombot answer the questions in this", document=document("plan.txt"),
                  chat_type="supergroup", is_topic_message=True, message_thread_id=7)
     await handle_message(app, message)
-    for _ in range(200):
-        if app.script.requests:
-            break
-        await asyncio.sleep(0.01)
+    await first_request(app)
     gate.set()
     await drain_dispatch(app.dispatch)
     assert len(app.script.requests) == 3
@@ -766,11 +739,6 @@ async def test_the_late_turn_keeps_the_topic_and_the_chats_scope(make_app, monke
 
 
 async def test_a_document_that_lands_before_the_turn_needs_no_follow_up(make_app, monkeypatch):
-    from test_workspace import document, serve_document
-    from test_usage import online
-    from dom.telegram.handlers import handle_message
-    from tghelpers import drain_dispatch, tg
-
     app = make_app()
     serve_document(app, monkeypatch)
     await online(app, OWNER)
@@ -782,12 +750,6 @@ async def test_a_document_that_lands_before_the_turn_needs_no_follow_up(make_app
 
 
 async def test_a_document_that_never_lands_gets_no_follow_up(make_app, monkeypatch):
-    from dom import dispatch
-    from test_workspace import document
-    from test_usage import online
-    from dom.telegram.handlers import handle_message
-    from tghelpers import drain_dispatch, tg
-
     app = make_app()
     monkeypatch.setattr(dispatch, "DOCUMENT_WAIT_SECONDS", 0.05)
     gate = asyncio.Event()
@@ -799,10 +761,7 @@ async def test_a_document_that_never_lands_gets_no_follow_up(make_app, monkeypat
     monkeypatch.setattr(app.bot, "download", broken, raising=False)
     await online(app, OWNER)
     await handle_message(app, tg(OWNER, OWNER, text=None, document=document("plan.txt")))
-    for _ in range(200):
-        if app.script.requests:
-            break
-        await asyncio.sleep(0.01)
+    await first_request(app)
     gate.set()
     await drain_dispatch(app.dispatch)
     assert len(app.script.requests) == 1  # nothing to read, so nothing to follow up on

@@ -13,17 +13,13 @@ from aiogram.types import Chat, ForumTopicCreated, Message, User
 
 from dom import side_threads
 from dom.models import StoredMessage
-from dom.presence import parse_habits
 from dom.telegram.handlers import handle_edited_message, handle_message
+from test_side_threads import _note
+from test_tracer import online
 from tghelpers import BOT_USER, GROUP, NOW, OWNER, drain_dispatch, tg, turn_requests
 
 SIDE = json.dumps({"bubbles": [{"text": "Rosa's does 8pm"}], "side_summary": "Rosa's at 8pm, Sam to confirm"})
 MAIN = json.dumps({"bubbles": [{"text": "sure"}]})
-
-
-async def _online(app, *chats):
-    for chat in chats:
-        await app.dispatch.presence.go_online(chat, parse_habits(""))
 
 
 async def _record(app, chat_id: int, text: str, msg_id: int, *, role: str = "user", thread_id: int | None = None,
@@ -40,21 +36,9 @@ def _at(app, message: Message) -> Message:
     return message.model_copy(update={"date": app.dispatch.now()})
 
 
-def _note(request: dict) -> str:
-    parts = []
-    for message in request["messages"]:
-        content = message["content"]
-        parts.extend([content] if isinstance(content, str) else [part.get("text", "") for part in content])
-    return "\n".join(parts)
-
-
-def _sends(app) -> list[tuple]:
-    return [call for call in app.bot.calls if call[0] == "send"]
-
-
 async def test_side_as_a_reply_starts_a_reply_chain_that_later_replies_join(make_app):
     app = make_app(contents=[SIDE, MAIN, MAIN])
-    await _online(app, OWNER)
+    await online(app, OWNER)
     await _record(app, OWNER, "where should we eat friday", 10)
     anchor = tg(OWNER, OWNER, "where should we eat friday", msg_id=10)
     await handle_message(app, _at(app, tg(OWNER, OWNER, "/side what about Rosa's", msg_id=20, reply_to=anchor)))
@@ -68,7 +52,7 @@ async def test_side_as_a_reply_starts_a_reply_chain_that_later_replies_join(make
     [request] = turn_requests(app)
     assert "This is a side thread here" in _note(request)
     # Dom's first bubble replies to the message it answers, and Telegram never hears a thread id.
-    [answer] = _sends(app)
+    [answer] = app.bot.of("send")
     assert answer[3]["reply_parameters"].message_id == 20 and answer[3].get("message_thread_id") is None
     assert (await side_threads.find(app.store, OWNER, -1)).summary == "Rosa's at 8pm, Sam to confirm"
 
@@ -93,10 +77,10 @@ async def test_side_as_a_reply_starts_a_reply_chain_that_later_replies_join(make
 async def test_side_needs_a_reply_and_a_forum_is_told_topics_are_the_way(make_app):
     app = make_app()
     await app.store.set_chat_auth_status(GROUP, "approved", title="Crew")
-    await _online(app, OWNER, GROUP)
+    await online(app, OWNER, GROUP)
     await handle_message(app, _at(app, tg(OWNER, OWNER, "/side", msg_id=5)))
     await drain_dispatch(app.dispatch)
-    [explained] = _sends(app)
+    [explained] = app.bot.of("send")
     assert "Reply to a message with /side" in explained[2] and explained[1] == OWNER
 
     forum = Chat(id=GROUP, type="supergroup", title="Crew", is_forum=True)
@@ -107,7 +91,7 @@ async def test_side_needs_a_reply_and_a_forum_is_told_topics_are_the_way(make_ap
     )
     await handle_message(app, side)
     await drain_dispatch(app.dispatch)
-    refused = _sends(app)[-1]
+    refused = app.bot.of("send")[-1]
     assert refused[1] == GROUP and "topic" in refused[2].lower()
     assert refused[3]["reply_parameters"].message_id == 41
     assert await side_threads.listed(app.store, GROUP) == [] and await side_threads.listed(app.store, OWNER) == []
@@ -117,7 +101,7 @@ async def test_side_needs_a_reply_and_a_forum_is_told_topics_are_the_way(make_ap
 async def test_with_topic_mode_on_side_opens_a_topic_named_after_the_message(make_app):
     app = make_app(contents=[SIDE])
     app.bot_topics = True
-    await _online(app, OWNER)
+    await online(app, OWNER)
     await _record(app, OWNER, "where should we eat friday", 10)
     anchor = tg(OWNER, OWNER, "where should we eat friday", msg_id=10)
     await handle_message(app, _at(app, tg(OWNER, OWNER, "/side what about Rosa's", msg_id=20, reply_to=anchor)))
@@ -128,7 +112,7 @@ async def test_with_topic_mode_on_side_opens_a_topic_named_after_the_message(mak
     [thread] = await side_threads.listed(app.store, OWNER)
     topic_id = thread["thread_id"]
     assert topic_id > 0 and thread["kind"] == "topic" and thread["anchor_msg_id"] == 10
-    quote, answer = _sends(app)
+    quote, answer = app.bot.of("send")
     assert quote[3]["message_thread_id"] == topic_id and "where should we eat friday" in quote[2]
     assert answer[3]["message_thread_id"] == topic_id and answer[2] == "Rosa's does 8pm"
     assert (await app.store.get_message(OWNER, 20)).thread_id == topic_id
@@ -138,7 +122,7 @@ async def test_when_telegram_refuses_the_topic_side_falls_back_to_a_reply_chain(
     app = make_app(contents=[SIDE])
     app.bot_topics = True
     app.bot.topic_error = TelegramBadRequest(CreateForumTopic(chat_id=OWNER, name="x"), "topics are off")
-    await _online(app, OWNER)
+    await online(app, OWNER)
     await _record(app, OWNER, "where should we eat friday", 10)
     anchor = tg(OWNER, OWNER, "where should we eat friday", msg_id=10)
     await handle_message(app, _at(app, tg(OWNER, OWNER, "/side hmm", msg_id=20, reply_to=anchor)))
@@ -149,7 +133,7 @@ async def test_when_telegram_refuses_the_topic_side_falls_back_to_a_reply_chain(
 
 async def test_a_topic_opened_in_a_private_chat_is_a_side_thread(make_app):
     app = make_app(contents=[MAIN])
-    await _online(app, OWNER)
+    await online(app, OWNER)
     chat = Chat(id=OWNER, type="private")
     owner = User(id=OWNER, is_bot=False, first_name="Owner")
     created = Message(
@@ -168,7 +152,7 @@ async def test_a_topic_opened_in_a_private_chat_is_a_side_thread(make_app):
     assert thread["anchor_msg_id"] is None and thread["origin"] == "telegram"
     [request] = turn_requests(app)
     assert "This is a side thread here" in _note(request)
-    [answer] = _sends(app)
+    [answer] = app.bot.of("send")
     assert answer[3]["message_thread_id"] == 50
 
 
@@ -199,7 +183,7 @@ async def test_a_groups_side_summary_passes_the_elsewhere_fact_filter(make_app):
     })
     app = make_app(contents=[quoting])
     await app.store.set_chat_auth_status(GROUP, "approved", title="Crew")
-    await _online(app, GROUP)
+    await online(app, GROUP)
     await _record(app, GROUP, "who's in for friday", 30)
     anchor = tg(GROUP, text="who's in for friday", msg_id=30)
     side = tg(GROUP, text="/side we will meet at the old harbour cafe on friday", msg_id=31, reply_to=anchor)
@@ -216,7 +200,7 @@ async def test_the_dashboard_writes_into_a_dm_topic_with_its_thread_id(make_app)
     app = make_app(contents=[MAIN])
     await side_threads.create(app.store, OWNER, title="Trip", origin="telegram", thread_id=50)
     outcome = await talk.send_from_dashboard(app, "and hotels?", thread=50)
-    mirror = next(call for call in _sends(app) if call[2].startswith("🖥"))
+    mirror = next(call for call in app.bot.of("send") if call[2].startswith("🖥"))
     assert mirror[3]["message_thread_id"] == 50 and outcome.thread == 50
     assert (await app.store.get_message(OWNER, outcome.msg_id)).thread_id == 50
 
@@ -233,7 +217,7 @@ async def test_media_dom_sent_before_made_was_recorded_is_never_named_after_its_
 
 async def test_a_replayed_side_update_starts_one_thread(make_app):
     app = make_app(contents=[SIDE, MAIN])
-    await _online(app, OWNER)
+    await online(app, OWNER)
     await _record(app, OWNER, "where should we eat friday", 10)
     anchor = tg(OWNER, OWNER, "where should we eat friday", msg_id=10)
     update = _at(app, tg(OWNER, OWNER, "/side what about Rosa's", msg_id=20, reply_to=anchor))
@@ -246,7 +230,7 @@ async def test_a_replayed_side_update_starts_one_thread(make_app):
 
 async def test_editing_a_side_message_keeps_its_thread_and_drops_the_command(make_app):
     app = make_app(contents=[SIDE, MAIN, MAIN])
-    await _online(app, OWNER)
+    await online(app, OWNER)
     await _record(app, OWNER, "where should we eat friday", 10)
     anchor = tg(OWNER, OWNER, "where should we eat friday", msg_id=10)
     side = _at(app, tg(OWNER, OWNER, "/side what about Rosa's", msg_id=20, reply_to=anchor))
@@ -263,7 +247,7 @@ async def test_editing_a_side_message_keeps_its_thread_and_drops_the_command(mak
 async def test_editing_a_refused_side_never_puts_it_in_the_main_chat(make_app):
     app = make_app()
     await app.store.set_chat_auth_status(GROUP, "approved", title="Crew")
-    await _online(app, OWNER, GROUP)
+    await online(app, OWNER, GROUP)
     no_reply = _at(app, tg(OWNER, OWNER, "/side hmm", msg_id=5))
     gone = _at(app, tg(OWNER, OWNER, "/side hmm", msg_id=6, reply_to=tg(OWNER, OWNER, "lost", msg_id=4)))
     forum = Chat(id=GROUP, type="supergroup", title="Crew", is_forum=True)
@@ -282,7 +266,7 @@ async def test_editing_a_refused_side_never_puts_it_in_the_main_chat(make_app):
 
 async def test_a_bare_side_in_a_reply_chain_records_nothing_and_starts_no_turn(make_app):
     app = make_app(contents=[MAIN])
-    await _online(app, OWNER)
+    await online(app, OWNER)
     await _record(app, OWNER, "where should we eat friday", 10)
     anchor = tg(OWNER, OWNER, "where should we eat friday", msg_id=10)
     await handle_message(app, _at(app, tg(OWNER, OWNER, "/side", msg_id=20, reply_to=anchor)))

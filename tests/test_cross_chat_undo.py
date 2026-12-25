@@ -27,13 +27,7 @@ DELAY = 30
 
 @pytest.fixture
 def client():
-    clients = []
-
-    def make(handler):
-        clients.append(httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-        return clients[-1]
-
-    yield make
+    return lambda handler: httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
 def use_jev(app, client, score):
@@ -129,7 +123,7 @@ async def test_a_turn_that_runs_on_does_not_use_up_the_window_nor_hold_up_other_
     async with app.dispatch._turn_slot(OWNER):  # the drafting turn is still going
         await asyncio.wait_for(process_ready(app), 2)  # the worker is not stuck waiting for the owner's slot
         assert [call[2] for call in app.bot.of("send", FRIEND)] == ["hello Sam"]  # the other chat's delivery went out
-        assert previews(app) == [] or all("Sending" not in call[2] for call in previews(app))
+        assert all("Sending" not in call[2] for call in previews(app))
         app.dispatch.now.advance(seconds=100)  # a long turn
         await asyncio.wait_for(process_ready(app), 2)
         assert app.bot.of("send", GROUP) == []
@@ -452,10 +446,6 @@ async def test_the_history_says_what_became_of_each_send_and_never_lists_one_sti
     assert {row["title"] for row in data["settled"]} == {'Send a message to "Book club"'}
     assert sorted(row["outcome"] for row in data["settled"]) == ["Cancelled", "Sent with undo"]
     assert sorted(row["label"] for row in data["settled"]) == ["Message to another chat, sent by itself with an undo"] * 2
-    owner_list = [
-        row for row in await app.proposals.settled() if settled_outcome(row) in ("Cancelled", "Sent with undo")
-    ]
-    assert len(owner_list) == 2
 
 
 async def test_a_sent_undo_message_keeps_its_history_after_its_message_row_is_pruned(make_app, client):
@@ -534,8 +524,7 @@ def message_chat_call(text="lunch is at 2"):
 
 async def test_a_draft_in_the_owners_live_reply_turn_previews_and_sends_itself(make_app, client):
     from dom.presence import parse_habits
-    from dom.telegram.handlers import handle_message
-    from tghelpers import drain_dispatch, tg
+    from tghelpers import drain_dispatch
 
     app = await ready(make_app, client)
     scripted(app, message_chat_call())

@@ -10,18 +10,10 @@ import pytest
 from dom import context_view, global_search, window
 from dom.home import Home
 from dom.knowledge import KnowledgeIndex
-from dom.store import Store
 from dom.store.store import REMOVED_REPLY
 
 AT = "2026-12-21T12:00:00+00:00"
 PHOTO = '{"file":"picture.jpg","kind":"photo"}'
-
-
-@pytest.fixture
-def store(tmp_path):
-    db = Store(tmp_path, owner_id=111)
-    yield db
-    db.close()
 
 
 def messages(store, chat, rows):

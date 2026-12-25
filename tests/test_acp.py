@@ -8,7 +8,6 @@ import weakref
 import json
 import logging
 import os
-import shlex
 import signal
 import sqlite3
 import subprocess
@@ -28,7 +27,7 @@ from dom.modalities import Attachment, test_image as sample_png
 from dom.config import AcpAgent, AcpConfig, Config, ModelEndpoint, load_config
 from dom.llm import ChatClient, FallbackClient, routed_client
 from dom.usage import model_request
-from tghelpers import FRIEND, OWNER, no_sleep
+from tghelpers import FRIEND, OWNER, drain_dispatch, no_sleep
 
 FAKE = str(Path(__file__).parent / "fixtures" / "fake_acp_agent.py")
 ENV = {"PATH": os.environ.get("PATH", "")}
@@ -209,7 +208,6 @@ def test_claude_starts_without_the_claude_ai_connectors(tmp_path):
 
 def test_launch_still_builds_codexs_settings_though_it_is_refused_before_it_starts(tmp_path):
     _, env, _ = launch(cfg(tmp_path, codex={"enabled": True}), "codex")
-    _, env, _ = launch(cfg(tmp_path, codex={"enabled": True}), "codex")
     assert env["INITIAL_AGENT_MODE"] == "read-only"
     assert json.loads(env["CODEX_CONFIG"]) == {"features": {"shell_tool": False}, "web_search": "disabled"}
 
@@ -234,7 +232,6 @@ def test_each_agent_has_its_usual_command_unless_configured(tmp_path):
     assert launch(config, "claude")[0] == ["claude-agent-acp"]
     assert launch(config, "antigravity")[0] == ["agy", "acp"]
     assert launch(config, "codex")[0] == ["/opt/codex-acp", "--x"]
-    assert acp.TOOLS_OFF_META["claude"] == CLAUDE_META
 
 
 def test_a_remote_host_runs_the_same_command_over_ssh_with_the_tool_switches_as_env(tmp_path, monkeypatch):
@@ -459,21 +456,28 @@ def test_chat_triage_and_media_cannot_be_named_as_an_agents_role(tmp_path):
             AcpAgent(roles=[role])
 
 
+class Next:
+    """The provider after a subscription agent; records the `fallback` flag of each call into `seen`."""
+
+    endpoint = ModelEndpoint(base_url="https://llm.test/v1", model="next")
+    address, kind, usage, available = "llm.test", "chat", None, True
+
+    def __init__(self, text, seen=None):
+        self.text, self.seen = text, seen
+
+    async def complete(self, messages, tools, **kw):
+        if self.seen is not None:
+            self.seen.append(kw["fallback"])
+        return {"role": "assistant", "content": self.text}
+
+
 async def test_a_friends_drafting_request_falls_through_to_the_next_provider(make_app, tmp_path):
     app = make_app()
     config, log = agent_config(app, tmp_path)
     first = acp.acp_clients(config, "drafting", app.dispatch.usage)[0]
     seen = []
 
-    class Next:
-        endpoint = ModelEndpoint(base_url="https://llm.test/v1", model="next")
-        address, kind, usage, available = "llm.test", "chat", None, True
-
-        async def complete(self, messages, tools, **kw):
-            seen.append(kw["fallback"])
-            return {"role": "assistant", "content": "from the next provider"}
-
-    client = FallbackClient(first, Next())
+    client = FallbackClient(first, Next("from the next provider", seen))
     with model_request("chat", FRIEND, allowed):
         assert (await client.complete([], []))["content"] == "from the next provider"
     assert seen == [True] and not log.exists()
@@ -484,15 +488,8 @@ async def test_a_failing_agent_falls_through_to_the_next_provider(make_app, tmp_
     config, _ = agent_config(app, tmp_path, "crash")
     first = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
 
-    class Next:
-        endpoint = ModelEndpoint(base_url="https://llm.test/v1", model="next")
-        address, kind, usage, available = "llm.test", "chat", None, True
-
-        async def complete(self, messages, tools, **kw):
-            return {"role": "assistant", "content": "ok"}
-
     with model_request("escalation", OWNER, allowed):
-        assert (await FallbackClient(first, Next()).complete([{"role": "user", "content": "x"}], []))["content"] == "ok"
+        assert (await FallbackClient(first, Next("ok")).complete([{"role": "user", "content": "x"}], []))["content"] == "ok"
 
 
 # ---- the switches: config, secrets, the escalation card, the migration -------------------------------------------------
@@ -591,15 +588,8 @@ async def test_a_refused_agent_falls_through_to_the_next_provider(make_app, tmp_
     config, log = agent_config(app, tmp_path, name=name)
     first = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
 
-    class Next:
-        endpoint = ModelEndpoint(base_url="https://llm.test/v1", model="next")
-        address, kind, usage, available = "llm.test", "chat", None, True
-
-        async def complete(self, messages, tools, **kw):
-            return {"role": "assistant", "content": "from the next provider"}
-
     with model_request("escalation", OWNER, allowed):
-        assert (await FallbackClient(first, Next()).complete([], []))["content"] == "from the next provider"
+        assert (await FallbackClient(first, Next("from the next provider")).complete([], []))["content"] == "from the next provider"
     assert not log.exists()
 
 
@@ -766,7 +756,7 @@ async def test_a_failed_pinned_agent_goes_on_to_the_cloud_provider_and_tells_the
             with model_request("escalation", OWNER, allowed):
                 reply = await turn.complete(app.client, [{"role": "user", "content": "hi"}], [])
             assert turn.pinned.then.endpoint.model == "cloud"
-        await drain(app)
+        await drain_dispatch(app.dispatch)
     assert reply["content"] == "from cloud" and asked == ["cloud"]
     [note] = [call for call in app.bot.of("send", OWNER) if "did not answer" in call[2]]
     assert "Claude subscription" in note[2] and "cloud" in note[2]
@@ -783,7 +773,7 @@ async def test_a_pinned_agent_that_answers_never_reaches_the_cloud_provider(make
             turn.choice = "switch"
             with model_request("escalation", OWNER, allowed):
                 reply = await turn.complete(app.client, [{"role": "user", "content": "hi"}], [])
-        await drain(app)
+        await drain_dispatch(app.dispatch)
     assert reply["content"] == "Hello, owner." and not app.bot.of("send", OWNER)
 
 
@@ -817,11 +807,6 @@ async def test_a_refused_agent_enabled_by_hand_is_never_pinned_or_counted_availa
     assert not AcpClient(app.config.model_copy(update={"acp": AcpConfig()}), "claude", "escalation").available  # off
 
 
-async def drain(app):
-    from tghelpers import drain_dispatch
-    await drain_dispatch(app.dispatch)
-
-
 async def test_after_a_failed_agent_every_later_round_of_the_task_goes_to_the_cloud_and_the_owner_hears_once(make_app, tmp_path):
     asked = []
 
@@ -836,7 +821,7 @@ async def test_after_a_failed_agent_every_later_round_of_the_task_goes_to_the_cl
             with model_request("escalation", OWNER, allowed):
                 for _ in range(3):  # three tool rounds of one task
                     await turn.complete(app.client, [{"role": "user", "content": "hi"}], [])
-        await drain(app)
+        await drain_dispatch(app.dispatch)
     assert asked == ["cloud", "cloud", "cloud"]
     assert len([call for call in app.bot.of("send", OWNER) if "did not answer" in call[2]]) == 1
     assert [row[0] for row in usage_rows(app)].count("subscription") == 1  # the agent was started once
@@ -926,12 +911,7 @@ def with_photos(*attachments, text="what is this?"):
 
 
 async def escalate(make_app, tmp_path, messages, mode):
-    app = make_app()
-    config, log = agent_config(app, tmp_path, mode)
-    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
-    with model_request("escalation", OWNER, allowed):
-        reply = await client.complete(messages, [])
-    return app, client, log, reply
+    return await escalate_with(make_app(), tmp_path, messages, mode)
 
 
 def prompt_blocks_of(log, index=0):

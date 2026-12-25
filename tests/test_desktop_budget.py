@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiogram.exceptions import TelegramNetworkError
-from aiogram.types import CallbackQuery, User
 
 from dom import projects
 from dom.desktop import build as building
@@ -14,6 +13,7 @@ from dom.desktop.receipts import extension_note
 from dom.desktop.worker import BUDGET_CAP, LimitReached, Progress, Run
 from dom.telegram.handlers import handle_callback
 from test_desktop_worker import call, task_row, wait_task, worker_for
+from test_owner_controls import callback
 from tghelpers import FRIEND, OWNER, ref, tg
 
 STEP = call("read_page")
@@ -30,10 +30,7 @@ async def ask_card(app, count=1):
 
 
 def tap(app, data, user=OWNER):
-    return handle_callback(app, CallbackQuery(
-        id="callback", chat_instance="instance", data=data,
-        from_user=User(id=user, is_bot=False, first_name="Owner"), message=tg(OWNER, user),
-    ))
+    return handle_callback(app, callback(app, user, data, tg(OWNER, user)))
 
 
 def press(app, card, index, user=OWNER):

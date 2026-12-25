@@ -129,6 +129,7 @@ def test_unavailable(monkeypatch, tmp_path, platform, exists):
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("started a process"))
     instance = PluginRunner(home=tmp_path)
     assert instance.self_test() is False
+    assert "Linux" in instance.last_failure and "bubblewrap" in instance.last_failure
     with pytest.raises(PluginsUnavailable):
         instance.run(tmp_path / "convert", "length", {}, Manifest.parse(MANIFEST), approved_hash="0" * 64)
 
@@ -173,11 +174,6 @@ def test_failed_self_test_is_retried_after_five_minutes_and_success_is_kept(monk
     assert instance.self_test() and len(probes) == 2
 
 
-def test_unsupported_host_reports_why(monkeypatch, tmp_path):
-    monkeypatch.setattr(sys, "platform", "darwin")
-    instance = PluginRunner(home=tmp_path)
-    assert not instance.self_test()
-    assert "Linux" in instance.last_failure and "bubblewrap" in instance.last_failure
 
 
 def test_probe_checks_offline_only(monkeypatch, tmp_path):

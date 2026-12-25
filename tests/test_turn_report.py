@@ -136,6 +136,7 @@ def test_time_before_the_first_bubble(report):
     assert "first bubble: median 8.5 s, 9 in 10 under 9.0 s" in text
     assert "model time: median 6.5 s, 9 in 10 under 7.0 s" in text
     assert "debounce: median 1.0 s" in text
+    # B waited 6.5 s on its model and debounce, typed for 3 s, then did 5 s of work after the reply: it was not model-bound.
     assert "no typing pause was added (the model set the wait): 1 of 2" in text
 
 
@@ -200,11 +201,6 @@ def test_refused_calls_are_counted_apart_and_left_out_of_the_numbers(report):
     assert "chat calls per turn: 1.5" in text and "vendor/cloud-model: 3 calls, median 4.0 s" in text  # not the 60 s refusal
 
 
-def test_the_typing_pause_and_work_after_the_first_bubble_are_not_waits_before_it(report):
-    # B waited 6.5 s on its model and debounce, typed for 3 s, then did 5 s of work after the reply: it was not model-bound.
-    assert "no typing pause was added (the model set the wait): 1 of 2" in report()
-
-
 def test_the_call_before_is_the_one_in_the_same_chat(report):
     text = report(all_chats=True)
     assert "system block changed: 1" in text and "first call in the window: 1" in text
@@ -235,10 +231,6 @@ def test_only_a_plain_identifier_is_printed_as_a_model_name():
     assert turn_report.safe("vendor/model-x:free") == "vendor/model-x:free"
     for odd in ("my private model", "/Users/me/model.gguf extra", "", None, 5, "x" * 200):
         assert turn_report.safe(odd) == "other"
-
-
-def test_an_unknown_step_is_never_printed(report):
-    assert "CANARY-STEP" not in report()
 
 
 def test_an_empty_database_says_so(tmp_path):

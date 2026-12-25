@@ -621,15 +621,6 @@ async def test_a_task_that_ends_while_dom_composes_is_not_said_to_run(make_app, 
     assert line == NOT_QUEUED
 
 
-@pytest.mark.parametrize("answer", [
-    "Still running. Send me the footer text and the task ID separately?", "Still running. No change is queued.",
-    "Still running. I haven't queued the footer change.", "You said “I'll queue it”, but nothing is queued. Which task?",
-])
-async def test_an_honest_mixed_answer_is_left_alone(make_app, answer):
-    line = await mixed(make_app(), answer)
-    assert line == answer
-
-
 @pytest.mark.parametrize(("answer", "sent"), [
     ("Still running. The footer change is queued.", "Still running. The footer change is queued."),
     ("Still running. I'll queue the footer change.", f"Still running.\n{NOT_QUEUED}"),
@@ -688,6 +679,8 @@ HONEST = [
     "Should I update the footer?", "I'll make sure I understand. Which task?", "The footer would be a separate change.",
     "The footer edit needs to go in its own message.", "You said “I'll queue it”, but nothing is queued.",
     "Sorry, no result yet 😅 which footer?",
+    "Send me the footer text and the task ID separately?", "No change is queued.", "I haven't queued the footer change.",
+    "You said “I'll queue it”, but nothing is queued. Which task?",
 ]
 
 

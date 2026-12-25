@@ -3,7 +3,6 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 
-import pytest
 import pytest_asyncio
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import LeaveChat

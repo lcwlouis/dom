@@ -66,9 +66,8 @@ class Timeline:
 
     async def settle(self):
         """Until the loop and each delivery it started wait on the clock."""
-        wake = getattr(self.dispatch.reminders, "wake", None)
         async with asyncio.timeout(20):  # reached only by a loop that never waits: a failure, not a hang
-            while len(self._waiting()) != len(self.dispatch._tasks) or (wake is not None and wake.is_set()):
+            while len(self._waiting()) != len(self.dispatch._tasks) or self.dispatch.reminders.wake.is_set():
                 await asyncio.sleep(0.001)
 
     async def run(self, **delta):

@@ -7,7 +7,7 @@ from pytest import MonkeyPatch
 
 from dom import projects
 from dom.desktop import inspect_events
-from dom.desktop.worker import DesktopWorker
+from dom.desktop.worker import DesktopWorker, sweep_settled
 from dom.plugins.tools import SHARE_PAGE_TOOL
 from dom.telegram.handlers import handle_message
 from dom.tools import TurnCtx
@@ -165,8 +165,6 @@ async def run_build(app, script, dashboard):
 
 async def recover(app, row, dashboard):
     await app.desktop_worker.recover()
-    from dom.desktop.worker import sweep_settled
-
     await sweep_settled(app)
     found, = await app.store.desktop_tasks(OWNER)
     assert found["id"] == row["id"] and found["status"] == "failed"

@@ -3,14 +3,13 @@ words are a guess, so a card and a report carry only what the page or Dom's own 
 
 from __future__ import annotations
 
-import tempfile
 from types import SimpleNamespace
 from urllib.parse import urljoin
 
 import pytest
 
-from desktop_nav_harness import ScriptedNavigationModel, require_working_browser, run_navigation_scenario
-from dom.desktop import check_helper as helper
+from browser_fixtures import cdp_browser, pressed  # noqa: F401
+from desktop_nav_harness import ScriptedNavigationModel, run_navigation_scenario
 from dom.desktop import navigation
 from dom.desktop import worker as desktop
 from dom.desktop.navigation import Navigation, Unproven
@@ -31,32 +30,8 @@ CODE_PAGE = ("<!doctype html><title>Saved records</title><h1>Saved records</h1><
              "<label>Code</label><input id=code><button id=go>Continue</button><script>window.__navOracle = () => ({})</script>")
 
 
-@pytest.fixture(scope="module")
-def browser():
-    with tempfile.TemporaryDirectory(prefix="dom-reports-", ignore_cleanup_errors=True) as work:
-        cdp = helper.open_browser({"browser": require_working_browser()}, work)
-        try:
-            yield cdp
-        finally:
-            cdp.close()
-
-
 @pytest.fixture
-def pressed(monkeypatch):
-    """What reached the browser, past every guard."""
-    sent, tool = [], DesktopWorker._tool
-
-    async def track(worker, client, name, args):
-        if name in ("click", "press"):
-            sent.append(args.get("selector_or_index", args.get("key")))
-        return await tool(worker, client, name, args)
-
-    monkeypatch.setattr(DesktopWorker, "_tool", track)
-    return sent
-
-
-@pytest.fixture
-def play(make_app, browser, tmp_path):
+def play(make_app, cdp_browser, tmp_path):
     """Run these calls whatever the worker is told (the last one repeats); `wrap` answers the wrap-up call."""
     async def run(scenario, variant, *steps, wrap=None, **options):
         class Script(ScriptedNavigationModel):
@@ -84,7 +59,7 @@ def play(make_app, browser, tmp_path):
         (tmp_path / "www").mkdir(exist_ok=True)
         (tmp_path / "www" / "code.html").write_text(CODE_PAGE)
         return await run_navigation_scenario(
-            make_app, browser, tmp_path, scenario, variant, model_factory=Script,
+            make_app, cdp_browser, tmp_path, scenario, variant, model_factory=Script,
             **{"max_steps": 30, "allow_extension": False, **options},
         )
 
@@ -124,7 +99,7 @@ async def test_a_refused_repeat_never_becomes_a_log_in_card(play, pressed):
                        finish(evidence="Guess 2: PLUMB"), on_handoff=owner_taps_done(cards))
     assert cards == [] and "froze" not in told(trace)
     assert "not a frozen browser" in answers(trace)[0]
-    assert pressed == ["#guess-btn"] * 2  # and the worker goes on with another guess
+    assert pressed == [("click", "#guess-btn")] * 2  # and the worker goes on with another guess
     assert trace.worker_outcome == "done", trace.metadata
 
 
@@ -177,7 +152,7 @@ async def test_log_ins_on_another_page_keep_their_reason_and_the_hold(play, pres
         on_handoff=owner_taps_done(cards),
     )
     assert cards == [(LOGIN_REASON,)] * 2  # both steps of the log-in, and neither is a "Check a submission"
-    assert pressed == ["#submit-btn"]  # the log-ins let nothing be sent again
+    assert pressed == [("click", "#submit-btn")]  # the log-ins let nothing be sent again
     assert trace.stop_reason == "submitted_unconfirmed" and "The form was saved" not in told(trace)
 
 
@@ -195,7 +170,7 @@ async def test_a_log_in_elsewhere_does_not_release_a_guess_that_was_sent(play, p
     trace = await play("word_game", "server", *guess("CRANE"), ("browse", {"url": "/code.html"}), LOGIN,
                        ("browse", {"url": "/word_game/server.html"}), READ, *guess("PLATE"), finish("partial"),
                        on_handoff=owner_taps_done(cards))
-    assert len(cards) == 1 and pressed == ["#guess-btn"]
+    assert len(cards) == 1 and pressed == [("click", "#guess-btn")]
     assert len(trace.metadata["final_oracle"]["guess_posts"]) == 1
     assert trace.stop_reason == "submitted_unconfirmed"
 

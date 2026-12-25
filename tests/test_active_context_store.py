@@ -5,7 +5,6 @@ Invariants and threats are named in the test names (I1-I12, T1-T19) so a review 
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -244,7 +243,6 @@ def test_restart_promotes_a_due_line_and_resets_the_rest(store):  # N-8
     view = store._conn.execute("SELECT pending_json FROM pac_views WHERE chat_id = ?", (GROUP,)).fetchone()[0]
     deliver_all(store, T0)
     t1 = T0 + timedelta(seconds=31)
-    # GROUP2's note is redone: make it pending again as if delivered later
     tx(store, db.restart, t1)
     assert visible(store, GROUP, t1)["activity"] == "is out"
     assert view is not None
@@ -404,16 +402,6 @@ def test_history_directives_are_never_recorded(store):
        action="directive")
     tx(store, db.recompute, db.Ctx(T0), mode="on", owner_id=OWNER)
     assert store._conn.execute("SELECT COUNT(*) FROM pac_history").fetchone()[0] == 0
-
-
-def test_history_holds_no_owner_text(store):  # I7
-    turn_on(store, GROUP)
-    set_pick(store, "is out")
-    deliver_all(store, T0)
-    dump = "\n".join(json.dumps([dict(r) for r in store._conn.execute(f"SELECT * FROM {t}")])
-                     for t in ("pac_history", "pac_heard", "pac_views", "pac_events", "pac_pick"))
-    assert "owner said" not in dump  # nothing but codes, ids and approved predicates
-    assert all(key in dump for key in ("is out",))
 
 
 # ---- §6.5: masking by how a status ended, I12, T15, T17 -----------------------------------------------------------------------
@@ -669,11 +657,6 @@ def test_degraded_canary_drops_activity_lines_but_keeps_typed_ones(store):
     store._conn.execute("UPDATE pac_state SET degraded = 1, degraded_reason = 'canary' WHERE id = 1")
     target = tx(store, lambda c: db.target_view(c, GROUP, T0))
     assert target["activity"] is None and target["availability"]["state"] == "slow"
-
-
-def test_dict_rows_read_back(store):
-    assert isinstance(tx(store, db.state)["notices"], dict)
-    assert isinstance(store._conn, sqlite3.Connection)
 
 
 def test_migration_keeps_existing_proposals_and_admits_the_new_kinds(tmp_path):

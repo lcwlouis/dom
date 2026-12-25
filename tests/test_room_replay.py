@@ -79,14 +79,6 @@ def test_the_two_arms_differ_only_in_the_room_line(tmp_path):
     assert 'from="p2"' in a[1]["content"]
 
 
-def test_the_judge_parses_strictly():
-    assert replay.parse_verdict('x {"fit": {"1": 4, "2": 2}, "best": "1"} y', 2)["fit"] == {1: 4, 2: 2}
-    assert replay.parse_verdict('{"fit": {"1": 9, "2": 2}, "best": "1"}', 2) is None
-    assert replay.parse_verdict('{"fit": {"1": 4}, "best": "1"}', 2) is None
-    assert replay.parse_verdict('{"fit": {"1": 4, "2": 2}, "best": "3"}', 2) is None
-    assert replay.parse_verdict("no json", 2) is None
-
-
 STRUCTURED = '{"fit": {"1": 4, "2": 2, "3": 5}, "out_of_place": {"1": false, "2": true, "3": false}, "best": "3"}'
 REALISTIC = {
     "structured": STRUCTURED,
@@ -96,7 +88,8 @@ REALISTIC = {
     "string numbers": '{"fit": {"1": "4", "2": "2", "3": "5"}, "out_of_place": {"1": "false", "2": "true"}, "best": 3}',
 }
 GARBAGE = ["", "Reply 3 fits best.", '{"fit": {"1": 4, "2": 2}, "best": "1"}', '{"fit": [4, 2, 9], "best": "1"}',
-           '{"fit": {"1": "four", "2": 2, "3": 5}, "best": "1"}', '{"fit": {"1": 4, "2": 2, "3": 5}', "[1, 2, 3]"]
+           '{"fit": {"1": "four", "2": 2, "3": 5}, "best": "1"}', '{"fit": {"1": 4, "2": 2, "3": 5}', "[1, 2, 3]",
+           '{"fit": {"1": 4, "2": 2, "3": 5}, "best": "4"}']
 
 
 @pytest.mark.parametrize("text", REALISTIC.values(), ids=REALISTIC.keys())

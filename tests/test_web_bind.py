@@ -47,16 +47,10 @@ async def test_dashboard_uses_configured_socket(tmp_path, monkeypatch, bind, por
 
 
 @pytest.mark.parametrize("built", [True, False])
-async def test_starting_the_dashboard_without_the_build_says_how_to_build_it(tmp_path, monkeypatch, caplog, built):
+async def test_starting_the_dashboard_without_the_build_says_how_to_build_it(dashboard, tmp_path, monkeypatch, caplog, built):
     from dom.web import app as web_app
 
-    init_home(tmp_path)
-    path = tmp_path / "config.toml"
-    path.write_text(path.read_text().replace("enabled = false", "enabled = true").replace(
-        'dev_token_env = ""', 'dev_token_env = "DOM_TEST_TOKEN"',
-    ))
-    monkeypatch.setenv("DOM_TEST_TOKEN", TOKEN)
-    config = load_config(tmp_path)
+    dom, auth = dashboard
     page = tmp_path / "app" / "index.html"
     if built:
         page.parent.mkdir()
@@ -65,7 +59,7 @@ async def test_starting_the_dashboard_without_the_build_says_how_to_build_it(tmp
     monkeypatch.setattr(uvicorn.Config, "bind_socket", lambda _: nullcontext(object()))
     monkeypatch.setattr(DashboardServer, "serve", AsyncMock())
     with caplog.at_level("WARNING", logger="dom.web"):
-        async with serving(SimpleNamespace(config=config, owner_id=None, store=None), Auth(config)):
+        async with serving(dom, auth):
             pass
     warned = "npm ci && npm run build" in caplog.text
     assert warned is not built

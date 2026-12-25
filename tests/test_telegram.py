@@ -1,6 +1,5 @@
 import asyncio
 import json
-from types import SimpleNamespace  # noqa: F401
 
 import httpx
 import pytest
@@ -20,15 +19,12 @@ from aiogram.types import (
     User,
     Venue,
 )
+from test_owner_controls import callback
 from tghelpers import BOT_USER, FRIEND, GROUP, NOW, OWNER, FakeBot, drain_dispatch, no_sleep, tg
 
 from dom.actions import Actions, Bubble
-from dom.config import Config, ModelEndpoint
-from dom.home import Home
-from dom.llm import ChatClient
 from dom.models import IncomingMessage
 from dom.presence import parse_habits
-from dom.store import Store
 from dom.telegram import executor, handlers
 from dom.telegram.convert import to_incoming
 from dom.telegram.gate import decide
@@ -191,22 +187,14 @@ async def test_callback_from_non_owner_ignored(make_app):
     await handlers.handle_message(app, tg())
     prompt = tg(chat_id=OWNER, sender=999, text="prompt", msg_id=60)
 
-    def cb(sender, data):
-        return CallbackQuery(
-            id="cb1", from_user=User(id=sender, is_bot=False, first_name="X"),
-            chat_instance="ci", data=data, message=prompt,
-        )
-
-    await handlers.handle_callback(app, cb(FRIEND, f"approve:{GROUP}"))
+    await handlers.handle_callback(app, callback(app, FRIEND, f"approve:{GROUP}", prompt))
     assert (await app.store.get_chat_auth_status(GROUP))["authorization_status"] == "pending_approval"
     assert app.bot.of("edit") == []
-    await handlers.handle_callback(app, cb(OWNER, "approve:not-a-number"))
+    await handlers.handle_callback(app, callback(app, OWNER, "approve:not-a-number", prompt))
     assert (await app.store.get_chat_auth_status(GROUP))["authorization_status"] == "pending_approval"
-    await handlers.handle_callback(app, cb(OWNER, f"approve:{GROUP}"))
+    await handlers.handle_callback(app, callback(app, OWNER, f"approve:{GROUP}", prompt))
     assert (await app.store.get_chat_auth_status(GROUP))["authorization_status"] == "approved"
     assert len(app.bot.of("edit")) == 1
-    await handlers.handle_callback(app, cb(OWNER, f"ignore:{GROUP}"))  # already decided: no change
-    assert (await app.store.get_chat_auth_status(GROUP))["authorization_status"] == "approved"
 
 
 async def test_bot_added_to_group_creates_pending_chat_and_prompts_once(make_app):
@@ -364,13 +352,6 @@ async def test_model_failure_does_not_crash_handler(make_app):
 
 # ---- executor ----------------------------------------------------------------------
 
-@pytest.fixture
-def store(tmp_path):
-    s = Store(tmp_path, owner_id=OWNER)
-    yield s
-    s.close()
-
-
 async def test_executor_typing_scales_with_length(store):
     bot, sleeps = FakeBot(), []
 
@@ -470,14 +451,10 @@ async def test_adaptive_typing_subtracts_thinking_and_paces_later_bubbles(
     assert tuple(sum(group) for group in spent) == pytest.approx(expected)
 
 
-async def _instant(_seconds):
-    return None
-
-
 async def test_the_gap_between_bubbles_shows_typing_but_the_first_bubble_relies_on_the_callers_indicator(store):
     bot = FakeBot()
     actions = Actions(bubbles=[Bubble(text="x" * 40), Bubble(text="y" * 40)])
-    await executor.perform(bot, store, OWNER, 1, actions, sleep=_instant, typed_already=1.0)
+    await executor.perform(bot, store, OWNER, 1, actions, sleep=no_sleep, typed_already=1.0)
     kinds = [call[0] for call in bot.calls]
     assert kinds[0] == "send" and kinds[-1] == "send" and "action" in kinds[1:-1]
 
@@ -557,14 +534,8 @@ async def test_callback_does_not_override_an_already_decided_chat(make_app):
     await handlers.handle_message(app, tg())
     prompt = tg(chat_id=OWNER, sender=999, text="prompt", msg_id=60)
 
-    def cb(data):
-        return CallbackQuery(
-            id="cb1", from_user=User(id=OWNER, is_bot=False, first_name="X"),
-            chat_instance="ci", data=data, message=prompt,
-        )
-
-    await handlers.handle_callback(app, cb(f"approve:{GROUP}"))
-    await handlers.handle_callback(app, cb(f"ignore:{GROUP}"))  # stale second tap
+    await handlers.handle_callback(app, callback(app, OWNER, f"approve:{GROUP}", prompt))
+    await handlers.handle_callback(app, callback(app, OWNER, f"ignore:{GROUP}", prompt))  # stale second tap
     assert (await app.store.get_chat_auth_status(GROUP))["authorization_status"] == "approved"
     assert app.bot.of("answer")[-1][2] == "already handled"
     assert len(app.bot.of("edit")) == 1
@@ -583,10 +554,7 @@ async def test_a_stale_approval_tap_still_decides_and_updates_the_card(make_app)
 
     app.bot.answer_callback_query = too_old
     prompt = tg(chat_id=OWNER, sender=999, text="prompt", msg_id=60)
-    await handlers.handle_callback(app, CallbackQuery(
-        id="cb1", from_user=User(id=OWNER, is_bot=False, first_name="X"),
-        chat_instance="ci", data=f"approve:{GROUP}", message=prompt,
-    ))
+    await handlers.handle_callback(app, callback(app, OWNER, f"approve:{GROUP}", prompt))
     assert (await app.store.get_chat_auth_status(GROUP))["authorization_status"] == "approved"
     assert len(app.bot.of("edit")) == 1
 

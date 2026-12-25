@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 import httpx
 import pytest
 
-from dom.deletion import STALE_MESSAGE
+from dom.deletion import STALE_MESSAGE, stamp_token
 from dom.llm import FallbackClient
 from dom.actions import Actions, Bubble
 from dom.telegram import handlers
@@ -17,6 +17,16 @@ from tghelpers import FRIEND, GROUP, OWNER, tg, turn_requests
 
 async def add(app, importance="normal", *, when="2026-01-01T12:01", repeat="", text="Check the kettle"):
     return await app.dispatch.reminders.create(when, text, importance, repeat)
+
+
+def sg_ctx(app, *owner_texts):
+    """An owner DM turn at 22:21 on Thursday 1 January 2026 in Singapore."""
+    from dom.tools import TurnCtx
+
+    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
+    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)
+    return TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
+                   owner_texts=owner_texts)
 
 
 @pytest.mark.parametrize("chat_id,sender", [(OWNER, OWNER), (FRIEND, FRIEND), (GROUP, OWNER)])
@@ -96,13 +106,10 @@ async def test_an_unkept_reminder_gets_one_repair_and_reports_the_result(make_ap
 
 async def test_a_reminder_for_a_day_that_has_gone_is_asked_about_never_moved_to_a_day_dom_picks(make_app):
     """Live R2-8: "remind me yesterday at 5pm" became a reminder for tomorrow at 17:00 that the owner never asked for."""
-    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL, TurnCtx
+    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL
 
     app = make_app()
-    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
-    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)  # 22:21 in Singapore
-    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
-                  owner_texts=("remind me yesterday at 5pm to buy milk",))
+    ctx = sg_ctx(app, "remind me yesterday at 5pm to buy milk")
     first = await REMIND_TOOL.handler({"when": "2025-12-31T17:00", "text": "Buy milk"}, ctx)
     assert first == PAST_DAY_REMINDER and "ask the owner when" in first
     for text in ("buy milk ", "Get milk", "Milk!"):  # the same reminder on a day Dom chose, however it is worded
@@ -111,13 +118,10 @@ async def test_a_reminder_for_a_day_that_has_gone_is_asked_about_never_moved_to_
 
 
 async def test_after_a_past_day_refusal_only_a_day_the_owner_named_is_saved(make_app):
-    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL, TurnCtx
+    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL
 
     app = make_app()
-    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
-    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)  # Thu 1 Jan, 22:21 in Singapore
-    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
-                  owner_texts=("remind me yesterday at 5pm to buy milk, and on saturday at 9 to call mum",))
+    ctx = sg_ctx(app, "remind me yesterday at 5pm to buy milk, and on saturday at 9 to call mum")
     assert await REMIND_TOOL.handler({"when": "2025-12-31T17:00", "text": "Buy milk"}, ctx) == PAST_DAY_REMINDER
     assert await REMIND_TOOL.handler({"when": "2026-01-02T17:00", "text": "Buy milk"}, ctx) == PAST_DAY_REMINDER
     saved = json.loads(await REMIND_TOOL.handler({"when": "2026-01-03T09:00", "text": "Call mum"}, ctx))
@@ -166,9 +170,6 @@ def test_tomorrow_said_in_the_small_hours_names_the_day_after_his_sleep():
 
 
 async def test_a_reply_saying_tomorrow_in_the_small_hours_matches_a_reminder_for_today(make_app):
-    from datetime import datetime, timezone
-
-    from dom.actions import Actions, Bubble
     from dom.tools import TurnCtx
     from dom.turn_ledger import TurnLedger, verify
 
@@ -185,13 +186,10 @@ async def test_a_reply_saying_tomorrow_in_the_small_hours_matches_a_reminder_for
 
 async def test_after_a_past_day_refusal_a_quoted_day_is_not_the_owners(make_app):
     """Re-check of #388: 'She said "tomorrow"' let a reminder for tomorrow through that Dom had only guessed."""
-    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL, TurnCtx
+    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL
 
     app = make_app()
-    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
-    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)  # Thu 1 Jan, 22:21 in Singapore
-    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
-                  owner_texts=('remind me yesterday at 5pm to buy milk. She said "tomorrow" works too',))
+    ctx = sg_ctx(app, 'remind me yesterday at 5pm to buy milk. She said "tomorrow" works too')
     assert await REMIND_TOOL.handler({"when": "2025-12-31T17:00", "text": "Buy milk"}, ctx) == PAST_DAY_REMINDER
     assert await REMIND_TOOL.handler({"when": "2026-01-02T17:00", "text": "Buy milk"}, ctx) == PAST_DAY_REMINDER
     assert await app.dispatch.reminders.active() == []
@@ -199,15 +197,12 @@ async def test_after_a_past_day_refusal_a_quoted_day_is_not_the_owners(make_app)
 
 async def test_after_a_past_day_refusal_a_reminder_is_not_moved_to_a_day_nobody_named(make_app):
     """Re-check of #388: update skipped the guard, so Dom could move an existing reminder to a day he picked."""
-    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL, TurnCtx
+    from dom.tools import PAST_DAY_REMINDER, REMIND_TOOL
 
     app = make_app()
-    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
-    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)  # Thu 1 Jan, 22:21 in Singapore
+    ctx = sg_ctx(app, "the bank reminder should be yesterday at 5pm, or saturday at 9")
     reminder = await add(app, when="2026-01-05T09:00", text="Call the bank")
     ref = await app.store.public_id("r", reminder)
-    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
-                  owner_texts=("the bank reminder should be yesterday at 5pm, or saturday at 9",))
     # A move onto a day that has gone is refused like a create, and arms the guard for the rest of the turn.
     assert await REMIND_TOOL.handler({"action": "update", "id": ref, "when": "2025-12-31T17:00"}, ctx) == PAST_DAY_REMINDER
     assert await REMIND_TOOL.handler({"action": "update", "id": ref, "when": "2026-01-02T17:00"}, ctx) == PAST_DAY_REMINDER
@@ -225,13 +220,10 @@ async def test_after_a_past_day_refusal_a_reminder_is_not_moved_to_a_day_nobody_
 
 
 async def test_an_hour_gone_today_still_moves_to_its_next_occurrence(make_app):
-    from dom.tools import REMIND_TOOL, TurnCtx
+    from dom.tools import REMIND_TOOL
 
     app = make_app()
-    app.config = app.config.model_copy(update={"timezone": "Asia/Singapore"})
-    app.dispatch.now.at = datetime(2026, 1, 1, 14, 21, tzinfo=timezone.utc)
-    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app,
-                  owner_texts=("remind me to stretch at 9pm",))
+    ctx = sg_ctx(app, "remind me to stretch at 9pm")
     today = await REMIND_TOOL.handler({"when": "2026-01-01T21:00", "text": "Stretch"}, ctx)
     assert "retry with its next occurrence" in today
     assert json.loads(await REMIND_TOOL.handler({"when": "2026-01-02T21:00", "text": "Stretch"}, ctx))["text"] == "Stretch"
@@ -502,8 +494,6 @@ async def test_shutdown_drains_coding_notices(make_app, monkeypatch, during_repl
 
 
 async def test_reminders_command_has_owner_only_cancel_buttons(make_app):
-    from dom.deletion import stamp_token
-
     app = make_app()
     reminder_id = await add(app)
     row = await app.store.get_reminder(OWNER, reminder_id)
@@ -522,8 +512,6 @@ async def test_reminders_command_has_owner_only_cancel_buttons(make_app):
 
 
 async def test_a_cancelled_reminder_shows_it_on_its_own_button_only(make_app):
-    from dom.deletion import stamp_token
-
     app = make_app()
     first, second = await add(app), await add(app)
     first_row, second_row = await app.store.get_reminder(OWNER, first), await app.store.get_reminder(OWNER, second)

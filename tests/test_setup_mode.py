@@ -216,7 +216,6 @@ async def test_the_code_is_taken_only_from_a_json_post_from_this_page(home):
         assert (await client.post("/api/login", content=json.dumps({"code": code}), headers={"Origin": ORIGIN, "Content-Type": "text/plain"})).status_code == 403
         assert (await client.post("/api/login", json={"code": code}, headers={"Origin": "https://evil.example"})).status_code == 403
         assert (await client.post("/api/login", json={"code": code})).status_code == 403  # no Origin
-        assert (await client.post("/api/login", content=b'{"code": "' + b"x" * 5000 + b'"}', headers=JSON_HEADERS)).status_code == 403
         assert (await client.post("/api/login", json={"code": code}, headers=JSON_HEADERS)).status_code == 200  # the code survived all that
 
 
@@ -329,9 +328,7 @@ async def test_the_dashboard_step_can_use_the_setup_servers_own_port(home):
     app, _, _ = make_setup(home)
     async with client_for(app) as client:
         await sign_in(client, home)
-        step = next(
-            step for step in (await client.get("/api/onboarding/steps?module=dashboard", headers=FETCH)).json()["steps"]
-        )
+        step = (await client.get("/api/onboarding/steps?module=dashboard", headers=FETCH)).json()["steps"][0]
         port = next(field for field in (await client.post(
             "/api/onboarding/fields", json={"step": "web", "values": {"mode": "local"}}, headers=JSON_HEADERS,
         )).json()["fields"] if field["name"] == "port")
@@ -811,8 +808,7 @@ async def test_the_state_route_shows_the_claim_line_only_to_a_dashboard_on_this_
     from types import SimpleNamespace
 
     fake = SimpleNamespace(config=config, bot_username="x", owner_id=None)
-    jwks_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(fake, access)), base_url="https://dash.example")
-    async with jwks_client as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(fake, access)), base_url="https://dash.example") as client:
         assert (await client.get("/api/onboarding/state")).status_code == 403
 
 

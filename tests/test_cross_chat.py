@@ -7,7 +7,6 @@ import pytest
 from aiogram.types import MessageEntity, User
 
 from dom.agent import execute_tool_call
-from dom.presence import parse_habits
 from dom.telegram import owner
 from dom.telegram.handlers import handle_callback, handle_message
 from dom.tools import TurnCtx, enabled_tools

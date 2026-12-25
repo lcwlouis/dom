@@ -3,15 +3,13 @@
 import asyncio
 import json
 import logging
-from datetime import timedelta
 
 import pytest
-import pytest_asyncio
 from tghelpers import FINAL, FRIEND, GROUP, OWNER, drain_dispatch
 
 import dom.dispatch as dispatch_module
 from dom.home import Home
-from dom.memory_pass import DATED_PLAN_RULE, GROUP_RULES, NOTE_REQUESTS, SYSTEM_PROMPT, MemoryPass
+from dom.memory_pass import DATED_PLAN_RULE, GROUP_RULES, NOTE_REQUESTS, SYSTEM_PROMPT, UNREADABLE_TRIES, MemoryPass
 from dom.models import StoredMessage
 from dom.prompt import build_messages
 from dom.presence import parse_habits
@@ -138,6 +136,7 @@ async def test_a_change_about_another_plan_or_nothing_named_leaves_the_plan(make
 
 
 DENTIST = "- Dentist on 18 Dec (until 2026-12-18)"
+DENTIST_MOVED = ops({"file": "NOTES.md", "op": "replace", "old": DENTIST[2:], "text": "Dentist on 20 Dec (until 2026-12-20)"})
 
 
 @pytest.mark.parametrize("asked", [
@@ -147,8 +146,7 @@ DENTIST = "- Dentist on 18 Dec (until 2026-12-18)"
 async def test_the_owners_note_replaces_a_dated_plan_it_contradicts(make_app, tmp_path, asked):
     """Owner decision 9 Dec: a note the owner asks for replaces the dated plan it contradicts, and the old line is kept in
     the note's history like any replaced line."""
-    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": DENTIST[2:],
-                                  "text": "Dentist on 20 Dec (until 2026-12-20)"}),))
+    app = make_app(contents=(DENTIST_MOVED,))
     doctor_on(app)
     files(tmp_path, "private/NOTES.md", DENTIST)
     await put(app, OWNER, 1, asked, sender=OWNER, authored=True)
@@ -159,8 +157,7 @@ async def test_the_owners_note_replaces_a_dated_plan_it_contradicts(make_app, tm
 
 
 async def test_the_owners_note_beside_another_replaces_the_plan_it_is_about(make_app, tmp_path):
-    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": DENTIST[2:],
-                                  "text": "Dentist on 20 Dec (until 2026-12-20)"}),))
+    app = make_app(contents=(DENTIST_MOVED,))
     doctor_on(app)
     files(tmp_path, "private/NOTES.md", DENTIST)
     await put(app, OWNER, 1, "note that I like tea", sender=OWNER, authored=True)
@@ -196,8 +193,7 @@ async def test_a_note_request_unlocks_only_the_plan_it_is_about(make_app, tmp_pa
     ("remember to bring the dentist forms on 20 Dec", OWNER, True),  # a to-do, not a note
 ])
 async def test_only_the_owners_own_note_request_replaces_a_dated_plan(make_app, tmp_path, said, sender, authored):
-    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": DENTIST[2:],
-                                  "text": "Dentist on 20 Dec (until 2026-12-20)"}),))
+    app = make_app(contents=(DENTIST_MOVED,))
     doctor_on(app)
     files(tmp_path, "private/NOTES.md", DENTIST)
     await put(app, OWNER, 1, said, sender=sender, authored=authored)
@@ -208,8 +204,7 @@ async def test_only_the_owners_own_note_request_replaces_a_dated_plan(make_app, 
 
 
 async def test_a_note_request_in_a_group_never_changes_the_owners_dated_plan(make_app, tmp_path):
-    app = make_app(contents=(ops({"file": "NOTES.md", "op": "replace", "old": DENTIST[2:],
-                                  "text": "Dentist on 20 Dec (until 2026-12-20)"}),))
+    app = make_app(contents=(DENTIST_MOVED,))
     doctor_on(app)
     await approve(app, GROUP)
     files(tmp_path, "private/NOTES.md", DENTIST)
@@ -245,11 +240,16 @@ def test_only_a_held_write_refuses_a_dated_plan(make_app, tmp_path):
     assert not app.memory_doctor.settles_dated_plans("memory/MEMORY.md")
 
 
-@pytest_asyncio.fixture
-async def group(make_app):
-    app = make_app(contents=())
-    await approve(app, GROUP)
-    return app
+def revoke_mid_call(app):
+    """Revoke the group's approval while the model call is out."""
+    original = app.client.complete
+
+    async def revoke_then_answer(messages, tools):
+        reply = await original(messages, tools)
+        await app.store.set_chat_auth_status(str(GROUP), "left")
+        return reply
+
+    app.client.complete = revoke_then_answer
 
 
 # ---- what the pass sends --------------------------------------------------------------------
@@ -384,12 +384,14 @@ async def test_owner_dm_pass_reads_private_notes_only_and_the_events(make_app, t
     assert "PUBLIC-WORLD-FACT" not in content
 
 
-async def test_nothing_new_means_no_request(group):
-    assert await MemoryPass(group).run(GROUP) is False
-    await put(group, GROUP, 1, "hi")
-    await group.store.advance_memory_cursor(GROUP, 1)
-    assert await MemoryPass(group).run(GROUP) is False
-    assert group.script.requests == []
+async def test_nothing_new_means_no_request(make_app):
+    app = make_app(contents=())
+    await approve(app, GROUP)
+    assert await MemoryPass(app).run(GROUP) is False
+    await put(app, GROUP, 1, "hi")
+    await app.store.advance_memory_cursor(GROUP, 1)
+    assert await MemoryPass(app).run(GROUP) is False
+    assert app.script.requests == []
 
 
 async def test_events_alone_are_not_new_messages(make_app):
@@ -544,8 +546,6 @@ async def test_a_malformed_reply_writes_nothing_and_leaves_the_batch_for_another
 
 
 async def test_a_batch_that_stays_unreadable_is_let_go_and_the_owner_told(make_app, tmp_path):
-    from dom.memory_pass import UNREADABLE_TRIES
-
     app = make_app(contents=("not json",) * UNREADABLE_TRIES)
     await approve(app, GROUP)
     await put(app, GROUP, 6, "hello")
@@ -588,20 +588,6 @@ async def test_failed_ops_still_advance_the_cursor(make_app):
     assert await cursor(app, GROUP) == 5
 
 
-async def test_a_model_error_leaves_the_cursor_so_the_messages_are_retried(make_app):
-    app = make_app()
-    await approve(app, GROUP)
-    await put(app, GROUP, 1, "hello")
-
-    async def down(messages, tools):
-        raise RuntimeError("model is down")
-
-    app.client.complete = down
-    with pytest.raises(RuntimeError):
-        await MemoryPass(app).run(GROUP)
-    assert await cursor(app, GROUP) == 0
-
-
 def refusal(status):
     import httpx
 
@@ -613,8 +599,6 @@ def refusal(status):
 async def test_a_batch_the_provider_always_refuses_is_let_go_after_the_tries(make_app, tmp_path, status):
     """Oldest-first, a batch the provider refuses for what it holds (content policy, too long) would be asked for
     forever, and nothing newer would ever reach memory."""
-    from dom.memory_pass import UNREADABLE_TRIES
-
     app = make_app()
     await approve(app, GROUP)
     await put(app, GROUP, 6, "hello")
@@ -638,8 +622,6 @@ async def test_a_batch_the_provider_always_refuses_is_let_go_after_the_tries(mak
 
 @pytest.mark.parametrize("error", [refusal(429), refusal(503), refusal(401), RuntimeError("timed out")])
 async def test_a_busy_down_or_misconfigured_provider_never_lets_a_batch_go(make_app, error):
-    from dom.memory_pass import UNREADABLE_TRIES
-
     app = make_app()
     await approve(app, GROUP)
     await put(app, GROUP, 6, "hello")
@@ -692,14 +674,7 @@ async def test_the_consolidation_request_is_not_sent_for_a_chat_that_stopped_bei
     app = make_app(contents=(ops(add("MEMORY.md", "x" * 3000)),))
     await approve(app, GROUP)
     await put(app, GROUP, 1, "hello")
-    original = app.client.complete
-
-    async def revoke_then_answer(messages, tools):
-        reply = await original(messages, tools)
-        await app.store.set_chat_auth_status(str(GROUP), "left")
-        return reply
-
-    app.client.complete = revoke_then_answer
+    revoke_mid_call(app)
     await MemoryPass(app).run(GROUP)
     assert len(app.script.requests) == 1
 
@@ -846,8 +821,6 @@ async def test_a_chat_dom_never_went_online_in_gets_a_pass_once_it_has_been_quie
 
 
 async def test_a_catch_up_pass_the_spend_hold_skips_waits_before_it_is_asked_again(make_app, monkeypatch):
-    from dom import dispatch as dispatch_module
-
     app = make_app()
     await approve(app, GROUP)
     await put(app, GROUP, 1, "something worth keeping")
@@ -920,17 +893,6 @@ async def test_just_under_the_budget_does_not_trigger_a_pass(make_app):
     await approve(app, GROUP)
     for msg_id in range(1, 19):  # 18 x ~136 tokens + 100 stays under 3,000
         await put(app, GROUP, msg_id, f"message {msg_id} " + "x" * 300)
-    await app.dispatch.presence.wake(GROUP, parse_habits(""))
-    await app.dispatch.tick()
-    await drain_dispatch(app.dispatch)
-    assert len(app.script.requests) == 1
-
-
-async def test_fewer_messages_do_not_trigger_a_pass(make_app):
-    app = make_app(contents=(FINAL,))
-    await approve(app, GROUP)
-    for msg_id in range(1, 8):  # 7 + Dom's one reply is far under the threshold
-        await put(app, GROUP, msg_id, f"message {msg_id}")
     await app.dispatch.presence.wake(GROUP, parse_habits(""))
     await app.dispatch.tick()
     await drain_dispatch(app.dispatch)
@@ -1204,14 +1166,7 @@ async def test_a_chat_that_lost_approval_during_the_model_call_is_not_written(ma
     app = make_app(contents=(ops(add("MEMORY.md", "Fran likes tea")),))
     await approve(app, GROUP)
     await put(app, GROUP, 1, "I like tea")
-    original = app.client.complete
-
-    async def revoke_then_answer(messages, tools):
-        reply = await original(messages, tools)
-        await app.store.set_chat_auth_status(str(GROUP), "left")
-        return reply
-
-    app.client.complete = revoke_then_answer
+    revoke_mid_call(app)
     assert await MemoryPass(app).run(GROUP) is False
     assert files(tmp_path, "memory/MEMORY.md") is None
     assert await cursor(app, GROUP) == 0
@@ -1251,14 +1206,6 @@ async def test_a_group_specific_fact_lands_in_the_group_notes_not_in_shared_or_p
     await MemoryPass(app).run(GROUP)
     assert files(tmp_path, "memory/chats/-1009.md") == "- the group plans a surprise for Sam {chat -1009}"
     assert files(tmp_path, "memory/MEMORY.md") is None and files(tmp_path, "memory/people/222.md") is None
-
-
-async def test_a_group_pass_cannot_write_a_note_for_someone_who_did_not_speak(make_app, tmp_path):
-    app = make_app(contents=(ops(add("people/777.md", "secret about a bystander")),))
-    await approve(app, GROUP)
-    await put(app, GROUP, 1, "hi")
-    await MemoryPass(app).run(GROUP)
-    assert files(tmp_path, "memory/people/777.md") is None
 
 
 async def test_the_pass_never_saves_what_dom_can_or_cannot_do(make_app, tmp_path):

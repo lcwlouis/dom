@@ -240,20 +240,6 @@ def studio_note(app, n=0):
     return turn_requests(app)[n]["messages"][1]["content"]
 
 
-async def test_a_hello_at_often_gets_the_nudge_and_counts_it_once_sent(make_app, studio_server):  # noqa: F811
-    app = make_app(contents=('{"bubbles":["hey"]}', '{"bubbles":["hey"],"voice":"hey you"}', '{"bubbles":["haha"]}'))
-    await connect(app, studio_server)
-    often(app)
-    await online(app, OWNER)
-    await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey"))
-    assert "This is a good moment for a voice note, a photo or a round video note: it's a hello" in studio_note(app)
-    assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is not None  # the reply went out: the spacing starts
-    # the first answer took no media, so it was put back once and the second answer carried the voice note
-    assert "a sticker is not one" in app.script.requests[1]["messages"][-1]["content"]
-    await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey again", msg_id=2))
-    assert "This is a good moment" not in studio_note(app, 2)  # within the spacing
-
-
 @pytest.mark.parametrize(("requested", "media"), [
     (False, {"voice": "Here's what I found"}),
     (False, {"image": "A park"}),
@@ -332,7 +318,8 @@ async def test_all_three_paces_nudge_when_proactive_is_on(make_app, studio_serve
     await online(app, OWNER)
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey"))
     assert "This is a good moment for a voice note, a photo or a round video note: it's a hello" in studio_note(app)
-    assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is not None
+    assert await app.store.kv_get(f"{NUDGE_KEY}{OWNER}") is not None  # the reply went out: the spacing starts
+    # the first answer took no media, so it was put back once and the second answer carried the voice note
     assert "a sticker is not one" in app.script.requests[1]["messages"][-1]["content"]
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey again", msg_id=2))
     assert "This is a good moment" not in studio_note(app, 2)  # within this pace's spacing

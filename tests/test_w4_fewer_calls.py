@@ -59,14 +59,6 @@ def tool_names(app, index=0):
 
 # ---- 1. skill pre-pick -------------------------------------------------------------------------
 
-@pytest.fixture
-def jev_http():
-    """A real JevClient over a mock transport, so model calls are recorded the way they are in production."""
-    def make(http, dispatch):
-        return JevClient(http, "k", "test-jev", "http://localhost", usage=dispatch.usage)
-    return make
-
-
 class Stub:
     def __init__(self, answers):
         self.answers, self.calls = answers, []
@@ -454,7 +446,7 @@ async def test_a_turn_that_stays_quiet_asks_nothing(setup_dispatch):
 
 # ---- 4. timing and accounting ------------------------------------------------------------------
 
-async def test_the_stay_call_is_recorded_as_jev_time_on_the_turn_and_in_usage(setup_dispatch, jev_http):
+async def test_the_stay_call_is_recorded_as_jev_time_on_the_turn_and_in_usage(setup_dispatch):
     app, dispatch, clock = await setup_dispatch()
     await online_for(dispatch, 5)
 
@@ -467,7 +459,8 @@ async def test_the_stay_call_is_recorded_as_jev_time_on_the_turn_and_in_usage(se
         return httpx.Response(200, json={"answers": answers, "usage": {"input_tokens": 10, "output_tokens": 1}})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(jev_reply)) as http:
-        dispatch.jev = jev_http(http, dispatch)
+        # A real client, so model calls are recorded the way they are in production.
+        dispatch.jev = JevClient(http, "k", "test-jev", "http://localhost", usage=dispatch.usage)
         await deliver(app)
 
     [row] = await app.store.recent_turns()

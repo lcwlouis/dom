@@ -39,18 +39,13 @@ def dashboard_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def dashboard(make_app, tmp_path, monkeypatch):
-    clear_secret_env(monkeypatch)
+def dashboard(make_app, dashboard_home, monkeypatch):
     monkeypatch.setenv("DOM_TEST_TOKEN", TOKEN)
-    home = tmp_path
-    init_home(home)
-    migrate_database(home / "state.db")
+    home = dashboard_home
     set_dotenv_many(home, {"TELEGRAM_BOT_TOKEN": BOT_TOKEN, "OPENROUTER_API_KEY": OR_KEY}, private=True)
     app = make_app()
     app.config = load_config(home)
     web = create_app(app, Auth(Config(home=home, web={"dev_token_env": "DOM_TEST_TOKEN"})))
-    setup_status.forget()
-    steps_web.PROBES.clear()
 
     def browser():
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url=ORIGIN, headers={"Authorization": f"Bearer {TOKEN}"})
@@ -186,8 +181,6 @@ async def test_google_client_is_locked_in_every_state_but_disconnected_and_when_
 
 def test_online_checks_are_not_asked_again_inside_their_interval_even_after_a_save(dashboard_home, monkeypatch):
     home = dashboard_home
-    from dom.onboarding import web as steps_web
-
     calls = []
     real = setup_status.doctor.collect
 

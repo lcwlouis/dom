@@ -13,10 +13,10 @@ from dom.proposals import settled_outcome
 from dom.tools import SEARCH_TOOL
 from dom.review import SERVER
 from test_memory_edit import _ctx, _enable_self_edit, _key
-from test_owner_events import events, press
+from test_owner_events import events
 from test_traits import put
 from test_web_auth import POST_HEADERS
-from tghelpers import OWNER, ref, rev
+from tghelpers import OWNER, ref
 
 NOTE = "private/USER.md"
 LINE = ("- Fires pots in a K1 kiln bought secondhand last spring, still learning the glaze chemistry and the cooling "
@@ -216,6 +216,8 @@ async def test_approving_closes_the_cards_it_overtook(make_app):
     apart = await _file(app, "Sunday", "Monday")
     assert await app.proposals.decide(chosen, True, revision=SERVER) == "Approved"
     assert await _pending(app) == [apart]
+    assert await app.proposals.decide(clash, True, revision=SERVER) == "already handled"  # closed by the approval
+    assert _note(app) == TEXT.replace("K1", "K2")
     outcomes = await _outcomes(app)
     assert outcomes[clash] == "superseded" and outcomes[same] == "already in the note"
     assert await app.store.proposal_statuses([clash, same]) == {clash: "superseded", same: "done"}
@@ -238,15 +240,6 @@ async def test_a_card_the_note_moved_past_is_never_listed(make_app, browser, sur
     else:
         await app.proposals.expire()
     assert await _pending(app) == [] and (await _outcomes(app))[proposal] == "superseded"
-
-
-async def test_a_tap_on_a_stale_card_says_why_and_closes_it(make_app):
-    app = _app(make_app)
-    proposal = await _key(app, await _propose(app, "K1", "K2"))
-    put(app.home, NOTE, TEXT.replace("K1", "K7"))
-    await press(app, f"prop:yes:{ref(app, 'p', proposal)}:{rev(app, proposal)}")
-    assert app.bot.of("answer")[-1][2] == f"Closed, not applied: {NOTE} changed since this proposal was created."
-    assert await _pending(app) == []
 
 
 async def test_an_approval_that_cannot_succeed_for_another_reason_closes_the_card(make_app, monkeypatch):

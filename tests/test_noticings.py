@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import timedelta
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -731,8 +730,7 @@ async def test_lets_do_it_flows_reminder_self_work_cross_chat_and_chat(make_app)
     app.script.contents = [json.dumps({"no_response": False, "bubbles": [{"text": "Here is your packing list!"}]})]
     await handle_callback(app, make_callback(f"notice:do:{ref(app, 'n', chat_item['id'])}", msg_id=5104))
     # Wait for spawned background follow-up task to finish
-    if app.dispatch._tasks:
-        await asyncio.gather(*list(app.dispatch._tasks), return_exceptions=True)
+    await asyncio.gather(*app.dispatch._tasks, return_exceptions=True)
     assert any("Here is your packing list!" in call[2] for call in app.bot.of("send", OWNER))
 
 

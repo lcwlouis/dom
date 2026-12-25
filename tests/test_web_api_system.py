@@ -494,8 +494,6 @@ async def test_the_context_query_reads_a_chats_turns_through_its_index(make_app)
 
 
 def test_a_turn_where_both_the_system_message_and_the_tools_moved_counts_once():
-    import json
-
     from dom.context_view import cache_series
 
     def row(at, system, tools):

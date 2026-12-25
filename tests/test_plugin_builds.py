@@ -2,7 +2,6 @@
 commands, `build_plugin`, the check on the commit's tar, its receipt lines, and Dom's `domtest` helper."""
 
 import io
-import json
 import subprocess
 import sys
 import tarfile
@@ -439,8 +438,7 @@ def test_the_check_container_puts_doms_lib_beside_the_project_read_only(tmp_path
     lib = built.lib()
     folder = tmp_path / "lib"
     check_helper.write_lib(lib, str(folder))
-    assert json.dumps(sorted(str(path.relative_to(folder)) for path in folder.rglob("*.py"))) == json.dumps(
-        ["_dom/__init__.py", "domtest.py"])
+    assert sorted(str(path.relative_to(folder)) for path in folder.rglob("*.py")) == ["_dom/__init__.py", "domtest.py"]
     assert (folder / "domtest.py").stat().st_mode & 0o222 == 0 and folder.stat().st_mode & 0o222 == 0
     with pytest.raises(check_helper.Failed):
         check_helper.write_lib({"../escape.py": ""}, str(tmp_path / "other"))

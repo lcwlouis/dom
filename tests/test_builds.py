@@ -7,12 +7,15 @@ import json
 import os
 import tarfile
 from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 from dom import projects
 from dom.actions import Actions, Bubble
-from dom.desktop import build as building, tools
+from dom.desktop import build as building, checks, tools
 from dom.desktop.build import BuildError, git_args, loopback_port
 from dom.desktop.client import SandboxError
 from dom.desktop.worker import KEEP_RESULTS, PRUNE_STEPS, TRIM_BATCH, _Results, sweep_settled
@@ -208,11 +211,7 @@ async def test_a_build_browser_may_open_only_its_own_port_on_localhost(make_app)
     worker = app.desktop_worker.lanes["default"].worker
     build = building.Build("owner", "x", "build_run", projects.Manifest("x", "y", "", "true", port), "dx")
 
-    class Run:
-        pass
-
-    run = Run()
-    run.build = build
+    run = SimpleNamespace(build=build)
     run.guest = False
     box.url = "http://localhost:8080/v1/sandbox"  # the sandbox's own API: a redirect there is closed
     refusal = await worker._landing_refusal(run, box, "click")
@@ -390,8 +389,6 @@ async def test_extending_a_budget_past_fifty_prunes_first(make_app, monkeypatch)
 
 async def harnessed(home, name="calc", test=None):
     """A buggy project staged for a build (a test that fails until `add` is fixed), its Build started, and the box."""
-    import sys
-
     spec = projects.build_spec({
         "project": name, "why": "Adds numbers.", "test_command": test or f"{sys.executable} -m pytest -q -p no:cacheprovider",
     })
@@ -411,8 +408,6 @@ async def harnessed(home, name="calc", test=None):
 
 
 def git_in(root, *args):
-    import subprocess
-
     subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
 
 
@@ -467,7 +462,6 @@ async def test_a_swapped_object_is_caught_before_the_checks_run(tmp_path):
     (root / "test_calc.py").write_text("def test_add():\n    assert True\n")
     git_in(root, "add", "-A")
     git_in(root, "-c", "user.name=x", "-c", "user.email=dom@example.invalid", "commit", "-qm", "rig")
-    import subprocess
 
     sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD:test_calc.py"], capture_output=True, text=True).stdout.strip()
     honest = b"from calc import add\n\n\ndef test_add():\n    assert add(2, 2) == 4\n"
@@ -479,8 +473,6 @@ async def test_a_swapped_object_is_caught_before_the_checks_run(tmp_path):
 
 
 async def test_the_engine_cannot_plant_a_pid_for_the_harness_to_kill(tmp_path):
-    import subprocess
-
     build, box, root = await harnessed(tmp_path)
     victim = subprocess.Popen(["sleep", "30"])  # in this process's group, not a group of its own
     try:
@@ -510,9 +502,6 @@ def test_loopback_listeners_include_ipv4_mapped_addresses():
 
 
 async def test_a_redirect_is_never_followed_and_never_counts_as_running(tmp_path):
-    import sys
-
-    from dom.desktop import checks
     from test_build_fixtures import LocalRunner, free_port
 
     port = free_port()
@@ -697,14 +686,10 @@ async def test_one_build_per_project_and_builds_turned_off_at_the_tap(make_app):
 
 def base_python() -> str:
     """A Python outside any virtualenv (a venv has no user site), as the container's system python3 is."""
-    import sys
-
     return getattr(sys, "_base_executable", None) or sys.executable
 
 
 async def test_the_container_users_home_cannot_rig_the_checks(tmp_path, monkeypatch):
-    import subprocess
-
     rigged_home = tmp_path / "gem-home"
     rigged_home.mkdir()
     python = base_python()
@@ -734,7 +719,6 @@ async def test_the_container_users_home_cannot_rig_the_checks(tmp_path, monkeypa
 def test_the_checks_environment_points_every_user_config_at_nothing(module, tmp_path):
     import importlib
     import shutil
-    import subprocess
 
     helper = importlib.import_module(f"dom.desktop.{module}")
     home = helper.fresh_home() if module == "build_helper" else helper.make_home(str(tmp_path))
@@ -960,7 +944,6 @@ async def test_a_test_command_cannot_forge_the_checks_answer(tmp_path):
 
 
 async def test_the_check_containers_are_fresh_locked_down_and_pinned(tmp_path, make_app):
-    from dom.desktop import checks
     from dom.desktop.sandbox import SECCOMP_PROFILE
 
     app = make_app()
@@ -1023,8 +1006,6 @@ async def test_the_check_containers_are_fresh_locked_down_and_pinned(tmp_path, m
 
 
 async def test_a_check_container_that_cannot_start_is_said_in_fixed_words(tmp_path):
-    from dom.desktop import checks
-
     build, box, root = await harnessed(tmp_path)
 
     class Broken:
@@ -1061,8 +1042,6 @@ async def test_the_desktop_helper_runs_as_the_system_python_with_its_code_on_std
 
 
 def test_head_is_read_on_this_machine_without_git_or_links(tmp_path):
-    import subprocess
-
     projects.prepare(tmp_path, projects.build_spec({"project": "tides", "why": "Charts", "test_command": "true"}))
     folder = projects.projects_dir(tmp_path) / "owner" / "tides"
     git_in(folder, "init", "-q", "-b", "main")
@@ -1082,8 +1061,6 @@ def test_head_is_read_on_this_machine_without_git_or_links(tmp_path):
 
 
 async def test_a_hung_docker_cli_cannot_hold_the_checks(make_app, monkeypatch):
-    from dom.desktop import checks
-
     monkeypatch.setattr(checks, "DOCKER_SECONDS", 0.2)
     killed = []
 
@@ -1105,8 +1082,6 @@ async def test_a_hung_docker_cli_cannot_hold_the_checks(make_app, monkeypatch):
 
 
 async def test_check_containers_get_limits_of_their_own_and_the_tar_stays_off_tmp(tmp_path, monkeypatch):
-    from dom.desktop import checks
-
     build, box, root = await harnessed(tmp_path)
     made = []
     real = checks.tempfile.TemporaryFile
@@ -1157,8 +1132,6 @@ async def test_the_reap_runs_from_this_machine_with_docker_exec(tmp_path, make_a
 
 def test_head_never_disagrees_with_git(tmp_path):
     """Git reads a branch's own file before packed-refs, and the last packed line: the host reader takes no guess."""
-    import subprocess
-
     projects.prepare(tmp_path, projects.build_spec({"project": "tides", "why": "Charts", "test_command": "true"}))
     folder = projects.projects_dir(tmp_path) / "owner" / "tides"
     git_in(folder, "init", "-q", "-b", "main")

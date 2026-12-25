@@ -22,6 +22,7 @@ async def checked(ctx, ledger, text):
     ("The build is already in progress.", False),
     ("It's running now. Want updates?", False),
     ("The task is underway.", False),
+    ("The plugin is ready!", False),
     ("I've queued it. I'll report back when the build is running.", True),
     ("Queued it. It isn't running yet.", True),
     ("The page will show a running total.", True),
@@ -98,15 +99,6 @@ async def test_currency_comes_from_owner(make_app, unit, field, expected):
     assert records["fields"] == ["item", expected] and records["list_total"] == expected
     assert expected in records["create"]["row"]
     assert records["create"]["values"][1] == "240"
-
-
-async def test_ready_claim_cannot_fall_back_to_running(make_app):
-    ledger = TurnLedger()
-    ledger.record({"name": "draft_plugin", "arguments": '{"name":"costs"}'},
-                  '{"status":"pending","id":"d123"}', ("draft_plugin", "{}", 1))
-    ctx = owner_ctx(make_app(), "Build an expense tracker")
-    line = await checked(ctx, ledger, "The plugin is ready!")
-    assert "queued" in line and "running" not in line
 
 
 async def test_fresh_worker_state_can_confirm_execution(make_app):

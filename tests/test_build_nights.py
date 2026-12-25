@@ -186,7 +186,6 @@ from datetime import timedelta  # noqa: E402
 
 from dom import selfwork  # noqa: E402
 from dom.desktop.fleet import DesktopFleet  # noqa: E402
-from dom.desktop.worker import OWN_BUILD_TOOLS  # noqa: E402
 from test_build_fixtures import NAMES as FIXTURE_NAMES, Engine, LocalBox, fill, free_port, load  # noqa: E402
 from test_credentials_and_permissions import _wait_for_pending_perm  # noqa: E402
 from test_desktop_worker import Model, call  # noqa: E402

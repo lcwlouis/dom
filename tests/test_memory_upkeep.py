@@ -8,18 +8,10 @@ import pytest
 
 from dom.memory import db, demotion, engine, migrate
 from dom.memory.migrate import tokens
-from dom.store import Store
 
 OWNER = 7
 NOW = datetime(2026, 12, 9, 2, 0, tzinfo=timezone.utc)
 TODAY = date(2026, 12, 9)
-
-
-@pytest.fixture
-def store(tmp_path):
-    s = Store(tmp_path, owner_id=OWNER)
-    yield s
-    s.close()
 
 
 def tx(store, fn):

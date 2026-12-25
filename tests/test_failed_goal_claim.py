@@ -24,10 +24,10 @@ DRAFT = "pushed your goal Paper Lanterns to Sun 27 Dec. enjoy the weekend!"
 GOAL_ASKED = tuple(action for action in REQUESTED_ACTIONS if action.kind == "goal")
 
 
-async def turn(app, owner_text: str, *replies, requested=GOAL_ASKED) -> str:
+async def turn(app, owner_text: str, *replies, requested=GOAL_ASKED, tools=(GOALS_TOOL,)) -> str:
     script = Script(*replies)
     async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
-        answer = await run_turn(chat(http, app), [{"role": "user", "content": owner_text}], [GOALS_TOOL],
+        answer = await run_turn(chat(http, app), [{"role": "user", "content": owner_text}], list(tools),
                                 owner_ctx(app, owner_text), keep_word=True, requested=requested)
     return "\n".join(bubble.text for bubble in answer.bubbles)
 
@@ -210,14 +210,10 @@ async def test_a_check_in_set_on_a_goal_counts_as_a_goal_change(make_app):
     app = make_app()
     gid = await reading_goal(app)
     app.dispatch.jev = SentenceJev()
-    script = Script(reply(tool_calls=[call("remind", {"action": "create", "text": "read 20 pages",
-                                                      "when": "2026-12-14T19:00:00", "goal_id": gid})]),
-                    reply(said("added a check-in to your goal.")))
-    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
-        answer = await run_turn(chat(http, app), [{"role": "user", "content": "add a check-in to my reading goal"}],
-                                [GOALS_TOOL, REMIND_TOOL], owner_ctx(app, "add a check-in to my reading goal"),
-                                keep_word=True, requested=GOAL_ASKED)
-    sent = "\n".join(bubble.text for bubble in answer.bubbles)
+    sent = await turn(app, "add a check-in to my reading goal",
+                      reply(tool_calls=[call("remind", {"action": "create", "text": "read 20 pages",
+                                                        "when": "2026-12-14T19:00:00", "goal_id": gid})]),
+                      reply(said("added a check-in to your goal.")), tools=(GOALS_TOOL, REMIND_TOOL))
     assert GOAL_UNCHANGED not in sent
     assert "check-in" in sent
 
@@ -246,14 +242,6 @@ async def check_in(app, gid: str) -> str:
     return json.loads(made)["id"]
 
 
-async def remind_turn(app, owner_text: str, *replies) -> str:
-    script = Script(*replies)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as http:
-        answer = await run_turn(chat(http, app), [{"role": "user", "content": owner_text}], [GOALS_TOOL, REMIND_TOOL],
-                                owner_ctx(app, owner_text), keep_word=True, requested=GOAL_ASKED)
-    return "\n".join(bubble.text for bubble in answer.bubbles)
-
-
 @pytest.mark.parametrize(("args", "owner_text", "draft"), [
     ({"action": "update", "when": "2026-12-14T20:00:00"}, "move my reading goal check-in to 8pm",
      "moved your goal check-in to 8pm."),
@@ -265,7 +253,8 @@ async def test_a_goal_check_in_moved_or_cancelled_counts_as_a_goal_change(make_a
     gid = await reading_goal(app)
     ref = await check_in(app, gid)
     app.dispatch.jev = SentenceJev()
-    sent = await remind_turn(app, owner_text, reply(tool_calls=[call("remind", {**args, "id": ref})]), reply(said(draft)))
+    sent = await turn(app, owner_text, reply(tool_calls=[call("remind", {**args, "id": ref})]), reply(said(draft)),
+                      tools=(GOALS_TOOL, REMIND_TOOL))
     assert sent == draft
 
 
@@ -274,10 +263,10 @@ async def test_control_a_goal_check_in_move_that_was_refused_is_corrected(make_a
     gid = await reading_goal(app)
     await check_in(app, gid)
     app.dispatch.jev = SentenceJev()
-    sent = await remind_turn(app, "move my reading goal check-in to 8pm",
-                             reply(tool_calls=[call("remind", {"action": "update", "id": "r00000000000000ff",
-                                                               "when": "2026-12-14T20:00:00"})]),
-                             reply(said("moved your goal check-in to 8pm.")))
+    sent = await turn(app, "move my reading goal check-in to 8pm",
+                      reply(tool_calls=[call("remind", {"action": "update", "id": "r00000000000000ff",
+                                                        "when": "2026-12-14T20:00:00"})]),
+                      reply(said("moved your goal check-in to 8pm.")), tools=(GOALS_TOOL, REMIND_TOOL))
     assert sent != "moved your goal check-in to 8pm."
 
 

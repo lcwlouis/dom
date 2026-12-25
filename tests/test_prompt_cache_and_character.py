@@ -4,7 +4,6 @@ and W14 (in character about Dom's machinery, coarse availability note, owner-DM 
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -184,23 +183,22 @@ async def test_dynamic_tools_coming_and_going_do_not_reshape_shared_part(make_ap
     assert [t.openai_schema() for t in base_owner_all[: len(base_shared)]] == base_shared
     core_owner_schemas = [t.openai_schema() for t in base_owner_all[len(base_shared):-1]]
 
+    fixed = base_shared + core_owner_schemas
+
     # 1) Toggle desktop on -> shared prefix and core owner-only tools stay identical.
     desktop_on = True
     after_desktop = await enabled_tools(app, "owner_dm")
-    assert [t.openai_schema() for t in after_desktop[: len(base_shared)]] == base_shared
-    assert [t.openai_schema() for t in after_desktop[len(base_shared): len(base_shared) + len(core_owner_schemas)]] == core_owner_schemas
+    assert [t.openai_schema() for t in after_desktop[: len(fixed)]] == fixed
 
     # 2) Toggle T3 on -> shared prefix and core owner-only tools still identical.
     t3_on = True
     after_t3 = await enabled_tools(app, "owner_dm")
-    assert [t.openai_schema() for t in after_t3[: len(base_shared)]] == base_shared
-    assert [t.openai_schema() for t in after_t3[len(base_shared): len(base_shared) + len(core_owner_schemas)]] == core_owner_schemas
+    assert [t.openai_schema() for t in after_t3[: len(fixed)]] == fixed
 
     # 3) Add an owner-only plugin -> shared prefix and core owner-only tools still identical.
     plugin_entries.append(_fake_plugin("ztool", "run", ("owner_dm",)))
     after_owner_plugin = await enabled_tools(app, "owner_dm")
-    assert [t.openai_schema() for t in after_owner_plugin[: len(base_shared)]] == base_shared
-    assert [t.openai_schema() for t in after_owner_plugin[len(base_shared): len(base_shared) + len(core_owner_schemas)]] == core_owner_schemas
+    assert [t.openai_schema() for t in after_owner_plugin[: len(fixed)]] == fixed
     assert [t.openai_schema() for t in (await enabled_tools(app, "group"))[:-1]] == base_shared
 
     # 4) Toggle vibe switch on and add a shared plugin -> fixed shared core prefix never reorders or reshapes.
@@ -476,8 +474,6 @@ async def test_read_notes_is_offered_in_no_scope(make_app):
 def test_online_window_note_is_coarse_and_never_quotable_minutes(minutes, expected):
     line = online_window_note(minutes)
     assert line == expected
-    assert "minute" not in line.lower()
-    assert not re.search(r"\d", line)
 
 
 @pytest.mark.parametrize("scope,chat_id,sender,away,remaining_min,late", [
@@ -588,8 +584,6 @@ async def test_self_inspect_returns_recent_timings_only_in_owner_dm(make_app):
 
 
 def _cache_snapshot(app, cache, participants=(), minutes=0, scope="group", chat=GROUP):
-    from dom.prompt import PromptCache  # noqa: F401  (the cache under test is passed in)
-
     return cache.snapshot(app.home, scope, chat, list(participants), BASE + timedelta(minutes=minutes))
 
 

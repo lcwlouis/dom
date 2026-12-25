@@ -586,7 +586,6 @@ async def test_chain_stops_at_its_overall_deadline(monkeypatch):
 
 
 async def test_firecrawl_search_and_searxng_circuit_breaker():
-    from dom.config import ProviderEndpoint
     from dom.search import SearchClient, SearchRouter
 
     firecrawl_ep = ProviderEndpoint(

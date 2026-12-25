@@ -9,6 +9,7 @@ import pytest
 
 from dom.models import StoredMessage
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, Store, format_chat_window_xml, migrate_database
+from test_store_files import at_version
 
 OWNER_ID = 111
 ADMIN_USER_ID = str(OWNER_ID)
@@ -50,9 +51,8 @@ class MigrationTests(unittest.TestCase):
     def test_lan_address_proposals_migration_keeps_existing_proposals(self):
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / "state.db"
+            at_version(db, 13)
             conn = sqlite3.connect(db, isolation_level=None)
-            for _, filename in [(version, name) for version, name in MIGRATIONS if version <= 13]:
-                conn.executescript((MIGRATIONS_DIR / filename).read_text())
             conn.execute(
                 "INSERT INTO proposals (kind, title, body_json, status, created_at, source) "
                 "VALUES ('skill', 'kept', '{}', 'pending', 't', 'chat')"
@@ -73,7 +73,6 @@ class MigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / "state.db"
             self.assertEqual(migrate_database(db), TARGET_VERSION)
-            self.assertGreaterEqual(TARGET_VERSION, 21)
             self.assertEqual(list(Path(d).glob("*.bak")), [])
             conn = sqlite3.connect(db)
             cols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
@@ -90,9 +89,8 @@ class MigrationTests(unittest.TestCase):
     def test_v21_migration_adds_topic_reads_and_group_cooldown_preserving_read_state(self):
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / "state.db"
+            at_version(db, 21)
             with sqlite3.connect(db) as conn:
-                for _, filename in [(version, name) for version, name in MIGRATIONS if version <= 21]:
-                    conn.executescript((MIGRATIONS_DIR / filename).read_text())
                 conn.execute(
                     "INSERT INTO chats (chat_id, chat_type, visibility_scope, authorization_status, last_read_msg_id, updated_at) "
                     "VALUES ('-100', 'supergroup', 'chat:-100', 'approved', 15, 't')"
@@ -116,9 +114,8 @@ class MigrationTests(unittest.TestCase):
         the topic cursors catch up, including a topic that first appeared meanwhile (review of PR #27)."""
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / "state.db"
+            at_version(db, 21)
             with sqlite3.connect(db) as conn:
-                for _, filename in [(version, name) for version, name in MIGRATIONS if version <= 21]:
-                    conn.executescript((MIGRATIONS_DIR / filename).read_text())
                 conn.execute(
                     "INSERT INTO chats (chat_id, chat_type, visibility_scope, authorization_status, last_read_msg_id, updated_at) "
                     "VALUES ('-100', 'supergroup', 'chat:-100', 'approved', 10, 't')"
@@ -158,9 +155,8 @@ class MigrationTests(unittest.TestCase):
         """0015 only adds a table: a database at version 15 gains self_tasks and keeps its rows."""
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / "state.db"
+            at_version(db, 15)
             conn = sqlite3.connect(db)
-            for _, filename in (entry for entry in MIGRATIONS if entry[0] <= 15):
-                conn.executescript((MIGRATIONS_DIR / filename).read_text())
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
             before = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
             conn.execute("INSERT INTO desktop_tasks (chat_id, brief, status, created_at) VALUES (1, 'b', 'done', 't')")
@@ -176,9 +172,8 @@ class MigrationTests(unittest.TestCase):
     def test_turn_timings_migration_preserves_preexisting_turns(self):
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / "state.db"
+            at_version(db, 16)
             with sqlite3.connect(db) as conn:
-                for _, filename in [(version, name) for version, name in MIGRATIONS if version <= 16]:
-                    conn.executescript((MIGRATIONS_DIR / filename).read_text())
                 conn.execute(
                     "INSERT INTO turns (at, chat_id, scope, calls, trace, model, fallback, duration_ms, outcome) "
                     "VALUES ('t', '111', 'owner_dm', 1, ?, 'test', 0, 12, 'Replied')",
@@ -626,13 +621,7 @@ class ScopeTests(StoreTestCase):
         self.assertEqual(store.scope_for(OWNER_ID, "private"), "friend_dm")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def test_desktop_tasks_are_limited_per_container(tmp_path):
-    import asyncio
-
     async def scenario():
         store = Store(tmp_path, owner_id=7)
         first = await store.enqueue_desktop_task(7, "one")
@@ -650,9 +639,8 @@ def test_desktop_tasks_are_limited_per_container(tmp_path):
 
 def test_migration_keeps_existing_desktop_tasks_on_the_default_container(tmp_path):
     db = tmp_path / "state.db"
+    at_version(db, 14)
     conn = sqlite3.connect(db)
-    for version, name in MIGRATIONS_BEFORE_CONTAINERS():
-        conn.executescript((MIGRATIONS_DIR / name).read_text(encoding="utf-8"))
     conn.execute("INSERT INTO desktop_tasks (chat_id, brief, status, created_at) VALUES (7, 'old', 'running', 't')")
     conn.commit()
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
@@ -663,18 +651,11 @@ def test_migration_keeps_existing_desktop_tasks_on_the_default_container(tmp_pat
     conn.close()
 
 
-def MIGRATIONS_BEFORE_CONTAINERS():
-    from dom.store.store import MIGRATIONS
-    return [(v, f) for v, f in MIGRATIONS if v <= 14]
-
-
 def test_escalation_usage_upgrade_preserves_existing_costs(tmp_path):
     db = tmp_path / "state.db"
     initial = (71, "t", "chat", "old", "localhost", OWNER_ID, 9, 4, 0.5, 0)
+    at_version(db, 23)
     with sqlite3.connect(db) as conn:
-        for version, name in MIGRATIONS:
-            if version < 24:
-                conn.executescript((MIGRATIONS_DIR / name).read_text(encoding="utf-8"))
         conn.execute("INSERT INTO usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", initial)
     assert migrate_database(db) == TARGET_VERSION
     with sqlite3.connect(db) as conn:
@@ -686,10 +667,8 @@ def test_escalation_usage_upgrade_preserves_existing_costs(tmp_path):
 @pytest.mark.parametrize("start", [81, 82])
 def test_job_recovery_upgrade_keeps_phase_timings(tmp_path, start):
     path = tmp_path / "state.db"
+    at_version(path, start)
     with sqlite3.connect(path) as conn:
-        for version, name in MIGRATIONS:
-            if version <= start:
-                conn.executescript((MIGRATIONS_DIR / name).read_text())
         assert conn.execute("PRAGMA user_version").fetchone()[0] == start
     for _ in range(2):
         assert migrate_database(path) == TARGET_VERSION
@@ -723,14 +702,12 @@ def test_a_v73_database_gains_the_forwarded_column_at_75(tmp_path):
     """0074_forwarded.sql is version 75, after #344's 0073_mind_delicate.sql (74): both apply to a v73 database."""
     assert (75, "0074_forwarded.sql") in MIGRATIONS
     db = tmp_path / "state.db"
+    at_version(db, 73)
     with sqlite3.connect(db) as conn:
-        for _, filename in [(version, name) for version, name in MIGRATIONS if version <= 73]:
-            conn.executescript((MIGRATIONS_DIR / filename).read_text())
         conn.execute("INSERT INTO messages (chat_id, msg_id, role, visibility_scope, text, created_at) "
                      "VALUES (-1, 5, 'user', 'group', 'hi', 't')")
     assert migrate_database(db) == TARGET_VERSION >= 75
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT forwarded FROM messages").fetchall() == [(0,)]
-        if (74, "0073_mind_delicate.sql") in MIGRATIONS:
-            sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mind'").fetchone()[0]
-            assert "'delicate'" in sql
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mind'").fetchone()[0]
+        assert "'delicate'" in sql

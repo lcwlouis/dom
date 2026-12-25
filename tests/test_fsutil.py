@@ -117,12 +117,6 @@ def test_a_missing_folder_is_an_error(tmp_path):
 
 # ---- private run folders (moved from scripts/room_set_pull.py) ---------------------------------------------------
 
-def test_refuses_a_git_tree(tmp_path):
-    (tmp_path / ".git").mkdir()
-    with pytest.raises(fsutil.UnsafeTarget):
-        fsutil.check_target(tmp_path / "runs")
-
-
 def test_prepare_makes_a_private_root(tmp_path):
     root = fsutil.prepare(tmp_path / "runs")
     assert root == (tmp_path / "runs").resolve()

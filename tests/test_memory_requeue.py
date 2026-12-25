@@ -32,9 +32,8 @@ async def approved_home(app):
     await app.dispatch.reminders.create("2026-12-05T10:00", "Dentist", source="import:claude")
 
 
-async def requeue(app, **flags):
-    flags = {"apply": False, **flags}
-    return await requeue_import(app.store, app.home, OWNER, "UTC", at="2026-11-30T00:00:00+00:00", **flags)
+async def requeue(app, apply=False):
+    return await requeue_import(app.store, app.home, OWNER, "UTC", at="2026-11-30T00:00:00+00:00", apply=apply)
 
 
 ESTIMATE = {"there": 2, "partly": 1, "lost": 2, "staged": 1, "done": 0, "left_out": 1}

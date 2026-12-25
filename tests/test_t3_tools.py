@@ -140,8 +140,6 @@ async def test_overview_is_bounded_and_audits_failed_reads(make_app):
 
 
 async def test_turn_failure_still_sends_one_t3_note(make_app, monkeypatch):
-    import pytest
-
     from dom.models import StoredMessage, VISIBILITY_OWNER_PRIVATE
     from dom.presence import parse_habits
     from dom.t3.client import T3Unavailable

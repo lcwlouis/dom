@@ -87,29 +87,34 @@ async def test_stopping_the_computer_waits_for_the_task_and_never_stops_a_remote
         assert refused.status_code == 409 and "remote computer" in refused.json()["detail"]
 
 
-async def test_a_stop_answers_at_once_and_the_dashboard_keeps_serving_while_docker_stops(make_app, browser, monkeypatch):
-    import asyncio
-
+def slow_stop_computer(app, monkeypatch, *, fails=False):
+    """Make the default container a local computer whose `docker stop` takes as long as the test says."""
     import dom.web.desktop as desktop_web
     from test_web_desktop import Computer
 
     class SlowStop(Computer):
-        """A local computer whose `docker stop` takes as long as the test says."""
-
         def __init__(self, url):
             super().__init__(url)
             self.release = asyncio.Event()
+            self.stops = 0
 
         async def stop(self):
+            self.stops += 1
             await self.release.wait()
+            if fails:
+                raise RuntimeError("docker went away")
             self.state = "stopped"
 
-    app = make_app()
     fleet, computers = two_containers(app)
     slow = computers["default"] = SlowStop("https://main.example.org")
     fleet.lanes.pop("default")
-    lane = fleet.lane("default")
     monkeypatch.setattr(desktop_web, "LocalSandbox", SlowStop)
+    return slow, fleet.lane("default")
+
+
+async def test_a_stop_answers_at_once_and_the_dashboard_keeps_serving_while_docker_stops(make_app, browser, monkeypatch):
+    app = make_app()
+    slow, lane = slow_stop_computer(app, monkeypatch)
     async with browser(app) as client:
         stopped = await asyncio.wait_for(client.post("/api/work/desk/computer", headers=JSON, json={"action": "stop"}), 2)
         assert stopped.status_code == 200 and stopped.json()["ok"] is True
@@ -301,28 +306,8 @@ async def test_briefs_list_their_blocks_and_never_the_private_folder(make_app, b
 async def test_two_stops_at_once_start_one_background_stop_and_a_booting_computer_is_not_stopped(
     make_app, browser, monkeypatch, caplog,
 ):
-    import asyncio
-
-    import dom.web.desktop as desktop_web
-    from test_web_desktop import Computer
-
-    class SlowStop(Computer):
-        def __init__(self, url, state="ready"):
-            super().__init__(url, state)
-            self.release = asyncio.Event()
-            self.stops = 0
-
-        async def stop(self):
-            self.stops += 1
-            await self.release.wait()
-            raise RuntimeError("docker went away")
-
     app = make_app()
-    fleet, computers = two_containers(app)
-    slow = computers["default"] = SlowStop("https://main.example.org")
-    fleet.lanes.pop("default")
-    lane = fleet.lane("default")
-    monkeypatch.setattr(desktop_web, "LocalSandbox", SlowStop)
+    slow, lane = slow_stop_computer(app, monkeypatch, fails=True)
     async with browser(app) as client:
         slow.state = "starting"
         booting = await client.post("/api/work/desk/computer", headers=JSON, json={"action": "stop"})
@@ -368,7 +353,6 @@ async def test_reminders_bulk_cancel_and_delete_report_each_one_they_could_not_d
         cancelled = (await bulk("cancel", items(ids[0], ids[1], ids[0]))).json()
         assert cancelled["ok"] is True and cancelled["message"] == "Cancelled 2 reminders."
         public = [ref(app, "r", key) for key in ids]
-        assert {r["id"]: r["status"] for r in cancelled["reminders"]}[public[2]] == "active"
         assert {r["id"]: r["status"] == "active" for r in cancelled["reminders"]} == {public[0]: False, public[1]: False, public[2]: True}
 
         again = (await bulk("cancel", items(ids[0], ids[2]))).json()

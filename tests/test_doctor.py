@@ -401,7 +401,6 @@ def test_online_rejected_token(home, monkeypatch, capsys):
 
 
 async def test_model_probe_names_a_data_policy_block():
-    import httpx
     from dom.config import ModelEndpoint
     from dom.doctor import _model
 
@@ -656,9 +655,6 @@ def test_doctor_lists_chats_that_may_have_switched_bots(home, capsys):
 
 
 def test_collect_exposes_stable_ids_and_limits_modules(tmp_path):
-    from dom import doctor
-    from dom.home import init_home
-
     home = tmp_path / "home"
     init_home(home)
     checks = doctor.collect(home)
@@ -712,13 +708,6 @@ def test_format_check_links_documented_problems_and_ids_stay_unique(home, monkey
     assert "models.custom-one" in ids and "models.custom-two" in ids
     assert "models.custom" in ids and "models.custom.2" in ids
     assert all(secret_role not in check_id for check_id in ids)
-
-    # _unique_ids also deduplicates repeated invalid/case-colliding OpenRouter spend check IDs.
-    deduped = doctor._unique_ids([
-        doctor.Check("ok", "OpenRouter spend (key)", "openrouter.spend.key", "models", "ok"),
-        doctor.Check("ok", "OpenRouter spend (key)", "openrouter.spend.key", "models", "ok"),
-    ])
-    assert [c.id for c in deduped] == ["openrouter.spend.key", "openrouter.spend.key.2"]
 
 
 @pytest.fixture

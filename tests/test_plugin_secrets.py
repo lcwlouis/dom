@@ -15,8 +15,6 @@ import re
 import logging
 import subprocess
 import sys
-import tempfile
-import tomllib
 import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -27,11 +25,14 @@ from aiogram.types import ExternalReplyInfo, MessageOriginUser, User
 from dom import allowances
 from dom.plugins import built, registry as plugin_registry
 from dom.plugins.manifest import Manifest
-from dom.plugins.runner import PluginError, PluginRunner, exchange
+from dom.plugins.runner import PluginError, PluginRunner
 from dom.plugins.secrets import OWNER_ONLY, OWNER_ONLY_PANEL, TRIAL_SECRET
+from dom.plugins.tools import run_tool
+from dom.tools import TurnCtx
 from dom.presence import read_habits
 from dom.tracer import secret_forms, value_redactor
 from test_owner_events import press
+from test_plugin_acceptance import LocalPlugins
 from test_plugin_tools import JSON, _ref, decide, review_code
 from tghelpers import OWNER
 
@@ -75,24 +76,10 @@ run()
 """
 
 
-def local_execute(self, snapshot, request, network, *, structured=False, save_storage=None):
-    """The sandbox's exchange, run here without a sandbox (as tests/test_build_fixtures.py's LocalPlugins does)."""
-    with tempfile.TemporaryDirectory(prefix="dom-plugin-") as directory:
-        folder = Path(directory)
-        for relative, content in {**snapshot.files, "_dom/__init__.py": built.lib()["_dom/__init__.py"].encode()}.items():
-            (folder / relative).parent.mkdir(parents=True, exist_ok=True)
-            (folder / relative).write_bytes(content)
-        boot = f"import runpy, sys; sys.path.append({str(folder)!r}); runpy.run_path({str(folder / 'main.py')!r}, run_name='__main__')"
-        process = subprocess.Popen([sys.executable, "-I", "-S", "-c", boot], cwd=folder, stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
-        options = {"save_storage": save_storage} if save_storage is not None else {}
-        return exchange(process, request, snapshot.manifest.timeout_seconds, structured=structured, **options)
-
-
 @pytest.fixture
 def local(monkeypatch):
     monkeypatch.setattr(PluginRunner, "self_test", lambda self: True)
-    monkeypatch.setattr(PluginRunner, "_execute_locked", local_execute)
+    monkeypatch.setattr(PluginRunner, "_execute_locked", LocalPlugins._execute_locked)
 
 
 async def save(app, name: str = NAME, value: str = CANARY) -> None:
@@ -115,18 +102,11 @@ async def approve(app, browser, row) -> None:
 
 
 async def call_echo(app) -> str:
-    from dom.plugins.tools import run_tool
-    from dom.tools import TurnCtx
-
     plugin = next(plugin for plugin in await app.plugins.approved() if plugin.manifest.name == "bus")
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app)
     kind, text = await run_tool(app, plugin, plugin.manifest.tools[0], {}, ctx)
     assert kind == "ok", text
     return text
-
-
-def forms() -> set[str]:
-    return secret_forms(CANARY)
 
 
 # ---- the manifest ---------------------------------------------------------------------------------------------------
@@ -195,7 +175,7 @@ async def test_the_value_reaches_only_the_plugin(make_app, browser, monkeypatch,
     assert len(requests) == 2
     result = requests[1][0]
     assert "[redacted]" in result and "other=None" in result  # it ran, got its key, and nothing undeclared
-    for form in forms():
+    for form in secret_forms(CANARY):
         for request, schemas in requests:
             assert form not in request and form not in schemas, form
         assert form not in caplog.text and form not in str(app.bot.calls), form
@@ -204,7 +184,7 @@ async def test_the_value_reaches_only_the_plugin(make_app, browser, monkeypatch,
     for path in Path(app.home.root).rglob("*"):
         if path.is_file():
             data = path.read_bytes()
-            for form in forms():
+            for form in secret_forms(CANARY):
                 assert form.encode() not in data, (path, form)
 
 
@@ -276,7 +256,6 @@ def test_domtest_hands_declared_names_the_fake_value(tmp_path):
     script = f"import sys; sys.path.insert(0, {str(lib)!r}); import domtest; print(domtest.call('tool', 'echo'))"
     done = subprocess.run([sys.executable, "-c", script], cwd=project, capture_output=True, text=True, check=True)
     assert done.stdout.strip() == f"{TRIAL_SECRET} None"
-    assert tomllib.loads((project / "plugin" / "plugin.toml").read_text())["secrets"] == [NAME]
 
 
 # ---- the card -------------------------------------------------------------------------------------------------------
@@ -330,9 +309,6 @@ async def test_an_approved_version_that_drops_a_secret_drops_its_allowance(make_
 
 
 async def test_a_reply_that_read_outside_content_cannot_use_a_secret(make_app, browser, local, monkeypatch):
-    from dom.plugins.tools import run_tool
-    from dom.tools import TurnCtx
-
     app = make_app()
     await save(app)
     await approve(app, browser, await draft(app))
@@ -443,9 +419,6 @@ async def test_approving_grants_in_the_same_transaction(make_app, browser, local
 
 
 async def test_a_secret_goes_to_the_owners_own_dm_only(make_app, browser, local, monkeypatch):
-    from dom.plugins.tools import run_tool
-    from dom.tools import TurnCtx
-
     app = make_app()
     await save(app)
     await approve(app, browser, await draft(app))

@@ -200,8 +200,7 @@ async def test_a_different_machine_on_the_old_address_is_reported_not_adopted(ma
 
 async def test_local_names_are_resolved_and_need_no_proposal(make_app, monkeypatch):
     app = make_app()
-    write_config(app, "")
-    path = app.home.root / "config.toml"
+    path = write_config(app, "")
     path.write_text(path.read_text().replace(f'"http://{OLD}:8080/v1"', f'"http://{HOST}:8080/v1"'))
     monkeypatch.setattr(devices, "collect", lambda: devices.Discovery([], []))
     monkeypatch.setattr(devices, "resolve_ipv4", lambda host: [NEW] if host == HOST else [])

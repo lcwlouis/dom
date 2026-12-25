@@ -7,7 +7,6 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from dom import deletion
 from dom.deletion import (
     MANIFEST_FILE,
     STALE_MESSAGE,
@@ -732,7 +731,6 @@ async def test_owner_delete_flow_retries_on_telegram_retry_after(make_app):
     assert await app.store.get_reminder(OWNER, rem_id) is not None
 
     edit_fail = True
-    rem_ref = ref(app, "r", rem_id)
     await press(app, yes_btn.callback_data)
     settled_del = app.bot.of("markup")[-1][3].inline_keyboard[0][0]
     assert settled_del.text == "Deleted" and settled_del.callback_data == "noop"

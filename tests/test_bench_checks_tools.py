@@ -10,7 +10,6 @@ from pathlib import Path
 
 from dom.bench.capture import Outcome
 from dom.bench.cases import Case, Check, load_cases
-from dom.bench.checks import CHECKS
 from dom.bench.checks.core import Sample, run_check
 from dom.plugins.tools import PAGE_CAPABILITIES_TOOL
 from dom.tools import MESSAGE_CHAT, REMIND_TOOL, TASK_MODE_TOOL
@@ -48,11 +47,6 @@ def called(name: str, arguments, result: str | None = "ok") -> dict:
 
 def check(kind: str, the_sample: Sample, **args) -> dict:
     return run_check(Check(id=f"x-{kind}", kind=kind, **args), the_sample)
-
-
-def test_the_tool_kinds_are_registered():
-    for kind in ("tool_args", "reminders_count", "proposal_created", "tool_result_ok", "build_contract"):
-        assert kind in CHECKS, kind
 
 
 # ---- tool_args ----------------------------------------------------------------------------------------------------
@@ -290,8 +284,7 @@ def test_a_build_with_an_unrequested_memory_proposal_fails():
 
 def test_repeated_tool_uses_the_schema_of_its_own_round():
     turn = sample(tools=[called("task_mode", {"action": "start", "reason": "taxes"}), called("task_mode", {"action": "start", "reason": "books"})])
-    turn.calls *= 2
-    turn.calls[1] = copy.deepcopy(turn.calls[0])
+    turn.calls.append(copy.deepcopy(turn.calls[0]))
     for request in turn.calls:
         request["response"] = {"tool_calls": [{"function": {"name": "task_mode"}}]}
     params = next(t["function"]["parameters"] for t in turn.calls[1]["request"]["tools"]

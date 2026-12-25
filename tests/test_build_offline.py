@@ -7,7 +7,6 @@ import builtins
 import io
 import ipaddress
 import json
-import re
 import socket
 
 import pytest
@@ -58,7 +57,6 @@ def test_the_cut_drops_the_packets_not_only_the_routes():
     assert 'protocol all u32 match u32 0 0 action drop' in offline.CUT
     # And it fails when any of it is not there afterwards.
     assert "grep -q '^default' && exit 3" in offline.CUT and "|| exit 3" in offline.CUT
-    assert "RESTORE" not in dir(offline)  # nothing puts a build's container back: it is removed
 
 
 class Resolver:

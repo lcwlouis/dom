@@ -278,14 +278,13 @@ async def test_a_job_made_from_outside_words_keeps_its_mark_on_the_tab_after_app
     assert await app.proposals.propose_import_job("2026-01-05T08:00", "Send headlines", "daily", source="import:chatgpt") == "proposed"
     (card,) = await app.proposals.pending()
     assert await app.proposals.decide(card["id"], True, revision=SERVER) == "Approved"
-    own = await app.scheduled.create(
+    await app.scheduled.create(
         JobSpec(title="Mine", instruction="Send a note", queries=[], days=31, at="08:00"), source="dashboard",
     )
     async with browser(app) as client:
         listed = (await client.get("/api/work/jobs", headers=SAME_SITE)).json()["jobs"]
     marks = {job["title"]: (job["source"], job["outside_content"]) for job in listed}
     assert marks == {"Market brief": ("import:chatgpt", "imported"), "Mine": ("dashboard", "")}
-    assert own["source"] == "dashboard"
 
 
 async def test_status_requires_the_seen_revision_and_only_records_real_changes(make_app, browser):

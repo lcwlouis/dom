@@ -15,12 +15,12 @@ import httpx
 import pytest
 
 from dom import adapters
-from dom.actions import Actions, Bubble, requested_actions
+from dom.actions import TEXT_REPLY, Actions, Bubble, requested_actions
 from dom.agent import run_turn
 from dom.config import ProviderEndpoint
 from dom.llm import ChatClient
-from dom.tools import REMIND_REQUEST, TurnCtx, core_tools
-from tghelpers import OWNER
+from dom.tools import REMIND_REQUEST, core_tools
+from test_compact_reply_flow import _compact, _owner_ctx
 
 
 @dataclass(frozen=True)
@@ -92,24 +92,6 @@ REMIND_ARGS = {"action": "create", "text": "Water the fern", "when": "2026-01-01
 REMIND_REPLY = "Set for 15:00 to water the fern."
 
 
-def _compact(*bubbles: str) -> str:
-    return json.dumps({"bubbles": list(bubbles)})
-
-
-def _owner_ctx(app, owner_text: str) -> TurnCtx:
-    return TurnCtx(
-        scope="owner_dm",
-        chat_id=OWNER,
-        sender_id=OWNER,
-        home=app.home,
-        store=app.store,
-        owner_id=OWNER,
-        app=app,
-        reminders=app.dispatch.reminders,
-        owner_texts=(owner_text,),
-    )
-
-
 def _sse_response(events: list[dict]) -> httpx.Response:
     body = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
     return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
@@ -141,8 +123,6 @@ def _text_response(
             events.append({"choices": [{"index": 0, "delta": {"reasoning": reasoning[:mid]}, "finish_reason": None}]})
             events.append({"choices": [{"index": 0, "delta": {"reasoning": reasoning[mid:]}, "finish_reason": None}]})
         if text is not None:
-            if inline_think and reasoning:
-                events.append({"choices": [{"index": 0, "delta": {"content": f"<think>{reasoning}</think>\n"}, "finish_reason": None}]})
             mid = max(1, len(text) // 2)
             events.append({"choices": [{"index": 0, "delta": {"content": text[:mid]}, "finish_reason": None}]})
             events.append({"choices": [{"index": 0, "delta": {"content": text[mid:]}, "finish_reason": None}]})
@@ -305,7 +285,6 @@ async def test_native_tool_result_round_trip_preserves_ids_and_hides_reasoning(m
             call_id=call_id,
             name="remind",
             raw_arguments=json.dumps(REMIND_ARGS),
-            parsed_arguments=REMIND_ARGS,
             reasoning=step_sentinel,
             signature=signature,
         ),
@@ -364,6 +343,8 @@ async def test_native_tool_result_round_trip_preserves_ids_and_hides_reasoning(m
 
     assert receipt["action"] == "create"
     assert receipt["id"] == active[0]["public_id"]
+    assert "tool_choice" not in round2_body
+    assert TEXT_REPLY in str(round2_body["messages"][-1]["content"])
 
 
 @pytest.mark.parametrize("backend", BACKENDS, ids=lambda b: b.name)
@@ -489,7 +470,6 @@ async def test_length_truncated_complete_tool_call_has_no_side_effects(make_app,
             call_id=call_id,
             name="remind",
             raw_arguments=json.dumps(REMIND_ARGS),
-            parsed_arguments=REMIND_ARGS,
             finish="length",
         ),
     ])

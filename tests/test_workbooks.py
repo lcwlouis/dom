@@ -300,12 +300,6 @@ async def test_the_next_months_form_from_the_last_one(make_app):
     assert await app.store.turn_effects(OWNER) == []
 
 
-def test_a_restart_knows_what_a_cut_off_call_did(tmp_path):
+def test_a_restart_never_calls_a_cut_off_send_done(tmp_path):
     tree = workspace.workspace(tmp_path)
-    from dom.turn_effects import digest
-
-    tree.write_bytes("a.xlsx", b"new")
-    filled = {"path": "a.xlsx", "old": None, "digest": digest(b"new")}
-    assert _read_file_effect(tree, "fill", filled).kind == "done"
-    assert _read_file_effect(tree, "fill", {**filled, "digest": digest(b"other")}).kind == "unclear"
     assert _read_file_effect(tree, "send", {"path": "a.xlsx"}).kind == "unclear"

@@ -44,10 +44,7 @@ async def test_running_chat_keys_walks_every_router_down_to_its_leaf_keys(make_a
 
 # ---- B2: chat notes and entity notes keep to their audience ---------------------------------------------
 
-import json  # noqa: E402
-
 from dom.knowledge import KnowledgeIndex  # noqa: E402
-from dom.tools import TurnCtx, _search  # noqa: E402
 from test_knowledge import allowed, embedding_router, tool_ctx, tool_search, vectors  # noqa: E402
 from tghelpers import FRIEND, GROUP, OWNER  # noqa: E402
 
@@ -104,7 +101,7 @@ async def test_chat_note_lines_tagged_any_and_untagged_entity_lines_never_leave_
 
 # ---- S1: the owner DM's background work obeys the monthly cap -------------------------------------------
 
-from datetime import datetime, timezone  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
 
 import pytest  # noqa: E402
 
@@ -183,8 +180,6 @@ async def test_a_spend_cap_notice_has_a_bold_lead_and_a_link_to_the_spend_page(m
 
 
 async def test_the_provider_budget_notice_is_a_short_notice_too(make_app):
-    from datetime import timedelta
-    from zoneinfo import ZoneInfo
 
     from dom.llm import BudgetRefusal, ChatBudgetExhausted
 
@@ -203,8 +198,6 @@ async def test_the_provider_budget_notice_is_a_short_notice_too(make_app):
 
 
 # ---- S6: /tasks, /skills and /t3 are menu cards that close and expire -------------------------------------
-
-from datetime import timedelta  # noqa: E402
 
 from dom.skills import Skill, write_skill  # noqa: E402
 from dom.t3.tools import Bridge  # noqa: E402

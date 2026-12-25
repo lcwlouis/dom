@@ -12,13 +12,12 @@ from pydantic import ValidationError
 from dom.config import GEMINI_VOICES, OwnerStudioTier, StudioFallback, StudioLimits
 from dom.media_files import _PATH, MediaFiles
 from dom.models import StoredMessage
-from dom.studio import policy
 from dom.studio.policy import StudioQuota, gap_ends, standing, turn_note
 from dom.tools import EVENT_DAY_TOOL, TurnCtx, enabled_tools
 from test_studio import connect, studio_server  # noqa: F401  (the studio fixture)
 from test_studio_cloud import IMAGE, PORTRAIT, VOICE, allowed, cloud_server, configure  # noqa: F401
 from test_studio_limits import LIMITS, _deliver, _save
-from test_studio_video import VIDEO
+from test_studio_video import VIDEO, portrait
 from test_usage import deliver, online
 from test_web_model_settings import ORIGIN_HEADER, START, dashboard  # noqa: F401 (fixture)
 from tghelpers import FRIEND, GROUP, OWNER, tg
@@ -157,12 +156,7 @@ async def test_dom_declares_an_event_day_within_the_owners_ceiling(make_app):
     assert await app.event_days.multiplier(now) == 2.0
     [row] = await app.store.event_days("2000-01-01")
     assert row["title"] == "Concert" and row["multiplier"] == 2.0 and row["cancelled_at"] is None
-    assert any("Concert" in event for event in [e async for e in _owner_events(app)])
-
-
-async def _owner_events(app):
-    for message in await app.store.get_recent_chat_window(OWNER, 20):
-        yield message.text
+    assert any("Concert" in message.text for message in await app.store.get_recent_chat_window(OWNER, 20))
 
 
 async def test_the_owners_ceiling_caps_a_declared_day_even_after_it_is_lowered(make_app):
@@ -211,7 +205,6 @@ async def test_event_days_blank_title_is_refused_and_a_long_one_cut(make_app):
 
 async def test_extra_items_draw_only_on_the_months_unused_budget(make_app):
     app = make_app()
-    event_config(app)
     app.config = app.config.model_copy(update={"monthly_spend_cap_usd": 1.0})
     assert await app.event_days.may_extra("video_note")  # nothing spent yet
     await app.dispatch.usage.record("chat", "m", "host", {"cost": 0.8})
@@ -507,8 +500,7 @@ async def test_local_exemption_cannot_buy_a_scene_with_only_the_video_slot_left(
 ):
     app = await scene_app(make_app, studio_server, local_exempt_from_budget=True, limits=StudioLimits(daily=1))
     configure(app, cloud_server, images=(IMAGE,), default_outfit="casual")
-    (app.config.home / "studio-portraits").mkdir()
-    (app.config.home / "studio-portraits" / "casual.png").write_bytes(PORTRAIT)
+    portrait(app)
     studio_server[3]["/v1/image"] = {"error": "worker-failed"}
     await deliver(app, tg(chat_id=OWNER, sender=OWNER))
     assert not cloud_server[1]
@@ -523,8 +515,7 @@ async def test_no_paid_still_for_an_unkeyed_cloud_video_backup(
     monkeypatch.delenv("NO_VIDEO_KEY", raising=False)
     configure(app, cloud_server, images=(IMAGE,), default_outfit="casual",
               video_fallbacks=(VIDEO.model_copy(update={"api_key_env": "NO_VIDEO_KEY"}),))
-    (app.config.home / "studio-portraits").mkdir()
-    (app.config.home / "studio-portraits" / "casual.png").write_bytes(PORTRAIT)
+    portrait(app)
     studio_server[3]["/v1/image"] = {"error": "busy"}
     await deliver(app, tg(chat_id=OWNER, sender=OWNER))
     assert posts(studio_server, "/v1/image")
@@ -618,14 +609,10 @@ async def test_the_look_checks_the_still_before_animating_not_the_video(make_app
 
 
 async def test_a_cloud_note_is_filmed_from_a_still_the_cloud_image_backup_makes(make_app, cloud_server, monkeypatch):
-    from test_studio_video import VOICE as VIDEO_VOICE  # noqa: F401
-
     app = make_app(contents=(json.dumps({"bubbles": ["hey"], "video_note": {"text": "hi", "scene": "at a cafe"}}),))
     configure(app, cloud_server, voice=(VOICE,), images=(IMAGE,), video_fallbacks=(VIDEO,), enabled=False,
               default_outfit="casual")
-    folder = app.config.home / "studio-portraits"
-    folder.mkdir()
-    (folder / "casual.png").write_bytes(PORTRAIT)
+    portrait(app)
     stills = []
 
     async def generate_video(config, kind, outfit, chat_id, allowed, make_voice, still=None):
@@ -734,8 +721,6 @@ def test_the_event_days_table_arrives_with_a_migration(tmp_path):
 
 
 async def test_two_declarations_at_once_cannot_both_take_the_weekly_allowance(make_app):
-    import asyncio
-
     app = make_app()
     now = app.dispatch.now()
     results = await asyncio.gather(*(
@@ -744,7 +729,7 @@ async def test_two_declarations_at_once_cannot_both_take_the_weekly_allowance(ma
     assert sum(event_id is not None for event_id, _ in results) == 1
 
 
-async def test_a_video_notes_scene_is_screened_like_its_speech(make_app, studio_server, raw_stills):
+async def test_a_video_notes_scene_is_screened_like_its_speech(make_app, studio_server, raw_stills, monkeypatch):
     # the private-text guard sees the scene, not only the words he says, because a still is made from it
     app = await scene_app(make_app, studio_server)
     (app.home.root / "private").mkdir(exist_ok=True)
@@ -755,11 +740,9 @@ async def test_a_video_notes_scene_is_screened_like_its_speech(make_app, studio_
     from dom import guard
 
     original = guard.check_local_private_text
-    guard.check_local_private_text = lambda config, home, texts: seen.append(list(texts)) or original(config, home, texts)
-    try:
-        await app.dispatch._screen_studio(OWNER, "owner_dm", Actions(bubbles=["hey"], video_note=VideoNote(**video)), "Owner")
-    finally:
-        guard.check_local_private_text = original
+    monkeypatch.setattr(guard, "check_local_private_text",
+                        lambda config, home, texts: seen.append(list(texts)) or original(config, home, texts))
+    await app.dispatch._screen_studio(OWNER, "owner_dm", Actions(bubbles=["hey"], video_note=VideoNote(**video)), "Owner")
     assert ["waving hello", video["scene"]] in seen
 
 
@@ -769,8 +752,7 @@ async def test_an_older_local_studio_gets_no_still_and_no_cloud_still_is_bought_
     app = await scene_app(make_app, studio_server)
     app.studio._health = {k: v for k, v in app.studio._health.items() if k != "video_still"}  # a 0.8.3 studio
     configure(app, cloud_server, images=(IMAGE,), default_outfit="casual")
-    (app.config.home / "studio-portraits").mkdir()
-    (app.config.home / "studio-portraits" / "casual.png").write_bytes(PORTRAIT)
+    portrait(app)
     await deliver(app, tg(chat_id=OWNER, sender=OWNER))
     assert [call for call in cloud_server[1] if call[0] == "/api/v1/images"] == []  # nothing paid for a still
     assert posts(studio_server, "/v1/image") == []

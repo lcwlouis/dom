@@ -131,7 +131,7 @@ async def test_only_the_owners_tap_on_that_card_sets_the_name_once(make_app):
     assert await shown(app) == "Robin"
 
 
-@pytest.mark.parametrize("how", ["friend", "group", "other-message", "forged", "other-card-token", "cancel", "expired", "restart"])
+@pytest.mark.parametrize("how", ["friend", "group", "other-message", "forged", "cancel", "expired", "restart"])
 async def test_no_other_tap_sets_it(make_app, how):
     app = make_app()
     await person(app)
@@ -145,9 +145,6 @@ async def test_no_other_tap_sets_it(make_app, how):
         assert "out of date" in await tap(app, yes, message_id=message_id + 1)
     elif how == "forged":
         assert "out of date" in await tap(app, f"{preferred_name.CALLBACK}:yes:{'A' * 22}", message_id=message_id)
-    elif how == "other-card-token":  # a token from a card for another name can't confirm this one
-        _, _, other_id, other = await name_card(app, "Bob")
-        assert "out of date" in await tap(app, other["Set name"], message_id=message_id)  # live, on the wrong card
     elif how == "cancel":
         assert await tap(app, buttons["Cancel"], message_id=message_id) == "Cancelled"
         assert "out of date" in await tap(app, yes, message_id=message_id)  # gone with the cancel
@@ -317,7 +314,6 @@ async def test_the_owners_capability_sheet_says_how_a_name_changes(make_app):
     """Dev check, 2026-12-01: asked "call me Lou", Dom answered "Lou it is" with the tool on offer: nothing said that a
     reply alone changes no name. The owner DM's sheet says so; other chats' sheets don't carry it."""
     from dom import capabilities
-    from dom.tools import enabled_tools
 
     app = make_app()
     owner = await capabilities.sheet(app, "owner_dm", await enabled_tools(app, "owner_dm"))

@@ -166,12 +166,13 @@ async def test_a_model_that_takes_no_reference_gets_no_place_and_no_place_means_
     assert len(payload["input_references"]) == 1 and "real place" not in payload["prompt"]
 
 
-async def test_a_photo_turn_in_a_known_place_sends_its_reference_to_the_cloud_model(make_app, cloud_server):
+async def photo_turn(make_app, server, actions):
+    """A delivered owner turn that draws `actions` with the gym's reference saved; returns the image request."""
     from test_usage import deliver, online
     from tghelpers import tg
 
-    app = make_app(contents=(json.dumps({"bubbles": ["look"], "image": "Dom chalking up at the gym, evening", "image_place": "the-gym"}),))
-    configure(app, cloud_server, images=(IMAGE,), enabled=False, default_outfit="casual")
+    app = make_app(contents=(json.dumps(actions),))
+    configure(app, server, images=(IMAGE,), enabled=False, default_outfit="casual")
     (app.config.home / "studio-portraits").mkdir()
     (app.config.home / "studio-portraits" / "casual.png").write_bytes(PORTRAIT)
     await app.place_photos.save("the-gym", picture())
@@ -183,30 +184,20 @@ async def test_a_photo_turn_in_a_known_place_sends_its_reference_to_the_cloud_mo
     app.bot.send_photo = send_photo
     await online(app, OWNER)
     await deliver(app, tg(chat_id=OWNER, sender=OWNER))
-    [(_, payload)] = [call for call in cloud_server[1] if call[0] == "/api/v1/images"]
+    [(_, payload)] = [call for call in server[1] if call[0] == "/api/v1/images"]
+    return payload
+
+
+async def test_a_photo_turn_in_a_known_place_sends_its_reference_to_the_cloud_model(make_app, cloud_server):
+    payload = await photo_turn(make_app, cloud_server, {
+        "bubbles": ["look"], "image": "Dom chalking up at the gym, evening", "image_place": "the-gym"})
     assert len(payload["input_references"]) == 2
     assert payload["input_references"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
 
 
 async def test_a_scene_that_only_mentions_a_place_sends_no_reference(make_app, cloud_server):
-    from test_usage import deliver, online
-    from tghelpers import tg
-
     scene = "Dom at home on the sofa, thinking about the gym"  # he is not there: the name in the text is no choice
-    app = make_app(contents=(json.dumps({"bubbles": ["look"], "image": scene}),))
-    configure(app, cloud_server, images=(IMAGE,), enabled=False, default_outfit="casual")
-    (app.config.home / "studio-portraits").mkdir()
-    (app.config.home / "studio-portraits" / "casual.png").write_bytes(PORTRAIT)
-    await app.place_photos.save("the-gym", picture())
-    put(app.home, "memory/places/the-gym.md", "- Climbing gym {any}\n")
-
-    async def send_photo(chat_id, file, **kwargs):
-        return await app.bot.send_message(chat_id, "fixture photo", **kwargs)
-
-    app.bot.send_photo = send_photo
-    await online(app, OWNER)
-    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
-    [(_, payload)] = [call for call in cloud_server[1] if call[0] == "/api/v1/images"]
+    payload = await photo_turn(make_app, cloud_server, {"bubbles": ["look"], "image": scene})
     assert len(payload["input_references"]) == 1  # the portrait alone
 
 

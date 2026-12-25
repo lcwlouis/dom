@@ -464,6 +464,23 @@ async def test_a_built_plugins_trial_matches_the_one_its_card_would_run(tmp_path
 # ---- the container runner only (plugins-as-builds spec §1) ----------------------------------------------------------
 
 
+def connect_to(targets):
+    """A tool body that tries a TCP connection to each target and reports what happened."""
+    return f"""
+out = {{}}
+for target in {targets!r}:
+    host, _, port = target.rpartition(":")
+    try:
+        socket.create_connection((host, int(port)), timeout=3).close()
+        out[target] = "open"
+    except socket.timeout:
+        out[target] = "timeout"
+    except OSError as error:
+        out[target] = errno.errorcode.get(error.errno, "error")
+return json.dumps(out)
+"""
+
+
 @CONTAINER_ONLY
 def test_the_container_is_read_only_and_runs_as_nobody(tmp_path, kind):
     result = run_plugin(tmp_path, kind, """
@@ -499,19 +516,7 @@ return json.dumps(out)
 
 @CONTAINER_ONLY
 def test_a_network_container_cannot_reach_the_lan(tmp_path, kind):
-    result = run_plugin(tmp_path, kind, f"""
-out = {{}}
-for target in {LAN_PROBES!r}:
-    host, _, port = target.rpartition(":")
-    try:
-        socket.create_connection((host, int(port)), timeout=3).close()
-        out[target] = "open"
-    except socket.timeout:
-        out[target] = "timeout"
-    except OSError as error:
-        out[target] = errno.errorcode.get(error.errno, "error")
-return json.dumps(out)
-""", manifest=NETWORK)
+    result = run_plugin(tmp_path, kind, connect_to(LAN_PROBES), manifest=NETWORK)
     assert set(json.loads(result).values()) == {"timeout"}
 
 
@@ -562,19 +567,7 @@ def test_a_network_plugin_cannot_reach_another_container(tmp_path, kind):
             ["docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", sibling],
             capture_output=True, text=True, timeout=30, check=True).stdout.strip() + ":8080" for sibling in siblings]
         assert addresses
-        result = run_plugin(tmp_path, kind, f"""
-out = {{}}
-for target in {addresses!r}:
-    host, _, port = target.rpartition(":")
-    try:
-        socket.create_connection((host, int(port)), timeout=3).close()
-        out[target] = "open"
-    except socket.timeout:
-        out[target] = "timeout"
-    except OSError as error:
-        out[target] = errno.errorcode.get(error.errno, "error")
-return json.dumps(out)
-""", manifest=NETWORK)
+        result = run_plugin(tmp_path, kind, connect_to(addresses), manifest=NETWORK)
         assert set(json.loads(result).values()) <= {"timeout", "EHOSTUNREACH"}, result
     finally:
         for sibling in siblings:

@@ -320,6 +320,11 @@ def _ran_python(page: Page) -> bool:
     return any(b"python3" in body or b"echo hi" in body or url.endswith("/file/write") for url, body in page.requests)
 
 
+def _urls_before_browse(page):
+    urls = [url for url, _ in page.requests]
+    return urls[:next(i for i, url in enumerate(urls) if url.endswith("/page/navigate"))]
+
+
 def _tool_messages(app) -> list[str]:
     """What the desktop model was told, tool call by tool call, as of its last call."""
     last = [messages for messages, _, _ in app.client.requests if any(m.get("role") == "tool" for m in messages)][-1]
@@ -371,10 +376,7 @@ async def test_clicking_and_moving_on_are_allowed_and_end_the_live_secret(make_a
     ) as worker:
         await worker.enqueue(OWNER, "Put my key in")
         await wait_task(worker)
-    requests_before_browse = [url for url, _ in page.requests]
-    requests_before_browse = requests_before_browse[:next(
-        i for i, url in enumerate(requests_before_browse) if url.endswith("/page/navigate")
-    )]
+    requests_before_browse = _urls_before_browse(page)
     assert not any(url.endswith(("/page/elements", "/page/markdown", "/browser/screenshot"))
                    for url in requests_before_browse)
     replies = _tool_messages(app)
@@ -389,13 +391,12 @@ async def test_an_emptied_field_ends_the_live_secret(make_app, vnc):
     await _save_secret(app)
     await app.store.pac_tx(allowances.add, "site_secret", "openai", SITE, via="dashboard")
     page = Page(has_value=True, markdown="saved")
-    async with on_page(app, page, call("type_secret", name="openai"), call("read_page"), call("read_page"),
+    async def emptied():
+        page.has_value = False
+        return call("read_page")
+
+    async with on_page(app, page, call("type_secret", name="openai"), call("read_page"), emptied,
                        call("finish", result="Saved."), SAY) as worker:
-        async def emptied():
-            page.has_value = False
-            return call("read_page")
-        app.client.replies = iter([call("type_secret", name="openai"), call("read_page"), emptied,
-                                   call("finish", result="Saved."), SAY])
         await worker.enqueue(OWNER, "Put my key in")
         await wait_task(worker)
     replies = _tool_messages(app)
@@ -520,10 +521,7 @@ async def test_a_popup_does_not_end_the_live_secret(make_app, vnc):
     ) as worker:
         await worker.enqueue(OWNER, "Put my key in")
         await wait_task(worker)
-    requests_before_browse = [url for url, _ in page.requests]
-    requests_before_browse = requests_before_browse[:next(
-        i for i, url in enumerate(requests_before_browse) if url.endswith("/page/navigate")
-    )]
+    requests_before_browse = _urls_before_browse(page)
     assert not any(url.endswith(("/page/elements", "/page/markdown")) for url in requests_before_browse)
     replies = _tool_messages(app)
     assert LIVE not in replies[1]  # the click ran

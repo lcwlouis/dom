@@ -1,7 +1,6 @@
 """One note to the owner when the studio is on but has refused every job for a day (dom.studio.refusals)."""
 
 import json
-from datetime import timedelta
 
 import httpx
 import pytest

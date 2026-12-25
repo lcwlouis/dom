@@ -27,6 +27,14 @@ async def fact(app, text="Prefers tea"):
     return await app.proposals.create("memory_fact", text, {"file": "USER.md", "text": text}, "example", notify=False)
 
 
+async def tech_brief(app):
+    return await app.proposals.create(
+        "job", "Tech brief",
+        {"title": "Tech brief", "instruction": "Top headlines.", "queries": ["tech news {today}"], "days": 31, "at": "08:00"},
+        "dm",
+    )
+
+
 def user_md(app) -> str:
     return app.home.scoped(allow_private=True).read("private/USER.md") or ""
 
@@ -66,11 +74,7 @@ async def test_a_memory_fact_approved_from_an_older_version_is_refused_and_nothi
 
 async def test_an_edited_job_draft_is_refused_and_no_job_is_made(make_app, browser):
     app = jobs_app(make_app, BRIEF)
-    proposal_id = await app.proposals.create(
-        "job", "Tech brief",
-        {"title": "Tech brief", "instruction": "Top headlines.", "queries": ["tech news {today}"], "days": 31, "at": "08:00"},
-        "dm",
-    )
+    proposal_id = await tech_brief(app)
     shown = rev(app, proposal_id)
     await app.proposals.edit_job(proposal_id, {
         "title": "Tech brief", "instruction": "Top headlines.", "queries": [], "days": 127, "at": "02:30",
@@ -437,11 +441,7 @@ async def test_every_revision_check_runs_inside_the_transaction_that_claims(make
     app = jobs_app(make_app, BRIEF)
     proposal_id = await fact(app)
     assert (await app.proposals.decide(proposal_id, True, revision=rev(app, proposal_id))).approval == "approved"
-    job_id = await app.proposals.create(
-        "job", "Tech brief",
-        {"title": "Tech brief", "instruction": "Top headlines.", "queries": ["tech news {today}"], "days": 31, "at": "08:00"},
-        "dm",
-    )
+    job_id = await tech_brief(app)
     assert (await app.proposals.decide(job_id, True, revision=rev(app, job_id))).approval == "approved"
     now = app.dispatch.now()
     [item] = await app.store.create_noticings(now.date().isoformat(), [{
@@ -602,11 +602,7 @@ async def test_an_approved_desktop_task_that_does_not_start_is_approved_with_a_f
 async def test_every_review_button_fits_in_telegrams_64_bytes(make_app):
     app = jobs_app(make_app, BRIEF)
     await fact(app)
-    await app.proposals.create(
-        "job", "Tech brief",
-        {"title": "Tech brief", "instruction": "Top headlines.", "queries": ["tech news {today}"], "days": 31, "at": "08:00"},
-        "dm",
-    )
+    await tech_brief(app)
     await owner.show_proposals(app)
     data = keyboards(app)
     assert any(item.startswith("prop:yes:") and item.count(":") == 3 for item in data)

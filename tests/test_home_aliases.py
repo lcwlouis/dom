@@ -3,7 +3,6 @@ import json
 import pytest
 
 from dom.home import Home, PrivateAccessError
-from dom.models import Scope
 from dom.prompt import build_messages
 
 SECRET = "owner-only secret"

@@ -4,13 +4,12 @@ the sandbox mount and the dashboard's Files API."""
 import base64
 import json
 import os
-import tarfile
 from types import SimpleNamespace
 
 import pytest
 from aiogram.types import Document
 
-from dom import backup, talk, workspace
+from dom import talk, workspace
 from dom.config import Config, DesktopConfig, WorkspaceConfig
 from dom.desktop.client import SandboxError
 from dom.desktop.sandbox import SELF_WORK, workspace_volume
@@ -233,11 +232,6 @@ def make_pdf(text: str = "Quarterly figures") -> bytes:
     return out.encode("latin-1")
 
 
-async def test_pdf_text_is_read(tree):
-    (tree.root / "report.pdf").write_bytes(make_pdf())
-    assert "Quarterly figures" in (await workspace.read_document(tree, "report.pdf"))["text"]
-
-
 async def test_a_broken_or_textless_pdf_is_a_clear_refusal(tree):
     (tree.root / "bad.pdf").write_bytes(b"not a pdf at all")
     with pytest.raises(WorkspaceError, match="could not read"):
@@ -357,8 +351,8 @@ async def test_a_non_owner_turn_in_the_owner_chat_is_not_the_owner(make_app):
 # ---- documents sent in Telegram -----------------------------------------------------------------
 
 
-def serve_document(app, monkeypatch, data=b"hello document", seen=None):
-    seen = [] if seen is None else seen
+def serve_document(app, monkeypatch, data=b"hello document"):
+    seen = []
 
     async def download(file_id, *, destination):
         seen.append(file_id)
@@ -674,27 +668,6 @@ def test_the_sandbox_reports_whether_it_mounts_the_workspace(tmp_path):
     config = Config(home=tmp_path / "home", desktop_mode="local", desktop=DesktopConfig())
     assert not LocalSandbox(config).workspace_mounted  # until a start has checked the folder (tests/test_workspace_security.py)
     assert RemoteSandbox("https://sandbox.test", None).workspace_mounted is False
-
-
-# ---- backup -----------------------------------------------------------------------------------
-
-
-def test_backup_keeps_workspace_files_and_skips_links_and_pipes_in_it(tmp_path):
-    home = tmp_path / "home"
-    (home / "memory").mkdir(parents=True)
-    (home / "memory" / "MEMORY.md").write_text("m")
-    (home / "config.toml").write_text('timezone = "UTC"\n')
-    from dom.store import Store
-
-    Store(home, owner_id=OWNER).close()
-    folder = ensure_workspace(home)
-    (folder / "keep.txt").write_text("kept")
-    (folder / "link").symlink_to("/etc/hosts")
-    os.mkfifo(folder / "pipe")
-    archive = backup.backup(home, destination=tmp_path / "backups")
-    with tarfile.open(archive) as tar:
-        names = tar.getnames()
-    assert "workspace/keep.txt" in names and "workspace/link" not in names and "workspace/pipe" not in names
 
 
 # ---- the Files API -------------------------------------------------------------------------------

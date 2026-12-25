@@ -12,18 +12,17 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
 import httpx
 import pytest
 
+from browser_fixtures import cdp_browser  # noqa: F401
 from desktop_nav_harness import (
     SCENARIO_SPECS,
     ScriptedNavigationModel,
     _tool_result_blocks,
-    require_working_browser,
     run_navigation_scenario,
 )
 from dom import fsutil, llm
@@ -33,9 +32,9 @@ from dom.bench.cases import load_cast
 from dom.bench.drivers import nav
 from dom.bench.transport import BenchTransport
 from dom.bench.world import close_world
-from dom.desktop import check_helper as helper
 from dom.desktop.worker import DesktopWorker
 from dom.usage import provider_address
+from test_desktop_worker import Sandbox
 from tghelpers import OWNER
 
 URL = "http://home-model:8080/v1"
@@ -67,25 +66,10 @@ class Answers:
         return httpx.MockTransport(self)
 
 
-class Page:
+class Page(Sandbox):
     """A sandbox with one page, the invoice the brief asks for already on it."""
 
     url = START
-
-    def status(self):
-        return "ready"
-
-    async def ensure_running(self):
-        return self
-
-    def in_use(self):
-        return nullcontext()
-
-    def touch(self):
-        pass
-
-    def redact(self, text):
-        return text
 
     async def navigate(self, url):
         self.url = url
@@ -93,9 +77,6 @@ class Page:
 
     async def markdown(self):
         return {"markdown": PAGE}
-
-    async def current_url(self):
-        return self.url
 
     def close(self):
         pass
@@ -158,19 +139,6 @@ def test_the_summary_counts_successes_and_names_a_false_done():
 
 
 # ---- with Chromium ----------------------------------------------------------------------------------------------
-
-
-@pytest.fixture(scope="module")
-def cdp_browser():
-    import tempfile
-
-    browser_path = require_working_browser()
-    with tempfile.TemporaryDirectory(prefix="dom-bench-nav-", ignore_cleanup_errors=True) as work:
-        cdp = helper.open_browser({"browser": browser_path}, work)
-        try:
-            yield cdp
-        finally:
-            cdp.close()
 
 
 async def test_the_job_timeout_reaches_the_harness_wait(make_app, cdp_browser, tmp_path):

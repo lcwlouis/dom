@@ -72,11 +72,6 @@ class Lab:
         return sum(method == "GET" for method, _ in self.requests)
 
 
-@pytest.fixture
-def scripted_http():
-    return Lab(cases=load_cases("quick"))
-
-
 def quick(tmp_path, *extra, model="default", label="a", http_factory=None, cases=None):
     argv = ["bench", "quick", "--base-url", URL, "--model", model, "--key-env", KEY_ENV, "--label", label,
             "--out-root", str(tmp_path), *(["--cases", *cases] if cases else []), *extra]
@@ -96,9 +91,9 @@ def manifest_of(run: Path) -> dict:
 # ---- runs -----------------------------------------------------------------------------------------------------------
 
 
-def test_quick_end_to_end_offline(tmp_path, scripted_http, capsys):
-    code = cli.main(["bench", "quick", "--base-url", URL, "--model", "default", "--key-env", KEY_ENV, "--label", "a",
-                     "--out-root", str(tmp_path)], http_factory=scripted_http)
+def test_quick_end_to_end_offline(tmp_path, capsys):
+    scripted_http = Lab(cases=load_cases("quick"))
+    code = quick(tmp_path, http_factory=scripted_http)
     run = only_run(tmp_path)
     manifest = manifest_of(run)
     assert manifest["status"] == "complete" and manifest["reason"] is None

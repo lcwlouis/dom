@@ -1,7 +1,6 @@
 """The owner-DM fast lane: the owner's turns compose on a token of their own."""
 
 import asyncio
-import json
 
 import httpx
 import pytest
@@ -11,7 +10,7 @@ from dom.presence import parse_habits
 from dom.telegram.handlers import handle_callback, handle_message
 from test_attention import until
 from test_dispatch import FakeJev, setup_dispatch  # noqa: F401  (the shared dispatcher fixture)
-from test_escalation import answer, cards, price_list, tap_for, wire
+from test_escalation import local_refuses, retry_button, tap_for, wire
 from dom.web.shared import _turns
 from tghelpers import FRIEND, GROUP, OWNER, Clock, drain_dispatch, tg
 
@@ -149,29 +148,19 @@ async def test_a_card_tap_is_handled_while_a_long_turn_runs_elsewhere(make_app, 
     app.dispatch.escalation.clock = lambda: 0
     attempts = []
 
-    async def respond(request):
-        if request.method == "GET":
-            return price_list(request)
-        model = json.loads(request.content)["model"]
-        attempts.append(model)
-        if model == "local":
-            return httpx.Response(400, json={"error": {"message": "model not found"}})
-        return answer()
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(local_refuses(attempts))) as http:
         wire(app, http, explicit=True)
         await ready(app, app.dispatch, OWNER, GROUP)
         await handle_message(app, owner_message(text="original task"))
         await drain_dispatch(app.dispatch)
         assert attempts == ["local"]
-        [(_, _, text, options)] = [call for call in app.bot.of("send", OWNER) if "Retry on cloud?" in call[2]]
-        [buttons] = options["reply_markup"].inline_keyboard
+        button = retry_button(app)
 
         compose = Compose(app.dispatch, monkeypatch, hold=[GROUP])
         try:
             await handle_message(app, tg(msg_id=2))
             await until(lambda: compose.chats() == [GROUP])
-            await handle_callback(app, tap_for(buttons[0], msg_id=app.bot._next_id))
+            await handle_callback(app, tap_for(button, msg_id=app.bot._next_id))
             await until(lambda: attempts == ["local", "cloud"])  # the retry turn ran while the group's was held
             assert compose.in_flight[GROUP] == 1
         finally:
@@ -187,10 +176,9 @@ async def test_the_turn_log_api_shows_lane_and_wait(setup_dispatch, browser):
     await asyncio.wait_for(drain_dispatch(dispatch), 2)
     async with browser(app) as client:
         turns = (await client.get("/api/system/turns")).json()["turns"]
-    lanes = {turn["title"]: turn for turn in turns}
     assert {turn["lane"] for turn in turns} == {"main", "fast"}
     assert all(isinstance(turn["queue_wait_ms"], int) for turn in turns)
-    assert all(turn["visits"] for turn in lanes.values())
+    assert all(turn["visits"] for turn in turns)
 
 
 async def test_close_drains_both_lanes(setup_dispatch, monkeypatch):

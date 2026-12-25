@@ -269,7 +269,6 @@ def test_the_backup_check_stays_fast_with_many_private_facts():
     start = time.perf_counter()
     assert backup_hold(config, private, reply) is None
     elapsed = time.perf_counter() - start
-    print(f"backup check, 600 facts and a 400-word reply: {elapsed * 1000:.1f} ms")
     assert elapsed < 1.0
     assert backup_hold(config, private, "so the 599th neighbour waters the ferns every other tuesday") is not None
 

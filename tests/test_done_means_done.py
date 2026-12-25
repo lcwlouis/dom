@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from dom.actions import REQUESTED_ACTIONS, Actions, Bubble, completion_sentences, requested_actions
 
 from dom.agent import run_turn
 from dom.memory_pass import SYSTEM_PROMPT, MemoryPass
@@ -12,6 +14,7 @@ from dom.models import StoredMessage
 from dom.notes import seen_key
 from dom.telegram.handlers import handle_message
 from dom.tools import DESKTOP_TASK_CONTROL, REMIND_TOOL, TurnCtx
+from dom.turn_ledger import UNSUPPORTED_NAG, Receipt, TurnLedger, _receipt_line, _unbacked_job_claim, verify
 from dom.window import _floor
 from test_agent import Script, call, reply, said
 from test_desktop_fleet import fleet_for
@@ -301,9 +304,6 @@ async def test_new_reminder_with_existing_one_and_final_emoji(make_app, request_
     ("gmail", "send", "sent the email."),
 ])
 async def test_success_receipt_survives_unavailable_or_uncertain_jev(make_app, mode, tool, action, draft):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     class Judge:
         async def decide(self, state, questions):
             if mode == "timeout":
@@ -332,9 +332,6 @@ async def test_owner_can_remove_recent_note(make_app, message):
 
 
 async def test_pending_chat_message_reports_owner_approval(make_app):
-    from dom.actions import Actions, Bubble, requested_actions
-    from dom.turn_ledger import TurnLedger, verify
-
     app = make_app()
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app)
     ledger = TurnLedger()
@@ -353,11 +350,6 @@ async def test_pending_chat_message_reports_owner_approval(make_app):
     ("i sent you the link.", "i sent you the link.", False),
 ])
 async def test_followup_reminder_claims_use_receipt(make_app, draft, expected, judged):
-    from unittest.mock import AsyncMock
-
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     app = make_app()
     judge = AsyncMock()
     judge.decide.return_value = {"claim_0": {"choice": "unsupported", "confidence": 0.95}}
@@ -373,9 +365,6 @@ async def test_followup_reminder_claims_use_receipt(make_app, draft, expected, j
 
 
 async def test_fallback_for_text_only_reminder_update(make_app):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     app = make_app()
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app)
     ledger = TurnLedger()
@@ -425,9 +414,6 @@ async def test_repeat_requires_a_real_cadence(make_app, message, quote, allowed)
 
 @pytest.mark.parametrize("task_cancelled", [False, True])
 async def test_other_object_needs_matching_mutation_receipt(make_app, task_cancelled):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     app = make_app()
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app, owner_texts=("yes",))
     ledger = TurnLedger()
@@ -515,8 +501,6 @@ async def test_laundry_got_it_with_no_reminder_row_never_goes_out(make_app, repl
     "Laundry, got it.", "laundry reminder, locked in.", "Got it.", "Sorted, 12:45.", "will do",
 ])
 def test_bare_acknowledgements_claim_a_requested_reminder(draft):
-    from dom.actions import completion_sentences, requested_actions
-
     assert list(completion_sentences(draft, requested_actions("remind me to move the laundry at 5")))
 
 
@@ -525,8 +509,6 @@ def test_bare_acknowledgements_claim_a_requested_reminder(draft):
     "noted, what time", "got it, 9 tonight or tomorrow", "Noted, but the time has passed.", "will do, but when",
 ])
 def test_questions_and_denials_are_not_reminder_claims(draft):
-    from dom.actions import completion_sentences, requested_actions
-
     assert not list(completion_sentences(draft, requested_actions("remind me to move the laundry at 5")))
 
 
@@ -545,9 +527,6 @@ NAG_QUESTION = "so you'll keep pinging me every few minutes until I say done?"
     ("thanks", "yeah.", False),
 ])
 async def test_nagging_promises_need_a_capability(make_app, owner, draft, blocked):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     app = make_app()
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app, owner_texts=(owner,))
     answer = await verify(Actions(bubbles=[Bubble(text=draft)]), TurnLedger(), (), ctx, True)
@@ -563,14 +542,10 @@ async def test_nagging_promises_need_a_capability(make_app, owner, draft, blocke
     ("Scheduled the morning brief", True),
 ])
 def test_only_an_i_subject_makes_scheduled_jobs_a_claim(line, claim):
-    from dom.turn_ledger import TurnLedger, _unbacked_job_claim
     assert _unbacked_job_claim(line, TurnLedger()) is claim
 
 
 async def test_a_list_keeps_its_lines_and_scheduled_jobs_is_a_feature_not_a_claim(make_app):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     app = make_app()
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app, owner_texts=("what can you do",))
     listing = "i can do a few things:\n- reminders\n- scheduled jobs like headlines\n- goals"
@@ -589,8 +564,6 @@ async def test_a_list_keeps_its_lines_and_scheduled_jobs_is_a_feature_not_a_clai
     ("- Takes his meds daily at 9am", False),
 ])
 def test_memory_pass_refuses_a_nagging_preference(line, refused):
-    from dom.turn_ledger import UNSUPPORTED_NAG
-
     assert bool(UNSUPPORTED_NAG.search(line)) == refused
 
 
@@ -609,8 +582,6 @@ async def test_nag_request_gets_a_true_account_of_what_the_reminder_does(make_ap
 
 
 def _mum_moved():
-    from dom.turn_ledger import TurnLedger
-
     ledger = TurnLedger()
     ledger.record({"name": "remind", "arguments": json.dumps({"action": "update", "id": "r0000000000000001"})},
                   json.dumps({"action": "update", "id": "r0000000000000001", "text": "Call mum",
@@ -620,8 +591,6 @@ def _mum_moved():
 
 
 async def test_a_reminder_move_jev_read_as_calendar_is_backed_by_the_update(make_app):
-    from dom.actions import REQUESTED_ACTIONS
-
     app = make_app()
     reminders = app.dispatch.reminders
     key = await reminders.create("2026-01-01T17:00", "Call mum")
@@ -647,9 +616,6 @@ async def test_a_reminder_move_jev_read_as_calendar_is_backed_by_the_update(make
     "nothing to change, it was already set.",
 ])
 async def test_a_no_change_denial_after_a_real_update_gives_way_to_the_receipt(make_app, draft):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import verify
-
     app = make_app()
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app,
                   owner_texts=("move the mum call to 6pm instead",))
@@ -658,9 +624,6 @@ async def test_a_no_change_denial_after_a_real_update_gives_way_to_the_receipt(m
 
 
 async def test_a_no_change_answer_about_another_reminder_stands(make_app):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import verify
-
     app = make_app()
     await app.dispatch.reminders.create("2026-01-01T21:00", "Stretch")
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app,
@@ -981,7 +944,6 @@ async def test_a_reminder_named_in_an_earlier_sentence_leaves_forget_that_alone(
 
 
 def test_the_code_written_reminder_line_quotes_the_text_and_names_the_day():
-    from dom.turn_ledger import Receipt, _receipt_line
     facts = {"text": "Check the resin has cured", "when": "2026-12-10T21:30:00+08:00", "repeat": "daily"}
     assert _receipt_line(Receipt("remind", "update", "done", facts, True)) == (
         'moved "Check the resin has cured" to Thu 10 Dec, 21:30, every day.'

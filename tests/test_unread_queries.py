@@ -23,13 +23,6 @@ THREADS = (None, 0, 1, 2, 3, -5)  # General both ways, forum topics, a side thre
 MEDIA = '{"kind": "photo", "file_id": "f"}'
 
 
-@pytest.fixture
-def store(tmp_path):
-    store = Store(tmp_path, owner_id=OWNER)
-    yield store
-    store.close()
-
-
 def add_chat(store, chat_id, cursor=None, topics=None):
     """A chat row (`cursor` None leaves last_read_msg_id NULL) and its topic cursors, {thread_id: last_read_msg_id}."""
     with store._tx() as conn:

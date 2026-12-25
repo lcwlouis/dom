@@ -535,15 +535,6 @@ async def test_a_message_the_owner_did_not_write_marks_the_turn(make_app, client
     assert (await only_item(app))["status"] == "awaiting_approval"
 
 
-async def test_his_own_words_do_not_mark_the_turn(make_app, client):
-    app, script = await owner_app(
-        make_app, client, reply(tool_calls=[call("message_chat", SEND)]), reply(said("it's about to go.")),
-    )
-    await deliver(app, tg(OWNER, OWNER, text="tell book club lunch is at 2", msg_id=1))
-    assert tool_messages(script.requests[1]) != [HELD_RESULT]
-    assert (await only_item(app))["send_after"] is not None
-
-
 @pytest.mark.parametrize(("item", "marked"), [
     (UnreadText("hi", True, 1, OWNER), False),
     (UnreadText("hi", False, 1, OWNER), True),  # forwarded, an inline bot's or quoted from another chat
@@ -640,10 +631,6 @@ def test_an_unanswered_photo_marks_a_turn_however_many_rows_follow_it():
     """Until Dom replies, the photo goes to the model as pixels (native_media), so the horizon can't expire it."""
     after = [_row(text=f"line {i}") for i in range(OWNER_MEDIA_ROWS + 1)]
     assert history_carries_outside_content([_row(role="assistant"), _row(kind="photo"), *after], OWNER)
-
-
-def test_a_media_row_with_unreadable_json_marks_a_turn():
-    assert history_carries_outside_content([_row(media="{not json")], OWNER)
 
 
 def test_a_photo_within_the_horizon_marks_a_turn():

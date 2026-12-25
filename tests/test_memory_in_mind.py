@@ -7,28 +7,14 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from dom.memory import dashboard, db, demotion, engine, recall
+from dom.memory import dashboard, db, demotion, engine
 from dom.memory.migrate import tokens
-from dom.store import Store
-
-
-def recall_and_count(conn, owner, scope, chat, people, texts, loaded):
-    """A turn's recall whose reply then reached the chat: the block, with its uses counted."""
-    block, uses = recall._recall(conn, owner, scope, chat, people, texts, loaded)
-    recall.count_uses(conn, uses, owner, chat)
-    return block
+from test_memory_prompt import recall_and_count
 
 
 OWNER = 7
 NOW = datetime(2026, 12, 9, 2, 0, tzinfo=timezone.utc)
 TODAY = date(2026, 12, 9)
-
-
-@pytest.fixture
-def store(tmp_path):
-    s = Store(tmp_path, owner_id=OWNER)
-    yield s
-    s.close()
 
 
 def tx(store, fn):

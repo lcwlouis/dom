@@ -260,8 +260,8 @@ async def test_a_cut_off_answer_is_sent_again_and_not_followed_by_another(ears):
     assert sent(app)[1:] == ["twice a day"] and await ledger(app) == {}
 
 
-async def test_its_own_turn_shows_it_even_when_the_window_has_moved_past_it(ears, monkeypatch):
-    app, heard = await answered_blind(ears, "twice a day")
+def trim_window(monkeypatch):
+    """From now on the chat window no longer holds message 1."""
     load = dispatch_module.chat_window.load
 
     async def trimmed(*args, **kwargs):
@@ -270,6 +270,11 @@ async def test_its_own_turn_shows_it_even_when_the_window_has_moved_past_it(ears
         return window
 
     monkeypatch.setattr(dispatch_module.chat_window, "load", trimmed)
+
+
+async def test_its_own_turn_shows_it_even_when_the_window_has_moved_past_it(ears, monkeypatch):
+    app, heard = await answered_blind(ears, "twice a day")
+    trim_window(monkeypatch)
     heard.hear()
     await drain_dispatch(app.dispatch)
     assert WORDS in json.dumps(turn_requests(app)[-1])
@@ -278,14 +283,7 @@ async def test_its_own_turn_shows_it_even_when_the_window_has_moved_past_it(ears
 
 async def test_a_newer_turn_that_no_longer_shows_it_leaves_it_waiting(ears, monkeypatch):
     app, heard = await answered_blind(ears, "sunny")
-    load = dispatch_module.chat_window.load
-
-    async def trimmed(*args, **kwargs):
-        window = await load(*args, **kwargs)
-        window.rows[:] = [row for row in window.rows if row.msg_id != 1]
-        return window
-
-    monkeypatch.setattr(dispatch_module.chat_window, "load", trimmed)
+    trim_window(monkeypatch)
     has_words(app)
     await handlers.handle_message(app, owner_message(app, 6000, "weather?"))
     await settle(app, heard)

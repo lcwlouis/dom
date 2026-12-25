@@ -6,12 +6,8 @@ from io import BytesIO
 
 from pypdf import PdfWriter
 from pypdf.generic import (
-    ArrayObject, DictionaryObject, NameObject, NumberObject, StreamObject, TextStringObject,
+    ArrayObject, DictionaryObject, NameObject as _name, NumberObject, StreamObject, TextStringObject,
 )
-
-
-def _name(text):
-    return NameObject(text)
 
 
 def form_pdf(*, sig: bool = False, password: str | None = None) -> bytes:

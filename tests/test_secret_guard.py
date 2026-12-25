@@ -11,7 +11,6 @@ from aiogram.exceptions import TelegramBadRequest
 from dom.config import WebConfig
 from dom.models import IncomingMessage
 from dom.secret_guard import mask, screen
-from dom.secret_patterns import API_KEY
 from dom.telegram import handlers
 from dom.tracer import Secrets
 from tghelpers import FRIEND, GROUP, OWNER
@@ -248,10 +247,6 @@ def test_ordinary_text_with_a_key_like_word_is_not_masked(text):
 def test_a_key_beside_other_scripts_is_still_masked(text):
     masked, count = mask(text, Secrets())
     assert count >= 1 and SK_KEY not in masked and BOT not in masked
-
-
-def test_a_key_shape_the_tracer_finds_is_one_this_finds():
-    assert API_KEY.search(SK_KEY) and mask(SK_KEY, Secrets())[1] == 1
 
 
 def test_a_short_value_in_the_instances_env_is_left_in_the_text():

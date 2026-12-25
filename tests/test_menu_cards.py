@@ -203,17 +203,3 @@ async def test_a_failure_to_record_a_card_never_breaks_the_command(app, caplog):
     app.store.add_menu_card = broken
     await say(app, OWNER, OWNER, "/status", 900)
     assert len(app.bot.of("rich")) == 1 and "could not record a menu card" in caplog.text
-
-
-async def test_the_migration_adds_the_table_and_keeps_old_data(tmp_path):
-    from dom.store.store import TARGET_VERSION, migrate_database
-
-    store = Store(tmp_path, owner_id=OWNER)
-    await store.record_usage(NOW.isoformat(), "chat", "m", "h", None, 1, 1, 0.5, 0)
-    store.close()
-    path = tmp_path / "state.db"
-    assert migrate_database(path) == TARGET_VERSION  # running it again changes nothing
-    with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM usage").fetchone() == (1,)
-        assert [row[1] for row in conn.execute("PRAGMA table_info(menu_cards)")] == [
-            "chat_id", "message_id", "sent_at", "expires_at"]

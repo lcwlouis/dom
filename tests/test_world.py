@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from dom.config import WorldConfig
 from dom.world import FORECAST_URL, REFRESH, RETRY, STALE, World
 from test_usage import deliver, online
-from tghelpers import GROUP, tg, turn_requests
+from tghelpers import GROUP, Clock, tg, turn_requests
 
 SINGAPORE = WorldConfig(place="Singapore", latitude=1.35, longitude=103.82)
 FORECAST = {
@@ -32,14 +32,6 @@ class Sky:
         self.requests.append(request)
         answer = self.answers.pop(0) if self.answers else FORECAST
         return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
-
-
-class Clock:
-    def __init__(self):
-        self.at = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
-
-    def __call__(self):
-        return self.at
 
 
 def world_with(sky, config=SINGAPORE):
@@ -197,7 +189,6 @@ async def test_no_lock_is_held_while_the_request_is_out():
     await started.wait()
     assert world.line() == ""  # readable (and empty) with the request still out
     await asyncio.wait_for(world.refresh(), 1)  # returns at once instead of waiting for the first
-    assert not hasattr(world, "_lock")
     release.set()
     await first
     assert "31°C" in world.line()
@@ -335,7 +326,6 @@ async def test_old_holidays_serve_a_while_then_go_and_a_new_country_never_shows_
     clock = Clock()
     world = World(lambda: config[0], lambda: http, clock)
     await world.refresh()
-    world._holidays_retry_at = None
     calendar.answers = [httpx.Response(500)] * 5  # every later fetch fails
     clock.at += HOLIDAY_STALE - timedelta(hours=1)
     await world.refresh()

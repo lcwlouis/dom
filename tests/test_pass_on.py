@@ -12,10 +12,11 @@ import pytest
 from dom.config import BetweenChatsConfig
 from dom.mind import Mind, may_hear, news_flow
 from dom.jev import JevUnavailable
-from dom.pass_on import CARDS_A_DAY, KEPT_WHY, NEWS_NOTE, REWORD, judge, kept_here, own_words
+from dom.pass_on import CARDS_A_DAY, KEPT_WHY, NEWS_NOTE, PASSED_WHY, REWORD, judge, kept_here, own_words
+from dom.proposals import summary
 from dom.telegram.handlers import handle_message
 from dom.review import SERVER
-from test_cross_chat import approve_chat
+from test_cross_chat import approve_chat, process_ready
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
 
 PAL = 333  # a second friend in the group, with a DM of their own
@@ -160,6 +161,9 @@ def test_a_link_frees_only_plain_news_along_its_pair():
 @pytest.mark.parametrize("text", [
     "dont tell mei but we're doing her farewell friday", "pls don't share this yet", "keep this between us ok",
     "it's a surprise party!!", "shh not announced", "do not mention it to the others",
+    "don\u2019t tell anyone yet", "dun tell the others ok", "keep it to yourself", "keep it under wraps",
+    "not official yet", "not announced yet", "it's not public yet", "between us", "off the record", "it's a secret",
+    "strictly between us", "tell no one", "mum's the word", "keep mum about it",
 ])
 def test_asked_to_keep_it_here(text):
     assert kept_here([text])
@@ -606,8 +610,6 @@ async def carded(app, **noted_args):
 
 
 async def test_on_dom_drafts_it_for_the_owner_on_a_card_and_sends_nothing(make_app):
-    from test_cross_chat import process_ready
-
     app = make_app(contents=[TOLD])
     card = await carded(app)
     body = json.loads(card["body_json"])
@@ -619,13 +621,10 @@ async def test_on_dom_drafts_it_for_the_owner_on_a_card_and_sends_nothing(make_a
     assert item["shadow"] == 0 and item["state"] == "waiting" and item["why"].endswith("on a card for you")
     await process_ready(app)
     assert app.bot.of("send", PAL) == []  # nothing goes before his OK
-    from dom.proposals import summary
     assert 'Heard in "The Group", from Fran' in summary(card)
 
 
 async def test_approved_it_goes_and_the_news_is_done(make_app):
-    from test_cross_chat import process_ready
-
     app = make_app(contents=[TOLD])
     card = await carded(app)
     assert await app.proposals.decide(card["id"], True, revision=SERVER) == "Approved"
@@ -646,8 +645,6 @@ async def test_rejected_the_news_is_dropped(make_app):
 
 @pytest.mark.parametrize("change", ["spoke_after", "rule", "left"])
 async def test_the_gate_runs_again_at_the_send(make_app, change):
-    from test_cross_chat import process_ready
-
     app = make_app(contents=[TOLD])
     card = await carded(app)
     if change == "spoke_after":  # PAL has heard it since the card was made
@@ -665,8 +662,6 @@ async def test_the_gate_runs_again_at_the_send(make_app, change):
 
 
 async def test_a_news_card_whose_body_is_lost_still_meets_its_own_gate(make_app):
-    from test_cross_chat import process_ready
-
     app = make_app(contents=[TOLD])
     card = await carded(app)
     await app.store.add_mind_rule(app.dispatch.now(), scope="chat", chat_id=GROUP, kind="news", effect="never")
@@ -716,15 +711,6 @@ async def test_dont_do_that_on_a_news_card_saves_a_never_rule_about_news(make_ap
 
 
 # ---- the privacy review of 3a ----------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("text", [
-    "don\u2019t tell anyone yet", "dun tell the others ok", "keep it to yourself", "keep it under wraps",
-    "not official yet", "not announced yet", "it's not public yet", "between us", "off the record", "it's a secret",
-    "strictly between us", "tell no one", "mum's the word", "keep mum about it",
-])
-def test_more_ways_of_asking_to_keep_it_here(text):
-    assert kept_here([text])
 
 
 async def test_a_lead_in_just_before_the_news_counts(make_app):
@@ -804,8 +790,6 @@ async def test_keep_it_quiet_said_after_the_noticing_drops_it_at_the_decision(ma
 
 async def card_then(app, later):
     """A news card for PAL's DM, then something changes before the owner approves it; returns what PAL got."""
-    from test_cross_chat import process_ready
-
     card = await carded(app)
     await later()
     await app.proposals.decide(card["id"], True, revision=SERVER)
@@ -924,7 +908,6 @@ async def test_a_held_draft_or_a_missing_leak_check_is_not_waved_through(make_ap
 
     monkeypatch.setattr(guard, "chat_leak_score", unavailable)
     await setup(app, Jev(), mode="on")
-    app.config = app.config.model_copy(update={"leak_check": True})
     await noted(app)
     await tick(app)
     assert await app.proposals.pending() == []
@@ -932,8 +915,6 @@ async def test_a_held_draft_or_a_missing_leak_check_is_not_waved_through(make_ap
 
 
 async def test_the_card_says_when_its_leak_check_could_not_run(make_app):
-    from dom.proposals import summary
-
     app = make_app(contents=[TOLD])
     card = await carded(app)  # no leak guard here
     assert "Leak check unavailable" in summary(card)
@@ -1075,8 +1056,6 @@ async def test_a_one_letter_group_name_does_not_stop_every_draft(make_app):
 
 
 async def test_the_owners_words_saved_while_dom_drafts_it_mean_it_never_goes(make_app, monkeypatch):
-    from test_cross_chat import process_ready
-
     app = make_app(contents=[TOLD])
     await setup(app, Jev(), mode="on")
     await noted(app)
@@ -1210,8 +1189,6 @@ async def _megaphone(app, *, said_before_news=True):
 
 
 async def test_news_the_owner_was_already_asked_to_pass_on_is_his_to_share(make_app):
-    from dom.pass_on import PASSED_WHY
-
     app = make_app()
     await _megaphone(app)
     assert await notice(app, {"msg": 5, "gist": NEWS}) == []
@@ -1220,8 +1197,6 @@ async def test_news_the_owner_was_already_asked_to_pass_on_is_his_to_share(make_
 
 
 async def test_handed_to_the_owner_after_it_was_noticed_it_never_reaches_a_card(make_app):
-    from dom.pass_on import PASSED_WHY
-
     app = make_app(contents=[TOLD])
     await _megaphone(app, said_before_news=False)
     [item_id] = await notice(app, {"msg": 5, "gist": NEWS})

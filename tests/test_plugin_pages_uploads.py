@@ -1,14 +1,19 @@
 """Trusted local picker, confirmation grants and legacy file storage."""
 
+import asyncio
 import base64
 import io
 import json
 import os
+import socket
+import sys
 import time
 import tarfile
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import uvicorn
 from PIL import Image
 
 from dom.backup import backup
@@ -314,32 +319,14 @@ with tempfile.TemporaryDirectory() as work:
 TRUSTED = UPLOADING + 'submit = "count"\nfields = [{name="quantity", type="integer", limit=999}]\n'
 
 
-async def test_template_short_phones_cancel_and_confirm(make_app, monkeypatch, working_browser):
-    import asyncio
-    import socket
-    import sys
-    from test_plugin_acceptance import BROWSER
-    import uvicorn
-
-    app = make_app()
-    sharing(app)
-    _, ran = await approved(app, monkeypatch, TRUSTED, TEMPLATE_FILES)
-    state, _ = state_for(app)
-    group = await shared(app, state)
-    status, ticket = await state.open_share(init_data(group, FRIEND))
-    assert status == 200
+@asynccontextmanager
+async def serving(state, middleware):
+    """The pages app served live on a free port, with `middleware` watching it; startup and the body share 60 seconds."""
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         state._origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
         web = plugin_pages.create_pages_app(state)
-        traffic = []
-
-        @web.middleware("http")
-        async def observe(request, call_next):
-            if request.method == "POST":
-                traffic.append((request.url.path, await request.json()))
-            return await call_next(request)
-
+        web.middleware("http")(middleware)
         server = plugin_pages.PagesServer(uvicorn.Config(web, log_level="error"))
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
@@ -348,14 +335,35 @@ async def test_template_short_phones_cancel_and_confirm(make_app, monkeypatch, w
                     if task.done():
                         await task
                     await asyncio.sleep(0.01)
-                proc = await asyncio.create_subprocess_exec(
-                    sys.executable, "-c", BROWSER_PROBE, BROWSER, state.origin, ticket, base64.b64encode(png()).decode(),
-                    stdout=asyncio.subprocess.PIPE)
-                out, _ = await proc.communicate()
-                assert proc.returncode == 0
+                yield
         finally:
             server.should_exit = True
             await task
+
+
+async def test_template_short_phones_cancel_and_confirm(make_app, monkeypatch, working_browser):
+    from test_plugin_acceptance import BROWSER
+
+    app = make_app()
+    sharing(app)
+    _, ran = await approved(app, monkeypatch, TRUSTED, TEMPLATE_FILES)
+    state, _ = state_for(app)
+    group = await shared(app, state)
+    status, ticket = await state.open_share(init_data(group, FRIEND))
+    assert status == 200
+    traffic = []
+
+    async def observe(request, call_next):
+        if request.method == "POST":
+            traffic.append((request.url.path, await request.json()))
+        return await call_next(request)
+
+    async with serving(state, observe):
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", BROWSER_PROBE, BROWSER, state.origin, ticket, base64.b64encode(png()).decode(),
+            stdout=asyncio.subprocess.PIPE)
+        out, _ = await proc.communicate()
+        assert proc.returncode == 0
     summary = json.loads(out)
     assert all(word in summary for word in ("tally", "Board games", "quantity", "43", "Manual"))
     assert [path for path, _ in traffic] == ["/api/confirm", "/api/call"]
@@ -683,12 +691,6 @@ with tempfile.TemporaryDirectory() as work:
 
 @pytest.mark.parametrize("conflict_shape", ["with_records", "bare"])
 async def test_money_list_in_real_shared_template(make_app, monkeypatch, working_browser, conflict_shape):
-    import asyncio
-    import socket
-    import sys
-
-    import uvicorn
-
     from test_plugin_acceptance import BROWSER, LocalPlugins
 
     app = make_app()
@@ -720,40 +722,25 @@ async def test_money_list_in_real_shared_template(make_app, monkeypatch, working
         tickets.append(ticket)
     tickets.append((await state.owner_link("tally", share_id=group)).split("/")[-1])
 
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        state._origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-        web = plugin_pages.create_pages_app(state)
-        dropped = False
+    dropped = False
 
-        @web.middleware("http")
-        async def drop_first_save_response(request, call_next):
-            nonlocal dropped
-            response = await call_next(request)
-            if request.url.path == "/api/call" and operations and not dropped:
-                dropped = True
-                return plugin_pages.JSONResponse({"ok": False}, status_code=503)
-            return response
+    async def drop_first_save_response(request, call_next):
+        nonlocal dropped
+        response = await call_next(request)
+        if request.url.path == "/api/call" and operations and not dropped:
+            dropped = True
+            return plugin_pages.JSONResponse({"ok": False}, status_code=503)
+        return response
 
-        server = plugin_pages.PagesServer(uvicorn.Config(web, log_level="error"))
-        task = asyncio.create_task(server.serve(sockets=[listener]))
+    async with serving(state, drop_first_save_response):
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", MONEY_BROWSER, BROWSER, state.origin, *tickets)
         try:
-            async with asyncio.timeout(60):
-                while not server.started:
-                    if task.done():
-                        await task
-                    await asyncio.sleep(0.01)
-                proc = await asyncio.create_subprocess_exec(
-                    sys.executable, "-c", MONEY_BROWSER, BROWSER, state.origin, *tickets)
-                try:
-                    assert await proc.wait() == 0, operations
-                finally:
-                    if proc.returncode is None:
-                        proc.kill()
-                        await proc.wait()
+            assert await proc.wait() == 0, operations
         finally:
-            server.should_exit = True
-            await task
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
 
     first, retry, newer, peer_edit, conflict, edit = operations
     assert first == retry and first["values"] == ["Gasket", "420", "910"]

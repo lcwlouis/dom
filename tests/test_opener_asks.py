@@ -60,10 +60,6 @@ def day(app) -> str:
     return app.dispatch.openers._day(app.dispatch.now())
 
 
-async def kv(app, key):
-    return await app.store.kv_get(key)
-
-
 # ---- filing ----------------------------------------------------------------------------------------------------
 
 
@@ -113,17 +109,17 @@ async def test_media_stickers_and_gifs_are_left_out_of_an_ask(make_app, monkeypa
 async def test_filing_uses_up_the_opener_and_the_days_budget_whatever_the_answer(make_app, monkeypatch):
     app = await asking(make_app, monkeypatch, contents=(FINAL, FINAL))
     await tick(app)
-    assert await kv(app, f"opener:last_msg_id:{GROUP}") == "100"
-    assert await kv(app, f"opener:sent:{GROUP}") == f"{day(app)}/1"
-    assert await kv(app, "between_chats:started") == f"{day(app)}/1"
+    assert await app.store.kv_get(f"opener:last_msg_id:{GROUP}") == "100"
+    assert await app.store.kv_get(f"opener:sent:{GROUP}") == f"{day(app)}/1"
+    assert await app.store.kv_get("between_chats:started") == f"{day(app)}/1"
     card = await the_card(app)
     assert await app.proposals.decide(card["id"], False, revision=card["revision"]) == "Rejected"
 
     app.dispatch.now.advance(hours=3)
     await tick(app)  # nobody wrote since: no new ask, and the rejection freed nothing
     assert len(app.script.requests) == 1 and await app.proposals.pending() == []
-    assert await kv(app, f"opener:sent:{GROUP}") == f"{day(app)}/1"
-    assert await kv(app, "between_chats:started") == f"{day(app)}/1"
+    assert await app.store.kv_get(f"opener:sent:{GROUP}") == f"{day(app)}/1"
+    assert await app.store.kv_get("between_chats:started") == f"{day(app)}/1"
 
 
 async def test_the_throttles_are_written_in_the_cards_own_transaction(make_app, monkeypatch):
@@ -136,8 +132,10 @@ async def test_the_throttles_are_written_in_the_cards_own_transaction(make_app, 
     monkeypatch.setattr(guard, "check_local_private_text", full)
     await tick(app)
     assert await app.store.cross_chat_items() == []
-    assert await kv(app, f"opener:sent:{GROUP}") is None and await kv(app, "between_chats:started") is None
-    assert await kv(app, f"opener:last_attempt:{GROUP}") == app.dispatch.now().isoformat()  # the attempt still counts
+    assert await app.store.kv_get(f"opener:sent:{GROUP}") is None
+    assert await app.store.kv_get("between_chats:started") is None
+    # the attempt still counts
+    assert await app.store.kv_get(f"opener:last_attempt:{GROUP}") == app.dispatch.now().isoformat()
     assert app.bot.of("send") == []
 
 
@@ -148,8 +146,8 @@ async def test_a_card_waits_once_across_chats_and_yields_to_the_owners_drafts(ma
     await tick(app)  # the friend's opener is written, but one card already waits
     assert len(app.script.requests) == 2
     assert [json.loads(r["body_json"])["target_chat_id"] for r in await app.proposals.pending()] == [GROUP]
-    assert await kv(app, f"opener:sent:{FRIEND}") is None
-    assert await kv(app, f"opener:last_attempt:{FRIEND}") is not None
+    assert await app.store.kv_get(f"opener:sent:{FRIEND}") is None
+    assert await app.store.kv_get(f"opener:last_attempt:{FRIEND}") is not None
     # The opener card takes none of the three places the owner's own drafts have.
     for text in ("one", "two", "three"):
         assert (await draft(app, chat=GROUP, text=text)).startswith("Waiting")
@@ -163,7 +161,7 @@ async def test_an_opener_yields_when_the_owners_drafts_fill_the_places(make_app,
     await tick(app)
     assert len(app.script.requests) == 1
     assert len(await app.proposals.pending()) == 3
-    assert await kv(app, f"opener:sent:{GROUP}") is None
+    assert await app.store.kv_get(f"opener:sent:{GROUP}") is None
 
 
 async def test_a_chat_no_longer_approved_files_nothing(make_app, monkeypatch):
@@ -178,7 +176,7 @@ async def test_a_chat_no_longer_approved_files_nothing(make_app, monkeypatch):
     monkeypatch.setattr(app.dispatch, "_compose_turn", then_left)
     await tick(app)
     assert await app.store.cross_chat_items() == [] and app.bot.of("send") == []
-    assert await kv(app, f"opener:last_attempt:{GROUP}") is not None
+    assert await app.store.kv_get(f"opener:last_attempt:{GROUP}") is not None
 
 
 @pytest.mark.parametrize("scope", ["group", "friend_dm"])
@@ -213,7 +211,7 @@ async def test_a_held_leak_check_files_nothing(make_app, monkeypatch):
 
     monkeypatch.setattr(app.dispatch, "_leak_verdict", held)
     await tick(app)
-    assert await app.store.cross_chat_items() == [] and await kv(app, f"opener:sent:{GROUP}") is None
+    assert await app.store.cross_chat_items() == [] and await app.store.kv_get(f"opener:sent:{GROUP}") is None
 
 
 @pytest.mark.parametrize(("verdict", "line"), [
@@ -267,7 +265,6 @@ async def test_no_tool_posts_in_the_chat_before_the_owner_approves(make_app, mon
         steps.append(1)
         if len(steps) == 1:
             levels(app, groups=then)  # the owner's switch, while the opener is written
-            app.config = app.config.model_copy(update={"plugins": app.config.plugins.model_copy(update={"pages": pages})})
             return {"role": "assistant", "content": None, "tool_calls": [call("share_plugin_page", {"plugin": "tally"})]}
         return await complete(*args, **kwargs)
 
@@ -308,8 +305,9 @@ async def test_off_landing_while_the_card_is_written_files_nothing(make_app, mon
     monkeypatch.setattr(app.store, "create_cross_chat_card", switched_off)
     await tick(app)
     assert await app.store.cross_chat_items() == [] and await app.proposals.pending() == []
-    assert await kv(app, f"opener:sent:{GROUP}") is None and await kv(app, "between_chats:started") is None
-    assert await kv(app, f"opener:last_msg_id:{GROUP}") is None
+    assert await app.store.kv_get(f"opener:sent:{GROUP}") is None
+    assert await app.store.kv_get("between_chats:started") is None
+    assert await app.store.kv_get(f"opener:last_msg_id:{GROUP}") is None
 
 
 async def test_the_days_budget_is_read_inside_the_cards_transaction(make_app, monkeypatch):
@@ -325,8 +323,8 @@ async def test_the_days_budget_is_read_inside_the_cards_transaction(make_app, mo
     monkeypatch.setattr(app.store, "create_cross_chat_card", spent)
     await tick(app)
     assert await app.store.cross_chat_items() == []
-    assert await kv(app, "between_chats:started") == f"{day(app)}/{budget}"
-    assert await kv(app, f"opener:sent:{GROUP}") is None
+    assert await app.store.kv_get("between_chats:started") == f"{day(app)}/{budget}"
+    assert await app.store.kv_get(f"opener:sent:{GROUP}") is None
 
 
 # ---- deciding and delivering -----------------------------------------------------------------------------------
@@ -344,10 +342,11 @@ async def test_approve_delivers_exactly_that_text_once_and_counts_nothing_again(
     [sent] = app.bot.of("send", GROUP)
     assert sent[2] == "did anyone finish that campaign?\n\ni need to know"
     assert (await app.store.cross_chat_items())[0]["status"] == "sent"
-    assert await kv(app, f"opener:sent:{GROUP}") == f"{day(app)}/1"
-    assert await kv(app, "between_chats:started") == f"{day(app)}/1"
+    assert await app.store.kv_get(f"opener:sent:{GROUP}") == f"{day(app)}/1"
+    assert await app.store.kv_get("between_chats:started") == f"{day(app)}/1"
     [message] = [m for m in await app.store.get_recent_chat_window(GROUP, 20) if m.role == "assistant"]
-    assert await kv(app, f"opener:last_msg_id:{GROUP}") == str(message.msg_id)  # no new opener until someone answers
+    # no new opener until someone answers
+    assert await app.store.kv_get(f"opener:last_msg_id:{GROUP}") == str(message.msg_id)
 
 
 async def test_a_stale_revision_changes_nothing(make_app, monkeypatch):

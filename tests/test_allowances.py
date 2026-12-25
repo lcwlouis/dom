@@ -12,6 +12,7 @@ from dom import allowances
 from dom.config import WebConfig, set_dotenv
 from dom.web.app import create_app
 from dom.web.auth import Auth
+from test_search_index import _database_at
 
 TOKEN = "dev-token-" + "a" * 32
 ORIGIN = "http://127.0.0.1:8080"
@@ -138,18 +139,6 @@ async def test_the_routes_list_and_remove_behind_owner_auth_and_same_origin(make
         assert gone.status_code == 200 and gone.json()["allowances"] == []
         assert not await app.store.pac_read(allowances.allowed, "calendar_invite", "", "sam@example.org")
         assert (await client.post(remove, headers=HEADERS, json={"id": made})).status_code == 404
-
-
-def _database_at(path, version: int) -> None:
-    from dom.store.store import MIGRATIONS, MIGRATIONS_DIR
-
-    conn = sqlite3.connect(path, isolation_level=None)
-    for v, name in MIGRATIONS:
-        if v > version:
-            break
-        conn.executescript((MIGRATIONS_DIR / name).read_text())
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == version
-    conn.close()
 
 
 def test_a_database_at_69_takes_the_allowances_migration(tmp_path):

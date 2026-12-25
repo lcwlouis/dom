@@ -488,20 +488,23 @@ async def test_without_a_trace_store_the_trace_routes_say_so(make_app, browser):
         assert (await client.get("/api/talk?trace=1", headers=SAME_SITE)).json()["traced"] is False
 
 
+async def forget(client, chat_id):
+    body = {"chat_id": chat_id, "delete_history": True, "confirm": True}
+    return await client.post("/api/chats/forget", json=body, headers=JSON)
+
+
 async def test_forgetting_a_chat_with_its_history_deletes_its_traces(traced, browser):
     app, writer = traced()
     writer.store.insert(*_part(datetime.now(timezone.utc), chat=str(GROUP), turn_id=7), max_bytes=10**9)
     await app.store.set_chat_auth_status(GROUP, "approved")
     await app.store.set_chat_reachable(GROUP, False, "kicked")
     async with browser(app) as client:
-        response = await client.post(
-            "/api/chats/forget", json={"chat_id": GROUP, "delete_history": True, "confirm": True}, headers=JSON,
-        )
+        response = await forget(client, GROUP)
     assert response.status_code == 200, response.text
     assert await writer.store.traced([7]) == set()
 
 
-# --- review fixes (PR #99) ------------------------------------------------------------------------------------------
+# --- redaction through the writer, and forgetting -------------------------------------------------------------------
 
 
 def _escaped(text: str) -> str:
@@ -582,9 +585,7 @@ async def test_forgetting_a_chat_removes_its_aliases_queued_and_in_flight_traces
     other.add_event("note", {"text": "someone else's"})
     writer.submit(other)
     async with browser(app) as client:
-        response = await client.post(
-            "/api/chats/forget", json={"chat_id": new, "delete_history": True, "confirm": True}, headers=JSON,
-        )
+        response = await forget(client, new)
     assert response.status_code == 200, response.text
     assert await writer.write(in_flight) is None
     assert await writer.store.traced([1, 2]) == set()
@@ -604,9 +605,7 @@ async def test_forgetting_an_upgraded_groups_old_row_keeps_the_supergroups_trace
     writer.store.insert(*_part(datetime.now(timezone.utc), chat=str(old), turn_id=1), max_bytes=10**9)
     writer.store.insert(*_part(datetime.now(timezone.utc), chat=str(new), turn_id=2), max_bytes=10**9)
     async with browser(app) as client:
-        response = await client.post(
-            "/api/chats/forget", json={"chat_id": old, "delete_history": True, "confirm": True}, headers=JSON,
-        )
+        response = await forget(client, old)
     assert response.status_code == 200, response.text
     assert await writer.store.traced([1, 2]) == {2}
 
@@ -621,9 +620,7 @@ async def test_a_failed_trace_deletion_is_reported_not_a_plain_success(traced, b
 
     writer.forget = broken
     async with browser(app) as client:
-        response = await client.post(
-            "/api/chats/forget", json={"chat_id": GROUP, "delete_history": True, "confirm": True}, headers=JSON,
-        )
+        response = await forget(client, GROUP)
     assert response.status_code == 500 and "debug traces were not deleted" in response.json()["detail"]
 
 
@@ -680,9 +677,7 @@ async def test_forget_without_a_running_tracer_still_deletes_the_stored_traces(m
     await app.store.set_chat_auth_status(GROUP, "approved")
     await app.store.set_chat_reachable(GROUP, False, "kicked")
     async with browser(app) as client:
-        response = await client.post(
-            "/api/chats/forget", json={"chat_id": GROUP, "delete_history": True, "confirm": True}, headers=JSON,
-        )
+        response = await forget(client, GROUP)
     assert response.status_code == 200, response.text
     store = TraceStore(app.store.home / "traces.db")
     assert await store.traced([3]) == set()
@@ -703,9 +698,7 @@ async def test_a_forget_that_cannot_open_the_traces_saves_the_deletion_for_the_n
 
     monkeypatch.setattr(tracer, "TraceStore", locked)
     async with browser(app) as client:
-        response = await client.post(
-            "/api/chats/forget", json={"chat_id": GROUP, "delete_history": True, "confirm": True}, headers=JSON,
-        )
+        response = await forget(client, GROUP)
     assert response.status_code == 500 and "were not deleted" in response.json()["detail"]
     assert json.loads((app.store.home / tracer.PENDING_FORGET).read_text()) == [str(GROUP)]
     monkeypatch.undo()

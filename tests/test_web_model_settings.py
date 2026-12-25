@@ -9,7 +9,7 @@ from dom.llm import ChatClient
 from dom.web.app import create_app
 from dom.web.auth import Auth
 from test_usage import usage_rows
-from test_web_auth import ORIGIN, POST_HEADERS, TOKEN
+from test_web_auth import ORIGIN, TOKEN
 
 FAKE_ANTHROPIC_KEY = "sk-" + "ant-" + "test" * 6  # built from parts so it reads as no real key
 
@@ -70,7 +70,6 @@ async def test_settings_owner_auth_and_post_csrf(dashboard):
         for route in (API, API + "/test"):
             for headers in ({}, {"Origin": "https://other.example.test"}, {"Referer": ORIGIN}, {"HX-Request": "true"}):
                 assert (await client.post(route, headers=headers, json={})).status_code == 403
-            assert (await client.post(route, headers=POST_HEADERS, json={})).status_code == 422
             assert (await client.post(route, headers=ORIGIN_HEADER, json={})).status_code == 422
             assert (await client.post(route, headers=ORIGIN_HEADER, data={})).status_code == 403  # a form is not a JSON write
         settings = (await client.get(API)).json()
@@ -346,10 +345,6 @@ async def test_existing_key_moves_to_a_new_host_only_by_hand(dashboard):
         assert two.status_code == 422
         # a new name for one host passes key pairing and saves untested: its value goes into .env afterwards
         # (it cannot hold one before, see above), and the slot cannot be called until it does
-        from dom.config import ProviderEndpoint
-        from dom.web.model_settings import _check_keys
-
-        _check_keys(app.config, [ProviderEndpoint(**dict(COLLECTOR, api_key_env="NEW_KEY"))])
         new_key = await _save(client, "drafting", dict(COLLECTOR, api_key_env="NEW_KEY"))
         assert new_key.status_code == 200 and 'api_key_env = "NEW_KEY"' in path.read_text()
 

@@ -2,23 +2,8 @@
 
 import pytest
 
-from test_memory_prompt import FRIEND, GROUP, OWNER, add, human, tx, view
+from test_memory_prompt import FRIEND, GROUP, OWNER, add, human, recall_and_count, tx, view
 from dom.memory import db, engine, recall
-from dom.store import Store
-
-
-def recall_and_count(conn, owner, scope, chat, people, texts, loaded):
-    """A turn's recall whose reply then reached the chat: the block, with its uses counted."""
-    block, uses = recall._recall(conn, owner, scope, chat, people, texts, loaded)
-    recall.count_uses(conn, uses, owner, chat)
-    return block
-
-
-@pytest.fixture
-def store(tmp_path):
-    s = Store(tmp_path, owner_id=OWNER)
-    yield s
-    s.close()
 
 
 def group_hits(store, texts, loaded=frozenset()):

@@ -11,7 +11,7 @@ from aiogram.types import PhotoSize, Sticker, User, Voice
 import dom.dispatch
 from dom.config import ModelEndpoint
 from dom.llm import ChatClient
-from dom.media import MediaDescriber
+from dom.media import PROMPT, MediaDescriber
 from dom.models import StoredMessage
 from dom.presence import parse_habits
 from dom.store.store import format_chat_window_xml
@@ -203,10 +203,7 @@ async def test_voice_uses_input_audio_part():
     result = await MediaDescriber(client, bot).describe(media)
     assert result == "A fox & a crescent moon."
     text, audio = client.calls[0][0][0]["content"]
-    assert text == {"type": "text", "text": (
-        "Describe this for a friend reading a group chat: what it shows/says, any text, the vibe. "
-        "Voice/audio: transcribe, then one line on tone. Max 80 words."
-    )}
+    assert text == {"type": "text", "text": PROMPT}
     assert audio == {"type": "input_audio", "input_audio": {
         "data": base64.b64encode(b"fake attachment").decode(), "format": "ogg",
     }}
@@ -417,9 +414,6 @@ def test_an_incoming_sticker_keeps_its_set_name_for_the_turn():
 
 
 def test_the_chat_window_shows_a_stickers_set():
-    from dom.models import StoredMessage
-    from dom.store.store import format_chat_window_xml
-
     message = StoredMessage(
         chat_id="-100", msg_id=1, text="", visibility_scope="chat:-100", sender_name="Alan",
         created_at="2026-11-18T10:00:00+00:00",

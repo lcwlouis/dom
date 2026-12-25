@@ -93,7 +93,6 @@ async def test_no_item_reaches_a_chat_that_may_not_hear_it(tmp_path):
             for reader, scope in SCOPES.items():
                 block = await mind.block_for(reader, scope, clock())
                 shown = re.findall(r"gist \d+", block)
-                assert all(may_hear(dict(gists[gist]), reader, scope) for gist in shown)
                 lines = OWNER_LINES if scope == "owner_dm" else CHAT_LINES
                 assert shown == [item["gist"] for item in live if may_hear(item, reader, scope)][:lines]
                 for gist in shown:

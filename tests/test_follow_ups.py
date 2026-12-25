@@ -8,14 +8,16 @@ import json
 from datetime import timedelta
 
 import pytest
+from aiogram.types import User
 
 from dom import follow_ups as fu
-from dom.config import BetweenChatsConfig, Config
+from dom.config import BetweenChatsConfig, Config, OpenersConfig
 from dom.follow_ups import CANARY_PATH, MIND_NOTE, STARTED, judge, target_for
 from dom.openers import LAST_MESSAGE, SENT_COUNT
+from dom.presence import parse_habits
 from dom.telegram.handlers import handle_message
 from dom.review import SERVER
-from test_cross_chat import approve_chat, process_ready
+from test_cross_chat import approve_chat, call_tool, process_ready
 from test_cross_chat_undo import DELAY, previews, tap
 from test_owner_controls import buttons
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
@@ -51,10 +53,13 @@ def use(app, jev=None, mode="shadow"):
     return jev
 
 
-async def say(app, text, *, msg_id, chat=GROUP, sender=FRIEND):
+async def say(app, text, *, msg_id, chat=GROUP, sender=FRIEND, name=None):
     message = tg(
         chat_id=chat, sender=sender, msg_id=msg_id, text=text, chat_type="supergroup" if chat < 0 else "private",
     ).model_copy(update={"date": app.dispatch.now()})
+    if name:
+        user = User(id=sender, is_bot=False, first_name=name, username=name.lower())
+        message = message.model_copy(update={"from_user": user})
     await handle_message(app, message)
     await drain_dispatch(app.dispatch)
 
@@ -287,7 +292,7 @@ async def test_an_unsure_plain_from_a_group_goes_only_to_their_dm(make_app):
 
 async def test_an_unsure_plain_from_jev_never_makes_a_sensitive_word_less_careful(make_app):
     app = make_app()
-    await setup(app, Jev(confidence={"care": 0.45}))
+    await setup(app, Jev(confidence={"care": 0.3}))
     await noted(app, text="my thing comes back on friday", gist="ask if it came back")
     app.store._conn.execute("UPDATE messages SET text = 'my results come back on friday after the biopsy' "
                             "WHERE chat_id = ? AND msg_id = 5", (str(GROUP),))  # as if noted by older code
@@ -736,13 +741,11 @@ async def test_the_log_shows_a_follow_up_with_its_due_time_and_outcome(make_app,
 
 
 async def test_the_owner_can_stop_follow_ups_about_one_person_in_words(make_app):
-    from dom.config import BetweenChatsConfig as Between
     from dom.tools import enabled_tools
-    from test_cross_chat import call_tool
 
     app = make_app()
     await setup(app)
-    app.config = app.config.model_copy(update={"between_chats": Between(pings="off", follow_ups="shadow")})
+    app.config = app.config.model_copy(update={"between_chats": BetweenChatsConfig(pings="off", follow_ups="shadow")})
     assert "between_chats" in {tool.name for tool in await enabled_tools(app, "owner_dm")}
     await app.store.resolve_person(FRIEND, "@fran", "Fran")
     saved = await call_tool(app, "owner_dm", OWNER, "between_chats", action="add", effect="never", about="follow_ups",
@@ -750,7 +753,7 @@ async def test_the_owner_can_stop_follow_ups_about_one_person_in_words(make_app)
     assert saved.endswith("checking back, Fran: never")
     await say(app, f"trying out for the team, {TRIP}", msg_id=5)
     assert await notice(app, candidate(5)) == [] and items(app)[0]["state"] == "dropped"
-    app.config = app.config.model_copy(update={"between_chats": Between(pings="off", follow_ups="off", pass_on="off")})
+    app.config = app.config.model_copy(update={"between_chats": BetweenChatsConfig(pings="off", follow_ups="off", pass_on="off")})
     assert "between_chats" not in {tool.name for tool in await enabled_tools(app, "owner_dm")}
 
 
@@ -860,7 +863,6 @@ async def test_a_reply_it_was_offered_to_settles_it_and_shadow_items_are_never_s
 
 
 async def test_a_reply_turn_is_offered_the_follow_up_and_mentioning_it_is_the_follow_up(make_app):
-    from dom.presence import parse_habits
     from tghelpers import turn_requests
 
     app = make_app(contents=['{"bubbles":["ha same. wait how did the tryouts go?"]}'])
@@ -1097,9 +1099,6 @@ async def test_a_judge_failure_backs_off(make_app, monkeypatch):
 
 
 async def test_openers_count_toward_the_shared_daily_budget(make_app):
-    from dom.openers import STARTED as OPENERS_STARTED
-
-    assert OPENERS_STARTED == STARTED
     app = make_app(contents=[ASKED])
     await setup(app, Jev(), mode="on")
     app.config = app.config.model_copy(update={"between_chats": app.config.between_chats.model_copy(update={"daily_budget": 1})})
@@ -1110,8 +1109,6 @@ async def test_openers_count_toward_the_shared_daily_budget(make_app):
 
 
 async def test_openers_to_friends_add_to_and_respect_the_shared_budget(make_app, monkeypatch):
-    from dom.config import OpenersConfig
-
     app = make_app(contents=['{"bubbles":["yo"]}'])
     await approve_chat(app, FRIEND)
     await say(app, "hi", msg_id=5, chat=FRIEND)
@@ -1160,8 +1157,6 @@ async def test_the_chat_switch_dom_may_check_back_here(make_app, browser):
 
 @pytest.mark.parametrize("effect", ["ask", "free"])
 async def test_a_follow_up_rule_dom_cannot_keep_is_refused(make_app, effect):
-    from test_cross_chat import call_tool
-
     app = make_app()
     await setup(app)
     answer = await call_tool(app, "owner_dm", OWNER, "between_chats", action="add", effect=effect, about="follow_ups")
@@ -1230,8 +1225,6 @@ async def test_backing_off_for_hours_does_not_hide_that_it_is_late(make_app):
 
 
 async def test_a_reply_that_asks_in_other_words_is_the_follow_up(make_app):
-    from dom.presence import parse_habits
-
     app = make_app(contents=['{"bubbles":["ha same. how did it go yesterday?"]}', ASKED])
     await setup(app, Jev(), mode="on")
     await noted(app, chat=FRIEND, scope="friend_dm")
@@ -1247,8 +1240,6 @@ async def test_a_reply_that_asks_in_other_words_is_the_follow_up(make_app):
 
 
 async def test_a_spent_shared_budget_alone_stops_a_second_opener(make_app, monkeypatch):
-    from dom.config import OpenersConfig
-
     app = make_app(contents=['{"bubbles":["yo"]}', '{"bubbles":["hey you"]}'])
     for chat in (FRIEND, OTHER):
         await approve_chat(app, chat)
@@ -1433,7 +1424,6 @@ async def test_down_for_hours_after_deciding_is_lateness(make_app):
 
 
 async def test_a_reply_settles_its_follow_up_as_its_first_message_goes_out(make_app, monkeypatch):
-    from dom.presence import parse_habits
     from dom.telegram import executor
 
     app = make_app(contents=['{"bubbles":["ha same","wait how did the tryouts go?"]}'])
@@ -1459,7 +1449,6 @@ async def test_a_reply_resent_after_the_group_upgraded_settles_its_follow_up(mak
     from aiogram.exceptions import TelegramMigrateToChat
     from aiogram.methods import SendMessage
 
-    from dom.presence import parse_habits
 
     new = -1009999
     app = make_app(contents=['{"bubbles":["same lol. how did the tryouts go?"]}'])
@@ -1927,22 +1916,12 @@ async def test_the_groups_switch_turned_off_after_it_was_noted_drops_it(make_app
     assert app.bot.of("send", FRIEND) == []
 
 
-async def say_as(app, text, *, msg_id, sender, name):
-    from aiogram.types import User
-
-    message = tg(chat_id=GROUP, sender=sender, msg_id=msg_id, text=text, chat_type="supergroup").model_copy(update={
-        "date": app.dispatch.now(), "from_user": User(id=sender, is_bot=False, first_name=name, username=name.lower()),
-    })
-    await handle_message(app, message)
-    await drain_dispatch(app.dispatch)
-
-
 @pytest.mark.parametrize("gist", ["ask how the interview went that The Group heard about",
                                   "ask how the job interview went that Priya drove her to"])
 async def test_a_gist_for_their_dm_that_names_the_group_or_someone_else_in_it_is_refused(make_app, gist):
     app = make_app()
     await setup(app)
-    await say_as(app, "good luck!!", msg_id=4, sender=333, name="Priya")
+    await say(app, "good luck!!", msg_id=4, sender=333, name="Priya")
     await say(app, INTERVIEW, msg_id=5)
     assert await notice(app, candidate(5, gist)) == []
     assert items(app)[-1]["drop_reason"] == "the gist names the group or someone in it"
@@ -1951,7 +1930,7 @@ async def test_a_gist_for_their_dm_that_names_the_group_or_someone_else_in_it_is
 async def test_a_gist_jev_moves_to_their_dm_that_names_the_group_or_someone_in_it_is_dropped(make_app):
     app = make_app()
     await setup(app, Jev(care="delicate"))
-    await say_as(app, "good luck!!", msg_id=4, sender=333, name="Priya")
+    await say(app, "good luck!!", msg_id=4, sender=333, name="Priya")
     await say(app, "big day tomorrow!", msg_id=5)
     gist = "ask how the big day went, the one Priya and The Group know about"
     assert len(await notice(app, candidate(5, gist))) == 1  # plain: it stays in the group, which it may name
@@ -1965,7 +1944,7 @@ async def test_a_gist_jev_moves_to_their_dm_that_names_the_group_or_someone_in_i
 async def test_a_gist_for_their_dm_may_name_them(make_app):
     app = make_app()
     await setup(app)
-    await say_as(app, "good luck!!", msg_id=4, sender=333, name="Priya")
+    await say(app, "good luck!!", msg_id=4, sender=333, name="Priya")
     await say(app, INTERVIEW, msg_id=5)
     assert len(await notice(app, candidate(5, "ask Fran how the job interview went"))) == 1
 

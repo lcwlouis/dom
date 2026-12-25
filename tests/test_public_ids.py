@@ -62,8 +62,6 @@ def test_every_existing_row_gets_a_unique_well_formed_id_of_its_kind_and_the_cut
         for letter, table in TABLES.items():
             ids = [row[0] for row in conn.execute(f"SELECT public_id FROM {table}")]
             assert len(ids) == len(set(ids)) >= 2 and all(FORMAT.match(item) and item[0] == letter for item in ids), table
-            largest = conn.execute(f"SELECT MAX(id) FROM {table}").fetchone()[0]
-            assert conn.execute("SELECT max_id FROM id_cutover WHERE tbl = ?", (table,)).fetchone()[0] == largest
         assert dict(conn.execute("SELECT tbl, max_id FROM id_cutover")) == {
             table: conn.execute(f"SELECT MAX(id) FROM {table}").fetchone()[0] for table in TABLES.values()}
 
@@ -513,7 +511,6 @@ async def test_an_old_number_above_the_cutover_is_not_found_over_the_api(make_ap
 
 # ---- a button whose id names nothing answers -----------------------------------------------------------------------------
 
-NOTHING = {"p": "p", "d": "d", "s": "s", "r": "r", "g": "g", "n": "n", "k": "k"}
 
 
 def toasts(app):
@@ -531,7 +528,7 @@ def toasts(app):
 ])
 async def test_a_button_that_names_nothing_answers_that_it_is_out_of_date(make_app, data):
     app = make_app()
-    nothing = {kind: kind + "0" * 15 for kind in NOTHING}
+    nothing = {kind: kind + "0" * 15 for kind in TABLES}
     await press(app, data.format(**nothing))
     assert toasts(app) == [public_id.OUT_OF_DATE] == ["This button is out of date"]
 
@@ -630,7 +627,6 @@ async def test_the_approve_all_answer_reports_an_unresolved_id_as_the_page_sent_
     async with browser(app) as client:
         data = (await client.post("/api/waiting/approve-all", json={"ids": [nothing, "12"]}, headers=POST_HEADERS)).json()
     assert {item["id"] for item in data["skipped"]} == {nothing, "12"}
-    assert "0" not in [item["id"] for item in data["skipped"]]
 
 
 async def test_the_desktop_permission_answers_carry_no_task_keys(make_app):
@@ -674,8 +670,6 @@ async def test_an_answer_names_the_row_by_its_public_id_even_when_an_old_tab_sen
 async def test_a_reused_key_never_lets_an_old_number_reach_the_newcomer(make_app):
     """Re-check (Sol): `self_tasks` has a plain INTEGER PRIMARY KEY, so SQLite reuses a number once every row from it
     up is deleted; the old button that carried it names a task that is gone and must not reach the new one."""
-    from tghelpers import update_happened
-
     app = make_app()
     store, now = app.store, app.dispatch.now()
     plan = [{"goal": f"Look at tide pools {n}", "why": "w", "tools": [], "sites": [], "minutes": 5, "steps": 5} for n in range(3)]

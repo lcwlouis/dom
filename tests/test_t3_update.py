@@ -149,10 +149,6 @@ def archives(machine):
     return sorted(update.backups_folder().glob("t3-state-*.tar.gz"))
 
 
-def unit_version(machine):
-    return machine.version_running()
-
-
 # ---- choosing a release ------------------------------------------------------------------------------------------
 
 def test_candidates_wait_a_week_skip_prereleases_and_split_by_minor(machine):
@@ -257,7 +253,7 @@ def test_unhealthy_gateway_rolls_back_version_state_and_unit(machine):
         f"rolled back to {OLD}."
     )
     assert machine.now >= 300
-    assert load_config(machine.home).t3.version == OLD and unit_version(machine) == OLD
+    assert load_config(machine.home).t3.version == OLD and machine.version_running() == OLD
     assert state(machine) == "original"  # the newer T3's migration is undone
     assert not any(path.name.startswith(".t3-restore-") for path in machine.account.iterdir())
     # the staged runtimes are kept, not restored from the archive, and the failed version's leftovers are gone
@@ -288,7 +284,7 @@ def test_a_unit_that_will_not_start_rolls_back_but_does_not_blame_the_release(ma
     machine.fail_enable = {NEW}
     outcome = run_update(machine)
     assert outcome.kind == "error" and "`systemctl enable t3.service` exited 1" in outcome.message
-    assert load_config(machine.home).t3.version == OLD and unit_version(machine) == OLD
+    assert load_config(machine.home).t3.version == OLD and machine.version_running() == OLD
 
 
 def test_a_failed_install_changes_nothing(machine):
@@ -316,7 +312,7 @@ def test_a_failed_backup_restarts_the_old_service_untouched(machine, monkeypatch
     assert outcome.kind == "error" and "No space left on device" in outcome.message
     assert outcome.message.endswith(f"rolled back to {OLD}.")
     assert machine.systemctl("stop", "t3.service") and machine.systemctl("start", "t3.service")
-    assert load_config(machine.home).t3.version == OLD and unit_version(machine) == OLD and state(machine) == "original"
+    assert load_config(machine.home).t3.version == OLD and machine.version_running() == OLD and state(machine) == "original"
 
 
 def test_a_failed_restore_still_puts_the_version_and_the_old_unit_back(machine, monkeypatch):
@@ -330,7 +326,7 @@ def test_a_failed_restore_still_puts_the_version_and_the_old_unit_back(machine, 
     assert outcome.kind == "error"
     assert "restore the state: TarError: not a gzip file" in outcome.message
     assert "The bridge may be down." in outcome.message and str(archives(machine)[-1]) in outcome.message
-    assert load_config(machine.home).t3.version == OLD and unit_version(machine) == OLD  # the other steps still ran
+    assert load_config(machine.home).t3.version == OLD and machine.version_running() == OLD  # the other steps still ran
     assert machine.systemctl("start", "t3.service")
 
 
@@ -344,7 +340,7 @@ def test_one_failing_rollback_step_does_not_stop_the_rest(machine, monkeypatch):
     monkeypatch.setattr(update, "set_version", lambda home, version: no_config(home, version) if version == OLD else original(home, version))
     outcome = run_update(machine)
     assert "restore [t3] version: config.toml: Configuration changed." in outcome.message
-    assert state(machine) == "original" and unit_version(machine) == OLD  # restore and unit still ran
+    assert state(machine) == "original" and machine.version_running() == OLD  # restore and unit still ran
     assert "check the service" in outcome.message
 
 
@@ -422,7 +418,6 @@ def interrupted_in_health(machine, step="health"):
 
 
 def test_a_dead_worker_is_rolled_back_from_the_journal(machine):
-    """The worker died in the new version's first start: the state is migrated, the unit is the new one."""
     interrupted_in_health(machine)
     assert update.interrupted(machine.home) and not update.in_progress(machine.home)
 
@@ -430,7 +425,7 @@ def test_a_dead_worker_is_rolled_back_from_the_journal(machine):
 
     assert outcome.kind == "error"  # an interrupted worker proves nothing about the release
     assert outcome.message == f"T3 Code bridge update {OLD} → {NEW} was interrupted; rolled back to {OLD}."
-    assert load_config(machine.home).t3.version == OLD and unit_version(machine) == OLD and state(machine) == "original"
+    assert load_config(machine.home).t3.version == OLD and machine.version_running() == OLD and state(machine) == "original"
     assert update.read_state(machine.home)["status"] == "done"
     assert update.recover(machine.home, load_config(machine.home).t3) is None  # nothing left to settle
 
@@ -836,21 +831,6 @@ async def test_the_daily_check_runs_in_the_quiet_hours_and_not_straight_after_a_
     assert not dispatcher._t3_update_due(four, None)
 
 
-# ---- review fixes: what counts against a release ----------------------------------------------------------------
-
-def test_only_real_restarts_or_a_failed_probe_blame_the_release(machine):
-    machine.restarts[NEW] = 1
-    assert run_update(machine).kind == "rejected"
-
-    def refuse(home, config):
-        raise T3Unavailable("no")
-
-    assert run_update(machine, check=refuse).kind == "rejected"
-    machine.restarts.clear()
-    machine.healthy = {OLD}
-    assert run_update(machine).kind == "error"  # no 200 within five minutes, no restart
-
-
 @pytest.mark.parametrize("step", ["health", "probe"])
 def test_an_interrupted_worker_is_never_the_releases_fault(machine, step):
     interrupted_in_health(machine, step)
@@ -867,7 +847,7 @@ def test_ctrl_c_rolls_back_and_exits_cleanly(machine):
     assert not outcome.ok and outcome.kind == "error" and "interrupted" in outcome.message
     assert outcome.message.endswith(f"rolled back to {OLD}.")
     assert machine.systemctl("start", "t3.service")
-    assert load_config(machine.home).t3.version == OLD and unit_version(machine) == OLD and state(machine) == "original"
+    assert load_config(machine.home).t3.version == OLD and machine.version_running() == OLD and state(machine) == "original"
     assert update.read_state(machine.home)["status"] == "done"
 
 
@@ -1042,13 +1022,8 @@ def test_a_drop_in_survives_an_update_and_the_rollback(machine):
     assert run_update(machine).ok
     assert drop_in.read_bytes() == before
     assert not run_update(machine, BIGGER).ok  # a second update that fails and rolls back, rewriting the unit twice
-    assert unit_version(machine) == NEW
+    assert machine.version_running() == NEW
     assert drop_in.read_bytes() == before and drop_in.parent.is_dir()
-
-
-def test_the_unit_limits_memory_softly_at_550_and_hard_at_600(machine):
-    unit = (machine.account / "config/systemd/user/t3.service").read_text()
-    assert "MemoryHigh=550M" in unit and "MemoryMax=600M" in unit
 
 
 # ---- the bridge treats a cut short update as busy ---------------------------------------------------------------

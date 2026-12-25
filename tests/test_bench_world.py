@@ -41,10 +41,6 @@ def case(**over) -> Case:
     return Case.model_validate({**REMIND, **over})
 
 
-def cast():
-    return load_cast()
-
-
 def scripted_http(*replies: Reply) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=BenchTransport.scripted(ROUTES, replies or [Reply(content=FINAL)]))
 
@@ -55,7 +51,7 @@ async def world(tmp_path):
 
     async def make(the_case=None, *, http=None, efforts=("low", "high"), inputs=("text",), workdir=None, **kw):
         built = await build_world(
-            the_case or case(), cast(), http=http or scripted_http(), base_url=LAN, model="bench-candidate",
+            the_case or case(), load_cast(), http=http or scripted_http(), base_url=LAN, model="bench-candidate",
             key_env="MODEL_API_KEY", key="k", efforts=efforts, inputs=inputs, workdir=workdir or tmp_path, **kw,
         )
         worlds.append(built)

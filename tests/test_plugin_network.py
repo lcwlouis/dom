@@ -1,6 +1,7 @@
 """Network plugins (plugins-as-builds spec §4): sample pages saved before a build's internet is cut, offline tests and
 the receipt's network line, and the owner's live check after review, which Approve waits for (decision 2)."""
 
+import asyncio
 import json
 
 import pytest
@@ -99,18 +100,14 @@ async def test_samples_are_capped_marked_as_web_text_and_failures_noted(make_app
     assert "never.example.org not fetched: your site rules do not allow it" in line
 
 
-async def test_a_sample_is_saved_as_the_response_came_by_its_charset(make_app):
+async def test_a_sample_is_saved_as_the_response_came_by_its_charset(make_app, monkeypatch):
     app = make_app()
     projects.prepare(app.home.root, projects.build_spec({"plugin": "weather", "why": "Weather."}))
     body = '{"temperature_2m": 21, "*note*": "café"}'
     fetcher = Fetcher({"https://api.example.org/now": {"status": 200, "type": "application/json; charset=latin-1",
                                                         "body": body.encode("latin-1")}})
-    original = samples._public
-    try:
-        samples._public = allow_all
-        found = await samples.fetch(fetcher, app.home.root, "owner", "plugin-weather", ["https://api.example.org/now"], allow_all)
-    finally:
-        samples._public = original
+    monkeypatch.setattr(samples, "_public", allow_all)
+    found = await samples.fetch(fetcher, app.home.root, "owner", "plugin-weather", ["https://api.example.org/now"], allow_all)
     assert found[0]["path"] == "fixtures/sample-1.txt"
     saved = (projects.projects_dir(app.home.root) / "owner" / "plugin-weather" / "fixtures" / "sample-1.txt").read_text()
     assert saved.partition("\n")[2] == body  # no Markdown escapes, no fence: what urlopen gives the plugin live
@@ -367,7 +364,8 @@ async def test_ask_dom_to_fix_starts_an_update_build_with_the_failure_as_data(ma
 
 def test_only_a_network_plugins_live_trial_goes_online(monkeypatch, tmp_path):
     """runner.trial(network=True) asks the sandbox for the network only for a plugin that declares it; a staged trial
-    and an offline plugin's stay offline. The runner's own guard (the plugin network, proven to miss the LAN) applies."""
+    and an offline plugin's stay offline. The runner's own guard (the plugin network, proven to miss the LAN) applies.
+    Only the live trial tells the self-test it is online."""
     from dom.plugins import runner as plugin_runner
     from dom.plugins.manifest import validate_plugin
 
@@ -375,30 +373,15 @@ def test_only_a_network_plugins_live_trial_goes_online(monkeypatch, tmp_path):
     sandbox.online = sandbox  # a runner that runs network plugins itself, as the container runner does
     asked = []
     monkeypatch.setattr(sandbox, "self_test", lambda: True)
-    monkeypatch.setattr(sandbox, "_invoke", lambda plugin, request, network, **_: asked.append(network) or {"output": "x", "self_test": True})
+    monkeypatch.setattr(sandbox, "_invoke", lambda plugin, request, network, **_: asked.append((network, request.get("online"))) or {"output": "x", "self_test": True})
     online = validate_plugin("convert", {"plugin.toml": ONLINE.encode(), "main.py": b"pass\n"})
     offline = validate_plugin("convert", {"plugin.toml": MANIFEST.encode(), "main.py": b"pass\n"})
     sandbox.trial(online, {"tool": "x", "args": {}})
     sandbox.trial(online, {"tool": "x", "args": {}}, network=True)
     sandbox.trial(offline, {"tool": "x", "args": {}}, network=True)
-    assert asked == [False, True, False]
+    assert [network for network, _ in asked] == [False, True, False]
+    assert [online for _, online in asked] == [None, True, None]
 
-
-def test_only_the_live_trial_tells_the_self_test_it_is_online(monkeypatch, tmp_path):
-    from dom.plugins import runner as plugin_runner
-    from dom.plugins.manifest import validate_plugin
-
-    sandbox = plugin_runner.PluginRunner(home=tmp_path)
-    sandbox.online = sandbox
-    sent = []
-    monkeypatch.setattr(sandbox, "self_test", lambda: True)
-    monkeypatch.setattr(sandbox, "_invoke", lambda plugin, request, network, **_: sent.append(request) or {"output": "x", "self_test": True})
-    online = validate_plugin("convert", {"plugin.toml": ONLINE.encode(), "main.py": b"pass\n"})
-    offline = validate_plugin("convert", {"plugin.toml": MANIFEST.encode(), "main.py": b"pass\n"})
-    sandbox.trial(online, {"tool": "x", "args": {}})
-    sandbox.trial(online, {"tool": "x", "args": {}}, network=True)
-    sandbox.trial(offline, {"tool": "x", "args": {}}, network=True)
-    assert [request.get("online") for request in sent] == [None, True, None]
 
 
 async def test_the_live_check_runs_the_self_test_only(make_app, monkeypatch):
@@ -433,8 +416,6 @@ async def test_review_again_clears_the_live_pass_but_never_the_tries(make_app, m
 
 
 async def test_a_check_from_an_earlier_review_never_passes_a_later_one(make_app, monkeypatch):
-    import asyncio
-
     app = make_app()
     row, live = await staged(app, monkeypatch)
     await app.plugins.mark_reviewed("convert", row["hash"])
@@ -463,12 +444,10 @@ async def test_a_busy_check_keeps_a_result_another_check_stored(make_app, monkey
     await app.plugins.mark_reviewed("convert", row["hash"])
 
     def busy_after_a_pass(plugin, sample, *, network=False):  # another tab's check passes while this one waits
-        import asyncio
         asyncio.run_coroutine_threadsafe(app.store.kv_set(
             f"plugin-live:convert:{row['hash']}", json.dumps({"tries": 2, "passed": True, "result": {"error": None}})), loop).result()
         raise PluginBusy("plugin busy, try again")
 
-    import asyncio
     loop = asyncio.get_running_loop()
     monkeypatch.setattr(app.plugin_runner, "trial", busy_after_a_pass)
     with pytest.raises(ValueError, match="busy"):
@@ -482,11 +461,9 @@ async def test_a_check_that_ends_after_a_decision_stores_nothing(make_app, monke
     await app.plugins.mark_reviewed("convert", row["hash"])
 
     def rejected_meanwhile(plugin, sample, *, network=False):
-        import asyncio
         asyncio.run_coroutine_threadsafe(app.plugins.decide("convert", row["hash"], "reject"), loop).result()
         return {"output": "ok", "self_test": True}
 
-    import asyncio
     loop = asyncio.get_running_loop()
     monkeypatch.setattr(app.plugin_runner, "trial", rejected_meanwhile)
     with pytest.raises(ValueError, match="Plugin changed"):

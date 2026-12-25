@@ -7,13 +7,12 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from dom import global_search, journal_archive, notes
-from dom.home import Home, PrivateAccessError
+from dom.home import Home, PrivateAccessError, content_version, limit_for
 from dom.memory_pass import MemoryPass
 from dom.models import StoredMessage
 from dom.prompt import PromptCache, build_messages
 from dom.store.store import recency_weight
-from test_memory_pass import add, approve, files, ops, put as say, request_text
-from test_traits import put
+from test_memory_pass import add, approve, ops, put as say, request_text
 from test_web_auth import ORIGIN
 from tghelpers import FRIEND, GROUP, OWNER
 
@@ -188,14 +187,9 @@ def test_the_pass_tags_lines_with_its_chat_or_any_and_never_with_another_chat_or
 def test_memory_md_refuses_chat_tagged_lines_even_from_the_owner(tmp_path):
     home = Home(tmp_path)
     assert not home.memory_write("memory/MEMORY.md", "add", "secret {chat -5}").ok
-    res = home.save_memory("memory/MEMORY.md", "- secret {chat -5}", notes_version(""))
+    res = home.save_memory("memory/MEMORY.md", "- secret {chat -5}", content_version(""))
     assert not res.ok and "tagged" in res.error
     assert home.memory_write("memory/MEMORY.md", "add", "fine {any}").ok
-
-
-def notes_version(text):
-    from dom.home import content_version
-    return content_version(text)
 
 
 def seed_people(root):
@@ -268,20 +262,20 @@ def test_a_line_the_owner_adds_or_rewords_is_pinned_and_untouched_lines_are_not(
     home = Home(tmp_path)
     current = read(tmp_path, "memory/people/7.md")
     edited = "- Likes tea {any}\n- Has two cats\n- Is vegetarian\n- Moved the tag {chat -5}\n"
-    assert home.save_memory("memory/people/7.md", edited, notes_version(current), today=TODAY).ok
+    assert home.save_memory("memory/people/7.md", edited, content_version(current), today=TODAY).ok
     assert read(tmp_path, "memory/people/7.md").splitlines() == [
         "- Likes tea {any}", "- Has two cats {core owner 2026-03-01}", "- Is vegetarian {core owner 2026-03-01}",
         "- Moved the tag {chat -5} {core owner 2026-03-01}",
     ]
     again = read(tmp_path, "memory/people/7.md")
     retagged = again.replace("Likes tea {any}", "Likes tea {chat -5}")  # only a tag changed: no pin
-    assert home.save_memory("memory/people/7.md", retagged, notes_version(again), today=TODAY).ok
+    assert home.save_memory("memory/people/7.md", retagged, content_version(again), today=TODAY).ok
     assert read(tmp_path, "memory/people/7.md").splitlines()[0] == "- Likes tea {chat -5}"
 
 
 def test_save_without_pin_is_how_approved_proposals_stay_unpinned(tmp_path):
     home = Home(tmp_path)
-    assert home.save_memory("memory/MEMORY.md", "- Dom is learning piano", notes_version(""), pin=False).ok
+    assert home.save_memory("memory/MEMORY.md", "- Dom is learning piano", content_version(""), pin=False).ok
     assert read(tmp_path, "memory/MEMORY.md") == "- Dom is learning piano"
 
 
@@ -543,8 +537,6 @@ async def test_journal_summaries_stop_at_the_spend_cap_counted_from_real_usage(m
 
 
 async def test_a_hand_edit_is_pinned_with_the_owners_local_date_not_the_servers(make_app, browser, tmp_path):
-    from dom.home import content_version
-
     app = make_app()
     app.config = app.config.model_copy(update={"timezone": "Pacific/Auckland"})
     on(app, date(2026, 3, 1), hour=23)  # already 2026-03-02 in Auckland
@@ -562,7 +554,7 @@ def test_a_tag_in_the_middle_of_a_line_still_keeps_the_line_in_its_chat_and_is_s
     assert notes.strip_tags("- Plain {any} fact {core dom 2026-01-01: why} here") == "- Plain fact here"
     home = Home(tmp_path)
     assert not home.memory_write("memory/MEMORY.md", "add", "Secret {chat -5} (confirmed)").ok
-    assert not home.save_memory("memory/MEMORY.md", "- Secret {chat -5} (confirmed)", notes_version("")).ok
+    assert not home.save_memory("memory/MEMORY.md", "- Secret {chat -5} (confirmed)", content_version("")).ok
 
 
 def test_the_owner_dm_pass_cannot_hide_a_private_line_behind_a_chat_tag(tmp_path):
@@ -573,14 +565,12 @@ def test_the_owner_dm_pass_cannot_hide_a_private_line_behind_a_chat_tag(tmp_path
 
 
 def test_former_files_are_read_only_to_every_write_path(tmp_path):
-    from dom.home import limit_for
-
     write(tmp_path, "memory/people/7.former.md", "- Old fact [former 2026-01-01: replaced]\n")
     home = Home(tmp_path)
     assert limit_for("memory/people/7.former.md") is None and limit_for("private/USER.former.md") is None
     assert not home.memory_write("memory/people/7.former.md", "add", "Forged", source="-1").ok
     assert not home.memory_write("memory/people/7.former.md", "remove", "", "Old fact").ok
-    assert not home.save_memory("memory/people/7.former.md", "- wiped", notes_version(read(tmp_path, "memory/people/7.former.md"))).ok
+    assert not home.save_memory("memory/people/7.former.md", "- wiped", content_version(read(tmp_path, "memory/people/7.former.md"))).ok
     assert not home.pin_line("memory/people/7.former.md", "Old fact", "why", 9, TODAY).ok
     assert read(tmp_path, "memory/people/7.former.md") == "- Old fact [former 2026-01-01: replaced]\n"
 

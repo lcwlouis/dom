@@ -134,15 +134,20 @@ async def test_a_crash_on_the_second_bubble_counts_once_and_the_resend_adds_noth
     assert uses(app, fact) == 1 and log_rows(app, fact) == 1
 
 
+async def pending_reply(app, chat_id, msg_id, carried):
+    """A reply that was written but not yet sent, carrying the facts it used."""
+    await app.store.begin_send(chat_id, None, msg_id, at=app.dispatch.now(), reply_json=dispatch_module._reply_json(
+        Actions(bubbles=[Bubble(text="Mill Annex.")]), pac_turn=None, follow_ups=[], memory_check=None,
+        memory_uses=carried,
+    ))
+
+
 async def test_a_cut_off_reply_counts_when_resent_and_not_when_given_up(make_app):
     app = await ready(make_app)
     fact = venue(app)
     carried = recall.Uses(((fact, db.fact_row(app.store._conn, fact)["content_hash"]),), "owner_dm", (OWNER,))
     await user_message(app, OWNER, 1, ASK)
-    await app.store.begin_send(OWNER, None, 1, at=app.dispatch.now(), reply_json=dispatch_module._reply_json(
-        Actions(bubbles=[Bubble(text="Mill Annex.")]), pac_turn=None, follow_ups=[], memory_check=None,
-        memory_uses=carried,
-    ))
+    await pending_reply(app, OWNER, 1, carried)
     raw = (await app.store.pending_sends(OWNER))[0]["reply_json"]
     assert json.loads(raw)["memory_uses"] == {"facts": [[fact, carried.facts[0][1]]], "scope": "owner_dm",
                                               "people": [OWNER]}  # ids and versions, never the fact's words
@@ -152,10 +157,7 @@ async def test_a_cut_off_reply_counts_when_resent_and_not_when_given_up(make_app
     assert sent_texts(app) == [] and uses(app, fact) == 0
 
     await user_message(app, OWNER, 2, ASK)
-    await app.store.begin_send(OWNER, None, 2, at=app.dispatch.now(), reply_json=dispatch_module._reply_json(
-        Actions(bubbles=[Bubble(text="Mill Annex.")]), pac_turn=None, follow_ups=[], memory_check=None,
-        memory_uses=carried,
-    ))
+    await pending_reply(app, OWNER, 2, carried)
     await app.dispatch.tick()
     assert sent_texts(app) == ["Mill Annex."]
     assert uses(app, fact) == 1
@@ -310,10 +312,7 @@ async def test_restart_rechecks_the_facts_shown_to_a_group(make_app, query, laye
     views = view(app.store, "group", GROUP, [FRIEND])
     note, carried = await recall.block_for_turn(app, GROUP, "group", [FRIEND], [query], views)
     assert fact in views.loaded or VENUE in note
-    await app.store.begin_send(GROUP, None, 1, at=app.dispatch.now(), reply_json=dispatch_module._reply_json(
-        Actions(bubbles=[Bubble(text="Mill Annex.")]), pac_turn=None, follow_ups=[], memory_check=None,
-        memory_uses=carried,
-    ))
+    await pending_reply(app, GROUP, 1, carried)
     if change != "unchanged":
         with app.store._tx() as conn:
             unit = engine.open_unit(conn, "owner", "Update venue")

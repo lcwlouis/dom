@@ -26,15 +26,7 @@ async def test_every_button_prefix_reaches_the_callback_handler(make_app):
     handlers = build_router(app).callback_query.handlers
     prefixes = callback_prefixes()
     assert {"preset", "presetset", "plugin", "prop", "wake", "t3send", "t3cancel"} <= prefixes
-    for data in sorted({f"{prefix}:1" for prefix in prefixes} | {"t3reconnect"}):
+    for data in sorted({f"{prefix}:1" for prefix in prefixes} | {"t3reconnect", "preset:all", "presetset:all:", "presetset:all:classic"}):
         query = callback(app, OWNER, data)
         accepted = [ok for handler in handlers for ok, _ in [await handler.check(query)]]
         assert any(accepted), f"no handler accepts {data} buttons"
-
-
-async def test_everywhere_preset_buttons_reach_the_callback_handler(make_app):
-    app = make_app()
-    handlers = build_router(app).callback_query.handlers
-    for data in ("preset:all", "presetset:all:", "presetset:all:classic"):
-        query = callback(app, OWNER, data)
-        assert any([ok for handler in handlers for ok, _ in [await handler.check(query)]]), data

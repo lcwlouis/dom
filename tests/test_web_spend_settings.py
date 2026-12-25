@@ -1,6 +1,5 @@
 """The owner's Spend view, the cap editor and the leak scan level."""
 
-import json
 import tomllib
 from datetime import datetime, timedelta, timezone
 

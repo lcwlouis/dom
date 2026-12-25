@@ -4,7 +4,6 @@ import asyncio
 import time
 import json
 import re
-from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -12,19 +11,19 @@ import httpx
 import pytest
 
 from dom import guest_desktop
-from dom.config import Config, DesktopConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, validate_config
+from dom.config import DesktopConfig, DesktopHost, GuestDesktopConfig, ModelEndpoint, validate_config
 from dom.desktop import network
 from dom.desktop import worker as worker_module
-from dom.desktop.client import SandboxError
 from dom.desktop.fleet import DesktopFleet
-from dom.desktop.sandbox import BROWSER_POLICY_MOUNT, DEFAULT, GATEWAY_MOUNTS, GUEST, LocalSandbox, Refused, desktop_profile_path
+from dom.desktop.sandbox import BROWSER_POLICY_MOUNT, DEFAULT, GATEWAY_MOUNTS, GUEST, Host, LocalSandbox, Refused, desktop_profile_path
 from dom.desktop.worker import ENDED_SHORT, GUEST_SYSTEM_PROMPT, OwnRun, Run
 from dom.llm import ChatClient
-from dom.tools import REQUEST_GUEST_DESKTOP, TurnCtx, enabled_tools
+from dom.tools import REQUEST_GUEST_DESKTOP, REQUEST_SECRET_TOOL, TurnCtx, enabled_tools
 from dom.usage import UsageRecorder
 from test_desktop_sandbox import FakeDocker, local_config
 from test_desktop_worker import Model, call
 from test_selfwork import Box, guard_reply  # noqa: F401  (guard_reply: the fake's network guard answer)
+from test_traits import put
 from test_web_auth import POST_HEADERS
 from tghelpers import FRIEND, GROUP, OWNER, png, ref
 
@@ -179,7 +178,6 @@ def quick(monkeypatch):
 async def test_a_request_sends_the_owner_a_card_with_allow_once_and_reject_and_never_allow_always(make_app):
     app = guest_app(make_app, call("finish", result="Open 9 to 6."), SAY)
     await approve(app)
-    await app.store.set_chat_auth_status(GROUP, "approved", title="Book club")
 
     assert "Asked the owner" in await request(app)
     pending = await cards(app)
@@ -221,24 +219,20 @@ async def test_allow_once_runs_the_task_and_only_a_written_answer_reaches_the_ch
     assert app.boxes[GUEST].stops >= 1 and app.boxes[GUEST].files == {}  # the container (and its profile) is stopped afterwards
 
 
-async def test_reject_and_an_unanswered_card_both_end_in_a_kind_vague_no(make_app):
+async def test_reject_and_an_unanswered_card_both_end_in_a_kind_vague_no(make_app, monkeypatch):
     app = guest_app(make_app, SAY)
     await approve(app)
     await request(app)
     await app.desktop_permissions.decide((await cards(app))["id"], "reject", via="dashboard")
     assert await settled(app) == ["It opens at 9, closes at 6."]  # in his voice, with no reason
     assert await app.store.desktop_tasks(OWNER) == []
-    assert "Allowed" not in "".join(text for _, _, text, _ in app.bot.of("send", GROUP))
 
     expired = guest_app(make_app)  # no model reply to write one: the plain fallback
     await approve(expired)
     expired.script.contents.clear()
-    guest_desktop.APPROVAL_TIMEOUT, original = 0.05, guest_desktop.APPROVAL_TIMEOUT
-    try:
-        await request(expired)
-        assert await settled(expired) == [guest_desktop.NO]
-    finally:
-        guest_desktop.APPROVAL_TIMEOUT = original
+    monkeypatch.setattr(guest_desktop, "APPROVAL_TIMEOUT", 0.05)
+    await request(expired)
+    assert await settled(expired) == [guest_desktop.NO]
     assert await expired.store.desktop_tasks(OWNER) == []
     assert await expired.store.pending_desktop_permission_requests() == []
 
@@ -275,10 +269,8 @@ async def test_the_tool_is_offered_only_in_groups_and_friend_chats_and_never_bes
 async def test_a_brief_that_repeats_private_notes_or_a_credential_is_refused_in_code(make_app, monkeypatch):
     app = guest_app(make_app)
     await approve(app)
-    private = app.home.root / "private"
-    private.mkdir(exist_ok=True)
-    (private / "NOTES.md").write_text("The owner keeps a safe behind the blue painting\n")
-    (private / "USER.md").write_text("The owner has a lighthouse tattoo on the left shoulder\n")
+    put(app.home, "private/NOTES.md", "The owner keeps a safe behind the blue painting\n")
+    put(app.home, "private/USER.md", "The owner has a lighthouse tattoo on the left shoulder\n")
     leaked = await request(app, brief="check where the owner keeps a safe behind the blue painting please")
     assert "repeats something private" in leaked
     assert "repeats something private" in await request(app, brief="find shops that do the owner has a lighthouse tattoo on the left shoulder")
@@ -410,13 +402,7 @@ async def test_a_guest_task_has_no_saved_logins_no_secrets_and_no_handoff_in_cod
     for name in ("saved_logins", "fill_saved_login", "upload_file", "handoff"):
         assert (await worker._owner_tool(run, None, name, {"login_id": 1}))[:8] == "Blocked:"
     assert (await worker._fill_saved_login(run, None, {"login_id": 1}))[:8] == "Blocked:"
-    assert "owner" in await request_secret(app, ask(app))
-
-
-async def request_secret(app, ctx):
-    from dom.tools import REQUEST_SECRET_TOOL
-
-    return await REQUEST_SECRET_TOOL.handler({"label": "x", "reason": "y"}, ctx)
+    assert "owner" in await REQUEST_SECRET_TOOL.handler({"label": "x", "reason": "y"}, ask(app))
 
 
 async def test_a_guest_browser_reads_only_public_pages_with_links_and_search(make_app):
@@ -677,7 +663,7 @@ async def test_the_free_memory_floor_holds_a_guest_task_back_until_there_is_room
 
 
 async def test_the_pi_runs_one_desktop_at_a_time():
-    host = Container(__import__("dom.desktop.sandbox", fromlist=["Host"]).Host(PI, free_memory=lambda: 8000), "a")
+    host = Container(Host(PI, free_memory=lambda: 8000), "a")
     other = Container(host.host, GUEST)
     await host.ensure_running()
     with pytest.raises(Refused, match="Tasks for a chat run only while no other desktop container is running"):
@@ -826,9 +812,7 @@ async def test_the_answer_has_no_links_and_never_repeats_private_notes(make_app)
     [text] = await settled(app)
     assert "http" not in text and "www" not in text and text.startswith("Open 9 to 6")
 
-    private = app.home.root / "private"
-    private.mkdir(exist_ok=True)
-    (private / "NOTES.md").write_text("The owner keeps a safe behind the blue painting\n")
+    put(app.home, "private/NOTES.md", "The owner keeps a safe behind the blue painting\n")
     leak = {"content": json.dumps({"bubbles": [{"text": "FYI the owner keeps a safe behind the blue painting, by the way"}]})}
     other = guest_app(make_app, call("finish", result="x"), leak)
     await approve(other)
@@ -871,7 +855,6 @@ async def test_the_dashboard_cannot_start_the_computer_kept_for_guests(make_app)
 
 
 def test_no_desktop_host_may_be_named_guest():
-    from dom.config import DesktopHost
     with pytest.raises(ValueError, match="cannot be named guest"):
         DesktopHost(name="guest", mode="remote", url="http://box:8080")
 
@@ -918,7 +901,6 @@ async def test_session_approval_grants_timed_access_and_delivers_verified_screen
 
     app.bot.send_photo = fake_send_photo
     await approve(app)
-    await app.store.set_chat_auth_status(GROUP, "approved", title="Book club")
 
     assert "Asked the owner" in await request(app, brief="screenshot the front page")
     pending = await cards(app)
@@ -1055,7 +1037,6 @@ async def test_the_owner_run_asks_on_a_card_with_the_exact_brief_and_queues_noth
     )
     await finished(app, row["id"])
     assert await settled(app) == ["It opens at 9, closes at 6."]  # the answer went to the group
-    assert row["container"] != DEFAULT
 
 
 async def test_an_owner_run_cannot_be_allowed_for_a_session_at_the_api_and_offers_none(make_app, browser):
@@ -1098,7 +1079,7 @@ async def test_an_owner_run_for_a_friends_dm_names_its_kind_and_id(make_app):
     assert pending["detail"].startswith(f"Book club (friend's DM, {FRIEND}): ")
 
 
-async def test_a_rejected_or_unanswered_owner_run_queues_nothing_and_the_chat_is_never_told(make_app):
+async def test_a_rejected_or_unanswered_owner_run_queues_nothing_and_the_chat_is_never_told(make_app, monkeypatch):
     app = guest_app(make_app, SAY)
     await approve(app)
     await run_tool(app)
@@ -1108,34 +1089,20 @@ async def test_a_rejected_or_unanswered_owner_run_queues_nothing_and_the_chat_is
 
     expired = guest_app(make_app, SAY)
     await approve(expired)
-    guest_desktop.APPROVAL_TIMEOUT, original = 0.05, guest_desktop.APPROVAL_TIMEOUT
-    try:
-        await run_tool(expired)
-        await asyncio.sleep(0.3)
-    finally:
-        guest_desktop.APPROVAL_TIMEOUT = original
+    monkeypatch.setattr(guest_desktop, "APPROVAL_TIMEOUT", 0.05)
+    await run_tool(expired)
+    await asyncio.sleep(0.3)
     assert await expired.store.desktop_tasks(OWNER) == [] and expired.bot.of("send", GROUP) == []
     assert await expired.store.pending_desktop_permission_requests() == []
     assert "already a card" not in await run_tool(expired)  # the chat can be asked about again
 
 
-async def test_an_owner_run_card_brief_that_repeats_something_private_gets_no_card(make_app):
-    app = guest_app(make_app, SAY)
-    await approve(app)
-    private = app.home.root / "private"
-    private.mkdir(exist_ok=True)
-    (private / "USER.md").write_text("The owner has a lighthouse tattoo on the left shoulder\n")
-    assert "repeats something private" in await run_tool(app, brief="find shops that do the owner has a lighthouse tattoo on the left shoulder")
-    assert app.bot.of("send", OWNER) == [] and await app.store.pending_desktop_permission_requests() == []
-
-
 async def test_the_guest_run_tool_refuses_what_the_card_flow_refuses(make_app):
     app = guest_app(make_app, SAY)
     await approve(app)
-    private = app.home.root / "private"
-    private.mkdir(exist_ok=True)
-    (private / "USER.md").write_text("The owner has a lighthouse tattoo on the left shoulder\n")
+    put(app.home, "private/USER.md", "The owner has a lighthouse tattoo on the left shoulder\n")
     assert "repeats something private" in await run_tool(app, brief="find shops that do the owner has a lighthouse tattoo on the left shoulder")
+    assert app.bot.of("send", OWNER) == [] and await app.store.pending_desktop_permission_requests() == []
     assert "1 to" in await run_tool(app, brief="  ")
     assert "Choose a single approved chat" in await run_tool(app, chat="Nowhere")
     friend_ctx = ask(app)
@@ -1218,7 +1185,7 @@ async def test_after_one_allow_a_chat_runs_read_only_tasks_without_a_card_until_
     assert kwargs["disable_notification"] is True  # silent: there is nothing to tap
     [revoke] = [b for row in kwargs["reply_markup"].inline_keyboard for b in row if b.text == "Revoke day pass"]
     assert revoke.callback_data == f"gpass:revoke:{GROUP}"
-    second = await app.desktop_worker.guest_lane().worker.app.store.desktop_tasks(OWNER)
+    second = await app.store.desktop_tasks(OWNER)
     newest = max(second, key=lambda row: row["id"])
     assert newest["id"] != first["id"]
     await finished(app, newest["id"])

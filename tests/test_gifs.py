@@ -16,7 +16,6 @@ from dom.gifs import MAX_BYTES, GifSearch
 from dom.tools import SELF_INSPECT_TOOL, TurnCtx
 from dom.telegram import executor
 from test_stickers import SET, sticker_bot
-from test_traits import put
 from test_usage import deliver, online
 from tghelpers import GROUP, OWNER, tg, turn_requests
 

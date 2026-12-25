@@ -6,47 +6,21 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
-import tempfile
 from types import SimpleNamespace
 
 import pytest
 
 import desktop_nav_harness as harness
-from desktop_nav_harness import ChromiumSandbox, ScriptedNavigationModel, require_working_browser, run_navigation_scenario
-from dom.desktop import check_helper as helper
+from browser_fixtures import cdp_browser, pressed  # noqa: F401
+from desktop_nav_harness import ChromiumSandbox, ScriptedNavigationModel, run_navigation_scenario
 from dom.desktop import navigation
 from dom.desktop.navigation import Navigation, Unproven
-from dom.desktop.worker import DesktopWorker, Run
-from test_desktop_worker import Sandbox, call, task_row, wait_task, worker_for
+from dom.desktop.worker import Run
+from test_desktop_worker import call, task_row, wait_task, worker_for
 from tghelpers import GROUP, OWNER
 
 GUESS = {"selector_or_index": "#guess-btn"}
 SAY = {"content": '{"bubbles":[{"text":"done"}]}'}
-
-
-@pytest.fixture(scope="module")
-def cdp_browser():
-    with tempfile.TemporaryDirectory(prefix="dom-held-", ignore_cleanup_errors=True) as work:
-        cdp = helper.open_browser({"browser": require_working_browser()}, work)
-        try:
-            yield cdp
-        finally:
-            cdp.close()
-
-
-@pytest.fixture
-def pressed(monkeypatch):
-    """What reached the browser, past every guard."""
-    sent = []
-    tool = DesktopWorker._tool
-
-    async def track(worker, client, name, args):
-        if name in ("click", "press"):
-            sent.append((name, args.get("selector_or_index", args.get("key"))))
-        return await tool(worker, client, name, args)
-
-    monkeypatch.setattr(DesktopWorker, "_tool", track)
-    return sent
 
 
 def script(*steps):
@@ -785,9 +759,7 @@ def test_a_value_filled_for_the_next_entry_survives_the_release():
 
 
 async def test_the_observer_leaves_the_page_as_it_was(cdp_browser, tmp_path):
-    from desktop_nav_harness import FixtureServer
-
-    with FixtureServer(tmp_path) as server:
+    with harness.FixtureServer(tmp_path) as server:
         sandbox = ChromiumSandbox(cdp_browser, server)
         url = server.url_for("word_game", "local")
         natives = ("[fetch, XMLHttpRequest.prototype.open, XMLHttpRequest.prototype.send, Navigator.prototype.sendBeacon, "
@@ -824,8 +796,3 @@ async def test_the_observer_leaves_the_page_as_it_was(cdp_browser, tmp_path):
                 assert (await sandbox.navigation_probe(None, [], expected_url=url, watch=(token, False)))["entry"] is None
         finally:
             sandbox.close()
-
-
-def test_the_sandbox_double_has_no_probe():
-    """The plain worker tests run without page evidence, so nothing there can be released by it."""
-    assert getattr(Sandbox(), "navigation_probe", None) is None

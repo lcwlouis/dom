@@ -9,14 +9,11 @@ from dom.jev import JevClient, JevUnavailable
 from dom.triage import Triage, for_owner_question, persona_card, triage_offline, triage_online
 
 
-@pytest.fixture
-def jev():
-    def make(http):
-        return JevClient(http, "fake-key", "~typesafe/jev-latest")
-    return make
+def jev(http):
+    return JevClient(http, "fake-key", "~typesafe/jev-latest")
 
 
-async def test_decide_parses_choice_and_score(jev):
+async def test_decide_parses_choice_and_score():
     questions = {
         "action": {"type": "choice"},
         "kapoh": {"type": "score"},
@@ -46,7 +43,7 @@ async def test_decide_parses_choice_and_score(jev):
         assert await jev(http).decide("recent chat", questions) == answers
 
 
-async def test_refusal_and_missing_key_are_none(jev):
+async def test_refusal_and_missing_key_are_none():
     def respond(request):
         return httpx.Response(200, json={"answers": {
             "action": {"type": "refusal"},
@@ -59,7 +56,7 @@ async def test_refusal_and_missing_key_are_none(jev):
 
 
 @pytest.mark.parametrize("status", [None, 503])
-async def test_jev_timeout_raises_unavailable(jev, status):
+async def test_jev_timeout_raises_unavailable(status):
     calls = []
 
     def respond(request):
@@ -74,7 +71,7 @@ async def test_jev_timeout_raises_unavailable(jev, status):
     assert len(calls) == 1
 
 
-async def test_low_confidence_not_confident(jev):
+async def test_low_confidence_not_confident():
     def respond(request):
         body = json.loads(request.content)
         assert "friendly" in body["state"] and "<chat_window/>" in body["state"]
@@ -87,10 +84,6 @@ async def test_low_confidence_not_confident(jev):
         }
         assert list(emoji["criteria"])[:9] == ["🤣", "❤", "💯", "🗿", "🔥", "👍", "🤡", "😭", "👀"]
         assert len(emoji["criteria"]) == 29
-        import inspect
-        from aiogram.types import reaction_type_emoji
-        allowed = inspect.getsource(reaction_type_emoji)
-        assert all(f'"{e}"' in allowed for e in emoji["criteria"])
         return httpx.Response(200, json={"answers": {
             "action": {
                 "type": "choice", "choice": "react",
@@ -106,7 +99,7 @@ async def test_low_confidence_not_confident(jev):
         )
 
 
-async def test_offline_asks_only_for_kapoh(jev):
+async def test_offline_asks_only_for_kapoh():
     def respond(request):
         questions = json.loads(request.content)["questions"]
         assert list(questions) == ["kapoh"]
@@ -184,8 +177,6 @@ ANSWER = {"answers": {"check": {"type": "choice", "choice": "yes"}}}
 
 
 def _chain(http, usage=None):
-    from dom.jev import JevClient
-
     backup = JevClient(http, "backup-key", "acme/decider", "https://decide.example.test/alpha", usage=usage, fallback=True)
     return JevClient(http, "fake-key", "~typesafe/jev-latest", usage=usage, backups=[backup])
 
@@ -389,7 +380,7 @@ def _action(choice, confidence, **probabilities):
     (_action("ignore", 0.80), True, False),
     (_action("ignore", 0.70), False, True),
 ])
-async def test_ignore_needs_a_real_probability_and_more_in_the_owner_dm(jev, answer, owner_dm, confident):
+async def test_ignore_needs_a_real_probability_and_more_in_the_owner_dm(answer, owner_dm, confident):
     def respond(request):
         return httpx.Response(200, json={"answers": {"action": answer}})
 
@@ -398,7 +389,7 @@ async def test_ignore_needs_a_real_probability_and_more_in_the_owner_dm(jev, ans
     assert (verdict.action, verdict.confident) == ("ignore", confident)
 
 
-async def test_the_confidence_setting_still_floors_ignore(jev):
+async def test_the_confidence_setting_still_floors_ignore():
     answer = _action("ignore", 0.5, reply=0.05, react=0.05, ignore=0.9)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(

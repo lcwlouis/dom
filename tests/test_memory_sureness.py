@@ -7,23 +7,15 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 
-import pytest
 from tghelpers import FRIEND, OWNER
 
 from dom.memory import db, engine, recall
 from dom.memory import prompt as layered
 from dom.memory_pass import MemoryPass
+from dom.models import StoredMessage
 from dom.prompt import FRAME_LAYERED
-from dom.store import Store
 
 NOW = datetime.now(timezone.utc)  # the prompt reads the clock: ages here are relative to it
-
-
-@pytest.fixture
-def store(tmp_path):
-    s = Store(tmp_path, owner_id=OWNER)
-    yield s
-    s.close()
 
 
 def tx(store, fn):
@@ -147,27 +139,19 @@ def test_a_fact_heard_again_is_no_longer_checked(store):
 
 
 async def test_the_owner_saying_it_still_holds_refreshes_it(make_app):
-    app = make_app(contents=())
-    app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
-    from dom.memory import service
-
-    await service.start(app)
-    with app.store._tx() as conn:
-        unit = engine.open_unit(conn, "owner", "seed")
-        job = unit.add(db.owner_entity(conn, OWNER), "Works at the bakery", voice="said", source_kind="owner",
-                       created_at="2025-01-01T00:00:00+00:00")
-    app.script.contents.append(json.dumps({"ops": [{"op": "still", "fact": job, "msg": 1}]}))
-    from dom.models import StoredMessage
-
-    await app.store.record_new_message(StoredMessage(
-        chat_id=str(OWNER), msg_id=1, sender_user_id=OWNER, authored=True, sender_name="Lou", role="user",
-        is_bot=False, visibility_scope=app.store.visibility_for(OWNER), text="yep, still at the bakery",
-        created_at="2026-12-08T10:00:00+00:00",
-    ))
-    assert await MemoryPass(app).run(OWNER)
+    app, job = await _still_pass(make_app)
     row = fact(app.store, job)
     assert row["confirmed_by_owner"] == 1 and row["text"] == "Works at the bakery"
     assert layered.doubts(row, {}, datetime.now(timezone.utc)) == []
+
+
+def owner_dm(app, msg_id, text, created_at, *, authored=True, forwarded=False):
+    """The owner's message in their DM with Dom."""
+    return StoredMessage(
+        chat_id=str(OWNER), msg_id=msg_id, sender_user_id=OWNER, authored=authored, forwarded=forwarded,
+        sender_name="Lou", role="user", is_bot=False, visibility_scope=app.store.visibility_for(OWNER),
+        text=text, created_at=created_at,
+    )
 
 
 async def _still_pass(make_app, *, forwarded=False):
@@ -175,7 +159,6 @@ async def _still_pass(make_app, *, forwarded=False):
     app = make_app(contents=())
     app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
     from dom.memory import service
-    from dom.models import StoredMessage
 
     await service.start(app)
     with app.store._tx() as conn:
@@ -183,11 +166,8 @@ async def _still_pass(make_app, *, forwarded=False):
         job = unit.add(db.owner_entity(conn, OWNER), "Works at the bakery", voice="said", source_kind="owner",
                        created_at="2025-01-01T00:00:00+00:00")
     app.script.contents.append(json.dumps({"ops": [{"op": "still", "fact": job, "msg": 1}]}))
-    await app.store.record_new_message(StoredMessage(
-        chat_id=str(OWNER), msg_id=1, sender_user_id=OWNER, authored=not forwarded, forwarded=forwarded,
-        sender_name="Lou", role="user", is_bot=False, visibility_scope=app.store.visibility_for(OWNER),
-        text="yep, still at the bakery", created_at="2026-12-08T10:00:00+00:00",
-    ))
+    await app.store.record_new_message(owner_dm(app, 1, "yep, still at the bakery", "2026-12-08T10:00:00+00:00",
+                                                authored=not forwarded, forwarded=forwarded))
     assert await MemoryPass(app).run(OWNER)
     return app, job
 
@@ -215,14 +195,9 @@ async def test_undoing_one_still_keeps_the_fact_confirmed_while_another_stands(m
     """Review #410 round 2, item 4: two times the owner said a fact still holds; undoing the first cleared the
     confirmation although the second stood."""
     app, job = await _still_pass(make_app)
-    from dom.models import StoredMessage
 
     app.script.contents.append(json.dumps({"ops": [{"op": "still", "fact": job, "msg": 2}]}))
-    await app.store.record_new_message(StoredMessage(
-        chat_id=str(OWNER), msg_id=2, sender_user_id=OWNER, authored=True, sender_name="Lou", role="user",
-        is_bot=False, visibility_scope=app.store.visibility_for(OWNER), text="yes still there",
-        created_at="2026-12-09T10:00:00+00:00",
-    ))
+    await app.store.record_new_message(owner_dm(app, 2, "yes still there", "2026-12-09T10:00:00+00:00"))
     assert await MemoryPass(app).run(OWNER)
     first = app.store._conn.execute(
         "SELECT unit_id FROM memory_events WHERE fact_id = ? AND op = 'confirm' ORDER BY id LIMIT 1", (job,)).fetchone()[0]
@@ -243,7 +218,6 @@ async def test_a_forward_backing_a_fact_is_not_hearing_it_again(make_app):
     app = make_app(contents=())
     app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
     from dom.memory import service
-    from dom.models import StoredMessage
 
     await service.start(app)
     with app.store._tx() as conn:
@@ -252,11 +226,8 @@ async def test_a_forward_backing_a_fact_is_not_hearing_it_again(make_app):
             created_at="2025-01-01T00:00:00+00:00")
     app.script.contents.append(json.dumps({"ops": [{"op": "add", "about": "owner", "text": "Works at the bakery",
                                                     "voice": "said", "msg": 1}]}))
-    await app.store.record_new_message(StoredMessage(
-        chat_id=str(OWNER), msg_id=1, sender_user_id=OWNER, authored=False, forwarded=True, sender_name="Lou",
-        role="user", is_bot=False, visibility_scope=app.store.visibility_for(OWNER),
-        text="Works at the bakery", created_at="2026-12-08T10:00:00+00:00",
-    ))
+    await app.store.record_new_message(owner_dm(app, 1, "Works at the bakery", "2026-12-08T10:00:00+00:00",
+                                                authored=False, forwarded=True))
     assert await MemoryPass(app).run(OWNER)
     row = fact(app.store, job)
     assert len([s for s in db.sources(app.store._conn, job) if s["message_id"]]) == 1  # backed, but not heard

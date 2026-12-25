@@ -237,7 +237,6 @@ def test_the_overlap_is_the_jaccard_of_the_entry_lines_long_words():
 
 async def test_the_journal_prompt_carries_the_day_and_no_private_fact(make_app):
     app = make_app(contents=(entry("a quiet one."),))
-    app.config.world.__class__  # the world block is optional: nothing configured here
     await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
     for msg_id, (who, text) in enumerate(((OWNER, "morning all"), (333, "hi"), (333, "anyone up?")), start=1):
         await app.store.record_new_message(StoredMessage(

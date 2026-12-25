@@ -65,38 +65,24 @@ def access_keys():
 
 
 async def test_access_jwt_validation_and_key_rotation(tmp_path, access_keys, clock):
-    import jwt
-
-    from dom.web.app import create_app
-    from dom.web.auth import Auth
-
     (key, jwk), (next_key, next_jwk) = access_keys
-    issuer = "https://example-team.cloudflareaccess.com"
-    config = Config(
-        home=tmp_path, web={"enabled": True, "access_team": "example-team", "access_aud": "example-audience"},
-    )
     calls = []
 
     async def jwks(url):
         calls.append(url)
         return {"keys": [jwk] if len(calls) == 1 else [jwk, next_jwk]}
 
-    claims = {"aud": "example-audience", "iss": issuer, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}
-
-    def header(signing_key=key, kid="first", **overrides):
-        return {"Cf-Access-Jwt-Assertion": jwt.encode(claims | overrides, signing_key, "RS256", headers={"kid": kid})}
-
-    web = create_app(SimpleNamespace(owner_id=None), Auth(config, jwks))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url=ORIGIN) as client:
-        assert (await client.get("/app", headers=header())).status_code == 200
+    async with access_dashboard(tmp_path, jwks) as client:
+        assert (await client.get("/app", headers=assertion(key, "first"))).status_code == 200
         for invalid in (
-            {}, header(aud="other"), header(exp=0), header(next_key), header(iss=ORIGIN), header(exp=None),
+            {}, assertion(key, "first", aud="other"), assertion(key, "first", exp=0), assertion(next_key, "first"),
+            assertion(key, "first", iss=ORIGIN), assertion(key, "first", exp=None),
         ):
             assert (await client.get("/app", headers=invalid)).status_code == 403
         assert len(calls) == 1
         clock.now += 61
-        assert (await client.get("/app", headers=header(next_key, "second"))).status_code == 200
-    assert calls == [f"{issuer}/cdn-cgi/access/certs"] * 2
+        assert (await client.get("/app", headers=assertion(next_key, "second"))).status_code == 200
+    assert calls == [f"{ISSUER}/cdn-cgi/access/certs"] * 2
 
 
 async def test_dev_token_and_security_headers(tmp_path, monkeypatch):
@@ -468,8 +454,6 @@ def test_blank_access_email_refused(tmp_path):
 
 
 async def test_google_callback_skips_identity_only_on_a_token_only_dashboard(tmp_path, monkeypatch, access_keys):
-    import jwt
-
     from dom.google import CALLBACK_PATH
     from dom.web.app import create_app
     from dom.web.auth import Auth
@@ -484,14 +468,10 @@ async def test_google_callback_skips_identity_only_on_a_token_only_dashboard(tmp
     access = create_app(SimpleNamespace(owner_id=None), Auth(Config(
         home=tmp_path, web={"enabled": True, "access_team": "example-team", "access_aud": "example-audience"},
     ), jwks))
-    assertion = jwt.encode(
-        {"aud": "example-audience", "iss": ISSUER, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)},
-        key, "RS256", headers={"kid": "first"},
-    )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=token_only, raise_app_exceptions=False), base_url=ORIGIN) as client:
         assert (await client.get(CALLBACK_PATH)).status_code != 403  # reaches the route, which checks the state cookie
         assert (await client.post(CALLBACK_PATH)).status_code == 403
         assert (await client.get("/app")).status_code == 403
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access, raise_app_exceptions=False), base_url=ORIGIN) as client:
         assert (await client.get(CALLBACK_PATH)).status_code == 403
-        assert (await client.get(CALLBACK_PATH, headers={"Cf-Access-Jwt-Assertion": assertion})).status_code != 403
+        assert (await client.get(CALLBACK_PATH, headers=assertion(key, "first"))).status_code != 403

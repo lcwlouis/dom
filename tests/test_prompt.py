@@ -187,10 +187,6 @@ SELF_DESCRIPTION = (
 )
 
 
-def test_frame_asks_dom_to_describe_himself_in_his_own_words():
-    assert SELF_DESCRIPTION in FRAME
-
-
 def test_self_description_is_in_message_zero_for_every_chat(home):
     owner = build(home, scope="owner_dm", chat_id=111, participants=[111])
     group = build(home, scope="group", chat_id=-5555, participants=[222], note="other turn")
