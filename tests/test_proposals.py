@@ -252,3 +252,29 @@ async def test_skill_approval_refuses_private_notes_added_after_the_proposal(mak
     assert "private notes" in await app.proposals.decide(proposal, True, revision=SERVER)
     assert skill_view(app.home, "tea") is None
     assert [row["id"] for row in await app.proposals.pending()] == [proposal]
+
+
+async def test_bulk_approval_reports_reminders_activity_and_other_held_kinds(make_app, monkeypatch):
+    from dom.telegram.owner import approve_proposal_page
+
+    app = make_app()
+    now = datetime.now(timezone.utc).isoformat()
+    rem = await app.store.create_proposal(
+        "reminder", "Drink water", {"text": "Drink water", "due_at": "2026-12-26T09:00:00+00:00", "repeat": "none"},
+        "import:chatgpt", now,
+    )
+    lvl = await app.store.create_proposal(
+        "activity_level", "Share more with Sam", {"chat_id": int(FRIEND), "predicate": "out", "entry_id": 1, "snapshot": {}},
+        "pac:1:1", now,
+    )
+    issued = {row["id"]: rev(app, row["id"]) for row in await app.proposals.pending()}
+    reply = await approve_proposal_page(app, issued)
+    assert "already handled" not in reply.casefold()
+    assert "reminder" in reply.casefold() and "activity" in reply.casefold()
+    assert {row["id"] for row in await app.proposals.pending()} == {rem, lvl}
+
+    async def fake_pending():
+        return [{"id": 999, "kind": "future_kind"}]
+
+    monkeypatch.setattr(app.proposals, "pending", fake_pending)
+    assert "own approval" in (await approve_proposal_page(app, {999: "r1"})).casefold()

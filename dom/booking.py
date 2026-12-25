@@ -373,7 +373,7 @@ class Booking:
             return UNAVAILABLE
         try:
             minutes = DEFAULT_MINUTES if args.get("minutes") is None else _whole(args["minutes"], "minutes", MIN_MINUTES, MAX_MINUTES)
-            after, before = (self._bound(args.get(name), zone) for name in ("after", "before"))
+            after, before = (self._bound(args.get(name), zone, end=(name == "before")) for name in ("after", "before"))
             if after is not None and before is not None and after >= before:
                 return "error: before must be after after."
         except ValueError as exc:
@@ -430,10 +430,13 @@ class Booking:
         )
 
     @staticmethod
-    def _bound(raw: object, zone: ZoneInfo) -> datetime | None:
+    def _bound(raw: object, zone: ZoneInfo, *, end: bool = False) -> datetime | None:
         if raw in (None, ""):
             return None
-        return _as_dt(parse_when(raw, zone, field="after/before"), zone)
+        when = parse_when(raw, zone, field="after/before")
+        if end and not isinstance(when, datetime):
+            when += timedelta(days=1)
+        return _as_dt(when, zone)
 
     async def _name(self, chat_id: int, sender_id: int | None) -> str:
         name = await self.app.store.latest_sender_name(chat_id, sender_id) if sender_id is not None else ""

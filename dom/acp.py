@@ -115,7 +115,7 @@ TOOLS_NOTICE = (
     '{"tool_calls": [{"name": "<tool>", "arguments": {...}}]} and nothing else; the results come back as '
     "tool_result messages. When no tool is needed, reply as the instructions above say.\nTools: "
 )
-_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
+_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.I)
 
 
 class AcpError(RuntimeError):

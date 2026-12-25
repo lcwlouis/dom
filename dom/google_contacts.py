@@ -24,12 +24,24 @@ log = logging.getLogger(__name__)
 
 MAX_MATCHES = 5
 QUERY_CAP = 80
+EMAIL_CAP = 254
 MASK = "names,emailAddresses,phoneNumbers"
 
 
 def _values(person: dict[str, Any], key: str, limit: int) -> list[str]:
     items = person.get(key)
     return [shorten(str(item["value"]), 80) for item in (items if isinstance(items, list) else [])[:limit] if isinstance(item, dict) and item.get("value")]
+
+
+def _emails(person: dict[str, Any], limit: int) -> list[str]:
+    items = person.get("emailAddresses")
+    found = []
+    for item in (items if isinstance(items, list) else [])[:limit]:
+        if isinstance(item, dict) and item.get("value"):
+            value = str(item["value"]).strip()
+            if len(value) <= EMAIL_CAP:
+                found.append(value)
+    return found
 
 
 async def find_contacts(g: GoogleIntegration, name: str, limit: int = MAX_MATCHES) -> list[dict[str, Any]]:
@@ -47,7 +59,7 @@ async def find_contacts(g: GoogleIntegration, name: str, limit: int = MAX_MATCHE
         if not isinstance(person, dict):
             continue
         names = [shorten(str(item["displayName"]), 80) for item in person.get("names") or [] if isinstance(item, dict) and item.get("displayName")]
-        people.append({"name": names[0] if names else "", "emails": _values(person, "emailAddresses", 3), "phones": _values(person, "phoneNumbers", 3)})
+        people.append({"name": names[0] if names else "", "emails": _emails(person, 3), "phones": _values(person, "phoneNumbers", 3)})
     return people[:limit]
 
 

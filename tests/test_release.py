@@ -695,3 +695,22 @@ def test_an_offer_cannot_change_refs_during_staging(repo, layout):
         with pytest.raises(release.DeployBusy):
             release.check(lay, repo.as_uri(), "v0.8.0")
     assert not lay.cache.exists()
+
+
+def test_digest_joins_wrapped_bullet_lines_before_digesting():
+    section = (
+        "Intro text.\n\n"
+        "- **Setup tells you how to open the dashboard.** Choosing **This machine only** now says to run "
+        "`dom dashboard-link`. It used\n"
+        "  to say there was no sign-in page and that a normal browser needed Cloudflare Access.\n"
+        "- **Dom reads Word and PowerPoint files.** Send him a `.docx` or `.pptx` and ask\n"
+        "  about it, slide notes included. Extra detail follows."
+    )
+    digest = release._digest(section, "0.19.0")
+    lines = digest.splitlines()
+    assert (
+        "- **Setup tells you how to open the dashboard.** Choosing **This machine only** now says to run "
+        "`dom dashboard-link`."
+    ) in lines
+    assert "- **Dom reads Word and PowerPoint files.** Send him a `.docx` or `.pptx` and ask about it, slide notes included." in lines
+    assert not any(line.strip().startswith("to say") or line.strip().startswith("about it") for line in lines)

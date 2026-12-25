@@ -349,3 +349,22 @@ async def test_callback_scope_and_t3_status(make_app):
     assert f"Reachable machines: Machine{'m' * 73}" in status
     assert "UTC | Tool | Machine | Target | Outcome" in table
     assert "t3_thread_send" in table and "| ok" in table and "| stale" in table
+
+
+async def test_unknown_machine_lists_available_candidates(make_app):
+    class MultiGateway(Gateway):
+        def environments(self):
+            return [
+                {"label": "laptop", "status": "reachable", "environmentId": "11111111-1111-4111-8111-111111111111"},
+                {"label": "pi", "status": "reachable", "environmentId": "22222222-2222-4222-8222-222222222222"},
+            ]
+
+    app = make_app()
+    bridge = app.t3 = Bridge(app)
+    bridge.token_path.write_text("{}")
+    bridge.client = MultiGateway()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app)
+    result = await bridge.invoke("coding_thread", {"machine": "laptp", "thread": "Fixture thread"}, ctx)
+    assert result.startswith("Select one machine by ID.")
+    assert "laptop" in result and "11111111-1111-4111-8111-111111111111" in result
+    assert "pi" in result and "22222222-2222-4222-8222-222222222222" in result

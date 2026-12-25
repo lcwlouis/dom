@@ -481,6 +481,17 @@ async def test_contact_email_returns_one_address_and_never_guesses(setup):
     assert await contact_email(app.google, "Sam Lee") is None and len(fake.requests) == before  # off: Google is not even asked
 
 
+async def test_contact_email_does_not_truncate_long_addresses_and_drops_overlong_ones(setup):
+    app, fake, _ = await ready(setup, "contacts_read")
+    long_valid = "first.last.department@" + "sub." * 10 + "university.example.org"
+    assert 80 < len(long_valid) <= 254
+    overlong = "a" * 64 + "@" + "b" * 190 + ".example.org"
+    assert len(overlong) > 254
+    fake.contacts = [person("Long Valid", long_valid), person("Too Long", overlong)]
+    assert await contact_email(app.google, "Long Valid") == long_valid
+    assert await contact_email(app.google, "Too Long") is None
+
+
 async def test_the_scope_names_are_exactly_the_narrow_ones(setup):
     assert SCOPE_DRIVE_FILE == "https://www.googleapis.com/auth/drive.file" and SCOPE_CONTACTS == "https://www.googleapis.com/auth/contacts.readonly"
     assert SWITCHES["drive_files"][0] == SCOPE_DRIVE_FILE and SWITCHES["contacts_read"][0] == SCOPE_CONTACTS

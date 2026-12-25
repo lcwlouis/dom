@@ -1106,6 +1106,13 @@ async def approve_proposal_page(app: App, issued: dict[int, str]) -> str:
         held += " Plugins need their own review and approval."
     if any(row["kind"] == "job" for row in rows):
         held += " Scheduled jobs need their own approval."
+    if any(row["kind"] == "reminder" for row in rows):
+        held += " Imported reminders need their own approval."
+    if any(row["kind"] in proposals.ACTIVITY_KINDS for row in rows):
+        held += " Activity cards need their own approval."
+    known_held = {"soul_edit", "memory_edit", "cross_chat", "desktop_task", "plugin", "job", "reminder", *proposals.ACTIVITY_KINDS}
+    if any(row["kind"] not in BULK_KINDS and row["kind"] not in known_held for row in rows):
+        held += " Other proposals need their own approval."
     results = [await app.proposals.decide(row["id"], True, revision=issued[row["id"]]) for row in bulk]
     approved = sum(result.approval == "approved" for result in results)
     changed = sum(result.approval == "changed" for result in results)

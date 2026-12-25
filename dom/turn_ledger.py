@@ -68,7 +68,7 @@ _MUTATIONS = {
     "calendar": {"create_calendar", "add", "move", "delete"},
     "booking": {"pick", "set_windows"},
     "goals": {"create", "update", "set_status", "note", "link_reminder", "unlink_reminder"},
-    "files": {"write", "fill", "send", "move", "delete"},
+    "files": {"write", "fill", "combine", "send", "move", "delete"},
     "drive": {"create", "append", "update", "mkdir", "upload", "move", "rename", "delete", "trash", "write"},
     "gmail": {"draft", "send"},
     "set_preferred_name": {"run"},

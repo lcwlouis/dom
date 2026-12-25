@@ -191,8 +191,17 @@ DIGEST_CLOSING = (
 def _digest(section: str, version: str) -> str:
     """Every bullet of a changelog section as its bold lead and first sentence, headings kept, never cut mid-bullet.
     Dom reads this once after an update; the whole text stays one `own_code` call away. Text with no bullets is kept as is."""
-    lines, bullets = [], 0
+    units: list[str] = []
+    in_bullet = False
     for line in section.splitlines():
+        stripped = line.strip()
+        if in_bullet and line[:1].isspace() and stripped and not stripped.startswith(("- ", "* ", "#")):
+            units[-1] = f"{units[-1]} {stripped}"
+            continue
+        in_bullet = _BULLET.fullmatch(stripped) is not None
+        units.append(line.rstrip())
+    lines, bullets = [], 0
+    for line in units:
         match = _BULLET.fullmatch(line.strip())
         if match is None:
             if line.strip().startswith("-"):

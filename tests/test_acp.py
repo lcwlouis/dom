@@ -301,6 +301,8 @@ def test_a_tool_call_object_becomes_an_openai_style_message_and_anything_else_st
     message = as_message('```json\n{"tool_calls": [{"name": "remind", "arguments": {"text": "tea"}}]}\n```', TOOLS)
     (call,) = message["tool_calls"]
     assert message["content"] is None and call["function"] == {"name": "remind", "arguments": '{"text": "tea"}'}
+    upper = as_message('```JSON\n{"tool_calls": [{"name": "remind", "arguments": {"text": "tea"}}]}\n```', TOOLS)
+    assert upper["content"] is None and upper["tool_calls"][0]["function"] == {"name": "remind", "arguments": '{"text": "tea"}'}
     actions = '{"bubbles": [{"text": "hi"}]}'
     assert as_message(actions, TOOLS) == {"role": "assistant", "content": actions}
     unknown = '{"tool_calls": [{"name": "rm_rf", "arguments": {}}]}'
