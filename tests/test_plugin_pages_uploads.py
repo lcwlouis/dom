@@ -647,15 +647,19 @@ with tempfile.TemporaryDirectory() as work:
 
         a(price + ".value = '4.45'; document.querySelector('#dom-save').click()")
         confirm()
-        message = a(status)
-        assert 'revision conflict' in message and 'Edit' in message, message
+        message = "document.querySelector('[data-message]').innerText"
+        help_text = "document.querySelector('#dom-conflict-help').innerText"
+        assert a(message) == 'revision conflict'
+        assert 'Edit' in a(help_text)
         assert a(price + ".value") == '4.45'
         assert a("document.querySelectorAll('article h3')[1].textContent").endswith('revision 2')
         a("document.querySelector('#dom-save').click()")
         assert not a("document.querySelector('#dom-sheet').open")
-        assert 'Edit' in a(status) and a(price + ".value") == '4.45'
+        assert a(message) == 'revision conflict' and 'Edit' in a(help_text)
+        assert a(price + ".value") == '4.45'
 
         a(edit)
+        assert not a(help_text)
         assert a(price + ".value") == '4.50'
         a(price + ".value = '4.45'; document.querySelector('#dom-save').click()")
         assert 'price: 4.45 units' in a("document.querySelector('#dom-summary').textContent")
