@@ -629,6 +629,7 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     until it has failed too often."""
     from dom.memory import service
     from dom.memory_pass import BATCH_SIZE, owners_corrections, request_topics
+    from dom.telegram import owner
 
     app, store = memory_pass.app, memory_pass.app.store
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
@@ -689,7 +690,13 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
         ops or [], window,
     )
     if outcome.scrub:
-        await service.scrub_notes(app, outcome.scrub)
+        failed_files = await service.scrub_notes(app, outcome.scrub)
+        if failed_files is None or failed_files:
+            detail = (
+                "Cleanup of old notes and backups could not finish." if failed_files is None
+                else "Could not clean up " + ", ".join(failed_files) + "."
+            )
+            await owner.record_event(app, f"A chat request removed a fact from memory. {detail}")
     if outcome.unit_id is not None or outcome.forgotten:  # a waiting edit card on a fact this pass changed closes now, not when next read
         try:
             await app.proposals.close_stale()

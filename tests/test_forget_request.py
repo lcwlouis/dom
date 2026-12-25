@@ -4,14 +4,16 @@ their word, and anything else becomes the owner's Forget or Keep card."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from test_memory_writer import CorrectionJev, facts, inbox, layered, ops, put, seed
 from tghelpers import FRIEND, GROUP, OWNER
 
 from dom.jev import JevUnavailable
-from dom.memory import dashboard, db, engine, forget_request, service
+from dom.memory import dashboard, db, engine, forget_request, migrate, service
 from dom.memory_pass import MemoryPass
+from dom.models import VISIBILITY_OWNER_PRIVATE
 
 BOB = 777
 SURE = {"choice": "yes", "confidence": 0.95}
@@ -67,6 +69,51 @@ async def test_a_friends_own_fact_is_forgotten_everywhere_on_their_word(make_app
         "SELECT label, actor, chat_id FROM memory_change_units ORDER BY id DESC LIMIT 1").fetchone()
     assert (label, actor, chat) == ("Fran asked Dom to forget something they told him", "memory_pass", str(FRIEND))
     assert "<thing>Fran is allergic to peanuts</thing>" in jev.asked[-1][0]
+
+
+@pytest.mark.parametrize("cleanup", ["read error", "unexpected error", "success"])
+async def test_chat_forget_reports_incomplete_note_cleanup_to_the_owner(make_app, monkeypatch, cleanup):
+    app = await start(make_app)
+    app.dispatch.jev = CorrectionJev(**SURE)
+    fact = await told(app)
+    rel = "private/USER.md"
+    note = app.home.root / rel
+    note.parent.mkdir(exist_ok=True)
+    note.write_text(f"- {PEANUTS}\n- Drinks tea\n", encoding="utf-8")
+    real_read = Path.read_text
+
+    def unreadable(path, *args, **kwargs):
+        if path == note:
+            raise PermissionError("denied")
+        return real_read(path, *args, **kwargs)
+
+    def interrupted(*args, **kwargs):
+        raise RuntimeError("cleanup interrupted")
+
+    if cleanup == "read error":
+        monkeypatch.setattr(Path, "read_text", unreadable)
+    elif cleanup == "unexpected error":
+        monkeypatch.setattr(migrate, "scrub_notes", interrupted)
+
+    await ask(app, {"fact": fact})
+    assert everywhere(app, "peanuts") == []
+    assert excluded(app) == {1, 5}
+    assert ("peanuts" in real_read(note, encoding="utf-8")) == (cleanup != "success")
+    events = list(app.store._conn.execute(
+        "SELECT chat_id, visibility_scope, text FROM messages WHERE role = 'event' "
+        "AND (text LIKE '%clean up%' OR text LIKE '%Cleanup%')"
+    ))
+    if cleanup == "success":
+        assert events == []
+    else:
+        [(chat, visibility, text)] = events
+        assert (chat, visibility) == (str(OWNER), VISIBILITY_OWNER_PRIVATE)
+        assert "removed a fact from memory" in text
+        assert "peanuts" not in text
+        if cleanup == "read error":
+            assert rel in text
+        else:
+            assert "could not finish" in text
 
 
 async def test_an_earlier_wording_of_theirs_goes_too(make_app):
