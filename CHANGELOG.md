@@ -4,6 +4,19 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.20.1] - 2026-12-25
+
+- **Activity sharing checks the model you choose.** Edited activity drafts also show their current wording on Waiting, and a new withdrawal offer covers every entry it lists.
+- **Dom is more careful when passing news between chats.** He checks for the source group’s name in more languages, including Chinese sentences without spaces.
+- **Forget tells you if cleanup was incomplete.** If an old note or backup could not be cleaned, the dashboard warns you. For requests made in chat, Dom records a private warning for the owner. Messages excluded from memory also stay out of nightly plugin suggestions.
+- **Edited setup commands keep their arguments out of new transcripts.** This does not remove anything already recorded.
+- **Clearer warnings about passwords left on a page.** Dom warns you if the field loses focus during typing or he cannot clear the password after a failed login.
+- **Drafts are safer during a refresh.** The life sheet checks the version you started editing. Classic jobs and spending limits let you load the latest version after a conflict.
+- **Calendar times use your time zone.** A booking search ending on a date includes that whole day. Dom also keeps long contact addresses intact when preparing an invitation.
+- **More reliable file edits.** Dom can fill empty Word paragraphs, preserves line endings in desktop edits and cleans up empty folders after a failed move.
+- **Better desktop recovery.** If Dom cannot confirm a project is safe to return, he keeps it separate. He also respects project holds written by older releases.
+- **Clearer dashboard history.** Date filters use your local days, older results no longer replace a newer search, and failed folder reads offer a retry.
+
 ## [0.20.0] - 2026-12-25
 
 This release has no database change of its own. Coming from 0.16 or older, back up your Dom home first: 0.17 moves the schema
