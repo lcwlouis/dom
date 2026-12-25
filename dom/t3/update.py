@@ -121,11 +121,7 @@ def _systemctl(*args: str) -> subprocess.CompletedProcess:
 # ---- the journal and the lock ------------------------------------------------------------------------------------
 
 def read_state(home: Path) -> dict | None:
-    try:
-        value = json.loads((Path(home) / STATE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
+    return release._read_json(Path(home) / STATE)
 
 
 def write_state(home: Path, state: dict) -> None:

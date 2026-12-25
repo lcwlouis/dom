@@ -49,6 +49,15 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def set_kv(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """Write one `kv` row in the caller's transaction."""
+    conn.execute(
+        "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+        "updated_at = excluded.updated_at",
+        (key, value, now()),
+    )
+
+
 def normalise_text(text: str) -> str:
     """A fact as it is stored: one plain line, with no bullet, note tag or stray whitespace. Raises ValueError when
     nothing is left."""

@@ -57,18 +57,9 @@ def undo(conn: sqlite3.Connection, event_id: int, via: str, now: datetime, env: 
     prior = json.loads(row["prior_json"]) if row["prior_json"] else None
     ctx = db.Ctx(now, withdraw=None if revert else ("undo", via))
     seq = db.latest_owner_seq(conn, env["owner_id"])
-    current_event: int | None
-    if target == "pick":
-        current = db.pick(conn)
-        current_event = current["event_id"] if current else None
-    elif target.startswith("slot|"):
-        _, name, aud = target.split("|", 2)
-        current = db.slot(conn, name, aud)
-        current_event = current["event_id"] if current else None
-    elif target.startswith("level|"):
-        _, subject, aud = target.split("|", 2)
-        current = db.level_row(conn, subject, aud)
-        current_event = current["event_id"] if current else None
+    current_event: int | str | None
+    if target == "pick" or target.startswith(("slot|", "level|")):
+        current_event = target_event(conn, target)
     elif target.startswith("chat|"):
         chat = target.partition("|")[2]
         current = conn.execute("SELECT pac_on, pac_on_at FROM chats WHERE chat_id = ?", (chat,)).fetchone()
@@ -287,11 +278,16 @@ def chat_on(conn: sqlite3.Connection, chat_id: int, members: int | None, via: st
 def _chat_off_rows(conn: sqlite3.Connection, chat_id: int, now: datetime) -> None:
     conn.execute("UPDATE chats SET pac_on = 0 WHERE chat_id = ?", (str(chat_id),))
     # Its learning dates go and its open cards are dismissed; snooze and retirement survive (N-4).
+    dismiss_learning_cards(conn, chat_id, db.iso(now))
+    conn.execute("DELETE FROM pac_evidence WHERE chat_id = ?", (chat_id,))
+
+
+def dismiss_learning_cards(conn: sqlite3.Connection, chat_id: int, at: str) -> None:
+    """Reject the chat's still-pending learning cards, in the caller's transaction."""
     for row in conn.execute("SELECT proposal_id FROM pac_evidence WHERE chat_id = ? AND proposal_id IS NOT NULL",
                             (chat_id,)).fetchall():
         conn.execute("UPDATE proposals SET status = 'rejected', decided_at = ? WHERE id = ? AND status = 'pending'",
-                     (db.iso(now), row[0]))
-    conn.execute("DELETE FROM pac_evidence WHERE chat_id = ?", (chat_id,))
+                     (at, row[0]))
 
 
 def chat_off(conn: sqlite3.Connection, chat_id: int, via: str, now: datetime, env: dict | None) -> Result:

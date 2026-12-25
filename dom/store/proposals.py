@@ -288,14 +288,17 @@ class ProposalsMixin:
             (day_start, day_start),
         ).fetchone()[0]
 
-    def _card_limit(self, at: str, day_start: str) -> str | None:
-        """Why the owner's own drafts for other chats may file no card now. Opener cards are not counted: they have
-        their own budget (`_opener_limit`), so they never take the places the owner's drafts need."""
-        pending = self._conn.execute(
+    def _pending_drafts(self, at: str) -> int:
+        """The owner's own drafts for other chats still waiting (opener cards aside)."""
+        return self._conn.execute(
             "SELECT COUNT(*) FROM proposals WHERE kind = 'cross_chat' AND status = 'pending' "
             f"AND julianday(created_at) > julianday(?) - 2.0 / 24 AND NOT {OPENER_BODY}", (at,),
         ).fetchone()[0]
-        if pending >= 3:
+
+    def _card_limit(self, at: str, day_start: str) -> str | None:
+        """Why the owner's own drafts for other chats may file no card now. Opener cards are not counted: they have
+        their own budget (`_opener_limit`), so they never take the places the owner's drafts need."""
+        if self._pending_drafts(at) >= 3:
             return "There are already three messages waiting for the owner's OK."
         if self._cross_chat_send_count(day_start) >= 10:
             return "The daily limit for messages to other chats has been reached."
@@ -309,10 +312,7 @@ class ProposalsMixin:
             f"AND julianday(created_at) > julianday(?) - 2.0 / 24 AND {OPENER_BODY}", (at,),
         ).fetchone():
             return "An opener card is already waiting for the owner."
-        if self._conn.execute(
-            "SELECT COUNT(*) FROM proposals WHERE kind = 'cross_chat' AND status = 'pending' "
-            f"AND julianday(created_at) > julianday(?) - 2.0 / 24 AND NOT {OPENER_BODY}", (at,),
-        ).fetchone()[0] >= 3:
+        if self._pending_drafts(at) >= 3:
             return "The owner's own messages fill the waiting places."
         return None
 
@@ -461,20 +461,16 @@ class ProposalsMixin:
 
     async def pending_cross_chat_sends(self) -> list[dict[str, Any]]:
         """Messages waiting out their undo window, soonest first."""
-        def select() -> list[dict[str, Any]]:
-            return [dict(row) for row in self._conn.execute(
-                "SELECT c.*, p.body_json AS proposal_body_json FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id "
-                "WHERE c.status = 'queued' AND c.send_after IS NOT NULL ORDER BY c.send_after, c.id",
-            )]
-
-        return await self._run(select)
+        return await self._all(
+            "SELECT c.*, p.body_json AS proposal_body_json FROM cross_chat c LEFT JOIN proposals p ON c.proposal_id = p.id "
+            "WHERE c.status = 'queued' AND c.send_after IS NOT NULL ORDER BY c.send_after, c.id",
+        )
 
     async def cancel_cross_chat_send(self, item_id: int, at: str) -> str:
         """Cancel a send still inside its undo window. Answers what became of it: `cancelled`, or why it was not
         (`cancelled before`, `sent`, `sending`, `card`, `unknown`). The status change is the one atomic step, so a
         cancel and the worker's delivery claim cannot both win."""
         def cancel() -> str:
-            event = None
             with self._tx() as conn:
                 row = conn.execute(
                     "SELECT c.*, (SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
@@ -573,13 +569,10 @@ class ProposalsMixin:
 
     async def finished_cross_chat_previews(self) -> list[dict[str, Any]]:
         """Previews whose send is no longer pending, so their Cancel button must become the outcome."""
-        def select() -> list[dict[str, Any]]:
-            return [dict(row) for row in self._conn.execute(
-                "SELECT id, preview_msg_id, status, drop_reason, sent_msg_id FROM cross_chat WHERE preview_msg_id IS NOT NULL "
-                "AND status IN ('sent', 'dropped', 'awaiting_approval')",
-            )]
-
-        return await self._run(select)
+        return await self._all(
+            "SELECT id, preview_msg_id, status, drop_reason, sent_msg_id FROM cross_chat WHERE preview_msg_id IS NOT NULL "
+            "AND status IN ('sent', 'dropped', 'awaiting_approval')",
+        )
 
     async def cross_chat_item(self, item_id: int) -> dict[str, Any] | None:
         """One row of the queue, as `cross_chat_items` gives it, however old."""
@@ -805,7 +798,6 @@ class ProposalsMixin:
     async def finish_unsend(self, item_id: int, at: datetime, *, deleted: bool) -> None:
         """After the delete: tell the owner's DM it was taken back, or give the claim back when Telegram refused."""
         def finish() -> None:
-            event = None
             with self._tx() as conn:
                 row = conn.execute(
                     "SELECT c.*, (SELECT title FROM chats WHERE chat_id = CAST(c.target_chat_id AS TEXT)) AS target_title "
@@ -830,7 +822,7 @@ class ProposalsMixin:
                 event = f'Unsent the message to "{title}": {" ".join(row["text"].split())[:80]}'
                 if self.owner_id is not None:
                     self._insert_owner_event(conn, event, _iso(at))
-            if event and self.owner_id is not None:
+            if self.owner_id is not None:
                 self._append_owner_event_transcript(event, _iso(at))
 
         await self._run(finish)
@@ -1047,11 +1039,7 @@ class ProposalsMixin:
         ])
 
     async def get_settled_proposal(self, proposal_id: int) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute(self._SETTLED + " AND p.id = ?", (UNDO_SENT_SOURCE, proposal_id)).fetchone()
-            return dict(row) if row else None
-
-        return await self._run(select)
+        return await self._one(self._SETTLED + " AND p.id = ?", (UNDO_SENT_SOURCE, proposal_id))
 
     async def delete_settled_proposal(
         self, proposal_id: int, expected_created_at: str, event_text: str, event_at: str, *, cards_key: str = "proposal-cards",
@@ -1359,27 +1347,24 @@ class ProposalsMixin:
         checks its target and records itself in this transaction."""
         def update() -> dict[str, Any] | None:
             with self._tx() as conn:
-                return changed(conn)
-
-        def changed(conn: sqlite3.Connection) -> dict[str, Any] | None:
-            if change is not None:
-                change.check(conn)
-            row = conn.execute(
-                "UPDATE reminders SET text = ?, due_at = ?, importance = ?, repeat = ?, undeliverable = 0, "
-                "wall_time = CASE WHEN due_at = ? THEN wall_time END "  # a new time is the owner's own wall time
-                "WHERE chat_id = ? AND id = ? AND status = 'active' AND created_at = ? "
-                "AND due_at = ? AND text = ? AND importance = ? AND repeat = ? "
-                "AND NOT EXISTS (SELECT 1 FROM reminders other WHERE other.chat_id = reminders.chat_id "
-                "AND other.id != reminders.id AND other.status = 'active' "
-                "AND other.due_at = ? AND other.text = ? AND other.repeat = ?) RETURNING *",
-                (text, due_at, importance, repeat, due_at, str(chat_id), reminder_id, previous["created_at"],
-                 previous["due_at"], previous["text"], previous["importance"], previous["repeat"], due_at, text, repeat),
-            ).fetchone()
-            if row is not None:
-                self._bind_reminder(conn, row["id"])
                 if change is not None:
-                    change.done(conn, dict(row))
-            return dict(row) if row else None
+                    change.check(conn)
+                row = conn.execute(
+                    "UPDATE reminders SET text = ?, due_at = ?, importance = ?, repeat = ?, undeliverable = 0, "
+                    "wall_time = CASE WHEN due_at = ? THEN wall_time END "  # a new time is the owner's own wall time
+                    "WHERE chat_id = ? AND id = ? AND status = 'active' AND created_at = ? "
+                    "AND due_at = ? AND text = ? AND importance = ? AND repeat = ? "
+                    "AND NOT EXISTS (SELECT 1 FROM reminders other WHERE other.chat_id = reminders.chat_id "
+                    "AND other.id != reminders.id AND other.status = 'active' "
+                    "AND other.due_at = ? AND other.text = ? AND other.repeat = ?) RETURNING *",
+                    (text, due_at, importance, repeat, due_at, str(chat_id), reminder_id, previous["created_at"],
+                     previous["due_at"], previous["text"], previous["importance"], previous["repeat"], due_at, text, repeat),
+                ).fetchone()
+                if row is not None:
+                    self._bind_reminder(conn, row["id"])
+                    if change is not None:
+                        change.done(conn, dict(row))
+                return dict(row) if row else None
 
         return await self._run(update)
 

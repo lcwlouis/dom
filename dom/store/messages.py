@@ -202,20 +202,16 @@ class MessagesMixin:
     def _append_owner_event_transcript(self, text: str, created_at: str) -> None:
         if self.owner_id is None:
             return
+        self._append_event_transcript(str(self.owner_id), VISIBILITY_OWNER_PRIVATE, text, created_at)
+
+    def _append_event_transcript(
+        self, chat_id: str, visibility_scope: str, text: str, created_at: str, **thread: int | None,
+    ) -> None:
+        """The transcript line of an event row; `thread_id`, when passed (even as None), is written too."""
         self._append_transcript(
-            str(self.owner_id),
-            "message_created",
-            visibility_scope=VISIBILITY_OWNER_PRIVATE,
-            sender_name="",
-            sender_handle="",
-            sender_user_id=None,
-            msg_id=None,
-            reply_to_msg_id=None,
-            role="event",
-            is_bot=False,
-            text=text,
-            media_json=None,
-            message_created_at=created_at,
+            chat_id, "message_created", visibility_scope=visibility_scope, sender_name="", sender_handle="",
+            sender_user_id=None, msg_id=None, reply_to_msg_id=None, **thread, role="event", is_bot=False, text=text,
+            media_json=None, message_created_at=created_at,
         )
 
     async def has_owner_event(self, text: str, created_at: str) -> bool:
@@ -290,11 +286,7 @@ class MessagesMixin:
                 thread_id=thread_id, created_at=created_at,
             ))
             self._write_kv(conn, {key: created_at})
-        self._append_transcript(
-            chat_id, "message_created", visibility_scope=self.visibility_for(chat_id), sender_name="",
-            sender_handle="", sender_user_id=None, msg_id=None, reply_to_msg_id=None, thread_id=thread_id,
-            role="event", is_bot=False, text=text, media_json=None, message_created_at=created_at,
-        )
+        self._append_event_transcript(chat_id, self.visibility_for(chat_id), text, created_at, thread_id=thread_id)
         return True
 
     async def record_owner_event_once(self, key: str, text: str, *, origin: str | None = None) -> bool:
@@ -435,17 +427,13 @@ class MessagesMixin:
         ]
 
     async def kept_media(
-        self, *, chat_id: int | str | None = None, oldest_first: bool = False, limit: int | None = None,
-        before: tuple[str, int] | None = None,
+        self, *, chat_id: int | str | None = None, oldest_first: bool = False,
     ) -> list[dict[str, Any]]:
         """Messages whose file (a generated one, or the frame strips of a clip someone sent) is still on disk, as
-        {chat_id, msg_id, created_at, media}. `before` is the
-        (created_at, row id) a previous page ended at."""
-        return await self._run(self._kept_media, None if chat_id is None else str(chat_id), oldest_first, limit, before)
+        {chat_id, msg_id, created_at, media}."""
+        return await self._run(self._kept_media, None if chat_id is None else str(chat_id), oldest_first)
 
-    def _kept_media(
-        self, chat_id: str | None, oldest_first: bool, limit: int | None, before: tuple[str, int] | None,
-    ) -> list[dict[str, Any]]:
+    def _kept_media(self, chat_id: str | None, oldest_first: bool) -> list[dict[str, Any]]:
         where = [
             "media_json IS NOT NULL", "json_valid(media_json)",
             "(json_extract(media_json, '$.file') IS NOT NULL OR json_extract(media_json, '$.strips') IS NOT NULL)",
@@ -454,14 +442,11 @@ class MessagesMixin:
         if chat_id is not None:
             where.append("chat_id = ?")
             args.append(chat_id)
-        if before is not None:
-            where.append("(created_at, id) < (?, ?)")
-            args += list(before)
         order = "ASC" if oldest_first else "DESC"
         rows = self._conn.execute(
             f"SELECT id, chat_id, msg_id, created_at, media_json FROM messages WHERE {' AND '.join(where)} "
-            f"ORDER BY created_at {order}, id {order}" + (" LIMIT ?" if limit is not None else ""),
-            (*args, *([limit] if limit is not None else [])),
+            f"ORDER BY created_at {order}, id {order}",
+            args,
         ).fetchall()
         return [
             {"id": row["id"], "chat_id": row["chat_id"], "msg_id": row["msg_id"], "created_at": row["created_at"],

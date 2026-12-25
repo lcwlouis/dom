@@ -231,10 +231,8 @@ def page(conn: sqlite3.Connection, owner_id: int, entity_id: int) -> dict[str, A
 def _live_page(conn: sqlite3.Connection, entity_id: int) -> dict[str, Any]:
     """The page `entity_id` is now: itself, or the page it was merged into."""
     entity = db.entity_row(conn, entity_id)
-    seen: set[int] = set()
-    while entity is not None and entity["merged_into_id"] is not None and entity["id"] not in seen:
-        seen.add(entity["id"])
-        entity = db.entity_row(conn, entity["merged_into_id"])
+    if entity is not None:
+        entity = db.find_entity(conn, entity["kind"], entity["entity_key"])  # follows the merges
     if entity is None or entity["merged_into_id"] is not None:
         raise engine.Refused("no_such_page")
     return entity

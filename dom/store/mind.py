@@ -48,22 +48,14 @@ class MindMixin:
 
     async def newest_person_message(self, chat_id: int) -> dict[str, Any] | None:
         """The newest stored message a person (not a bot, not the owner) wrote in this chat: its id and sender."""
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute(
-                "SELECT msg_id, sender_user_id FROM messages WHERE chat_id = ? AND role = 'user' AND is_bot = 0 "
-                "AND is_deleted = 0 AND msg_id > 0 AND (? IS NULL OR sender_user_id != ?) ORDER BY id DESC LIMIT 1",
-                (str(chat_id), self.owner_id, self.owner_id),
-            ).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one(
+            "SELECT msg_id, sender_user_id FROM messages WHERE chat_id = ? AND role = 'user' AND is_bot = 0 "
+            "AND is_deleted = 0 AND msg_id > 0 AND (? IS NULL OR sender_user_id != ?) ORDER BY id DESC LIMIT 1",
+            (str(chat_id), self.owner_id, self.owner_id),
+        )
 
     async def mind_item(self, item_id: int) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute("SELECT * FROM mind WHERE id = ?", (item_id,)).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one("SELECT * FROM mind WHERE id = ?", (item_id,))
 
     async def asking_messages(
         self, chat_id: int, msg_id: int, *, owner_id: int | None, within: timedelta, limit: int = 3,
@@ -89,15 +81,11 @@ class MindMixin:
 
     async def open_ask(self, source_chat_id: int, said_by: int | None, now: datetime, *, shadow: bool) -> dict[str, Any] | None:
         """The newest unfinished, unexpired ask from this chat and person (any person when None), real or shadow."""
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute(
-                "SELECT * FROM mind WHERE kind = 'ask' AND source_chat_id = ? AND (? IS NULL OR said_by = ?) "
-                "AND shadow = ? AND state IN ('open', 'acting', 'waiting') AND expires_at > ? ORDER BY id DESC LIMIT 1",
-                (source_chat_id, said_by, said_by, int(shadow), _iso(now)),
-            ).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one(
+            "SELECT * FROM mind WHERE kind = 'ask' AND source_chat_id = ? AND (? IS NULL OR said_by = ?) "
+            "AND shadow = ? AND state IN ('open', 'acting', 'waiting') AND expires_at > ? ORDER BY id DESC LIMIT 1",
+            (source_chat_id, said_by, said_by, int(shadow), _iso(now)),
+        )
 
     async def waiting_asks(self, now: datetime, *, shadow: bool) -> list[dict[str, Any]]:
         """Asks the owner was told about and has not answered, newest first, each with its ping's text and the ids of
@@ -129,17 +117,14 @@ class MindMixin:
             (mind_id, mind_id),
         ).fetchone() is not None
 
-    def _passed_to_owner(self, chat_id: int, msg_id: int) -> bool:
-        return self._conn.execute(
+    async def passed_to_owner(self, chat_id: int, msg_id: int) -> bool:
+        """Whether a member's message was handed to the owner to pass on (a `tell_owner` note, queued or sent)."""
+        return await self._run(lambda: self._conn.execute(
             "SELECT 1 FROM cross_chat c JOIN mind m ON m.id = c.mind_id WHERE c.kind = 'owner_note' "
             "AND c.status IN ('queued', 'sending', 'sent') AND m.source_msg_id = ? "
             "AND COALESCE(m.source_msg_chat_id, m.source_chat_id) = ? LIMIT 1",
             (msg_id, chat_id),
-        ).fetchone() is not None
-
-    async def passed_to_owner(self, chat_id: int, msg_id: int) -> bool:
-        """Whether a member's message was handed to the owner to pass on (a `tell_owner` note, queued or sent)."""
-        return await self._run(self._passed_to_owner, chat_id, msg_id)
+        ).fetchone() is not None)
 
     async def ping_shared(self, mind_id: int) -> bool:
         """Whether the message that told the owner of this ask told him of another ask too (pings sent together)."""
@@ -254,23 +239,19 @@ class MindMixin:
         """Unfinished, unexpired items, newest first, with only the newest `happening` line of each chat. An ask whose
         answer Dom passed on (and the owner did not take back) stays until it expires, marked `answered`, so the asking
         chat knows. An ask carries `told_at`, when the owner was last told of it (None until then)."""
-        def select() -> list[dict[str, Any]]:
-            rows = self._conn.execute(
-                "SELECT m.*, EXISTS (SELECT 1 FROM cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' "
-                "AND c.status = 'sent' AND c.unsent_at IS NULL) AS answered, "
-                "(SELECT MAX(c.updated_at) FROM cross_chat c WHERE c.mind_id = m.id AND c.status = 'sent' "
-                "AND c.kind IN ('alert', 'owner_note')) AS told_at FROM mind m "
-                "WHERE (state NOT IN ('done', 'dropped') OR (kind = 'ask' AND state = 'done' AND EXISTS (SELECT 1 FROM "
-                "cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' AND c.status = 'sent' AND c.unsent_at IS NULL))) "
-                "AND expires_at > :now AND "
-                "(kind != 'happening' OR id = (SELECT MAX(id) FROM mind n WHERE n.kind = 'happening' "
-                "AND n.source_chat_id = m.source_chat_id AND n.state NOT IN ('done', 'dropped') "
-                "AND n.expires_at > :now)) ORDER BY id DESC",
-                {"now": _iso(now)},
-            ).fetchall()
-            return [dict(row) for row in rows]
-
-        return await self._run(select)
+        return await self._all(
+            "SELECT m.*, EXISTS (SELECT 1 FROM cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' "
+            "AND c.status = 'sent' AND c.unsent_at IS NULL) AS answered, "
+            "(SELECT MAX(c.updated_at) FROM cross_chat c WHERE c.mind_id = m.id AND c.status = 'sent' "
+            "AND c.kind IN ('alert', 'owner_note')) AS told_at FROM mind m "
+            "WHERE (state NOT IN ('done', 'dropped') OR (kind = 'ask' AND state = 'done' AND EXISTS (SELECT 1 FROM "
+            "cross_chat c WHERE c.mind_id = m.id AND c.kind = 'message' AND c.status = 'sent' AND c.unsent_at IS NULL))) "
+            "AND expires_at > :now AND "
+            "(kind != 'happening' OR id = (SELECT MAX(id) FROM mind n WHERE n.kind = 'happening' "
+            "AND n.source_chat_id = m.source_chat_id AND n.state NOT IN ('done', 'dropped') "
+            "AND n.expires_at > :now)) ORDER BY id DESC",
+            {"now": _iso(now)},
+        )
 
     async def add_mind_rule(
         self, at: datetime, *, scope: str, effect: str, kind: str | None = None, chat_id: int | None = None,

@@ -207,21 +207,14 @@ async def retry_telegram(
                         wait, budget.remaining, attempt + 1, MAX_FLOOD_RETRIES,
                     )
                     raise FloodBudgetExhausted(str(exc)) from exc
-                started = monotonic()
-                log.warning(
-                    "Telegram flood control: waiting %.1fs (attempt %d/%d)", wait, attempt + 1, MAX_FLOOD_RETRIES,
-                )
-                with turn_log.measure_phase("repair_retry"):
-                    await sleep(wait)
+            elif attempt >= MAX_FLOOD_RETRIES:
+                raise
+            started = monotonic()
+            log.warning("Telegram flood control: waiting %.1fs (attempt %d/%d)", wait, attempt + 1, MAX_FLOOD_RETRIES)
+            with turn_log.measure_phase("repair_retry"):
+                await sleep(wait)
+            if budget is not None:
                 budget.remaining = max(0.0, budget.remaining - max(wait, monotonic() - started))
-            else:
-                if attempt >= MAX_FLOOD_RETRIES:
-                    raise
-                log.warning(
-                    "Telegram flood control: waiting %.1fs (attempt %d/%d)", wait, attempt + 1, MAX_FLOOD_RETRIES,
-                )
-                with turn_log.measure_phase("repair_retry"):
-                    await sleep(wait)
         except TelegramNetworkError as exc:
             cause = exc.__cause__
             if (

@@ -61,11 +61,7 @@ class StartedMixin:
         await self._run(insert)
 
     async def started(self, started_id: int) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute(f"{_SELECT} WHERE s.id = ?", (started_id,)).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one(f"{_SELECT} WHERE s.id = ?", (started_id,))
 
     async def set_started_buttons(self, started_id: int, msg_id: int) -> None:
         def update() -> None:
@@ -91,10 +87,7 @@ class StartedMixin:
                 ).fetchone()
                 if goal is None:
                     return True, None
-                conn.execute(
-                    "INSERT INTO goal_history (goal_id, kind, note, source, created_at) VALUES (?, 'edited', ?, 'owner', ?)",
-                    (goal["id"], goal["text"][:300], _iso(at)),
-                )
+                self._goal_history(conn, goal["id"], "edited", _iso(at), "owner", goal["text"][:300])
                 return True, dict(goal)
 
         return await self._run(update)
@@ -103,24 +96,18 @@ class StartedMixin:
         self, chat_id: int, verdict: str, limit: int, since: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """The newest rated ones in this chat (since a time), newest first, that still have words."""
-        def select() -> list[dict[str, Any]]:
-            return [dict(row) for row in self._conn.execute(
-                f"SELECT * FROM ({_SELECT} WHERE s.verdict = ? AND s.chat_id = ? AND s.decided_at >= ?) "
-                "WHERE text IS NOT NULL OR gist IS NOT NULL ORDER BY decided_at DESC, id DESC LIMIT ?",
-                (verdict, chat_id, "" if since is None else _iso(since), limit),
-            )]
-
-        return await self._run(select)
+        return await self._all(
+            f"SELECT * FROM ({_SELECT} WHERE s.verdict = ? AND s.chat_id = ? AND s.decided_at >= ?) "
+            "WHERE text IS NOT NULL OR gist IS NOT NULL ORDER BY decided_at DESC, id DESC LIMIT ?",
+            (verdict, chat_id, "" if since is None else _iso(since), limit),
+        )
 
     async def started_lately(self, chat_id: int, since: datetime, limit: int) -> list[dict[str, Any]]:
         """What Dom started here since a time and nobody turned down, newest first, where it still has words."""
-        def select() -> list[dict[str, Any]]:
-            return [dict(row) for row in self._conn.execute(
-                f"SELECT * FROM ({_SELECT} WHERE s.chat_id = ? AND s.sent_at >= ? AND s.verdict IS NOT 'not_this') "
-                "WHERE text IS NOT NULL OR gist IS NOT NULL ORDER BY id DESC LIMIT ?", (chat_id, _iso(since), limit),
-            )]
-
-        return await self._run(select)
+        return await self._all(
+            f"SELECT * FROM ({_SELECT} WHERE s.chat_id = ? AND s.sent_at >= ? AND s.verdict IS NOT 'not_this') "
+            "WHERE text IS NOT NULL OR gist IS NOT NULL ORDER BY id DESC LIMIT ?", (chat_id, _iso(since), limit),
+        )
 
     async def note_asked_off(self, started_id: int, chat_id: int, msg_id: int) -> bool:
         """Keep which message asked Dom to drop this one, by its row: its words are read where they live."""
@@ -147,16 +134,13 @@ class StartedMixin:
 
     async def started_log(self, limit: int) -> list[dict[str, Any]]:
         """For the dashboard, newest first: every one the owner rated, however old, and the newest `limit` he didn't."""
-        def select() -> list[dict[str, Any]]:
-            return [dict(row) for row in self._conn.execute(
-                f"SELECT r.*, c.title AS chat_title, c.chat_type FROM ({_SELECT}) r "
-                "JOIN chats c ON c.chat_id = CAST(r.chat_id AS TEXT) "
-                "WHERE (r.text IS NOT NULL OR r.gist IS NOT NULL) AND (r.verdict IS NOT NULL OR r.id IN "
-                f"(SELECT id FROM ({_SELECT} WHERE s.verdict IS NULL) WHERE text IS NOT NULL OR gist IS NOT NULL "
-                "ORDER BY id DESC LIMIT ?)) ORDER BY r.id DESC", (limit,),
-            )]
-
-        return await self._run(select)
+        return await self._all(
+            f"SELECT r.*, c.title AS chat_title, c.chat_type FROM ({_SELECT}) r "
+            "JOIN chats c ON c.chat_id = CAST(r.chat_id AS TEXT) "
+            "WHERE (r.text IS NOT NULL OR r.gist IS NOT NULL) AND (r.verdict IS NOT NULL OR r.id IN "
+            f"(SELECT id FROM ({_SELECT} WHERE s.verdict IS NULL) WHERE text IS NOT NULL OR gist IS NOT NULL "
+            "ORDER BY id DESC LIMIT ?)) ORDER BY r.id DESC", (limit,),
+        )
 
     async def prune_started(self, before: datetime) -> None:
         """Old ones go, except those turned down: their topics stay turned down until the owner says otherwise, or

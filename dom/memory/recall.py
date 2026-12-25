@@ -325,10 +325,7 @@ def checked(conn: sqlite3.Connection, fact_id: int, now: datetime) -> None:
     asked[int(fact_id)] = now.isoformat()
     value = json.dumps({"fact": int(fact_id), "since": now.isoformat(),
                         "asked": {str(k): v for k, v in asked.items() if (a := _at(v)) and now - a < CHECK_AGAIN}})
-    conn.execute(
-        "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
-        "updated_at = excluded.updated_at", (CHECK_KEY, value, db.now()),
-    )
+    db.set_kv(conn, CHECK_KEY, value)
 
 
 def _at(value: object) -> datetime | None:

@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, NamedTuple, TypeVar
+from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeVar
 from xml.sax.saxutils import escape, quoteattr
 
 from dom.secret_patterns import mask_shapes
@@ -1016,6 +1016,18 @@ class Store(
                 return fn(*args)
 
         return await asyncio.to_thread(locked)
+
+    async def _one(self, sql: str, params: Sequence[Any] | Mapping[str, Any] = ()) -> dict[str, Any] | None:
+        """One `_run` call: the first row of a single SELECT as a dict, or None."""
+        def read() -> dict[str, Any] | None:
+            row = self._conn.execute(sql, params).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(read)
+
+    async def _all(self, sql: str, params: Sequence[Any] | Mapping[str, Any] = ()) -> list[dict[str, Any]]:
+        """One `_run` call: every row of a single SELECT as dicts."""
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(sql, params)])
 
     async def pac_tx(self, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         """Run `fn(conn, *args)` in one BEGIN IMMEDIATE transaction: the Protected Active Context commit path."""

@@ -260,12 +260,10 @@ class Terminal:
         return ctx
 
     def summary(self, ctx: Context) -> str:
-        modules = {m.id for m in REGISTRY.values() if not m.platforms or ctx.platform in m.platforms}
-        checks = doctor.collect(ctx.home, modules=modules)
-        labels = {"unavailable": "Unavailable here", "attention": "Needs attention", "done": "Set up", "not_set_up": "Not set up"}
+        checks = doctor.collect(ctx.home, modules=set(REGISTRY))
+        labels = {"attention": "Needs attention", "done": "Set up", "not_set_up": "Not set up"}
         for module in REGISTRY.values():
-            if (status := module_status(module, ctx, checks)) != "hidden":
-                self.say(f"  {module.title}: {labels[status]}")
+            self.say(f"  {module.title}: {labels[module_status(module, ctx, checks)]}")
         if not self.tty:
             return ""
         choices = ", ".join(module.id for module in REGISTRY.values() if module.steps)

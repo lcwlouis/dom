@@ -45,10 +45,6 @@ COMPARE_PROMPT = (
 )
 
 
-def looks_enabled(app: App, scope: str) -> bool:
-    return bool(getattr(app.config.studio, f"look_{scope}", False))
-
-
 def _json(text: object) -> dict:
     found = re.search(r"\{.*\}", text, re.DOTALL) if isinstance(text, str) else None
     try:
@@ -98,7 +94,7 @@ async def _ask(app: App, chat_id: int, prompt: str, images: list[bytes]) -> dict
 
 async def can_look(app: App, scope: str) -> bool:
     """The setting is on for this scope and the chat model takes images (so nothing is described instead)."""
-    return looks_enabled(app, scope) and "image" in await app.dispatch.native.accepted()
+    return bool(getattr(app.config.studio, f"look_{scope}", False)) and "image" in await app.dispatch.native.accepted()
 
 
 async def fix_for(app: App, chat_id: int, scene: str, image: bytes) -> str | None:

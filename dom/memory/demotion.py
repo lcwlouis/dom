@@ -263,11 +263,7 @@ def tidy(
         total += tokens(fact["text"])
         promoted += 1
     if ups != before:
-        conn.execute(
-            "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
-            "value = excluded.value, updated_at = excluded.updated_at",
-            (UPS_KEY, json.dumps({"day": day, "count": ups}), db.now()),
-        )
+        db.set_kv(conn, UPS_KEY, json.dumps({"day": day, "count": ups}))
     return len(moved), asked, promoted
 
 

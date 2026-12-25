@@ -400,9 +400,6 @@ class Unit:
         candidate_entity_id: int | None = None,
         payload: str = "{}",
         import_batch_id: str | None = None,
-        attempts: int = 0,
-        errors: int = 0,
-        retry_at: str | None = None,
     ) -> int:
         if kind == "disputed" and target_fact_id is not None:
             target = self._fact(target_fact_id)
@@ -410,10 +407,10 @@ class Unit:
         stamp = db.now()
         cur = self.conn.execute(
             "INSERT INTO memory_inbox (kind, state, import_batch_id, target_fact_id, candidate_entity_id, "
-            "proposed_text, payload_json, reason, attempts, errors, retry_at, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "proposed_text, payload_json, reason, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (kind, state, import_batch_id, target_fact_id, candidate_entity_id, proposed_text, payload, reason,
-             attempts, errors, retry_at, stamp, stamp),
+             stamp, stamp),
         )
         inbox_id = int(cur.lastrowid)
         self.log("inbox_create", f"For you to look at: {proposed_text}"[:300], inbox_id=inbox_id,

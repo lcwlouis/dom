@@ -1426,17 +1426,15 @@ def watch_update(app: App) -> None:
 
     async def send(text: str) -> None:
         state = release.read_state(app.home.root)
-        if state and state.get("ok") is True and isinstance(state.get("tag"), str):
-            tag = state["tag"]
-            section = release.installed_notes(tag)
-            await app.store.record_owner_event_once(f"release-notes:{tag}", section)
+        ok = bool(state and state.get("ok") is True)
+        tag = state.get("tag") if ok else None
+        if isinstance(tag, str):
+            await app.store.record_owner_event_once(f"release-notes:{tag}", release.installed_notes(tag))
+            title = f"Updated to {tag}"
         else:
             await record_event(app, text[:250])
-        ok = bool(state and state.get("ok") is True)
-        await send_notice(
-            app, app.owner_id, f"Updated to {state['tag']}" if ok and isinstance(state.get("tag"), str) else
-            ("Update finished" if ok else "Update failed"), sentences(text),
-        )
+            title = "Update finished" if ok else "Update failed"
+        await send_notice(app, app.owner_id, title, sentences(text))
 
     task = asyncio.create_task(release.deliver_result(app.home.root, send, sleep=asyncio.sleep))
     _update_reports.add(task)

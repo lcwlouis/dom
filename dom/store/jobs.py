@@ -161,8 +161,8 @@ class JobsMixin:
             (*key_list, *key_list),
         ).fetchone() is not None
 
-    async def has_pending_import_job(self, import_key: str | Iterable[str]) -> bool:
-        keys = [import_key] if isinstance(import_key, str) else list(import_key)
+    async def has_pending_import_job(self, import_key: Iterable[str]) -> bool:
+        keys = list(import_key)
         return await self._run(lambda: self._import_job_exists(self._conn, keys))
 
     async def propose_import_job(
@@ -370,11 +370,7 @@ class JobsMixin:
         return await self._run(delete)
 
     async def get_job_run(self, run_id: int) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute("SELECT * FROM job_runs WHERE id = ?", (run_id,)).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one("SELECT * FROM job_runs WHERE id = ?", (run_id,))
 
     async def job_runs(self, job_id: int, *, limit: int = 20) -> list[dict[str, Any]]:
         return await self._run(lambda: [dict(row) for row in self._conn.execute(
@@ -427,11 +423,7 @@ class JobsMixin:
         })
 
     async def job_run(self, job_id: int, slot: str) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute("SELECT * FROM job_runs WHERE job_id = ? AND slot = ?", (job_id, slot)).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one("SELECT * FROM job_runs WHERE job_id = ? AND slot = ?", (job_id, slot))
 
     async def claim_job_run(
         self, job: dict, slot: str, at: str, *, due: datetime | None = None, owner: int | None = None,

@@ -202,13 +202,17 @@ class PluginRegistry:
                 return earlier
         return None
 
-    async def update_of(self, name: str, digest: str) -> dict | None:
-        """For a version staged as an update of an approved one: that version's hash and test run, else None."""
-        raw = await self.store.kv_get(update_key(name))
+    async def _kv_json(self, key: str) -> object:
+        """A JSON kv value, or None when it is unset or unreadable; callers check its shape."""
+        raw = await self.store.kv_get(key)
         try:
-            found = json.loads(raw) if raw else None
+            return json.loads(raw) if raw else None
         except ValueError:
             return None
+
+    async def update_of(self, name: str, digest: str) -> dict | None:
+        """For a version staged as an update of an approved one: that version's hash and test run, else None."""
+        found = await self._kv_json(update_key(name))
         if not isinstance(found, dict) or found.get("for") != digest or not isinstance(found.get("hash"), str):
             return None
         return {"hash": found["hash"], "test_run": found.get("test_run")}
@@ -264,11 +268,7 @@ class PluginRegistry:
 
     async def live(self, name: str, digest: str) -> dict | None:
         """This version's live checks: how many ran, the last result and whether it passed; None before the first."""
-        raw = await self.store.kv_get(f"plugin-live:{name}:{digest}")
-        try:
-            found = json.loads(raw) if raw else None
-        except ValueError:
-            return None
+        found = await self._kv_json(f"plugin-live:{name}:{digest}")
         return found if isinstance(found, dict) and isinstance(found.get("tries"), int) else None
 
     async def live_check(self, name: str, digest: str) -> dict:
@@ -322,11 +322,7 @@ class PluginRegistry:
     async def build_info(self, name: str, digest: str) -> dict | None:
         """The build that made this version (its task, project, commit, receipt lines and its tests, which are not
         shipped), or None for a plugin that was not built."""
-        raw = await self.store.kv_get(f"plugin-build:{name}:{digest}")
-        try:
-            found = json.loads(raw) if raw else None
-        except ValueError:
-            return None
+        found = await self._kv_json(f"plugin-build:{name}:{digest}")
         return found if isinstance(found, dict) else None
 
     async def _check_commands(self, plugin: Plugin, rows: list[dict]) -> None:

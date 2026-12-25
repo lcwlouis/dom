@@ -36,21 +36,20 @@ def forget() -> None:
 
 
 def _checks(ctx: Context, quick: bool) -> tuple[list[doctor.Check], bool]:
-    modules = {m.id for m in REGISTRY.values() if (not m.platforms or ctx.platform in m.platforms) and m.id != "plugins"}
+    modules = set(REGISTRY) - {"plugins"}
     checks = _cached(f"checks:{ctx.home}", TTL, lambda: doctor.collect(ctx.home, modules=modules))
-    if "plugins" in {m.id for m in REGISTRY.values() if not m.platforms or ctx.platform in m.platforms}:
-        key = f"plugins:{ctx.home}"
-        if quick:
-            # Never wait behind a cold Docker or bubblewrap probe. Only a
-            # complete, unexpired result can supply the Plugins row.
-            hit = _cache.get(key)
-            if not hit or time.monotonic() - hit[0] >= PLUGIN_TTL:
-                return checks, True
-            plugins = hit[1]
-        else:
-            with _plugin_lock:
-                plugins = _cached(key, PLUGIN_TTL, lambda: doctor.collect(ctx.home, modules={"plugins"}))
-        checks = [*checks, *plugins]
+    key = f"plugins:{ctx.home}"
+    if quick:
+        # Never wait behind a cold Docker or bubblewrap probe. Only a
+        # complete, unexpired result can supply the Plugins row.
+        hit = _cache.get(key)
+        if not hit or time.monotonic() - hit[0] >= PLUGIN_TTL:
+            return checks, True
+        plugins = hit[1]
+    else:
+        with _plugin_lock:
+            plugins = _cached(key, PLUGIN_TTL, lambda: doctor.collect(ctx.home, modules={"plugins"}))
+    checks = [*checks, *plugins]
     return checks, False
 
 
@@ -88,10 +87,7 @@ def row(module: Module, ctx: Context, checks: list[doctor.Check]) -> dict:
 def rows(ctx: Context, *, quick: bool = False) -> dict:
     """Return the full checklist unless the dashboard opts into a partial first paint."""
     checks, pending = _checks(ctx, quick)
-    items = [
-        row(module, ctx, checks) for module in REGISTRY.values()
-        if not (pending and module.id == "plugins") and module.available(ctx.config)
-    ]
+    items = [row(module, ctx, checks) for module in REGISTRY.values() if not (pending and module.id == "plugins")]
     return {
         **({"plugins_pending": True} if pending else {}),
         "rows": items, "required_failing": sum(item["tier"] == "required" and item["status"] == "attention" for item in items),
@@ -101,8 +97,7 @@ def rows(ctx: Context, *, quick: bool = False) -> dict:
 
 def online(ctx: Context, module_id: str) -> list[dict]:
     """A module's online checks, at most one run per module every ONLINE_INTERVAL seconds."""
-    module = REGISTRY.get(module_id)
-    if module is None or not module.available(ctx.config) or (module.platforms and ctx.platform not in module.platforms):
+    if module_id not in REGISTRY:
         raise KeyError(module_id)
     key = f"online:{ctx.home}:{module_id}"
     with _online_lock:  # one run per module at a time; a second caller waits and gets the first one's answer

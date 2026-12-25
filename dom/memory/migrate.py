@@ -670,14 +670,6 @@ def _write(conn: sqlite3.Connection, unit: engine.Unit, result: Plan, owner_id: 
     return moved
 
 
-def _set_kv(conn: sqlite3.Connection, key: str, value: str) -> None:
-    conn.execute(
-        "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
-        "updated_at = excluded.updated_at",
-        (key, value, db.now()),
-    )
-
-
 def _moved_keys(conn: sqlite3.Connection) -> set[str]:
     try:
         keys = json.loads(_kv(conn, LINES_KEY) or "[]")
@@ -694,8 +686,8 @@ def apply(conn: sqlite3.Connection, result: Plan, owner_id: int, *, stamp: str) 
     unit = engine.open_unit(conn, "migration", "Moved to layered memory",
                             reason=f"{len(result.facts)} facts from {len(result.files)} note files")
     moved = _write(conn, unit, result, owner_id)
-    _set_kv(conn, MIGRATED_KEY, stamp)
-    _set_kv(conn, LINES_KEY, json.dumps(sorted(moved)))
+    db.set_kv(conn, MIGRATED_KEY, stamp)
+    db.set_kv(conn, LINES_KEY, json.dumps(sorted(moved)))
     return unit.id
 
 
@@ -715,7 +707,7 @@ def catch_up(home: Path, conn: sqlite3.Connection, owner_id: int, *, today: date
     unit = engine.open_unit(conn, "migration", "Moved notes written since the move",
                             reason=f"{count} lines written to the notes after the move")
     done |= _write(conn, unit, result, owner_id)
-    _set_kv(conn, LINES_KEY, json.dumps(sorted(done)))
+    db.set_kv(conn, LINES_KEY, json.dumps(sorted(done)))
     return count
 
 
@@ -803,7 +795,7 @@ def dismiss_front_matter(home: Path, conn: sqlite3.Connection) -> int:
     with an undo. Returns how many closed."""
     if _kv(conn, FRONT_MATTER_DONE) is not None:
         return 0
-    _set_kv(conn, FRONT_MATTER_DONE, db.now())
+    db.set_kv(conn, FRONT_MATTER_DONE, db.now())
     cards = conn.execute(
         "SELECT id, proposed_text, json_extract(payload_json, '$.file') FROM memory_inbox WHERE kind = 'unfiled' "
         "AND state IN ('needs_owner', 'waiting', 'refused') AND json_extract(payload_json, '$.file') IS NOT NULL "
