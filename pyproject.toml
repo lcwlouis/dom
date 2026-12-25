@@ -31,6 +31,7 @@ dev = [
     "anthropic>=2.18.0",
     "pytest",
     "pytest-asyncio",
+    "pytest-timeout>=2.4",
     "pytest-xdist>=3.8.0",
 ]
 
@@ -74,11 +75,16 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 # Parallel by default (pytest-xdist): one worker per core, each test file on one worker, so a file's module state and
-# fixtures stay together. `-n0` runs in this process, for a debugger or a single test.
+# fixtures stay together. Naming files starts at most one worker per file, and none for a single file (tests/conftest.py).
+# `-n0` always runs in this process, for a debugger.
 addopts = "-n auto --dist loadfile"
 # A test still running after five minutes is hung: print every thread's stack (it keeps running), so a hang in a
 # worker says where it is instead of a run that stops at 98%.
 faulthandler_timeout = 300
+# After ten minutes it is stopped and fails by name (pytest-timeout), and the rest of the run goes on. The slowest test takes
+# about a minute on CI; the rest of the ten is for a busy machine.
+timeout = 600
+timeout_method = "signal"
 # A full run leaves ~5 GB of test databases in the temp folder, and parallel worktrees each keep their own runs: keep
 # only the folders of failed tests, from the last run.
 tmp_path_retention_policy = "failed"

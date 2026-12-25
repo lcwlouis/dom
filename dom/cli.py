@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dom.lazy_telegram  # noqa: F401  # first: before anything imports aiogram
+
 import argparse
 import asyncio
 import json

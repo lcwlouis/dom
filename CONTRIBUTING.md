@@ -11,13 +11,25 @@ the repository root.
 
 ```sh
 uv sync --locked
-uv run pytest -q
 uv run python scripts/check_docs_links.py
 PYTHONPATH=. uv run python scripts/check_public.py
+uv run pytest -q tests/test_release_docs.py tests/test_style.py tests/test_store.py tests/test_tool_schemas.py tests/test_bench_coverage.py
 ```
 
-The suite runs in parallel, one worker per core, with each test file kept on one worker (`pyproject.toml`). Add
-`-n0` to run in a single process, for a debugger, `breakpoint()` or one test. A new test must pass in parallel:
+Those tests are quick and catch what most often fails late: an undocumented setting, a style slip, a changed schema. Then
+run the test files for what you changed, by name. This lists the ones that mention a module:
+
+```sh
+grep -rlE "dom\.store\.reading|store import reading" tests --include="test_*.py"
+```
+
+CI runs every test on each pull request, so leave the full suite (`uv run pytest -q`) to it. Run it yourself only when no
+CI run will cover the change, or when the change reaches everywhere (the store, a migration, dispatch), and then only one
+at a time on a machine: two full runs at once slow each other down and can use up its memory.
+
+The suite runs in parallel, one worker per core, with each test file kept on one worker (`pyproject.toml`). When you
+name files, `pytest` starts no more workers than files, and a single file runs in one process, so leave `-n` out. Add
+`-n0` for a debugger or `breakpoint()` in a longer run. A new test must pass in parallel:
 give anything it starts or binds its own name, port or folder (`tmp_path`, a free port), and stop only what it
 started itself, never by a name another test or worktree could share.
 
@@ -38,16 +50,19 @@ Follow the [dashboard development guide](web/README.md) to install the pinned No
 type and Playwright screen checks. The build in `dom/web/static/app/` is ignored: never commit it, since the release
 adds it to the tag. Refresh any changed visual baselines and inspect them on both phone and desktop.
 
-Before you push a change under `dom/web/` or `web/`, run the same checks the
-[Dashboard app workflow](.github/workflows/dashboard-app.yml) runs, from `web/`, and fix what they report. Pushing
-first and letting CI find it sends the owner a failure email for each run.
+Before you push a change under `dom/web/` or `web/`, run these from `web/` and fix what they report, naming the screen
+files that cover the pages you changed. A failure that only CI finds sends the owner an email.
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
+npm test
 npm run build
-CI=true npx playwright test --ignore-snapshots
+DOM_PREVIEW_PORT=8790 CI=true npx playwright test --ignore-snapshots screens/artifacts.spec.ts
 ```
+
+Give each checkout its own free `DOM_PREVIEW_PORT`. The [Dashboard app workflow](.github/workflows/dashboard-app.yml) runs
+every screen on each pull request, so run them all yourself only after a change to what every page shares.
 
 See also the [desktop image notes](dom/desktop/README.md), [studio host setup](studio/README.md) and
 [design history](docs/superpowers/README.md).

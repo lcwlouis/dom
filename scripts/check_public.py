@@ -10,7 +10,9 @@ import subprocess
 import sys
 import tokenize
 import tomllib
+from bisect import bisect_right
 from collections.abc import Iterator
+from itertools import accumulate
 from pathlib import Path
 
 from dom.secret_patterns import API_KEY, BEARER_TOKEN, TELEGRAM_BOT_TOKEN
@@ -53,6 +55,32 @@ SWIFT_ATTRIBUTES = {  # written as an at sign before the name, in Swift sources 
     "autoclosure", "available", "discardableresult", "escaping", "frozen", "inlinable", "mainactor", "sendable",
     "suite", "testable", "unchecked",
 }
+
+
+# What a line must hold for `categories` to find anything in it, loosely: most lines hold none of these, and searching a whole
+# file for them is far quicker than running every pattern above on every line. A new pattern above needs its own hint here.
+HINTS = (
+    re.compile("@"),  # emails, handles
+    re.compile(r"[0-9]{6}"),  # Telegram IDs and bot tokens
+    re.compile(r"[0-9]\.[0-9]{1,3}\.[0-9]"),  # IPv4
+    re.compile(r"t\.me/", re.IGNORECASE),
+    re.compile(r"bearer", re.IGNORECASE),
+    re.compile(r"f[cde][0-9a-f]{2}:", re.IGNORECASE),  # IPv6
+    re.compile(r"\.(?:ts\.net|local|lan|internal|home\.arpa)", re.IGNORECASE),  # private hosts
+    API_KEY,
+)
+
+
+def hinted_lines(content: str) -> Iterator[tuple[int, str]]:
+    """The numbered lines that hold a hint, in order."""
+    lines = content.splitlines(keepends=True)
+    starts = list(accumulate(map(len, lines), initial=0))
+    numbers = set()
+    for hint in HINTS:
+        for match in hint.finditer(content):
+            numbers.update(range(bisect_right(starts, match.start()), bisect_right(starts, match.end() - 1) + 1))
+    for number in sorted(numbers):
+        yield number, lines[number - 1].splitlines()[0]
 
 
 def decorators(content: str) -> set[tuple[int, int]]:
@@ -187,8 +215,8 @@ def main() -> int:
         if content is None:
             continue
         scanned += 1
-        python_decorators = decorators(content) if relative.suffix == ".py" else set()
-        for number, line in enumerate(content.splitlines(), start=1):
+        python_decorators = decorators(content) if relative.suffix == ".py" and HANDLE.search(content) else set()
+        for number, line in hinted_lines(content):
             for category in sorted(set(categories(line, relative, number, python_decorators, allow))):
                 print(f"{label}:{number}: {category}")
                 findings += 1
