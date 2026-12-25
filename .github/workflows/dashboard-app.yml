@@ -19,12 +19,8 @@ concurrency:
 permissions:
   contents: read
 
-# About one run in sixty, a job's checkout went silent for five minutes. Git now gives up after 20 silent seconds, and the
-# checkout action tries again by itself.
-env:
-  GIT_HTTP_LOW_SPEED_LIMIT: 1000
-  GIT_HTTP_LOW_SPEED_TIME: 20
-
+# About one run in fifty, a job's checkout hung for five to ten minutes, then went on. It takes seconds, so each job stops it
+# after a minute and checks out once more.
 jobs:
   # A merge often holds exactly the files its pull request's run tested; testing them again finds nothing new. The jobs that
   # need this one skip then. Any doubt runs them all. The build job always runs: it also saves the package
@@ -41,6 +37,13 @@ jobs:
       same: ${{ steps.look.outputs.same }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.checkout.outcome == 'failure'
         with:
           persist-credentials: false
       - id: look
@@ -59,6 +62,14 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 2  # a release tag's bundle commit and the release commit under it
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.checkout.outcome == 'failure'
         with:
           persist-credentials: false
           fetch-depth: 2  # a release tag's bundle commit and the release commit under it
@@ -115,6 +126,13 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.checkout.outcome == 'failure'
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
