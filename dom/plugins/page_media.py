@@ -85,8 +85,8 @@ def clean_image(data: bytes, kind: str) -> bytes:
     return out.getvalue()
 
 
-def clean_pdf(data: bytes, *, text: bool = True) -> tuple[bytes, str]:
-    """A PDF rebuilt from its pages alone, and (with `text`) all its page text. Nothing else of the original goes
+def clean_pdf(data: bytes) -> tuple[bytes, str]:
+    """A PDF rebuilt from its pages alone, and all its page text. Nothing else of the original goes
     along: no document info or XMP, no embedded files, no forms, annotations or links, no document or page actions
     (JavaScript, OpenAction, AA). It is read in a child process with no secrets in its environment, killed after
     PDF_SECONDS: pypdf's text extraction can be made to run for hours by a few KB, and would hold Dom's own process.
@@ -94,7 +94,7 @@ def clean_pdf(data: bytes, *, text: bool = True) -> tuple[bytes, str]:
     root = str(Path(__file__).resolve().parents[2])
     code = f"import sys; sys.path.insert(0, {root!r}); from dom.plugins.page_media import _pdf_child; _pdf_child()"
     try:
-        done = subprocess.run([sys.executable, "-I", "-c", code, "text" if text else "plain", str(PDF_SECONDS)],
+        done = subprocess.run([sys.executable, "-I", "-c", code, str(PDF_SECONDS)],
                               input=data, capture_output=True, timeout=PDF_SECONDS, env={}, cwd="/")
     except subprocess.TimeoutExpired:
         raise ValueError("The PDF took too long to read.") from None
@@ -111,21 +111,21 @@ def _pdf_child() -> None:
     """The child's side of clean_pdf: the PDF on stdin; K, its size and bytes, then its text, or R and why not."""
     import resource
 
-    seconds = int(sys.argv[2])
+    seconds = int(sys.argv[1])
     for limit, value in ((resource.RLIMIT_CPU, seconds), (resource.RLIMIT_AS, PDF_MEMORY)):
         try:
             resource.setrlimit(limit, (value, value))
         except (ValueError, OSError):  # macOS doesn't enforce an address-space limit; the timeout still holds
             pass
     try:
-        clean, text = _rebuild_pdf(sys.stdin.buffer.read(), sys.argv[1] == "text")
+        clean, text = _rebuild_pdf(sys.stdin.buffer.read())
     except Refused as error:
         sys.stdout.buffer.write(b"R" + str(error).encode())
         return
     sys.stdout.buffer.write(b"K" + len(clean).to_bytes(8, "big") + clean + text.encode("utf-8", "replace"))
 
 
-def _rebuild_pdf(data: bytes, with_text: bool) -> tuple[bytes, str]:
+def _rebuild_pdf(data: bytes) -> tuple[bytes, str]:
     import logging
 
     from pypdf import PdfReader, PdfWriter
@@ -142,8 +142,7 @@ def _rebuild_pdf(data: bytes, with_text: bool) -> tuple[bytes, str]:
         for key in ("/Annots", "/AA", "/Metadata", "/PieceInfo"):  # off the source page, so add_page copies none of it
             if key in page:
                 del page[key]
-        if with_text:
-            text.append(page.extract_text() or "")
+        text.append(page.extract_text() or "")
         writer.add_page(page)
     writer.compress_identical_objects(remove_duplicates=False, remove_unreferenced=True)
     out = io.BytesIO()

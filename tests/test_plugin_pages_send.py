@@ -310,10 +310,9 @@ def bomb_pdf(pages=4, calls=50) -> bytes:
     return _pdf(objects)
 
 
-def test_a_pdf_is_read_in_a_child_with_a_time_limit_and_an_upload_skips_its_text(monkeypatch):
+def test_a_pdf_is_read_in_a_child_with_a_time_limit(monkeypatch):
     """Text extraction can be made to run for hours by a few KB (a form XObject drawn thousands of times): it runs in
-    a child process that is killed at PDF_SECONDS, never in Dom's own, and an upload, whose text is never used, skips
-    it."""
+    a child process that is killed at PDF_SECONDS, never in Dom's own."""
     import time
 
     from dom.plugins import page_media
@@ -325,9 +324,6 @@ def test_a_pdf_is_read_in_a_child_with_a_time_limit_and_an_upload_skips_its_text
     with pytest.raises(ValueError, match="too long"):
         page_media.prepare_send(data, "menu.pdf")
     assert time.monotonic() - began < 10
-    began = time.monotonic()
-    clean, text = page_media.clean_pdf(data, text=False)
-    assert clean.startswith(b"%PDF-") and text == "" and time.monotonic() - began < 10
 
 
 def test_annotations_and_what_they_point_to_are_gone_from_the_rebuilt_pdf():
@@ -354,9 +350,9 @@ def test_annotations_and_what_they_point_to_are_gone_from_the_rebuilt_pdf():
     out = io.BytesIO()
     writer.write(out)
     assert b"EMBEDDED-SECRET-PAYLOAD" in out.getvalue()
-    for clean in (page_media.prepare_send(out.getvalue(), "a.pdf").data, page_media.clean_pdf(out.getvalue(), text=False)[0]):
-        for leftover in (b"EMBEDDED-SECRET-PAYLOAD", b"JSMARKER", b"/FileAttachment", b"/Filespec", b"/Annots"):
-            assert leftover not in clean, leftover
+    clean = page_media.prepare_send(out.getvalue(), "a.pdf").data
+    for leftover in (b"EMBEDDED-SECRET-PAYLOAD", b"JSMARKER", b"/FileAttachment", b"/Filespec", b"/Annots"):
+        assert leftover not in clean, leftover
 
 
 def test_an_image_pillow_cant_read_says_so_plainly(monkeypatch):
