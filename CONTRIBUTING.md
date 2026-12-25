@@ -58,7 +58,7 @@ npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 npm test
 npm run build
-DOM_PREVIEW_PORT=8790 CI=true npx playwright test --ignore-snapshots screens/files.spec.ts
+DOM_PREVIEW_PORT=8790 CI=true npx playwright test --ignore-snapshots screens/artifacts.spec.ts
 ```
 
 Give each checkout its own free `DOM_PREVIEW_PORT`. The [Dashboard app workflow](.github/workflows/dashboard-app.yml) runs
