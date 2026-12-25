@@ -1448,3 +1448,233 @@ async def test_turning_off_an_upgraded_groups_old_id_turns_off_its_supergroup(pa
         assert made.status_code == 200 and on(UPGRADED)
         made = await client.post("/api/memory/activities/chats", headers=JSON_POST, json={"chat_id": GROUP, "on": False})
         assert made.status_code == 200 and made.json()["message"] == "Turned off" and not on(UPGRADED)
+
+
+# ---- privacy audit regressions (B002, B004, B005, B006, B008) -------------------------------------------------------
+
+async def test_canary_try_model_uses_candidate_model_not_configured(make_app, browser, monkeypatch):
+    """B002: Settings -> Check a new model must send canary calls to the candidate model, never the configured one."""
+    import httpx
+
+    from dom.active_context import canary as pac_canary
+    from dom.jev import JevClient
+
+    app = make_app()
+    configured, good, bad = "typesafe/jev-configured-20261014", "vendor/NEW-2026-12-20", "vendor/BAD-2026-12-20"
+    config_path = app.home.root / "config.toml"
+    config_path.write_text(
+        f'owner_id = {OWNER}\n[active_context]\njev_model = "{configured}"\n'
+        '[models.chat]\nbase_url = "https://llm.test/v1"\nmodel = "m"\n', encoding="utf-8",
+    )
+    app.config = app.config.model_copy(update={
+        "active_context": ActiveContextConfig(jev_model=configured),
+    })
+    cases = [
+        {"id": "c_pred", "kind": "predicate", "text": "is at a cafe", "expect": {"sensitive": "none"}},
+    ]
+    monkeypatch.setattr(pac_canary, "load_cases", lambda: cases)
+
+    seen_models: list[str] = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        model = body["model"]
+        seen_models.append(model)
+        choice = "none" if model == good else "health"
+        return httpx.Response(200, json={"answers": {"sensitive": {"type": "choice", "choice": choice, "confidence": 0.95}}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http, browser(app) as client:
+        app.jev = JevClient(http, "fake-key", "typesafe/jev-triage", "https://jev.test/api/alpha")
+        assert app.active_context.jev().model == configured
+        path = "/api/memory/activities"
+        settings = (await client.get(path)).json()["settings"]
+        saved = await client.post(path + "/check-model", headers=JSON_POST, json={
+            "revision": settings["revision"], "model": good,
+        })
+        assert seen_models == [good]
+        assert saved.status_code == 200 and saved.json()["ok"] is True
+        assert app.active_context.jev().model == good
+        saved_text = config_path.read_text(encoding="utf-8")
+        assert f'jev_model = "{good}"' in saved_text
+
+        pinned = app.active_context.jev()
+        seen_models.clear()
+        refused = await client.post(path + "/check-model", headers=JSON_POST, json={
+            "revision": saved.json()["settings"]["revision"], "model": bad,
+        })
+        assert seen_models == [bad, bad]
+        assert refused.status_code == 200 and refused.json()["ok"] is False
+        assert refused.json()["missed"] == ["c_pred"]
+        assert app.active_context.jev() is pinned
+        assert config_path.read_text(encoding="utf-8") == saved_text
+
+
+@pytest.mark.parametrize("via, decision, status", [
+    ("dashboard", "approve", "active"), ("words", "reject", "rejected"), ("legacy", "approve", "active"),
+])
+async def test_editing_pending_draft_updates_waiting_card_and_allows_decision(
+    pac, browser, monkeypatch, via, decision, status,
+):
+    """B004: editing a pending draft's wording updates its Waiting card and allows Approve/Reject on Waiting."""
+    app = pac()
+    await turn_on(app, GROUP)
+
+    async def drafter(messages):
+        return json.dumps({"family": "out", "predicate": "is at a concert", "general": None, "slot": "part"})
+
+    monkeypatch.setattr(app.active_context.drafts, "_ask", drafter)
+    app.pac_jev.entry = ans("other")
+    await owner_says(app, "off to a gig")
+    await app.active_context.drafts.run(app.active_context._next().payload)
+
+    pending = app.store._conn.execute("SELECT id, rev FROM pac_entries WHERE status = 'pending'").fetchone()
+    async with browser(app) as client:
+        before = (await client.get("/api/waiting")).json()
+        card_before = next(c for c in before["cards"] if c.get("kind") == "activity_draft")
+        assert card_before["text"] == "The owner is at a concert"
+        stale_rev = card_before["revision"]
+
+        if via == "legacy":
+            await app.store.pac_tx(lambda conn: conn.execute(
+                "UPDATE pac_entries SET predicate = 'is at a gig', rev = rev + 1 WHERE id = ?", (pending["id"],),
+            ))
+            cfg = app.config.active_context.model_copy(update={"mode": "off"})
+            app.config = app.config.model_copy(update={"active_context": cfg})
+            await app.active_context.start()
+        else:
+            ok, msg = await app.active_context.drafts.edit(pending["id"], pending["rev"], "is at a gig", via=via)
+            assert ok and msg == "Saved"
+
+        after = (await client.get("/api/waiting")).json()
+        card_after = next(c for c in after["cards"] if c.get("kind") == "activity_draft")
+        assert card_after["text"] == "The owner is at a gig"
+        assert "is at a gig" in card_after["title"]
+        assert card_after["rev"] == pending["rev"] + 1
+        assert card_after["revision"] != stale_rev
+
+        # A stale Waiting tab with the pre-edit revision is refused.
+        stale = await client.post("/api/waiting/decide", headers=JSON_POST, json={
+            "id": card_before["id"], "decision": decision, "revision": stale_rev,
+        })
+        assert stale.status_code == 200 and stale.json()["approval"] == "changed"
+        assert (await app.store.pac_read(db.entry, pending["id"]))["status"] == "pending"
+
+        settled = await client.post("/api/waiting/decide", headers=JSON_POST, json={
+            "id": card_after["id"], "decision": decision, "revision": card_after["revision"],
+        })
+        assert settled.status_code == 200 and settled.json()["ok"] is True
+        entry = await app.store.pac_read(db.entry, pending["id"])
+        assert entry["status"] == status and entry["predicate"] == "is at a gig"
+
+
+@pytest.mark.parametrize("status", ["archived", "rejected", "expired"])
+async def test_restore_refuses_when_family_has_12_active_specifics(pac, status):
+    """B005: restoring an archived/rejected/expired specific entry respects MAX_SPECIFICS (12)."""
+    from dom.active_context.seeds import MAX_SPECIFICS
+
+    app = pac()
+    now = app.active_context.now()
+    parent = await app.store.pac_read(db.general_of, "out")
+    existing = await app.store.pac_read(db.specifics, "out")
+    need = MAX_SPECIFICS - len(existing)
+    predicates = [
+        "is at a concert", "is at a festival", "is at a gallery", "is at a museum", "is at a market",
+        "is at a cafe", "is at a park", "is at a club", "is at a gig", "is at a play", "is at a fair", "is at a match",
+    ]
+    for pred in predicates[:need]:
+        ok, msg = await app.active_context.drafts.add("out", pred, None)
+        assert ok, msg
+    assert len(await app.store.pac_read(db.specifics, "out")) == MAX_SPECIFICS
+
+    def add_inactive(conn):
+        cur = conn.execute(
+            "INSERT INTO pac_entries (family, level, parent_id, predicate, status, origin, created_at) "
+            "VALUES ('out', 'specific', ?, 'is out bowling', ?, 'owner', ?)",
+            (parent["id"], status, db.iso(now)),
+        )
+        return int(cur.lastrowid)
+
+    inactive_id = await app.store.pac_tx(add_inactive)
+    ok, msg = await app.active_context.drafts.hygiene("restore", inactive_id, 0)
+    assert not ok and "12 of 12" in msg
+    assert len(await app.store.pac_read(db.specifics, "out")) == MAX_SPECIFICS
+    assert (await app.store.pac_read(db.entry, inactive_id))["status"] == status
+
+    # Archiving one active entry makes room to restore it.
+    active_one = (await app.store.pac_read(db.specifics, "out"))[-1]
+    ok, _ = await app.active_context.drafts.hygiene("archive", active_one["id"], active_one["rev"])
+    assert ok
+    ok, msg = await app.active_context.drafts.hygiene("restore", inactive_id, 0)
+    assert ok and msg == "Saved"
+    assert len(await app.store.pac_read(db.specifics, "out")) == MAX_SPECIFICS
+
+
+async def test_deleted_last_note_falls_back_to_sending_new_note(pac, monkeypatch):
+    """B006: if editing the last note fails (e.g. owner deleted it), send a new note instead of dropping it."""
+    from aiogram.exceptions import TelegramBadRequest
+
+    app = pac()
+    await turn_on(app, GROUP)
+    await owner_says(app, "out")
+    clock(app).advance(seconds=40)
+    sends_before = len(notes_sent(app))
+    edits = []
+
+    async def missing(*args, **kwargs):
+        edits.append(kwargs["message_id"])
+        raise TelegramBadRequest(method=None, message="Bad Request: message to edit not found")
+
+    monkeypatch.setattr(app.bot, "edit_message_text", missing)
+    app.pac_jev.read["family"] = ans("done")
+    await owner_says(app, "back home", msg_id=2)
+
+    assert len(edits) == 1
+    assert len(notes_sent(app)) == sends_before + 1
+    latest = notes_sent(app)[-1]
+    assert "No chat hears anything about you now." in latest[2]
+    buttons = [b.callback_data for row in latest[3]["reply_markup"].inline_keyboard for b in row]
+    assert any(data.startswith("pac:undo:") for data in buttons)
+
+
+async def test_confirm_withdraw_button_covers_more_than_eight_heard_rows(pac):
+    """B008: Withdraw confirmation must withdraw every offered heard row, not just the first 8."""
+    app = pac()
+    chats = [-2001 - i for i in range(10)]
+    for idx, chat in enumerate(chats):
+        app.store._set_chat_auth_status(str(chat), "approved", f"Group {idx}", None, None)
+    await turn_on(app, *chats)
+    clock(app).advance(seconds=31)
+    await app.active_context.tick()
+    await owner_says(app, "out")
+    pick_event = (await app.store.pac_read(db.pick))["event_id"]
+    clock(app).advance(seconds=31)
+    await app.active_context.tick()
+    reply_ids = []
+    for chat in chats:
+        view = await app.active_context.view_for(chat)
+        assert view.heard
+        reply_ids.append(await app.store.record_new_message(StoredMessage(
+            chat_id=str(chat), role="assistant", is_bot=True, visibility_scope=f"chat:{chat}", text="he's out",
+            created_at=app.dispatch.now().isoformat(), pac_heard=view.heard,
+        )))
+    clock(app).advance(hours=7)
+    await app.active_context.tick()
+
+    heard_before = app.store._conn.execute("SELECT id, ended FROM pac_heard").fetchall()
+    assert len(heard_before) == 10 and all(r["ended"] == "expired" for r in heard_before)
+    legacy = "wdyes:" + ",".join(str(r["id"]) for r in heard_before[:8])
+    assert "may be incomplete" in await app.active_context.notes.callback(legacy, None)
+
+    toast = await app.active_context.notes.callback(f"undo:{pick_event}", None)
+    assert toast == "See below"
+    card = notes_sent(app)[-1]
+    wd_btn = next(b for row in card[3]["reply_markup"].inline_keyboard for b in row if b.text == "Withdraw")
+    assert len(wd_btn.callback_data.encode("utf-8")) <= 64
+    assert await app.active_context.notes.callback(wd_btn.callback_data.removeprefix("pac:"), None) == "Withdrawn"
+
+    heard_after = app.store._conn.execute("SELECT id, ended FROM pac_heard").fetchall()
+    assert len(heard_after) == 10 and all(r["ended"] == "withdrawn" for r in heard_after)
+    assert all(app.store._conn.execute("SELECT pac_seen FROM messages WHERE id = ?", (row_id,)).fetchone()[0] == 2
+               for row_id in reply_ids)
+    assert await app.active_context.notes.callback(wd_btn.callback_data.removeprefix("pac:"), None) == "Already withdrawn"
+    assert await app.active_context.notes.callback(f"wdyes:{heard_before[0]['id']}", None) == "Already withdrawn"

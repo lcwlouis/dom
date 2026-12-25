@@ -1239,3 +1239,34 @@ async def test_only_the_message_handed_to_the_owner_is_held_back(make_app):
     await _megaphone(app)
     await say(app, "also the pub changed to the one on main street", msg_id=6, sender=PAL)
     assert len(await notice(app, {"msg": 6, "gist": "Quiz night moved to the pub on Main Street"})) == 1
+
+
+def test_names_matches_unicode_titles_and_never_matches_wordless_titles():
+    from dom.pass_on import names
+
+    assert names("the 家人群 is planning dinner", "家人群") is True
+    assert names("from @家人群", "家人群") is True
+    assert names("周六一起吃饭吧", "家人群") is False
+    assert names("周六一起吃饭吧", "🎉🎉") is False
+    assert names("hello world", "---") is False
+    assert names("hello @@ world", "🎉@@🎉") is False
+
+
+@pytest.mark.parametrize("draft, names_group", [("the 家人群 is planning dinner", True), ("周六一起吃饭吧", False)])
+async def test_non_latin_group_name_blocks_naming_draft_and_allows_harmless_draft(make_app, draft, names_group):
+    app = make_app(contents=[json.dumps({"bubbles": [draft]})])
+    await setup(app, Jev(), mode="on")
+    await say(app, "see you all thursday", msg_id=4, sender=PAL)
+    await say(app, "quiz moved to friday, same time", msg_id=5)
+    await approve_chat(app, GROUP, "家人群")
+    await notice(app, {"msg": 5, "gist": NEWS})
+    await tick(app)
+    [item] = items(app)
+    assert item["source_title"] == "家人群"
+    cards = await app.proposals.pending()
+    if names_group:
+        assert cards == []
+        assert item["state"] == "dropped" and item["drop_reason"] == "the draft names the group it was heard in"
+    else:
+        [card] = cards
+        assert json.loads(card["body_json"])["text"] == draft

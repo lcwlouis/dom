@@ -56,8 +56,8 @@ MAX_CANDIDATES = 2  # a pass names at most this many; most name none
 LIFETIME = timedelta(hours=24)  # news not acted on in a day is old news
 CARDS_A_DAY = 2  # cards about news the owner is asked to approve, at most, a day (§5.2)
 MEMBER_STATUSES = frozenset(("member", "administrator", "creator"))  # "restricted" counts only with is_member
+_TITLE_WORD = re.compile(r"\w+")
 # Someone asked to keep it in the chat, or it is a surprise: never passed on, whatever Jev says (fail closed in code).
-_WORD = re.compile(r"[@\w]+")
 _KEPT = re.compile(
     r"\b(?:do\s*n[o'\u2019]?t|dont|dun|pls\s+dont|never|no\s+need\s+to)\s+(?:tell|say|share|mention|spread|post|forward"
     r"|let\s+\w+\s+know)"
@@ -115,7 +115,7 @@ PASSED_WHY = "the owner was asked to pass this on: it is his to share"
 NEWS_FENCE = re.compile(r"</?news>", re.IGNORECASE)
 ECHO_WHY = "the draft repeats what Dom was told, not just the news"
 _MARKUP = re.compile(r"</?[a-z_]+\b[^>]*>", re.IGNORECASE)  # a prompt's tags: <said by=...>, <since>
-_WORD = re.compile(r"[a-z0-9_']+")
+_ECHO_WORD = re.compile(r"[a-z0-9_']+")
 _ECHO_RUN = 4  # this many words in a row from SEND_NOTE's own wording is an echo, not a coincidence
 
 
@@ -124,7 +124,7 @@ def _note_runs() -> frozenset[tuple[str, ...]]:
     speaker), which a draft may well repeat."""
     runs = set()
     for literal in re.split(r"\{[a-z]+\}", SEND_NOTE):
-        words = _WORD.findall(literal.lower())
+        words = _ECHO_WORD.findall(literal.lower())
         runs.update(tuple(words[i:i + _ECHO_RUN]) for i in range(len(words) - _ECHO_RUN + 1))
     return frozenset(runs)
 
@@ -137,7 +137,7 @@ def echoes_instructions(text: str) -> bool:
     out, or a run of SEND_NOTE's own words. Fails closed: such a draft is dropped, never trimmed."""
     if _MARKUP.search(text) or "no_response" in text.lower():
         return True
-    words = _WORD.findall(text.lower())
+    words = _ECHO_WORD.findall(text.lower())
     return any(tuple(words[i:i + _ECHO_RUN]) in _NOTE_RUNS for i in range(len(words) - _ECHO_RUN + 1))
 ON_A_CARD = "on a card for you"
 
@@ -232,9 +232,10 @@ def names(text: str, name: str) -> bool:
     counts, so a one-letter title stops nothing (as `dom.follow_ups` checks a gist for the group's name)."""
     if len(name.strip().lstrip("@")) < 2:
         return False
-    def words(said: str) -> str:
-        return f" {' '.join(_WORD.findall(said.casefold()))} "
-    return words(name) in words(text)
+    needle = _TITLE_WORD.findall(name.casefold())
+    if not needle:
+        return False
+    return f" {' '.join(needle)} " in f" {' '.join(_TITLE_WORD.findall(text.casefold()))} "
 
 
 def _tokens(text: str) -> list[str]:

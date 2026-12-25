@@ -790,3 +790,37 @@ async def test_turn_replies_in_the_incoming_topic(make_app):
     await drain_dispatch(app.dispatch)
     assert app.bot.of("send", GROUP)[0][3]["message_thread_id"] == 77
     assert app.bot.of("action", GROUP)[0][3]["message_thread_id"] == 77
+
+
+async def test_edited_setup_command_never_stores_arguments(make_app):
+    """B049: editing a /setup message (or receiving an unseen /setup edit) must keep only '/setup' in DB and transcript."""
+    app = make_app()
+    orig = tg(chat_id=OWNER, sender=OWNER, msg_id=50, text="/setup abc123secret")
+    await handlers.handle_message(app, orig)
+    stored = await app.store.get_message(OWNER, 50)
+    assert stored is not None and stored.text == "/setup"
+
+    # Editing the /setup message with the same or different secret must never store the argument.
+    for text in ("/setup abc123secret", "/setup def456secret", "/setup@dombot ghi789secret"):
+        edited = tg(chat_id=OWNER, sender=OWNER, msg_id=50, text=text).model_copy(update={"edit_date": 1})
+        await handlers.handle_edited_message(app, edited)
+        stored = await app.store.get_message(OWNER, 50)
+        assert stored is not None and stored.text == "/setup"
+
+    # An unseen /setup edit recorded as new must also strip arguments.
+    unseen = tg(chat_id=OWNER, sender=OWNER, msg_id=51, text="/setup unseen999secret").model_copy(update={"edit_date": 1})
+    await handlers.handle_edited_message(app, unseen)
+    stored_unseen = await app.store.get_message(OWNER, 51)
+    assert stored_unseen is not None and stored_unseen.text == "/setup"
+
+    normal = tg(chat_id=OWNER, sender=OWNER, msg_id=52, text="hi")
+    await handlers.handle_message(app, normal)
+    edited = tg(chat_id=OWNER, sender=OWNER, msg_id=52, text="/setup changed555secret")
+    await handlers.handle_edited_message(app, edited)
+    assert (await app.store.get_message(OWNER, 52)).text == "/setup"
+
+    transcript = app.home.root / "transcripts" / f"{OWNER}.jsonl"
+    body = transcript.read_text(encoding="utf-8")
+    assert '"new_text": "/setup"' in body
+    for secret in ("abc123secret", "def456secret", "ghi789secret", "unseen999secret", "changed555secret"):
+        assert secret not in body

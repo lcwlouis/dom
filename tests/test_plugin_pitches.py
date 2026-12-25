@@ -689,3 +689,26 @@ async def test_sample_pages_are_dropped_when_the_notes_cannot_be_read(make_app, 
                     PitchJev())
     [row] = await rows(app)
     assert "sample_urls" not in plugin_pitches.payload(row) and "Sample pages" not in plugin_pitches.card_text(row)
+
+
+async def test_hidden_owner_messages_are_excluded_from_plugin_pitch_evidence(make_app):
+    """B044: owner DM messages marked excluded_from_memory must not appear in owner_dm_evidence or nightly pitch prompts."""
+    from dom.memory.engine import hide_messages
+
+    app = make_app()
+    await add_msg(app, OWNER, "secret forgotten bus query 12", 201, delta=timedelta(days=3))
+    await add_msg(app, OWNER, "bus times for the 12 again pls", 301, delta=timedelta(hours=2))
+    hidden = await app.store.get_message(OWNER, 201)
+    await app.store.pac_tx(hide_messages, [hidden.id])
+
+    now = app.dispatch.now()
+    ev = await app.store.owner_dm_evidence(now - timedelta(days=14), now, 50)
+    assert [r["msg_id"] for r in ev] == [301]
+
+    jev = PitchJev()
+    requests = await run_night(app, {"plugin_gap": gap([201, 301])}, jev)
+    assert len(requests) == 1
+    prompt = json.dumps(requests[0])
+    assert "bus times for the 12 again pls" in prompt
+    assert "secret forgotten bus query 12" not in prompt
+    assert jev.calls == [] and await rows(app) == []

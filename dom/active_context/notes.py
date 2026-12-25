@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import sqlite3
 from collections import OrderedDict
 from datetime import datetime, timedelta
@@ -28,6 +29,8 @@ EDIT_WINDOW = timedelta(minutes=3)
 MAX_LINES = 4
 SEND_TRIES = 3
 NOTE_KEEP = 30
+WITHDRAW_OFFER_KEEP = 30
+LEGACY_WITHDRAW_LIMIT = 8
 
 
 def _button(text: str, data: str) -> InlineKeyboardButton:
@@ -208,26 +211,38 @@ class Notes:
             last = await self.app.store.pac_read(lambda c: db.state(c)["notices"].get("last_note"))
             now = self.ac.now()
             message_id = None
-            for attempt in range(SEND_TRIES):
-                try:
-                    if (note and not revealing and last and now - (db.parse(last.get("at")) or now) < EDIT_WINDOW):
+            if note and not revealing and last and now - (db.parse(last.get("at")) or now) < EDIT_WINDOW:
+                for attempt in range(SEND_TRIES):
+                    try:
                         await edit_text(self.app.bot, owner, int(last["id"]), text, sleep=self.app.sleep, literal=True,
                                         reply_markup=markup)
                         message_id = int(last["id"])
-                    else:
+                        break
+                    except TelegramAPIError as error:
+                        reason = str(error).lower()
+                        if "not modified" in reason:
+                            message_id = int(last["id"])
+                            break
+                        if "message to edit not found" in reason:
+                            break
+                        log.warning("activity note not edited (%s), try %d", type(error).__name__, attempt + 1)
+                    except Exception:
+                        log.exception("activity note edit failed")
+                    if attempt + 1 < SEND_TRIES:
+                        await self.app.sleep(2 ** attempt)
+            if message_id is None:
+                for attempt in range(SEND_TRIES):
+                    try:
                         sent = await send_text(self.app.bot, owner, text, sleep=self.app.sleep, literal=True,
                                                reply_markup=markup, disable_notification=quiet)
                         message_id = getattr(sent, "message_id", None)
-                    break
-                except TelegramAPIError as error:
-                    log.warning("activity note not sent (%s), try %d", type(error).__name__, attempt + 1)
-                    if "not modified" in str(error).lower():
-                        message_id = int(last["id"]) if last else None
                         break
-                    await self.app.sleep(2 ** attempt)
-                except Exception:
-                    log.exception("activity note failed")
-                    await self.app.sleep(2 ** attempt)
+                    except TelegramAPIError as error:
+                        log.warning("activity note not sent (%s), try %d", type(error).__name__, attempt + 1)
+                        await self.app.sleep(2 ** attempt)
+                    except Exception:
+                        log.exception("activity note failed")
+                        await self.app.sleep(2 ** attempt)
             if message_id is None:
                 await self._dropped(refs)
                 return
@@ -399,9 +414,23 @@ class Notes:
                 await self._confirm_withdraw([r["id"] for r in rows if r["ended"] != "withdrawn"], "Withdraw what chats heard?")
                 return "See below"
             if verb == "wdyes":
-                ids = [int(part) for part in rest.split(",") if part.isdigit()][:20]
-                via = "asked" if rest.endswith(",a") else "note"
-                result = await store.pac_tx(control.withdraw, ids, via, now, env)
+                if rest.startswith("t:"):
+                    token = rest[2:]
+
+                    def withdraw_offer(conn: sqlite3.Connection) -> control.Result | None:
+                        offers = db.state(conn)["notices"].get("withdraw_offers", [])
+                        offer = next((item for item in offers if item["token"] == token), None)
+                        return control.withdraw(conn, offer["ids"], offer["via"], now, env) if offer else None
+
+                    result = await store.pac_tx(withdraw_offer)
+                    if result is None:
+                        return "That offer expired; see the dashboard"
+                else:
+                    ids = [int(part) for part in rest.split(",") if part.isdigit()]
+                    if len(ids) >= LEGACY_WITHDRAW_LIMIT:
+                        return "This offer may be incomplete. Withdraw from the dashboard."
+                    via = "asked" if rest.endswith(",a") else "note"
+                    result = await store.pac_tx(control.withdraw, ids, via, now, env)
                 await self._after(result)
                 return result.message
             if verb == "keep":
@@ -464,10 +493,20 @@ class Notes:
     async def _confirm_withdraw(self, heard_ids: list[int], lead: str, *, asked: bool = False) -> None:
         if not heard_ids:
             return
-        ids = ",".join(str(i) for i in heard_ids[:8]) + (",a" if asked else "")
+        token = secrets.token_hex(6)
+        via = "asked" if asked else "note"
+
+        def store_offer(conn: sqlite3.Connection) -> None:
+            st = db.state(conn)
+            offers = st["notices"].get("withdraw_offers", [])
+            offers.append({"token": token, "ids": list(dict.fromkeys(heard_ids)), "via": via})
+            st["notices"]["withdraw_offers"] = offers[-WITHDRAW_OFFER_KEEP:]
+            db.set_notices(conn, st["notices"])
+
+        await self.app.store.pac_tx(store_offer)
         await self._send(
             f"{lead} Dom's replies from then will be hidden everywhere, that chat's search included.",
-            [[_button("Withdraw", f"pac:wdyes:{ids}"), _button("Keep", "pac:keep")]], refs=[],
+            [[_button("Withdraw", f"pac:wdyes:t:{token}"), _button("Keep", "pac:keep")]], refs=[],
         )
 
 

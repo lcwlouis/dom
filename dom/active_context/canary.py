@@ -8,6 +8,7 @@ import json
 import logging
 import sqlite3
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,7 @@ from dom.active_context.seeds import SEED_FAMILIES
 
 if TYPE_CHECKING:
     from dom.active_context.service import ActiveContext
+    from dom.jev import JevClient
 
 log = logging.getLogger(__name__)
 CASES_PATH = Path(__file__).with_name("canary.json")
@@ -75,23 +77,24 @@ class Canary:
         self.ac = service
         self._running = False
 
-    async def ask(self, case: dict) -> dict | None:
+    async def ask(self, case: dict, *, client: JevClient | None = None) -> dict | None:
+        decide = self.ac._decide if client is None else partial(self.ac._decide, client=client)
         kind = case["kind"]
         text = case.get("text", "")
         state = reading.PacInput(texts=[reading.OwnerText(1, text, "")], local_time="Sat 2026-11-28 19:00").state()
         if kind == "read":
-            return await self.ac._decide(state, reading.read_questions(fixture_families(), 0, 0))
+            return await decide(state, reading.read_questions(fixture_families(), 0, 0))
         general, entries = fixture_out()
         if kind == "entry":
-            return await self.ac._decide(state, reading.entry_question(general, entries))
+            return await decide(state, reading.entry_question(general, entries))
         if kind == "observe":
-            first = await self.ac._decide(state, {
+            first = await decide(state, {
                 key: value for key, value in reading.read_questions(fixture_families(), 0, 0).items()
                 if key in ("subject", "family")
             })
             if first is None:
                 return None
-            second = await self.ac._decide(state, reading.entry_question(general, entries))
+            second = await decide(state, reading.entry_question(general, entries))
             if second is None:
                 return None
             answer = second.get("entry")
@@ -100,7 +103,7 @@ class Canary:
                         and picker.confident(answer) and word_check(text, chosen))
             return {**first, **second, "evidence": evidence}
         if kind == "predicate":
-            return await self.ac._decide(f"<sentence>The owner {text}.</sentence>", reading.SENSITIVE_QUESTION)
+            return await decide(f"<sentence>The owner {text}.</sentence>", reading.SENSITIVE_QUESTION)
         if kind == "beyond":
             from xml.sax.saxutils import escape
 
@@ -109,21 +112,24 @@ class Canary:
             if case.get("before"):
                 parts.append("<heard_before>\n" + "\n".join(escape(s) for s in case["before"]) + "\n</heard_before>")
             parts.append(f"<reply>\n{escape(case['reply'])}\n</reply>")
-            return await self.ac._decide("\n".join(parts), reading.BEYOND_QUESTION)
+            return await decide("\n".join(parts), reading.BEYOND_QUESTION)
         return None
 
-    async def check(self, cases: list[dict] | None = None) -> tuple[list[str], bool]:
+    async def check(
+        self, cases: list[dict] | None = None, *, client: JevClient | None = None,
+    ) -> tuple[list[str], bool]:
         """Run the cases; a miss is re-run once at once. Returns the ids that missed twice and whether the endpoint
         answered at all."""
         cases = cases if cases is not None else load_cases()
+        ask = self.ask if client is None else partial(self.ask, client=client)
         missed: list[str] = []
         reached = False
         for case in cases:
-            answers = await self.ask(case)
+            answers = await ask(case)
             reached = reached or answers is not None
             if judge(case, answers):
                 continue
-            again = await self.ask(case)
+            again = await ask(case)
             reached = reached or again is not None
             if not judge(case, again):
                 missed.append(case["id"])
@@ -210,13 +216,8 @@ class Canary:
         base = self.ac.app.jev
         if base is None:
             return False, ["no Jev"]
-        saved = self.ac._pinned, self.ac._pinned_key
-        self.ac._pinned = JevClient(base.http, base.api_key, model, base.url.rsplit("/decisions", 1)[0], usage=base.usage)
-        self.ac._pinned_key = (base.api_key, base.url, model, id(base.http))
-        try:
-            missed, reached = await self.check()
-        finally:
-            self.ac._pinned, self.ac._pinned_key = saved
+        candidate = JevClient(base.http, base.api_key, model, base.url.rsplit("/decisions", 1)[0], usage=base.usage)
+        missed, reached = await self.check(client=candidate)
         return reached and not missed, missed if reached else ["unreachable"]
 
 

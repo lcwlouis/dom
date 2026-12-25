@@ -1362,9 +1362,8 @@ class Proposals:
         if row is None or row["status"] != "pending":
             return Decision("already handled", "handled")
         # Checked first, so nothing below starts for a version the owner did not see; each claim checks it again in
-        # its own transaction. An activity card and a plugin settle in their own transactions, which compare what
-        # they act on themselves (the entry's revision, the card's snapshot, the plugin's hash), and their proposal's
-        # body is never rewritten while it waits, so this check is not overtaken there.
+        # its own transaction. A draft edit updates the proposal and entry together, so the draft decision checks
+        # the same entry revision again at commit. Level cards and plugins settle against their own snapshots.
         if not matches(revision, row["revision"]):
             return Decision(CHANGED, "changed")
         body = json.loads(row["body_json"])

@@ -390,8 +390,11 @@ async def record_incoming(
     await _record(app, msg, describe_media=True, notify=True, origin=origin)
 
 
-def _stored_text(msg: IncomingMessage) -> str:
-    """A message's text as stored: an attachment without a caption stands in as `[kind]`."""
+def _stored_text(msg: IncomingMessage, bot_username: str) -> str:
+    """A message's text as stored: `/setup` takes no arguments, so anything typed after it may be a key and is
+    never kept; an attachment without a caption stands in as `[kind]`."""
+    if _command_name(msg.text, bot_username) == "/setup":
+        return "/setup"
     return msg.text or (f"[{msg.media['kind']}]" if msg.media else "")
 
 
@@ -416,7 +419,7 @@ async def _record(
             sender_name=msg.sender_name,
             is_bot=msg.is_bot,
             visibility_scope=app.store.visibility_for(msg.chat_id),
-            text=_stored_text(msg),
+            text=_stored_text(msg, app.bot_username),
             media_json=json.dumps({"description": None, **msg.media}) if msg.media else None,
             created_at=msg.date.isoformat(),
             origin=origin,
@@ -587,8 +590,7 @@ async def record_command_message(
         is_bot=False,
         role="user",
         visibility_scope=app.store.visibility_for(msg.chat_id),
-        # /setup takes no arguments, so anything typed after it may be a key: the transcript keeps only the command.
-        text="/setup" if _command_name(msg.text, app.bot_username) == "/setup" else msg.text,
+        text=_stored_text(msg, app.bot_username),
         media_json=json.dumps({"description": None, **msg.media}) if msg.media else None,
         created_at=msg.date.isoformat(),
         origin=origin,
@@ -910,7 +912,7 @@ async def handle_edited_message(app: App, message: Message) -> None:
             return
         before = await app.store.get_message(msg.chat_id, msg.msg_id) if msg.media else None
         edited = await app.store.record_message_edit(
-            msg.chat_id, msg.msg_id, _stored_text(msg), dom_was_online_and_read=False, media=msg.media,
+            msg.chat_id, msg.msg_id, _stored_text(msg, app.bot_username), dom_was_online_and_read=False, media=msg.media,
         )
         if edited is None:
             decision = await gate.decide(app.store, msg, app.owner_id)
