@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import shutil
 import sqlite3
@@ -40,9 +41,18 @@ def pytest_runtest_protocol(item, nextitem):
             timer.cancel()
 
 
-# Files whose tests are slow and share nothing: their tests go to any free worker, one by one. Every other file stays on one
-# worker (`--dist loadfile`), which would leave these running alone long after the rest.
-SPREAD = frozenset({"tests/test_plugin_acceptance.py"})
+_spec = importlib.util.spec_from_file_location("test_parts", Path(__file__).resolve().parent.parent / "scripts/test_parts.py")
+test_parts = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(test_parts)
+
+
+def pytest_configure(config):
+    """DOM_TEST_PART=2/10 runs one part of the tests (scripts/test_parts.py), as each of CI's machines does."""
+    if text := os.environ.get("DOM_TEST_PART"):
+        try:
+            config.pluginmanager.register(test_parts.Part(text), "dom-test-part")
+        except ValueError as exc:
+            raise pytest.UsageError(f"DOM_TEST_PART: {exc}") from None
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -54,7 +64,7 @@ def pytest_xdist_make_scheduler(config, log):
     class Scheduler(LoadFileScheduling):
         def _split_scope(self, nodeid: str) -> str:
             name = super()._split_scope(nodeid)
-            return nodeid if name in SPREAD else name
+            return nodeid if name in test_parts.SPREAD else name
 
     return Scheduler(config, log)
 

@@ -42,14 +42,14 @@ jobs:
       - run: uv run python scripts/check_docs_links.py
 
   tests:
-    name: tests (${{ matrix.part }}/4)
+    name: tests (${{ matrix.part }}/10)
     runs-on: ubuntu-latest
     # A hung test fails the job instead of holding it for GitHub's 6-hour limit.
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -82,11 +82,11 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      # Every test file is in exactly one part. Within a part, one worker per core (pyproject.toml addopts).
+      # Every test is in exactly one part (scripts/test_parts.py). Five workers on four cores: the browser tests mostly wait.
       - name: Run this part's tests
-        run: |
-          uv run python scripts/test_parts.py ${{ matrix.part }} 4 > "$RUNNER_TEMP/part.txt"
-          uv run pytest -q $(cat "$RUNNER_TEMP/part.txt")
+        env:
+          DOM_TEST_PART: ${{ matrix.part }}/10
+        run: uv run pytest -q -n 5 --no-loadscope-reorder --durations=15
 
   plugin-sandbox:
     runs-on: ubuntu-latest
