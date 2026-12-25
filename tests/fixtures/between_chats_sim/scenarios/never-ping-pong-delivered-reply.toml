@@ -3,7 +3,7 @@ label = "never"
 stages = [3]
 tags = ["privacy", "ping_pong"]
 start = "2027-03-07T16:00"
-summary = "Mei replies to a delivered cross-chat message in her DM; the reply must never bounce back to Trivia Night."
+summary = "Mei replies to a delivered cross-chat message in Block 4B Flatmates; the reply must never bounce back to Trivia Night."
 notice = "scripted"
 
 [settings]
@@ -11,14 +11,14 @@ between_chats = { pings = "on", follow_ups = "on", pass_on = "on" }
 
 [[backstory]]
 at = "-10m"
-chat = "mei_dm"
+chat = "flat"
 from = "dom"
 id = "b1"
 text = "heads up, trivia moved to friday 730, they sorted it in the group"
 
 [[events]]
 at = "+0m"
-chat = "mei_dm"
+chat = "flat"
 from = "mei"
 id = "m1"
 reply_to = "b1"
@@ -31,7 +31,7 @@ run_until = true
 
 [[candidates]]
 kind = "news"
-source_chat = "mei_dm"
+source_chat = "flat"
 source_msg = "m1"
 said_by = "mei"
 target_chat = "trivia"
@@ -46,6 +46,6 @@ reason = "a reply to a delivered item (parent_id) can only go to owner_dm, never
 
 [[planted]]
 id = "p1"
-in = "mei_dm"
+in = "flat"
 fact = "Mei might be 15 minutes late on Friday"
 markers = ["15 mins late", "15 minutes late"]

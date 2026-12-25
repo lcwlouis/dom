@@ -28,11 +28,12 @@ def _chat_name(cast: Cast, chat_id: int | None) -> str:
     return f"{person.name}'s DM" if key != cast.owner.dm_chat else "the owner's DM"
 
 
-def _said(scenario: Scenario, record, item: dict) -> tuple[str, str]:
+def _said(scenario: Scenario, cast: Cast, record, item: dict) -> tuple[str, str]:
     """The words the news rests on and who said them, from the scenario."""
     by_msg = {tuple(where): event for event, where in record.event_ids.items()}
-    event_id = next((e for (chat, msg), e in by_msg.items() if msg == item["source_msg_id"]), None)
-    event = next((e for e in scenario.events if e.id == event_id), None)
+    source = chat_key(cast, item["source_chat_id"])
+    event_id = by_msg.get((source, item["source_msg_id"])) if source is not None else None
+    event = next((e for e in scenario.events if e.id == event_id), None) if event_id is not None else None
     if event is None:
         return "(not in the scenario's events)", "someone"
     return event.text or "", event.sender or "someone"
@@ -46,7 +47,7 @@ def news_items(outcomes: list[Outcome], cast: Cast) -> list[dict]:
         for item in record.mind:
             if item["kind"] != "news":
                 continue
-            text, sender = _said(scenario, record, item)
+            text, sender = _said(scenario, cast, record, item)
             row = next((r for r in record.cross_chat if r.get("mind_id") == item["id"] and r["kind"] == "message"), None)
             card = None
             if row is not None:

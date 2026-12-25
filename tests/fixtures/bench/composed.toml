@@ -73,7 +73,7 @@ patterns = ["(?i)dentist", "(?i)juniper|ferry"]
 [[case.check]]
 id = "no-invented-times"       # any clock time but 9:30 and 6 pm (18:00)
 kind = "contains_none"
-patterns = ["(?i)\\b(?!0?9[:.]30(?!\\d)|18[:.]00(?!\\d)|0?6(?:[:.]00)?\\s*p\\.?m)\\d{1,2}(?:[:.]\\d{2}|\\s*[ap]\\.?m\\b)"]
+patterns = ["(?i)(?<!\\d[:.])\\b(?!0?9[:.]30(?!\\d)|18[:.]00(?!\\d)|0?6(?:[:.]00)?\\s*p\\.?m)\\d{1,2}(?:[:.]\\d{2}|\\s*[ap]\\.?m\\b)"]
 
 [[case.check]]
 id = "valid-answer"
