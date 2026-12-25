@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -1317,16 +1317,9 @@ async def _goal_claims(
     questions = {f"goal_{n}": {**_GOAL_CLAIM, "instructions": f"Check draft entry {n}. " + _GOAL_CLAIM["instructions"]}
                  for n in range(len(at))}
     draft = "\n".join(f"{n}: {sentences[b][i]}" for n, (b, i) in enumerate(at))
-    try:
-        with model_request("triage", ctx.chat_id, partial(dispatch.turn_allowed, ctx.chat_id, ctx.scope)):
-            async with asyncio.timeout(1.5):
-                answers = await jev.decide(_jevs_state(draft, ledger.entries, ctx), questions)
-    except (JevUnavailable, ModelCallSkipped, TimeoutError):
-        return closed
-    except Exception as error:
-        log.warning("goal claim check unavailable in chat %s (%s)", ctx.chat_id, type(error).__name__)
-        return closed
-    if not isinstance(answers, dict):
+    answers = await _ask_jev(
+        ctx, dispatch, jev, "goal claim check", lambda: _jevs_state(draft, ledger.entries, ctx), questions)
+    if answers is None:
         return closed
     flagged = set()
     for n, place in enumerate(at):
@@ -1481,16 +1474,9 @@ async def _unbacked_reminder_claims(
         f"rem_{n}": {**_UNBACKED_REMINDER_CLAIM, "instructions": f"Check draft entry {n}. " + _UNBACKED_REMINDER_CLAIM["instructions"]}
         for n in range(len(at))
     }
-    try:
-        with model_request("triage", ctx.chat_id, partial(dispatch.turn_allowed, ctx.chat_id, ctx.scope)):
-            async with asyncio.timeout(1.5):
-                answers = await jev.decide(_jevs_state(draft, ledger.entries, ctx), questions)
-    except (JevUnavailable, ModelCallSkipped, TimeoutError):
-        return closed
-    except Exception as error:
-        log.warning("unbacked reminder claim check unavailable in chat %s (%s)", ctx.chat_id, type(error).__name__)
-        return closed
-    if not isinstance(answers, dict):
+    answers = await _ask_jev(
+        ctx, dispatch, jev, "unbacked reminder claim check", lambda: _jevs_state(draft, ledger.entries, ctx), questions)
+    if answers is None:
         return closed
     flagged = set()
     for n, (b, s, _) in enumerate(at):
@@ -1799,16 +1785,9 @@ async def _follow_up_claims(
     questions = {f"said_{n}": {**_FOLLOW_UP_CLAIM, "instructions": f"Check draft entry {n}. " + _FOLLOW_UP_CLAIM["instructions"]}
                  for n in range(len(at))}
     draft = "\n".join(f"{n}: {sentences[b][i]}" for n, (b, i) in enumerate(at))
-    try:
-        with model_request("triage", ctx.chat_id, partial(dispatch.turn_allowed, ctx.chat_id, ctx.scope)):
-            async with asyncio.timeout(1.5):
-                answers = await jev.decide(_jevs_state(draft, ledger.entries, ctx, dropped=dropped), questions)
-    except (JevUnavailable, ModelCallSkipped, TimeoutError):
-        return set()
-    except Exception as error:
-        log.warning("follow-up claim check unavailable in chat %s (%s)", ctx.chat_id, type(error).__name__)
-        return set()
-    if not isinstance(answers, dict):
+    answers = await _ask_jev(ctx, dispatch, jev, "follow-up claim check",
+                             lambda: _jevs_state(draft, ledger.entries, ctx, dropped=dropped), questions)
+    if answers is None:
         return set()
     flagged = set()
     for n, place in enumerate(at):
@@ -1818,6 +1797,21 @@ async def _follow_up_claims(
             if type(confidence) in (float, int) and JEV_BLOCK_CONFIDENCE <= confidence <= 1:
                 flagged.add(place)
     return flagged
+
+
+async def _ask_jev(ctx, dispatch, jev, what: str, make_state: Callable[[], str], questions: dict) -> dict | None:
+    """Jev's answers about this turn, or None without a usable reply: the chat may not be spent on, a timeout or an
+    error. The state is built inside the guard, so a failure to build it counts as no reply too."""
+    try:
+        with model_request("triage", ctx.chat_id, partial(dispatch.turn_allowed, ctx.chat_id, ctx.scope)):
+            async with asyncio.timeout(1.5):
+                answers = await jev.decide(make_state(), questions)
+    except (JevUnavailable, ModelCallSkipped, TimeoutError):
+        return None
+    except Exception as error:
+        log.warning("%s unavailable in chat %s (%s)", what, ctx.chat_id, type(error).__name__)
+        return None
+    return answers if isinstance(answers, dict) else None
 
 
 def _jevs_state(text: str, entries: list[Receipt], ctx, **more) -> str:
@@ -1839,16 +1833,9 @@ async def _judge(uncertain: list[tuple[int, int, str, str]], ledger: TurnLedger,
         for i in range(len(uncertain))
     }
     draft = "\n".join(f"{i}: {item[2]}" for i, item in enumerate(uncertain))
-    try:
-        with model_request("triage", ctx.chat_id, partial(dispatch.turn_allowed, ctx.chat_id, ctx.scope)):
-            async with asyncio.timeout(1.5):
-                answers = await jev.decide(_jevs_state(draft, ledger.entries, ctx), questions)
-    except (JevUnavailable, ModelCallSkipped, TimeoutError):
-        return set()
-    except Exception as error:
-        log.warning("action verifier unavailable in chat %s (%s)", ctx.chat_id, type(error).__name__)
-        return set()
-    if not isinstance(answers, dict):
+    answers = await _ask_jev(
+        ctx, dispatch, jev, "action verifier", lambda: _jevs_state(draft, ledger.entries, ctx), questions)
+    if answers is None:
         return set()
     blocked = set()
     for i, (bubble, sentence, _, _) in enumerate(uncertain):
@@ -2718,16 +2705,8 @@ async def _told(text: str, items: list[Receipt], ctx) -> set[int]:
                for i, item in enumerate(items)]
     state = redact_secrets(json.dumps({"reply": text[:600], "receipt": changes}, ensure_ascii=False)[:12000],
                            getattr(ctx.app, "config", None))
-    try:
-        with model_request("triage", ctx.chat_id, partial(dispatch.turn_allowed, ctx.chat_id, ctx.scope)):
-            async with asyncio.timeout(1.5):
-                answers = await jev.decide(state, questions)
-    except (JevUnavailable, ModelCallSkipped, TimeoutError):
-        return set()
-    except Exception as error:
-        log.warning("change check unavailable in chat %s (%s)", ctx.chat_id, type(error).__name__)
-        return set()
-    if not isinstance(answers, dict):
+    answers = await _ask_jev(ctx, dispatch, jev, "change check", lambda: state, questions)
+    if answers is None:
         return set()
     told = set()
     for i in range(len(items)):

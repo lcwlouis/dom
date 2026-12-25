@@ -367,14 +367,6 @@ def clean_noticing_text(value: object, limit: int) -> str:
     return " ".join(stripped.split())[:limit]
 
 
-def _one_line_group_ok(text: str, group_texts: list[str], leaked_handles: set[str]) -> bool:
-    if not text or len(text) > MAX_GROUP_PARAPHRASE:
-        return False
-    if "\n" in text or "\r" in text:
-        return False
-    return group_safe(text, group_texts, leaked_handles)
-
-
 def group_safe(text: str, group_texts: list[str], leaked_handles: set[str]) -> bool:
     """No chat tag, raw tag, group line said verbatim or group-only handle in `text`."""
     if notes.chat_tagged(text) or _RAW_TAG_RE.search(text):
@@ -447,10 +439,8 @@ def validate_noticing_item(
         source_label = group_title or source_chat_id
     else:
         # memory / self_work / goal must not carry an unverified foreign chat pointer
-        if source_chat_id is not None:
-            if source_chat_id == str(owner_id):
-                pass
-            elif source_chat_id in approved_groups:
+        if source_chat_id is not None and source_chat_id != str(owner_id):
+            if source_chat_id in approved_groups:
                 source_kind = "group_paraphrase"
                 group_title, msg_ids = approved_groups[source_chat_id]
                 if source_msg_id is not None and source_msg_id not in msg_ids:
@@ -476,7 +466,7 @@ def validate_noticing_item(
     if contains_group_verbatim(title, group_texts) or contains_group_verbatim(body, group_texts):
         return None
     if source_kind == "group_paraphrase":
-        if not (_one_line_group_ok(title, group_texts, leaked_handles) and _one_line_group_ok(body, group_texts, leaked_handles)):
+        if not (group_safe(title, group_texts, leaked_handles) and group_safe(body, group_texts, leaked_handles)):
             return None
 
     payload = raw.get("action_payload")

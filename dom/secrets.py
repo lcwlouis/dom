@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import hmac
 import json
 import logging
 import os
@@ -652,15 +651,20 @@ class SecretRequests:
             for row in rows
         ]
 
+    async def _find(self, token: str | None, request_id: int | None) -> dict[str, Any] | None:
+        """The row a caller names: by its one-time token (matched on the stored hash) when one is given, else by id.
+        Whether it is still open is each caller's check."""
+        if token:
+            return await self.app.store.get_secret_request_by_hash(_hash_token(token))
+        if request_id is not None:
+            return await self.app.store.get_secret_request(request_id)
+        return None
+
     async def lookup(self, *, token: str | None = None, request_id: int | None = None) -> dict[str, Any] | None:
         """Inspect a pending secret request for the authenticated owner dashboard form."""
         await self.expire_pending()
         now = self._now().isoformat()
-        row = None
-        if token:
-            row = await self.app.store.get_secret_request_by_hash(_hash_token(token))
-        elif request_id is not None:
-            row = await self.app.store.get_secret_request(request_id)
+        row = await self._find(token, request_id)
         if row is None or row["status"] != "pending" or row["expires_at"] <= now:
             return None
         overwrites = False
@@ -693,13 +697,7 @@ class SecretRequests:
         app = self.app
         await self.expire_pending()
         now_iso = self._now().isoformat()
-        row = None
-        if token:
-            row = await app.store.get_secret_request_by_hash(_hash_token(token))
-            if row is not None and not hmac.compare_digest(row["token_hash"], _hash_token(token)):
-                row = None
-        elif request_id is not None:
-            row = await app.store.get_secret_request(request_id)
+        row = await self._find(token, request_id)
         if row is None or row["status"] != "pending" or row["expires_at"] <= now_iso:
             raise ValueError("This secret request has expired or was already used.")
 
@@ -770,11 +768,7 @@ class SecretRequests:
 
     async def cancel(self, *, token: str | None = None, request_id: int | None = None) -> bool:
         now_iso = self._now().isoformat()
-        row = None
-        if token:
-            row = await self.app.store.get_secret_request_by_hash(_hash_token(token))
-        elif request_id is not None:
-            row = await self.app.store.get_secret_request(request_id)
+        row = await self._find(token, request_id)
         if row is None or row["status"] != "pending":
             return False
         changed = await self.app.store.resolve_secret_request(row["id"], "cancelled", now_iso)

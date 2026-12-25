@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -98,7 +98,6 @@ class DeletionArchive:
     event_at: str
     rows: dict[str, Any]
     sources: list[Path]
-    _moved: list[tuple[Path, Path]] = field(default_factory=list)
 
     def _manifest_payload(self) -> dict[str, Any]:
         return {
@@ -133,29 +132,22 @@ class DeletionArchive:
                     continue
                 if src.is_symlink():
                     raise ValueError(f"Refusing to archive symlink: {src.name}")
-                dst = files_dir / str(idx)
-                os.replace(src, dst)
-                self._moved.append((src, dst))
+                os.replace(src, files_dir / str(idx))
         except BaseException:
-            self._restore_moved()
+            self._restore()
             raise
 
-    def _restore_moved(self) -> None:
-        for src, dst in reversed(self._moved):
-            if dst.exists() and not src.exists():
-                src.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(dst, src)
-        self._moved.clear()
-
-    def rollback(self) -> None:
-        """Move any archived files back to their original paths and remove this pending archive."""
-        self._restore_moved()
-        # Also restore anything recorded in sources that ended up on disk (e.g. if called twice).
-        for idx, src in enumerate(self.sources):
+    def _restore(self) -> None:
+        """Move every archived file whose source path is empty back there."""
+        for idx, src in reversed(list(enumerate(self.sources))):
             dst = self.folder / "files" / str(idx)
             if dst.exists() and not src.exists():
                 src.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(dst, src)
+
+    def rollback(self) -> None:
+        """Move any archived files back to their original paths and remove this pending archive."""
+        self._restore()  # it raises before anything is removed, so a file that can't go back stays archived
         shutil.rmtree(self.folder, ignore_errors=True)
 
     def commit(self) -> None:

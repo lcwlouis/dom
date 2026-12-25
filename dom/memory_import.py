@@ -27,7 +27,7 @@ from dom.agent import unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.home import LIMITS, content_version, has_room, limit_for
 from dom.jev import JevUnavailable
-from dom.memory import known
+from dom.memory import known, screen
 from dom.notice import send_notice, shorten
 from dom.proposals import MEMORY_FILES
 from dom.reminders import REPEATS
@@ -303,13 +303,6 @@ def _clean_bullet(raw: object) -> str:
 def _states_own_capability(bullet: str) -> bool:
     """Whether an imported line says what Dom himself can or cannot do. In an import "I" and "me" are the owner."""
     return states_own_capability(bullet, first_person=False)
-
-
-def _looks_secret(text: str) -> bool:
-    """Whether an imported line looks like a password or key (`dom.memory.screen`): never queued, never kept."""
-    from dom.memory import screen
-
-    return screen.looks_secret(text)
 
 
 def _line_key(line: str) -> str:
@@ -1759,7 +1752,7 @@ async def requeue_import(store, home, owner_id: int | None, timezone: str, *, ap
             kind = "staged"
         elif key in done:
             kind = "done"
-        elif _states_own_capability(fact["text"]) or _looks_secret(fact["text"]):
+        elif _states_own_capability(fact["text"]) or screen.looks_secret(fact["text"]):
             kind = "left_out"
         else:
             score = fact_match.best(fact["text"], lines)

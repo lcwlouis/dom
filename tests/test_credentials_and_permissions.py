@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import stat
 import struct
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -660,6 +661,39 @@ async def test_e101_request_secret_scope_guardrails_and_submission(make_app):
     c_req = await app.secret_requests.create(label="Cancel me", reason="never mind")
     await handle_callback(app, _owner_callback(f"sreq:cancel:{ref(app, 'k', c_req['request_id'])}"))
     assert await app.secret_requests.lookup(request_id=c_req["request_id"]) is None
+
+
+async def test_a_secret_request_is_found_only_by_its_own_token_or_id(make_app):
+    app = make_app()
+    now = app.dispatch.now()
+
+    async def stored(token: str, *, expires: datetime = now + SECRET_REQUEST_TTL) -> int:
+        return await app.store.create_secret_request(
+            label=token, reason="test", target="secret", target_key=token,
+            token_hash=hashlib.sha256(token.encode()).hexdigest(), created_at=now.isoformat(),
+            expires_at=expires.isoformat(),
+        )
+
+    old = await stored("old", expires=now - timedelta(minutes=1))
+    # Cancelling ignores expiry: the card can still be dismissed.
+    assert await app.secret_requests.cancel(request_id=old) is True
+    first, second = await stored("first"), await stored("second")
+    requests = app.secret_requests
+
+    assert (await requests.lookup(token="first"))["label"] == "first"
+    assert (await requests.lookup(request_id=second))["label"] == "second"
+    assert (await requests.lookup(token="", request_id=second))["label"] == "second"  # an empty token is no token
+    # A wrong token never falls through to the id beside it.
+    for by in ({"token": "wrong"}, {"token": "wrong", "request_id": first}, {"request_id": 0}, {}):
+        assert await requests.lookup(**by) is None
+        assert await requests.cancel(**by) is False
+        with pytest.raises(ValueError, match="expired or was already used"):
+            await requests.submit(value="never-saved", **by)
+    assert await app.secrets.get("owner_secret", "first") is None
+
+    assert (await requests.submit(token="first", value="saved-by-token"))["status"] == "set"
+    assert await requests.cancel(token="second") is True
+    assert await requests.lookup(request_id=first) is None and await requests.lookup(request_id=second) is None
 
 
 # ---- 6. Dashboard API (`/api/access/*`, `/api/secrets/request/*`, `/api/waiting`) ------------------------------
