@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import sys
+import tarfile
 import time
 from collections.abc import Awaitable, Callable, Collection
 from contextlib import contextmanager, nullcontext, suppress
@@ -20,7 +21,7 @@ import httpx
 
 from dom import projects, workspace
 from dom.config import Config, DesktopHost
-from dom.desktop import network, offline
+from dom.desktop import fonts, network, offline
 from dom.desktop.client import BROWSER_OPEN, GATEWAY_OPEN, SandboxClient, SandboxError
 
 Status = Literal["off", "stopped", "starting", "ready", "stopping", "error"]
@@ -432,6 +433,8 @@ class LocalSandbox:
         # Called whenever this container stops (explicit stop, idle stop, reset or close).
         self.on_stop: Callable[[], None] | None = None
         self._startup: Startup | None = None  # the cold start under way
+        self._image_key: str | None = None  # the image of the last start, for its font index (dom.desktop.fonts)
+        self._fonts_task: asyncio.Task | None = None  # one try for each run of Dom
 
     def status(self) -> Status:
         return self._status
@@ -762,8 +765,10 @@ class LocalSandbox:
     async def _start(self) -> None:
         settings = self.config.desktop
         self._stage("image")
-        if (await self._docker("image", "inspect", settings.image))[0]:
+        code, inspected = await self._docker("image", "inspect", settings.image)
+        if code:
             raise SandboxError("image not present")
+        self._image_key = fonts.image_key(inspected)
         await self._verify_firewall()
         self._stage("previous")
         if (state := await self._state()) is not None:
@@ -800,7 +805,8 @@ class LocalSandbox:
             *CAPABILITY_ARGS,
             "-e", "SANDBOX_API_KEY", "-e", "DISABLE_CODE_SERVER=true",
             "-e", "DISABLE_NODEJS_REPL=true", "-e", "DISABLE_MCP_BROWSER=true", "-e", "DISABLE_JUPYTER=true",
-            "-e", f"BROWSER_EXTRA_ARGS={BROWSER_ARGS}", *GATEWAY_MOUNTS, *BROWSER_POLICY_MOUNT, *profile_mount, *mount,
+            "-e", f"BROWSER_EXTRA_ARGS={BROWSER_ARGS}", *GATEWAY_MOUNTS, *BROWSER_POLICY_MOUNT,
+            *fonts.mount(self.config.home, self._image_key), *profile_mount, *mount,
             settings.image,
             env={"SANDBOX_API_KEY": key},  # keeps the key out of the process list
         )
@@ -908,9 +914,28 @@ class LocalSandbox:
             except SandboxError:
                 await asyncio.sleep(1)
 
+    def _keep_fonts(self) -> None:
+        """Make the image's font index after a desktop stopped, when nobody waits for one and the fonts it read may
+        still be in memory."""
+        if self._image_key is None or self._fonts_task is not None or fonts.mount(self.config.home, self._image_key):
+            return
+        self._fonts_task = asyncio.create_task(self._make_fonts(self._image_key))
+
+    async def _make_fonts(self, key: str) -> None:
+        try:
+            code, archive = await self._docker(*fonts.make_command(self.config.desktop.image, SECCOMP_PROFILE))
+            if code:
+                raise SandboxError(f"its container ended with {code}")
+            count = await asyncio.to_thread(fonts.keep, self.config.home, key, archive)
+        except (SandboxError, OSError, tarfile.TarError) as exc:
+            log.warning("could not keep the desktop's font index, so desktops start slower: %s", exc)
+        else:
+            log.info("kept the desktop's font index (%d files) for the next starts", count)
+
     async def stop(self) -> None:
         async with self._lock:
             await self._stop()
+            self._keep_fonts()
 
     async def stop_preparation(self, proposal_id: int) -> None:
         """Release a declined card's unused computer. A viewer touch or another start retires the claim."""
@@ -967,6 +992,7 @@ class LocalSandbox:
             if (self._status == "ready" and not self._users and not self.reserved()
                     and (reclaim or expired or now - self._last_use >= cutoff)):
                 await self._stop()
+                self._keep_fonts()
                 return True
             return False
 
@@ -982,6 +1008,9 @@ class LocalSandbox:
         if self._idle_task is not None:
             self._idle_task.cancel()
             await asyncio.gather(self._idle_task, return_exceptions=True)
+        if self._fonts_task is not None:
+            self._fonts_task.cancel()  # its container ends and removes itself
+            await asyncio.gather(self._fonts_task, return_exceptions=True)
         async with self._lock:
             if self._status in ("ready", "starting", "error"):
                 self._status = "stopping"
