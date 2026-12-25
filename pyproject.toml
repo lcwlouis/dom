@@ -62,7 +62,6 @@ dom = [
     "starter_home/*/*",
     "web/templates/*.html",
     "web/static/*",
-    "web/static/fonts/*",
     "web/static/login/*",
     "web/static/novnc/*",
     "web/static/novnc/**/*",
