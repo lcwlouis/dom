@@ -402,9 +402,6 @@ async def test_claude_is_started_with_its_tools_switched_off_in_the_session(make
     assert events(log, "start")[0]["claudeai_mcp"] == "false"  # and no claude.ai connectors
 
 
-# ---- routing: which roles, switched off by default --------------------------------------------------------------------
-
-
 async def test_codex_is_refused_before_it_starts_so_its_settings_never_reach_a_process(make_app, tmp_path):
     app = make_app()
     config, log = agent_config(app, tmp_path, name="codex")
@@ -412,6 +409,9 @@ async def test_codex_is_refused_before_it_starts_so_its_settings_never_reach_a_p
     with model_request("escalation", OWNER, allowed), pytest.raises(AcpError, match="its own sign-in"):
         await client.complete([{"role": "user", "content": "hi"}], [])
     assert not log.exists() and usage_rows(app) == []
+
+
+# ---- routing: which roles, switched off by default --------------------------------------------------------------------
 
 
 def role_config(tmp_path, **agents):
