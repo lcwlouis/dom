@@ -104,7 +104,6 @@
   const fromWorld = asked.get("from") === "world";
   function talk(about: SoulFile) {
     guard(() => {
-      fileTicket++;
       talkAbout = about;
       talking = true;
     });

@@ -256,6 +256,56 @@ test.describe("non-layered memory UI regressions (B079, B098, B099, B100, B102)"
     });
   }
 
+  for (const selection of ["USER.md", "Core memories"]) {
+    test(`L6: returning from Talk shows ${selection} when its read finishes`, async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("dom-look", "classic"));
+      const readStarted = deferred();
+      const releaseRead = deferred();
+      const core = selection === "Core memories";
+      const file = "private/USER.md";
+      const content = "The selected file finished loading";
+      const loading = core ? "Loading core memories…" : "Loading the file…";
+
+      await page.route(core ? "**/api/memory/core" : "**/api/memory/file?*", async (route) => {
+        if (!core && new URL(route.request().url()).searchParams.get("file") !== file) {
+          return route.continue();
+        }
+        readStarted.resolve();
+        await releaseRead.promise;
+        return route.fulfill({
+          headers: { "x-test-response": "read-during-talk" },
+          json: core ? { cap: 20, items: [] } : {
+            file, label: "About you", content, version: "v1", readonly: false, limit: 8000, entities: {},
+          },
+        });
+      });
+
+      await page.goto("/app/memory");
+      await expect(page.getByText("memory/MEMORY.md")).toBeVisible();
+      const files = page.getByRole("navigation", { name: "Memory files" });
+      const selected = files.getByRole("button", { name: selection, exact: true });
+      await selected.click();
+      await readStarted.promise;
+      const skeleton = page.getByRole("status").filter({ hasText: loading });
+      await expect(skeleton).toBeAttached();
+      const talk = "Talk to Dom about his soul and world";
+      await page.getByRole("button", { name: talk, exact: true }).click();
+      const conversation = page.getByRole("region", { name: talk });
+      await expect(conversation).toBeVisible();
+
+      releaseRead.resolve();
+      await expectHandled(page, "read-during-talk");
+      await conversation.getByRole("button", { name: "Files", exact: true }).click();
+
+      await expect(selected).toHaveAttribute("aria-current", "page");
+      await expect(skeleton).toHaveCount(0);
+      const loaded = core
+        ? page.getByText("No core memories yet")
+        : page.getByRole("tabpanel", { name: "Preview" }).getByText(content);
+      await expect(loaded).toBeVisible();
+    });
+  }
+
   for (const action of ["Unpin, keep the line", "Delete the line"]) {
     test(`B099: ${action} shows a read failure without sending a save`, async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("dom-look", "classic"));
