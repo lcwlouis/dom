@@ -89,11 +89,11 @@ jobs:
             exit 1
           fi
 
-  # The screens run on seven machines, three parts on each at once (a part keeps one of the four cores busy, and a fourth
-  # made them all slower), each against its own preview servers. With the CI workflow's jobs that is about the 20 machines
-  # GitHub runs at once, so little queues. The tests are dealt out one by one, since the slow ones sit together in the list.
-  # Each machine builds the dashboard itself, in seconds, so none waits for the build job. A release tag skips them: they
-  # passed on the release commit, and the build job proves the tag adds nothing but a build that matches it.
+  # The screens run on nine machines, two parts on each at once (a part keeps one of the four cores busy, and with three or
+  # four parts a machine, tests began to fail over their timing), each against its own preview servers. The tests are dealt
+  # out one by one, since the slow ones sit together in the list. Each machine builds the dashboard itself, in seconds, so
+  # none waits for the build job. A release tag skips them: they passed on the release commit, and the build job proves the
+  # tag adds nothing but a build that matches it.
   screens:
     needs: already-tested
     if: ${{ !cancelled() && needs.already-tested.outputs.same != 'true' && !startsWith(github.ref, 'refs/tags/') }}
@@ -102,8 +102,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7]
-    name: screens (${{ matrix.part }}/7)
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    name: screens (${{ matrix.part }}/9)
     defaults:
       run:
         working-directory: web
@@ -120,7 +120,7 @@ jobs:
           node-version-file: web/.nvmrc
           cache: npm
           cache-dependency-path: web/package-lock.json
-      # The first import compiles Dom and its packages, and six preview servers would all do it at once: it is done here, beside
+      # The first import compiles Dom and its packages, and four preview servers would all do it at once: it is done here, beside
       # the build.
       - name: Build the dashboard
         run: |
@@ -138,17 +138,14 @@ jobs:
         run: |
           npx playwright test --list | grep ' › ' > "$RUNNER_TEMP/screens.txt"
           screens() {
-            awk -v part="$1" 'NR % 21 == part' "$RUNNER_TEMP/screens.txt" > "$RUNNER_TEMP/part-$1.txt"
+            awk -v part="$1" 'NR % 18 == part' "$RUNNER_TEMP/screens.txt" > "$RUNNER_TEMP/part-$1.txt"
             DOM_PREVIEW_PORT=$2 npx playwright test --ignore-snapshots --test-list="$RUNNER_TEMP/part-$1.txt" \
               --output="$RUNNER_TEMP/results-$1"
           }
-          pids=()
-          for n in 1 2; do
-            screens $((PART - 1 + 7 * n)) $((8765 + 10 * n)) > "$RUNNER_TEMP/more-$n.log" 2>&1 &
-            pids+=($!)
-          done
+          screens $((PART + 8)) 8775 > "$RUNNER_TEMP/second.log" 2>&1 &
+          second=$!
           failed=0
           screens $((PART - 1)) 8765 || failed=1
-          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
-          cat "$RUNNER_TEMP"/more-*.log
+          wait "$second" || failed=1
+          cat "$RUNNER_TEMP/second.log"
           exit "$failed"
