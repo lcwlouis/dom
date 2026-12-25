@@ -35,10 +35,10 @@ from dom.onboarding.engine import SetupError
 from dom.onboarding.steps.credentials import TELEGRAM, prepare_home
 from dom.onboarding.steps.dashboard import default_port
 from dom.onboarding.steps.models import OPENROUTER
-from dom.web.app import SECURITY_HEADERS, loopback_hosts
+from dom.web.app import SECURITY_HEADERS, _serve, loopback_hosts
 from dom.web.auth import fetch_site_ok, same_origin
 from dom.web.login import MemorySessions, cookie_name, mint_code
-from dom.web.login_page import LOGIN_POSTS, PUBLIC_GETS, PUBLIC_POSTS, login_router, read_body
+from dom.web.login_page import LOGIN_POSTS, PUBLIC_GETS, PUBLIC_POSTS, login_router, read_json_object
 from dom.web.model_settings import is_json
 
 log = logging.getLogger("dom.web")
@@ -146,16 +146,6 @@ def create_setup_app(
     def ctx():
         return steps_web.context(home, "web_setup", running_pid, own_port=port)
 
-    async def body(request: Request) -> dict:
-        raw = await read_body(request, MAX_BODY)
-        try:
-            data = None if raw is None else ({} if not raw else json.loads(raw))
-        except ValueError:
-            data = None
-        if not isinstance(data, dict):
-            raise SetupError("Send a JSON object.")
-        return data
-
     @web.exception_handler(SetupError)
     async def refused(request: Request, error: SetupError):
         return JSONResponse({"detail": str(error)}, status_code=400)
@@ -166,13 +156,13 @@ def create_setup_app(
 
     @web.post(FIELDS)
     async def fields(request: Request) -> dict:
-        data = await body(request)
+        data = await read_json_object(request, MAX_BODY)
         # off the loop: a newly typed place is looked up on the network, once
         return await asyncio.to_thread(steps_web.fields_json, ctx(), data.get("step"), data.get("values", {}))
 
     @web.post(TEST)
     async def test(request: Request) -> dict:
-        data = await body(request)
+        data = await read_json_object(request, MAX_BODY)
         async with controller.busy:
             if controller.handover is not None:  # Start committed while this waited for the lock
                 return JSONResponse({"detail": STARTING}, status_code=409)
@@ -180,7 +170,7 @@ def create_setup_app(
 
     @web.post(APPLY)
     async def apply(request: Request) -> dict:
-        data = await body(request)
+        data = await read_json_object(request, MAX_BODY)
         async with controller.busy:
             if controller.handover is not None:  # Start committed while this waited for the lock
                 return JSONResponse({"detail": STARTING}, status_code=409)
@@ -274,13 +264,6 @@ def self_signed(address: str, folder: Path) -> tuple[Path, Path, str]:
 def _open(open_browser: Callable[[str], object], url: str) -> None:
     with contextlib.suppress(Exception):
         open_browser(url)
-
-
-async def _serve(server: uvicorn.Server, listener) -> None:
-    try:
-        await server.serve(sockets=[listener])
-    except SystemExit as exit_:  # uvicorn calls sys.exit when it fails to start; that must not end the process
-        raise RuntimeError(f"uvicorn exited with status {exit_.code}") from None
 
 
 async def run(

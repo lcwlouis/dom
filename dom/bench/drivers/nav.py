@@ -36,8 +36,6 @@ from dom.usage import provider_address
 if TYPE_CHECKING:
     from dom.bench.capture import Settings
 
-__all__ = ["PAIRS", "RecordingNavClient", "job_timeout", "nav_world", "run", "summary"]
-
 # The harness's fixture pairs the course runs (spec §6.3). The spec's `workflow`/`correct` is the workflow folder's
 # fixture with a `correct` variant that needs no owner at the screen: the download.
 PAIRS: tuple[tuple[str, str], ...] = (

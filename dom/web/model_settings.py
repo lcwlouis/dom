@@ -524,11 +524,6 @@ def _check_revision(current: Snapshot, revision: str) -> None:
         raise HTTPException(409, "Configuration changed. Reload settings and try again.")
 
 
-def chain(config: Config, role: SettingsRole) -> tuple[ProviderEndpoint, ...]:
-    """A role's saved endpoints in order; triage always has a primary (the starter default when unset)."""
-    return config.providers(role)
-
-
 def _dump_slot(role: SettingsRole, provider: ProviderEndpoint) -> dict:
     data = provider.model_dump(exclude_none=True, exclude={"fallbacks"})
     if role == "search" and search_provider_kind(provider) != "openrouter":
@@ -536,28 +531,24 @@ def _dump_slot(role: SettingsRole, provider: ProviderEndpoint) -> dict:
     return data
 
 
-def _kept_inputs(table) -> dict[tuple[str, str], tuple[str, ...]]:
-    """The `input` overrides in a role's saved table (and its fallbacks), by provider address and model: the
-    dashboard's forms don't carry them, so a save puts them back on the providers that stay."""
+def _kept(table) -> dict[tuple[str, str], dict]:
+    """The `input` and `stream_draft_page` overrides in a role's saved table (and its fallbacks), by provider address
+    and model: the dashboard's forms don't carry them, so a save puts them back on the providers that stay. A later
+    entry for the same provider wins, field by field."""
+    found: dict[tuple[str, str], dict] = {}
     if table is None:
-        return {}
-    found = {}
+        return found
     for entry in (table, *table.get("fallbacks", ())):
-        if entry.get("input") is not None and "base_url" in entry:
-            found[(str(entry["base_url"]), str(entry.get("model", "")))] = tuple(entry["input"])
-    return found
-
-
-def _kept_draft_page(table) -> dict[tuple[str, str], bool]:
-    """The `stream_draft_page` overrides in a role's saved table (and its fallbacks), by provider address and model:
-    the dashboard's forms don't carry them, so a save puts them back on the providers that stay."""
-    if table is None:
-        return {}
-    found = {}
-    for entry in (table, *table.get("fallbacks", ())):
-        value = entry.get("stream_draft_page")
-        if isinstance(value, bool) and "base_url" in entry:
-            found[(str(entry["base_url"]), str(entry.get("model", "")))] = value
+        if "base_url" not in entry:
+            continue
+        overrides = {}
+        if entry.get("input") is not None:
+            overrides["input"] = tuple(entry["input"])
+        if isinstance(entry.get("stream_draft_page"), bool):
+            overrides["stream_draft_page"] = entry["stream_draft_page"]
+        if overrides:
+            key = (str(entry["base_url"]), str(entry.get("model", "")))
+            found[key] = found.get(key, {}) | overrides
     return found
 
 
@@ -569,8 +560,7 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
         # after a write (it forgets a key it just inserted), so one view must never span two writes.
         return document["models"]
 
-    kept = _kept_inputs(models().get(role))
-    kept_draft_page = _kept_draft_page(models().get(role))
+    kept = _kept(models().get(role))
     legacy = [name for name in ("fallback", "chat_fallback") if name in models()]
     if legacy:
         # The backup chat role of earlier versions is read as chat's last fallbacks (fold_legacy_fallback), and any
@@ -580,8 +570,8 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
             models().pop(name)
         if role == "chat":
             for name in legacy:
-                kept = _kept_inputs(plain[name]) | kept
-                kept_draft_page = _kept_draft_page(plain[name]) | kept_draft_page
+                for key, overrides in _kept(plain[name]).items():
+                    kept[key] = overrides | kept.get(key, {})
         elif "chat" in plain:
             # Append the folded backups to chat's own table, so its comments and layout stay as the owner wrote them.
             added = fold_legacy_fallback(plain)["chat"]["fallbacks"][len(plain["chat"].get("fallbacks", ())):]
@@ -595,12 +585,8 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
             models()["chat"] = fold_legacy_fallback(plain)["chat"]
 
     def restore(slot: ProviderEndpoint) -> ProviderEndpoint:
-        key = (slot.base_url, slot.model)
-        updates = {}
-        if slot.input is None and key in kept:
-            updates["input"] = kept[key]
-        if slot.stream_draft_page is None and key in kept_draft_page:
-            updates["stream_draft_page"] = kept_draft_page[key]
+        overrides = kept.get((slot.base_url, slot.model), {})
+        updates = {field: value for field, value in overrides.items() if getattr(slot, field) is None}
         return slot.model_copy(update=updates) if updates else slot
 
     slots = [restore(slot) for slot in slots]
@@ -666,21 +652,30 @@ def _check_role_types(config: Config, role: SettingsRole, slots: list[ProviderEn
                                      f"{role} can't use. Pick a provider of the right type.")
 
 
-def _save(current: Snapshot, update: ModelUpdate) -> Snapshot:
-    """The settings with `update` applied, validated but not written."""
+def _submitted(current: Snapshot, update: ModelUpdate) -> list[ProviderEndpoint]:
+    """The chain the form sent, refused when it was filled in from settings that have changed since."""
     _check_revision(current, update.revision)
-    submitted = [*([update.primary] if update.primary else []), *update.fallbacks]
-    _check_role_types(current.config, update.role, submitted)
+    return [*([update.primary] if update.primary else []), *update.fallbacks]
+
+
+def _check_submitted_keys(config: Config, submitted: list[ProviderEndpoint]) -> None:
     try:
-        _check_keys(current.config, submitted)
+        _check_keys(config, submitted)
     except KeyPairing as exc:
         raise HTTPException(422, str(exc)) from None
+
+
+def _save(current: Snapshot, update: ModelUpdate) -> Snapshot:
+    """The settings with `update` applied, validated but not written."""
+    submitted = _submitted(current, update)
+    _check_role_types(current.config, update.role, submitted)
+    _check_submitted_keys(current.config, submitted)
     document = tomlkit.parse(current.text)
     set_role(document, update.role, submitted)
     saved = validated(current, document)
     # Starter defaults (e.g. OpenRouter search's default api_key_env) are filled in by validated();
     # re-check role types against the effective chain so an omitted key cannot land on a decisions provider.
-    _check_role_types(saved.config, update.role, list(chain(saved.config, update.role)))
+    _check_role_types(saved.config, update.role, list(saved.config.providers(update.role)))
     return saved
 
 
@@ -732,17 +727,13 @@ def _provider_view(config: Config, endpoint: ProviderEndpoint, *, role: str = ""
     variable = endpoint.api_key_env or None
     if variable and (not ENV_NAME.fullmatch(variable) or _looks_like_secret(variable)):
         variable = None
-    try:
-        key_set = bool(variable and config.secret(variable))
-    except (OSError, ValueError):
-        key_set = False
     search_kind = search_provider_kind(endpoint) if role == "search" else None
     info = PROVIDER_INFO[search_kind] if search_kind else None
     return ProviderView(
         base_url=url,
         model="" if _looks_like_secret(endpoint.model) else endpoint.model,
         api_key_env=variable,
-        key_set=key_set,
+        key_set=_key_set(config, variable),
         kind="local" if host and on_own_network(host) else "cloud",
         reasoning_effort=endpoint.reasoning_effort,
         stream_draft_page=endpoint.stream_draft_page,
@@ -755,20 +746,7 @@ def _provider_view(config: Config, endpoint: ProviderEndpoint, *, role: str = ""
 
 
 def _search_provider_infos() -> list[SearchProviderInfo]:
-    return [
-        SearchProviderInfo(
-            id=info.id,
-            label=info.label,
-            default_base_url=info.default_base_url,
-            default_api_key_env=info.default_api_key_env,
-            needs_model=info.needs_model,
-            needs_key=info.needs_key,
-            data_retention=info.data_retention,
-            policy_url=info.policy_url,
-            policy_label=info.policy_label,
-        )
-        for info in (PROVIDER_INFO[name] for name in SEARCH_PROVIDERS)
-    ]
+    return [SearchProviderInfo.model_validate(PROVIDER_INFO[name], from_attributes=True) for name in SEARCH_PROVIDERS]
 
 
 def slot_kind(role: SettingsRole, endpoint: ProviderEndpoint) -> tuple[ProviderKind, ProviderType]:
@@ -815,7 +793,7 @@ def same_url(a: str, b: str) -> bool:
 def _uses(config: Config) -> Iterator[tuple[SettingsRole | StudioChain, int, ProviderEndpoint | StudioFallback]]:
     """Every slot a provider can serve: each role's chain, then each studio backup chain."""
     for role in SETTINGS_ROLES:
-        for index, endpoint in enumerate(chain(config, role)):
+        for index, endpoint in enumerate(config.providers(role)):
             yield role, index, endpoint
     for studio_chain in STUDIO_CHAINS:
         for index, backup in enumerate(getattr(config.studio, f"{studio_chain}_fallbacks")):
@@ -887,7 +865,7 @@ def _settings(app: App, snapshot: Snapshot) -> ModelSettings:
     secrets = model_lists.secret_values(config)
     roles = {}
     for role in SETTINGS_ROLES:
-        primary, *fallbacks = chain(config, role) or (None,)
+        primary, *fallbacks = config.providers(role) or (None,)
         roles[role] = RoleView(
             primary=_provider_view(config, primary, role=role) if primary else None,
             fallbacks=[_provider_view(config, provider, role=role) for provider in fallbacks],
@@ -901,7 +879,7 @@ def _settings(app: App, snapshot: Snapshot) -> ModelSettings:
             for chain in STUDIO_CHAINS
         },
         search_providers=_search_provider_infos(),
-        restart_required=any(chain(config, role) != chain(app.config, role) for role in SETTINGS_ROLES),
+        restart_required=any(config.providers(role) != app.config.providers(role) for role in SETTINGS_ROLES),
     )
 
 
@@ -959,12 +937,8 @@ async def update_models(request: Request):
     app = owner_app(request)
     update = await _input(request, ModelUpdate)
     current = _snapshot(app.config.home)
-    _check_revision(current, update.revision)
-    submitted = [*([update.primary] if update.primary else []), *update.fallbacks]
-    try:
-        _check_keys(current.config, submitted)
-    except KeyPairing as exc:
-        raise HTTPException(422, str(exc)) from None
+    submitted = _submitted(current, update)
+    _check_submitted_keys(current.config, submitted)
     # An effort is checked against the provider's fetched list when it knows the model (D9).
     effort_failures = []
     secrets = model_lists.secret_values(current.config)  # the 422 below quotes upstream effort labels
@@ -985,10 +959,10 @@ async def update_models(request: Request):
     except (OSError, ValueError):
         raise HTTPException(409, "Could not save valid model settings. Check config.toml and its permissions.") from None
     # A slot already in the chain (at any position) was tested when it was added; a changed model or effort is tested.
-    existing = {_probe_tuple(update.role, provider) for provider in chain(current.config, update.role)}
+    existing = {_probe_tuple(update.role, provider) for provider in current.config.providers(update.role)}
     to_test = [
         (index, provider)
-        for index, provider in enumerate(chain(candidate.config, update.role))
+        for index, provider in enumerate(candidate.config.providers(update.role))
         if _probe_tuple(update.role, provider) not in existing
     ]
     if to_test:
@@ -1016,7 +990,7 @@ async def test_provider(request: Request) -> TestResult:
     test = await _input(request, ProviderTest)
     snapshot = _snapshot(app.config.home)
     _check_revision(snapshot, test.revision)
-    providers = chain(snapshot.config, test.role)
+    providers = snapshot.config.providers(test.role)
     if not providers and test.role == "escalation":
         providers = snapshot.config.providers("drafting")
     current = app.client.primary if isinstance(app.client, FallbackClient) else app.client
@@ -1150,12 +1124,6 @@ class PermissionView(BaseModel):
     needs: str | None = None
 
 
-class DesktopStepsView(BaseModel):
-    value: int
-    min: int = MIN_DESKTOP_STEPS
-    max: int = MAX_DESKTOP_STEPS
-
-
 class BoundedFloat(BaseModel):
     value: float
     min: float
@@ -1198,7 +1166,7 @@ class Permissions(BaseModel):
     revision: str
     items: list[PermissionView]
     actions: list[ActionLevelView] = []
-    desktop_steps: DesktopStepsView
+    desktop_steps: BoundedInt
     profile_photo_every_days: Literal[1, 7, 14, 30]
     reply_controls: ReplyControlsView
     jobs_limits: JobsLimitsView
@@ -1341,7 +1309,7 @@ def _permissions(snapshot: Snapshot, actions: Sequence[dict] = ()) -> Permission
         ))
     return Permissions(
         revision=snapshot.revision, items=items, actions=[ActionLevelView(**action) for action in actions],
-        desktop_steps=DesktopStepsView(value=config.desktop.max_steps),
+        desktop_steps=BoundedInt(value=config.desktop.max_steps, min=MIN_DESKTOP_STEPS, max=MAX_DESKTOP_STEPS),
         profile_photo_every_days=config.studio.profile_photo_every_days,
         reply_controls=ReplyControlsView(
             triage_confidence=BoundedFloat(
@@ -1491,50 +1459,35 @@ async def _save_now(
     return await asyncio.shield(asyncio.ensure_future(run()))
 
 
-@router.post(PROFILE_INTERVAL_PATH)
-async def update_profile_interval(request: Request) -> Permissions:
-    """How often the profile photo may change at most. The next sync reads it, so a save applies at once."""
-    app = owner_app(request)
-    update = await _input(request, ProfileIntervalUpdate)
-    saved = await _save_now(app, update.revision, PROFILE_INTERVAL, update.days)
-    return await _view(app, saved)
+def _choice_route(
+    name: str, path: str, form: type[BaseModel], setting: tuple[str, ...], field: str, doc: str,
+) -> None:
+    """One POST that saves a single value from `form` to `setting` in config.toml."""
+
+    async def update_choice(request: Request) -> Permissions:
+        app = owner_app(request)
+        update = await _input(request, form)
+        saved = await _save_now(app, update.revision, setting, getattr(update, field))
+        return await _view(app, saved)
+
+    update_choice.__doc__ = doc
+    router.post(path, name=name)(update_choice)
 
 
-@router.post(PINGS_PATH)
-async def update_pings(request: Request) -> Permissions:
-    """Pings between chats: off, shadow or on (cross-chat initiative §5.5). Read on every use, so a save applies at once."""
-    app = owner_app(request)
-    update = await _input(request, PingsUpdate)
-    saved = await _save_now(app, update.revision, PINGS, update.pings)
-    return await _view(app, saved)
-
-
-@router.post(FOLLOW_UPS_PATH)
-async def update_follow_ups(request: Request) -> Permissions:
-    """Follow-ups between chats: off, shadow or on (cross-chat initiative §5.5). Read on every use, so a save applies at once."""
-    app = owner_app(request)
-    update = await _input(request, FollowUpsUpdate)
-    saved = await _save_now(app, update.revision, FOLLOW_UPS, update.follow_ups)
-    return await _view(app, saved)
-
-
-@router.post(PASS_ON_PATH)
-async def update_pass_on(request: Request) -> Permissions:
-    """Passing news between chats: off, shadow or on (cross-chat initiative §5.5). Read on every use, so a save applies at
-    once."""
-    app = owner_app(request)
-    update = await _input(request, PassOnUpdate)
-    saved = await _save_now(app, update.revision, PASS_ON, update.pass_on)
-    return await _view(app, saved)
-
-
-@router.post(DESKTOP_STEPS_PATH)
-async def update_desktop_steps(request: Request) -> Permissions:
-    """The step budget of the owner's desktop tasks. A task reads it when it starts, so a save applies to the next one."""
-    app = owner_app(request)
-    update = await _input(request, DesktopStepsUpdate)
-    saved = await _save_now(app, update.revision, DESKTOP_STEPS, update.max_steps)
-    return await _view(app, saved)
+_choice_route("update_profile_interval", PROFILE_INTERVAL_PATH, ProfileIntervalUpdate, PROFILE_INTERVAL, "days",
+              "How often the profile photo may change at most. The next sync reads it, so a save applies at once.")
+_choice_route("update_pings", PINGS_PATH, PingsUpdate, PINGS, "pings",
+              "Pings between chats: off, shadow or on (cross-chat initiative §5.5). Read on every use, so a save applies "
+              "at once.")
+_choice_route("update_follow_ups", FOLLOW_UPS_PATH, FollowUpsUpdate, FOLLOW_UPS, "follow_ups",
+              "Follow-ups between chats: off, shadow or on (cross-chat initiative §5.5). Read on every use, so a save "
+              "applies at once.")
+_choice_route("update_pass_on", PASS_ON_PATH, PassOnUpdate, PASS_ON, "pass_on",
+              "Passing news between chats: off, shadow or on (cross-chat initiative §5.5). Read on every use, so a save "
+              "applies at once.")
+_choice_route("update_desktop_steps", DESKTOP_STEPS_PATH, DesktopStepsUpdate, DESKTOP_STEPS, "max_steps",
+              "The step budget of the owner's desktop tasks. A task reads it when it starts, so a save applies to the "
+              "next one.")
 
 
 @router.post(REPLY_CONTROLS_PATH)
@@ -1573,6 +1526,14 @@ async def update_jobs_limits(request: Request) -> Permissions:
     return await _view(app, saved)
 
 
+def _edited(current: Snapshot, document: tomlkit.TOMLDocument, changes: dict) -> Snapshot:
+    """`document` with these values set, once it has validated as the home's config."""
+    for path, value in changes.items():
+        set_value(document, path, value)
+    text = tomlkit.dumps(document)
+    return Snapshot(validate_config(current.config.home, tomllib.loads(text)), text)
+
+
 async def save_values(
     app: App, revision: str, changes: dict[tuple[str, ...], bool | int | float | str | None],
     live: Callable[[Config], dict], failure: str, env: dict[str, str | None] | None = None,
@@ -1588,10 +1549,7 @@ async def save_values(
         _check_revision(current, revision)
         document = tomlkit.parse(current.text)
         plain = prepare(document, changes) if prepare is not None else changes  # `prepare` takes the paths it owns
-        for path, value in plain.items():
-            set_value(document, path, value)
-        text = tomlkit.dumps(document)
-        saved = Snapshot(validate_config(current.config.home, tomllib.loads(text)), text)
+        saved = _edited(current, document, plain)
         if env:
             set_dotenv_many(current.config.home, env)
         _write(current, saved)
@@ -1620,11 +1578,8 @@ def _save_setting(
     if check is not None:
         check(current.config)
     document = tomlkit.parse(current.text)
-    for path, setting in changes.items():
-        set_value(document, path, setting)
-    text = tomlkit.dumps(document)
     try:
-        saved = Snapshot(validate_config(current.config.home, tomllib.loads(text)), text)
+        saved = _edited(current, document, changes)
         _write(current, saved)
     except (OSError, ValueError):
         raise HTTPException(409, "Could not save the setting. Check config.toml and its permissions.") from None
@@ -1660,14 +1615,23 @@ def _redact(text: str, key: str | None) -> str:
     return text
 
 
+def _spend_gate(app: App, provider: ProviderEndpoint, owner: int | None = None) -> Callable[[], Awaitable[bool]]:
+    """Whether a provider test may call its model now. A local endpoint costs nothing, so the spend cap never blocks
+    testing or saving it; `owner` also asks that owner's model budget first (the escalation route)."""
+    local = is_local_url(provider.base_url)
+
+    async def allowed() -> bool:
+        if owner is not None and not await app.dispatch.model_allowed(owner):
+            return False
+        return local or not await app.dispatch.usage.over_cap(app.config, app.bot, sleep=app.sleep)
+
+    return allowed
+
+
 async def _probe_search(
     app: App, http: httpx.AsyncClient, config: Config, provider: ProviderEndpoint, *, fallback: bool = False,
 ) -> TestResult:
-    local = is_local_url(provider.base_url)
-
-    async def allowed() -> bool:  # a local endpoint costs nothing, so the spend cap never blocks testing or saving it
-        return local or not await app.dispatch.usage.over_cap(app.config, app.bot, sleep=app.sleep)
-
+    allowed = _spend_gate(app, provider)
     kind = search_provider_kind(provider)
     start = monotonic()
     try:
@@ -1778,10 +1742,7 @@ def _decisions_refusal(response: httpx.Response) -> str:
 
 async def _probe_decisions(app: App, http: httpx.AsyncClient, config: Config, provider: ProviderEndpoint) -> TestResult:
     """A real Jev decisions request with one yes/no question, recorded as triage usage."""
-    local = is_local_url(provider.base_url)
-
-    async def allowed() -> bool:
-        return local or not await app.dispatch.usage.over_cap(app.config, app.bot, sleep=app.sleep)
+    allowed = _spend_gate(app, provider)
 
     start = monotonic()
     key = None
@@ -1851,13 +1812,8 @@ async def _probe(
         return await _probe_search(app, http, config, provider)
     if role == "embedding":
         return await _probe_embedding(app, http, config, provider)
-    local = is_local_url(provider.base_url)
     escalation_owner = app.owner_id if role == "escalation" else None
-
-    async def allowed() -> bool:  # a local endpoint costs nothing, so the spend cap never blocks testing or saving it
-        if escalation_owner is not None and not await app.dispatch.model_allowed(escalation_owner):
-            return False
-        return local or not await app.dispatch.usage.over_cap(app.config, app.bot, sleep=app.sleep)
+    allowed = _spend_gate(app, provider, escalation_owner)
 
     start = monotonic()
     try:
@@ -1922,10 +1878,7 @@ async def _probe(
 
 async def _probe_embedding(app: App, http: httpx.AsyncClient, config: Config, provider: ProviderEndpoint) -> TestResult:
     """Embed one short text: the same request the knowledge index makes, recorded in usage like it."""
-    local = is_local_url(provider.base_url)
-
-    async def allowed() -> bool:  # a local endpoint costs nothing, so the spend cap never blocks testing it
-        return local or not await app.dispatch.usage.over_cap(app.config, app.bot, sleep=app.sleep)
+    allowed = _spend_gate(app, provider)
 
     start = monotonic()
     key: str | None = None

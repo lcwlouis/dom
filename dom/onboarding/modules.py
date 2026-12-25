@@ -5,8 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from dom import doctor
-from dom.config import Config
-from dom.onboarding.engine import Context, Step, Tier
+from dom.onboarding.engine import Context, SetupStep, Tier
 from dom.onboarding.steps.basics import BASICS, PERSONA, SLEEP, SPEND
 from dom.onboarding.steps.credentials import TELEGRAM
 from dom.onboarding.steps.dashboard import DASHBOARD
@@ -21,19 +20,15 @@ class Module:
     id: str
     title: str
     tier: Tier
-    steps: tuple[Step, ...] = ()
+    steps: tuple[SetupStep, ...] = ()
     check_ids: tuple[str, ...] = ()
     card_href: str = ""
     doc_anchor: str = ""
-    platforms: frozenset[str] = frozenset()
     host_command: str = ""
 
     @property
     def command(self) -> str:
         return self.host_command or (f"dom setup <home> {self.id}" if self.steps else "")
-
-    def available(self, config: Config) -> bool:
-        return True
 
     def configured(self, ctx: Context) -> bool:
         if self.steps:
@@ -59,12 +54,7 @@ class Module:
 
 
 def module_status(module: Module, ctx: Context, checks: list[doctor.Check]) -> str:
-    """`done`, `attention` (a failing check, or a warning on a module that is set up), `not_set_up`, `unavailable`
-    (not on this platform) or `hidden` (the feature isn't in this release)."""
-    if not module.available(ctx.config):
-        return "hidden"
-    if module.platforms and ctx.platform not in module.platforms:
-        return "unavailable"
+    """`done`, `attention` (a failing check, or a warning on a module that is set up) or `not_set_up`."""
     ready = module.configured(ctx)
     attention = any(
         check.module == module.id and (check.status == "fail" or (ready and check.status == "warn")) for check in checks

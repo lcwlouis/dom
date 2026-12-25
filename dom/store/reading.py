@@ -763,14 +763,10 @@ class ReadingMixin:
 
     async def event_days(self, since: str, *, cancelled: bool = True) -> list[dict[str, Any]]:
         """Event days from the ISO date `since` on, soonest first."""
-        def read() -> list[dict[str, Any]]:
-            rows = self._conn.execute(
-                "SELECT id, day, title, multiplier, declared_at, cancelled_at FROM event_days WHERE day >= ? "
-                + ("" if cancelled else "AND cancelled_at IS NULL ") + "ORDER BY day, id", (since,),
-            ).fetchall()
-            return [dict(row) for row in rows]
-
-        return await self._run(read)
+        return await self._all(
+            "SELECT id, day, title, multiplier, declared_at, cancelled_at FROM event_days WHERE day >= ? "
+            + ("" if cancelled else "AND cancelled_at IS NULL ") + "ORDER BY day, id", (since,),
+        )
 
     async def cancel_event_day(self, event_id: int, now: datetime) -> bool:
         def write() -> bool:

@@ -1,22 +1,26 @@
-"""Trusted local picker, confirmation grants and legacy file storage."""
+"""Trusted local picker, confirmation grants, the refused upload routes and retention of files stored before."""
 
+import asyncio
 import base64
-import io
 import json
 import os
+import socket
+import sys
 import time
 import tarfile
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
-from PIL import Image
+import uvicorn
 
 from dom.backup import backup
 from dom.plugins import pages, uploads
 from dom.plugins.manifest import Manifest
 from dom.web import plugin_pages
 from test_plugin_acceptance import working_browser
-from test_plugin_pages_send import jpeg_with_gps, pdf, png
+from test_plugin_pages_send import png
 from test_plugin_pages_serve import FILES, MANIFEST, ORIGIN, approved, client
 from test_plugin_pages_share import FRIEND, GROUP, init_data, opened_share, shared, sharing, state_for
 
@@ -35,166 +39,141 @@ def upload(http, config, data: bytes):
     return post(http, config, "/api/upload", {"data": base64.b64encode(data).decode()})
 
 
-async def page_in_groups(make_app, monkeypatch, manifest=UPLOADING, *, legacy=False):
+UPLOAD_ROUTES = ("/api/upload", "/api/uploads", "/api/upload/get", "/api/upload/delete")
+NO_UPLOADS = {"ok": False, "error": "This page takes no uploads."}
+EXPIRED = {"ok": False, "error": "This page has expired. Open it again."}
+BUSY = {"ok": False, "error": "Too many calls. Wait a minute."}
+
+
+def stored(app):
+    folder = app.home.root / uploads.FOLDER
+    return sorted(path.name for path in folder.rglob("*") if path.is_file())
+
+
+async def kept_from_before(app, upload_id, *, chat=GROUP, kind="png", age=timedelta()):
+    """A row and file as the old upload routes left them: nothing adds one any more."""
+    at = (datetime.now(timezone.utc) - age).isoformat()
+    await app.store._run(lambda: app.store._conn.execute(
+        "INSERT INTO plugin_uploads (id, plugin, chat_id, viewer, kind, size, created_at) "
+        "VALUES (?, 'tally', ?, 'viewer', ?, 4, ?)", (upload_id, str(chat), kind, at)))
+    path = app.home.root / uploads.FOLDER / "tally" / str(chat) / (upload_id + uploads.SUFFIXES[kind])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"data")
+    return path
+
+
+async def page_in_groups(make_app, monkeypatch, manifest=UPLOADING):
     app = make_app()
     members, _ = sharing(app)
     members[GROUP].add(SECOND)
     members[OTHER] = {FRIEND}
     await approved(app, monkeypatch, manifest, FILES if manifest == MANIFEST else TEMPLATE_FILES)
     state, clock = state_for(app)
-    if legacy:
-        # Reconstruct an old, pre-template session solely to exercise legacy file retention and cleanup.
-        original = state.open
-
-        async def old_session(ticket):
-            shell, session = await original(ticket)
-            session.template = False
-            return shell, session
-
-        monkeypatch.setattr(state, "open", old_session)
     group = await shared(app, state)
     other = await shared(app, state, chat_id=OTHER)
     return app, state, group, other, clock
 
 
-async def test_a_viewer_uploads_a_photo_without_its_metadata_and_the_page_shows_it(make_app, monkeypatch):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
+@pytest.mark.parametrize("manifest", [UPLOADING, MANIFEST], ids=["template", "framed"])
+async def test_no_page_takes_or_gives_an_upload(make_app, monkeypatch, manifest):
+    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, manifest)
+    await kept_from_before(app, "a" * 22)
     async with client(state) as http:
         shell, config = await opened_share(http, init_data(group, FRIEND))
-        assert config["uploads"] is True and 'type="file"' in shell.text
-        answer = await upload(http, config, jpeg_with_gps())
-        assert answer.status_code == 200
-        item = answer.json()["upload"]
-        assert item["kind"] == "jpeg" and item["mine"] is True and set(item) == {"id", "kind", "mine", "at"}
-        shown = (await post(http, config, "/api/upload/get", {"id": item["id"]})).json()
-        assert shown["ok"] is True and shown["data"].startswith("data:image/jpeg;base64,")
-        image = Image.open(io.BytesIO(base64.b64decode(shown["data"].split(",", 1)[1])))
-        assert image.size == (40, 30) and not image.getexif() and "exif" not in image.info
-    stored = list((app.home.root / uploads.FOLDER).rglob("*.jpg"))
-    assert len(stored) == 1 and b"PhoneMaker" not in stored[0].read_bytes()
+        if manifest == MANIFEST:
+            assert "uploads" not in config and 'type="file"' not in shell.text
+        for path in UPLOAD_ROUTES:
+            for body in ({"data": base64.b64encode(png()).decode()}, {"id": "a" * 22}, {}):
+                answer = await post(http, config, path, body)
+                assert (answer.status_code, answer.json()) == (403, NO_UPLOADS)
+        gone = await http.get("/d/" + "a" * 32)
+        assert gone.status_code == 404 and not gone.content and gone.headers["cache-control"] == "no-store"
+        for path in (*UPLOAD_ROUTES, "/d/" + "a" * 32):  # the wrong method, as before
+            assert (await http.request("PUT", path)).status_code == 405
+    assert stored(app) == ["a" * 22 + ".png"]
+    assert await app.store.plugin_upload_ids() == {"a" * 22}
 
 
-async def test_uploads_are_seen_only_by_that_plugins_page_in_that_chat(make_app, monkeypatch):
-    app, state, group, other, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
-    async with client(state) as http:
-        _, mine = await opened_share(http, init_data(group, FRIEND))
-        _, second = await opened_share(http, init_data(group, SECOND))
-        _, elsewhere = await opened_share(http, init_data(other, FRIEND, chat_instance="other"))
-        item = (await upload(http, mine, png())).json()["upload"]
-        listed = (await post(http, second, "/api/uploads", {})).json()["uploads"]
-        assert [(row["id"], row["mine"]) for row in listed] == [(item["id"], False)]
-        assert (await post(http, elsewhere, "/api/uploads", {})).json()["uploads"] == []
-        assert (await post(http, elsewhere, "/api/upload/get", {"id": item["id"]})).status_code == 404
-        # Only the uploader deletes their own.
-        assert (await post(http, second, "/api/upload/delete", {"id": item["id"]})).status_code == 404
-        assert (await post(http, elsewhere, "/api/upload/delete", {"id": item["id"]})).status_code == 404
-        assert (await post(http, mine, "/api/upload/delete", {"id": item["id"]})).json() == {"ok": True}
-        assert (await post(http, second, "/api/uploads", {})).json()["uploads"] == []
-    assert list((app.home.root / uploads.FOLDER).rglob("*.png")) == []
-
-
-async def test_a_pdf_downloads_once_as_an_attachment(make_app, monkeypatch):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
+async def test_upload_routes_keep_their_session_size_and_origin_guards(make_app, monkeypatch):
+    _, state, group, _, clock = await page_in_groups(make_app, monkeypatch)
     async with client(state) as http:
         _, config = await opened_share(http, init_data(group, FRIEND))
-        item = (await upload(http, config, pdf("Menu"))).json()["upload"]
-        assert item["kind"] == "pdf"
-        link = (await post(http, config, "/api/upload/get", {"id": item["id"]})).json()["link"]
-        assert link.startswith("/d/")
-        answer = await http.get(link)
-        assert answer.status_code == 200 and answer.content.startswith(b"%PDF-")
-        assert answer.headers["content-type"] == "application/pdf"
-        assert answer.headers["content-disposition"].startswith("attachment")
-        assert answer.headers["content-security-policy"].startswith("sandbox")
-        assert (await http.get(link)).status_code == 404
+        for path in UPLOAD_ROUTES:
+            answer = await post(http, {"headers": {"X-Dom-Session": "made-up"}}, path, {})
+            assert (answer.status_code, answer.json()) == (404, EXPIRED)
+            headers = {"Content-Type": "application/json", "Origin": ORIGIN, **config["headers"]}
+            for changed, content, status in (({"Origin": "https://elsewhere.example"}, "{}", 403),
+                                             ({"Content-Type": "text/plain"}, "{}", 415),
+                                             ({}, "nope", 400), ({}, "[]", 400), ({}, "", 413)):
+                answer = await http.post(path, content=content, headers={**headers, **changed})
+                assert (answer.status_code, answer.content) == (status, b""), (path, changed, content)
+            limit = plugin_pages.UPLOAD_BODY_BYTES if path == "/api/upload" else plugin_pages.CALL_BODY_BYTES
+            fits = {"data": "x" * (limit - len(json.dumps({"data": ""})))}
+            assert (await post(http, config, path, fits)).status_code == 403, path
+            assert (await post(http, config, path, {"data": fits["data"] + "x"})).status_code == 413, path
+        clock[0] += plugin_pages.SESSION_SECONDS
+        assert (await post(http, config, "/api/uploads", {})).status_code == 404
 
 
-@pytest.mark.parametrize("data", [b"GIF89a....", b"%PDF-1.4 broken", b"plain text", png((5000, 10))[:100]])
-async def test_files_are_checked_by_content(make_app, monkeypatch, data):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
+async def test_upload_routes_keep_their_names_and_limits_behind_a_root_path(make_app, monkeypatch):
+    _, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
     async with client(state) as http:
         _, config = await opened_share(http, init_data(group, FRIEND))
-        assert (await upload(http, config, data)).status_code == 415
-    assert not (app.home.root / uploads.FOLDER).exists() or not list((app.home.root / uploads.FOLDER).rglob("*.*"))
+    web = plugin_pages.create_pages_app(state)
+    proxied = httpx.ASGITransport(app=web, root_path="/pages")
+    async with httpx.AsyncClient(transport=proxied, base_url=ORIGIN) as http:
+        body = {"data": "x" * plugin_pages.CALL_BODY_BYTES}  # over the small limit, within /api/upload's
+        for path, status in zip(UPLOAD_ROUTES, (403, 413, 413, 413)):
+            assert (await post(http, config, "/pages" + path, body)).status_code == status, path
+    names = ("upload", "list_uploads", "get_upload", "delete_upload")
+    assert tuple(web.url_path_for(name) for name in names) == UPLOAD_ROUTES
 
 
-async def test_big_images_are_scaled_to_4096_and_webp_is_kept(make_app, monkeypatch):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
-    out = io.BytesIO()
-    Image.new("RGB", (6000, 100), (1, 2, 3)).save(out, "PNG")
-    webp = io.BytesIO()
-    Image.new("RGB", (20, 20), (9, 9, 9)).save(webp, "WEBP")
+async def test_refused_uploads_count_against_the_pages_call_limit(make_app, monkeypatch):
+    _, state, group, _, _ = await page_in_groups(make_app, monkeypatch)
     async with client(state) as http:
         _, config = await opened_share(http, init_data(group, FRIEND))
-        big = (await upload(http, config, out.getvalue())).json()["upload"]
-        shown = (await post(http, config, "/api/upload/get", {"id": big["id"]})).json()["data"]
-        assert Image.open(io.BytesIO(base64.b64decode(shown.split(",", 1)[1]))).size[0] == 4096
-        assert (await upload(http, config, webp.getvalue())).json()["upload"]["kind"] == "webp"
+        for count in range(plugin_pages.CALLS_PER_MINUTE):
+            assert (await post(http, config, UPLOAD_ROUTES[count % 4], {})).status_code == 403
+        for path in (*UPLOAD_ROUTES, "/api/call"):
+            answer = await post(http, config, path, {"tool": "count", "args": {}} if path == "/api/call" else {})
+            assert (answer.status_code, answer.json()) == (429, BUSY)
 
 
-async def test_a_chat_holds_ten_mb_and_a_viewer_five_uploads_an_hour(make_app, monkeypatch):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
-    monkeypatch.setattr(uploads, "CHAT_BYTES", 300)
-    async with client(state) as http:
-        _, config = await opened_share(http, init_data(group, FRIEND))
-        _, second = await opened_share(http, init_data(group, SECOND))
-        for _ in range(plugin_pages.UPLOADS_PER_VIEWER):
-            answer = await upload(http, second, png())
-            if answer.status_code != 200:
-                break
-        assert answer.status_code == 413 and "full" in answer.json()["error"]
-        await post(http, second, "/api/upload/delete", {"id": (await post(http, second, "/api/uploads", {})).json()[
-            "uploads"][0]["id"]})
-        monkeypatch.setattr(uploads, "CHAT_BYTES", 10 * 1024 * 1024)
-        for _ in range(plugin_pages.UPLOADS_PER_VIEWER):
-            assert (await upload(http, config, png())).status_code == 200
-        assert (await upload(http, config, png())).status_code == 429
-
-
-async def test_a_page_without_uploads_takes_none(make_app, monkeypatch):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, MANIFEST)
-    async with client(state) as http:
-        shell, config = await opened_share(http, init_data(group, FRIEND))
-        assert "uploads" not in config and 'type="file"' not in shell.text
-        assert (await upload(http, config, png())).status_code == 403
-        assert (await post(http, config, "/api/uploads", {})).status_code == 403
-
-
-async def test_uploads_expire_after_thirty_days(make_app, monkeypatch):
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
-    async with client(state) as http:
-        _, config = await opened_share(http, init_data(group, FRIEND))
-        item = (await upload(http, config, png())).json()["upload"]
-        old = (datetime.now(timezone.utc) - timedelta(days=uploads.KEEP_DAYS, minutes=1)).isoformat()
-        await app.store._run(lambda: app.store._conn.execute(
-            "UPDATE plugin_uploads SET created_at = ? WHERE id = ?", (old, item["id"])))
-        assert (await post(http, config, "/api/uploads", {})).json()["uploads"] == []
-    assert list((app.home.root / uploads.FOLDER).rglob("*.png")) == []
+async def test_uploads_expire_after_thirty_days_even_with_pages_off(make_app):
+    app = make_app()
+    assert not app.config.plugins.pages.enabled
+    row = await app.store.stage_plugins([("tally", "0" * 64, "{}")])
+    assert row
+    old = await kept_from_before(app, "old", age=timedelta(days=uploads.KEEP_DAYS, minutes=1))
+    new = await kept_from_before(app, "new", age=timedelta(days=uploads.KEEP_DAYS - 1))
+    async with plugin_pages.serving_pages(app):
+        async with asyncio.timeout(10):
+            while old.exists():
+                await asyncio.sleep(0.01)
+    assert new.exists() and await app.store.plugin_upload_ids() == {"new"}
 
 
 async def test_deleting_or_wiping_the_plugin_removes_its_uploads_and_backups_never_hold_them(make_app, monkeypatch,
                                                                                               tmp_path, browser):
     from test_plugin_tools import JSON
 
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
-    async with client(state) as http:
-        _, config = await opened_share(http, init_data(group, FRIEND))
-        await upload(http, config, png())
-        await upload(http, config, pdf("Menu"))
+    app, state, _, _, _ = await page_in_groups(make_app, monkeypatch)
+    await kept_from_before(app, "photo", kind="jpeg")
+    await kept_from_before(app, "menu", kind="pdf", chat=OTHER)
     archive = backup(app.home.root, destination=tmp_path / "backups")
     with tarfile.open(archive) as tar:
         assert not [name for name in tar.getnames() if name.startswith(uploads.FOLDER)]
     app.pages = state
     async with browser(app) as dashboard:
         listed = (await dashboard.get("/api/system/plugins")).json()
-        assert listed["plugins"][0]["uploads"] > 0
+        assert listed["plugins"][0]["uploads"] == 8
         wiped = await dashboard.post("/api/system/plugins/wipe-uploads", json={"name": "tally"}, headers=JSON)
         assert wiped.status_code == 200 and wiped.json()["plugins"][0]["uploads"] == 0
         assert wiped.json()["ok"] is True and wiped.json()["message"] == "Uploads wiped."  # the page's toast
     assert not (app.home.root / uploads.FOLDER / "tally").exists()
-    async with client(state) as http:
-        _, config = await opened_share(http, init_data(group, FRIEND))
-        await upload(http, config, png())
+    assert await app.store.plugin_upload_ids() == set()
+    await kept_from_before(app, "again")
     row = next(row for row in await app.store.list_plugins() if row["name"] == "tally")
     assert await app.plugins.delete("tally", row["hash"]) == "Deleted"
     assert not (app.home.root / uploads.FOLDER / "tally").exists()
@@ -210,45 +189,268 @@ def test_only_the_trusted_shell_has_a_picker():
 
 
 async def test_forgetting_a_chat_takes_its_uploads_and_the_sweep_removes_files_with_no_row(make_app, monkeypatch):
-    app, state, group, other, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
-    async with client(state) as http:
-        _, here = await opened_share(http, init_data(group, FRIEND))
-        _, there = await opened_share(http, init_data(other, FRIEND, chat_instance="other"))
-        await upload(http, here, png())
-        kept = (await upload(http, there, png())).json()["upload"]
+    app, _, _, _, _ = await page_in_groups(make_app, monkeypatch)
+    await kept_from_before(app, "gone")
+    await kept_from_before(app, "kept", chat=OTHER)
     await app.store.set_chat_auth_status(str(GROUP), "left")
     assert await app.store.forget_chat(GROUP)
-    assert await app.store.plugin_upload_ids() == {kept["id"]}
+    assert await app.store.plugin_upload_ids() == {"kept"}
     stray = app.home.root / uploads.FOLDER / "tally" / "5" / "stray.png"
     stray.parent.mkdir(parents=True)
     stray.write_bytes(b"x")
     old = time.time() - uploads.ORPHAN_SECONDS - 60
     for path in (app.home.root / uploads.FOLDER).rglob("*.png"):
         os.utime(path, (old, old))
-    fresh = stray.with_name("fresh.png")  # may be an upload whose row the sweep's list was read too early to see
+    fresh = stray.with_name("fresh.png")  # may have a row the sweep's list was read too early to see
     fresh.write_bytes(b"x")
     await uploads.sweep(app)
-    assert sorted(path.name for path in (app.home.root / uploads.FOLDER).rglob("*.png")) == sorted(
-        [kept["id"] + ".png", "fresh.png"])
+    assert stored(app) == ["fresh.png", "kept.png"]
 
 
-async def test_a_full_chat_refuses_before_decoding_and_a_pdf_upload_skips_its_text(make_app, monkeypatch):
-    from test_plugin_pages_send import bomb_pdf
+async def test_the_sweep_removes_only_what_an_interrupted_old_write_left_behind(make_app, tmp_path):
+    app = make_app()
+    await app.store.stage_plugins([("tally", "0" * 64, "{}")])
+    folder, outside = app.home.root / uploads.FOLDER, tmp_path / "outside"
+    chat = folder / "tally" / str(GROUP)
+    token = "Ab_-" + "c" * 18  # 22 characters, as secrets.token_urlsafe(16) made them
+    old = time.time() - uploads.ORPHAN_SECONDS - 60
 
-    from dom.plugins import page_media
+    def put(path, at=old):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+        os.utime(path, (at, at))
+        return path
 
-    app, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
-    decoded = []
-    real = page_media.prepare_upload
-    monkeypatch.setattr(page_media, "prepare_upload", lambda data: decoded.append(1) or real(data))
-    async with client(state) as http:
-        _, config = await opened_share(http, init_data(group, FRIEND))
-        began = time.monotonic()
-        assert (await upload(http, config, bomb_pdf())).status_code == 200  # text extraction would take minutes
-        assert time.monotonic() - began < 15
-        monkeypatch.setattr(uploads, "CHAT_BYTES", 10)
-        assert (await upload(http, config, png())).status_code == 413
-    assert len(decoded) == 1
+    live = await kept_from_before(app, token)
+    os.utime(live, (old, old))
+    left = [put(chat / f".{token}.{ext}.0123abcd") for ext in ("jpg", "png", "webp", "pdf")]
+    staged = f".{token}.png.deadbeef"
+    safe = [live, put(chat / f".{token}.png.a1b2c3d4", at=time.time() - uploads.ORPHAN_SECONDS + 60)]
+    safe += [put(chat / name) for name in (
+        ".DS_Store", f".{token}.png", f".{token[1:]}.png.deadbeef", f".x{token}.png.deadbeef",
+        f".{token}.gif.deadbeef", f".{token}.jpeg.deadbeef", f".{token}.png.deadbee", f".{token}.png.deadbeef0",
+        f".{token}.png.DEADBEEF", f".{token}.png.deadbeef.bak")]
+    safe += [put(folder / staged), put(folder / "tally" / staged), put(chat / "deeper" / staged)]  # not a chat's folder
+    safe += [put(outside / "target"), put(outside / "chat" / staged), put(outside / "chat" / "stray.png"),
+             put(outside / "plugin" / "5" / staged)]
+    link = chat / f".{token}.pdf.deadbeef"
+    link.symlink_to(outside / "target")
+    os.utime(link, (old, old), follow_symlinks=False)
+    (folder / "tally" / "5").symlink_to(outside / "chat")
+    (folder / "linked").symlink_to(outside / "plugin")
+
+    await uploads.sweep(app)
+
+    assert [path.name for path in left if path.exists()] == []
+    assert [path for path in safe if not path.exists()] == []
+    assert link.is_symlink()
+
+
+async def test_the_sweep_never_goes_through_a_symlinked_upload_root(make_app, tmp_path):
+    app = make_app()
+    chat = tmp_path / "outside" / "tally" / str(GROUP)
+    chat.mkdir(parents=True)
+    old = time.time() - uploads.ORPHAN_SECONDS - 60
+    files = [chat / f".{'c' * 22}.png.deadbeef", chat / "orphan.png"]
+    for path in files:
+        path.write_bytes(b"x")
+        os.utime(path, (old, old))
+    (app.home.root / uploads.FOLDER).symlink_to(tmp_path / "outside")
+
+    await uploads.sweep(app)
+
+    assert [path.name for path in files if not path.exists()] == []
+
+
+async def forgettable(make_app, monkeypatch):
+    app, _, _, _, _ = await page_in_groups(make_app, monkeypatch)
+    await app.store.set_chat_auth_status(str(GROUP), "left")
+    return app
+
+
+async def held_of(app, chat):
+    """What the store still has of a chat: (its row, its shares, every upload row's id)."""
+    count = lambda table: app.store._conn.execute(  # noqa: E731
+        f"SELECT COUNT(*) FROM {table} WHERE chat_id = ?", (str(chat),)).fetchone()[0]
+    return count("chats"), count("plugin_shares"), await app.store.plugin_upload_ids()
+
+
+@pytest.mark.parametrize("delete_history", [False, True])
+async def test_forgetting_a_chat_removes_its_recorded_files_through_a_linked_root(make_app, monkeypatch, tmp_path,
+                                                                                  delete_history):
+    app = await forgettable(make_app, monkeypatch)
+    (tmp_path / "outside").mkdir()
+    (app.home.root / uploads.FOLDER).symlink_to(tmp_path / "outside")
+    gone = await kept_from_before(app, "gone")
+    kept = await kept_from_before(app, "kept", chat=OTHER)
+    unrelated = gone.with_name("unrelated.png")
+    unrelated.write_bytes(b"x")
+
+    assert await app.store.forget_chat(GROUP, delete_history=delete_history)
+
+    assert not gone.exists()  # by the forget itself: no sweep goes through a linked root
+    old = time.time() - uploads.ORPHAN_SECONDS - 60
+    for path in (kept, unrelated):
+        os.utime(path, (old, old))
+    await uploads.sweep(app)
+    assert kept.exists() and unrelated.exists()
+    assert await held_of(app, GROUP) == (0, 0, {"kept"})
+
+
+@pytest.mark.parametrize("delete_history", [False, True])
+async def test_a_forget_that_cannot_remove_a_file_keeps_everything_to_try_again(make_app, monkeypatch, delete_history):
+    app = await forgettable(make_app, monkeypatch)
+    gone = await kept_from_before(app, "gone")
+    gone.unlink()
+    gone.mkdir()  # unlinking a folder raises OSError
+
+    with pytest.raises(OSError):
+        await app.store.forget_chat(GROUP, delete_history=delete_history)
+    assert await held_of(app, GROUP) == (1, 1, {"gone"})
+
+    gone.rmdir()
+    gone.write_bytes(b"data")
+    assert await app.store.forget_chat(GROUP, delete_history=delete_history)
+    assert not gone.exists() and await held_of(app, GROUP) == (0, 0, set())
+
+
+async def test_a_dangling_linked_root_stops_a_forget_only_while_the_chat_has_uploads(make_app, monkeypatch, tmp_path):
+    app = await forgettable(make_app, monkeypatch)
+    target, away = tmp_path / "mounted", tmp_path / "away"
+    target.mkdir()
+    (app.home.root / uploads.FOLDER).symlink_to(target)
+    gone = await kept_from_before(app, "gone")
+    target.rename(away)
+
+    with pytest.raises(FileNotFoundError):
+        await app.store.forget_chat(GROUP)
+    assert await held_of(app, GROUP) == (1, 1, {"gone"})
+
+    away.rename(target)
+    assert await app.store.forget_chat(GROUP)
+    assert not gone.exists() and await held_of(app, GROUP) == (0, 0, set())
+    target.rename(away)  # nothing recorded for the other chat: nothing to reach
+    await app.store.set_chat_auth_status(str(OTHER), "left")
+    assert await app.store.forget_chat(OTHER)
+
+
+@pytest.mark.parametrize("bad", ["../../../outside", "nested/outside"])
+async def test_a_forget_never_follows_a_recorded_name_out_of_its_folder(make_app, monkeypatch, bad):
+    app = await forgettable(make_app, monkeypatch)
+    good = await kept_from_before(app, "good")
+    (good.parent / "nested").mkdir()
+    outside = await kept_from_before(app, bad)
+
+    with pytest.raises(ValueError, match="upload path"):
+        await app.store.forget_chat(GROUP)
+
+    assert good.exists() and outside.exists()
+    assert await held_of(app, GROUP) == (1, 1, {"good", bad})
+
+
+async def test_a_sweep_that_fails_cannot_stop_a_forgotten_chats_traces_going(make_app, monkeypatch, browser):
+    from dom import tracer
+    from test_plugin_tools import JSON
+
+    app = await forgettable(make_app, monkeypatch)
+    gone = await kept_from_before(app, "gone")
+    traced = []
+
+    async def forget_stored(home, chats):
+        traced.extend(chats)
+
+    async def broken(app):
+        raise OSError("the sweep failed")
+
+    monkeypatch.setattr(tracer, "forget_stored", forget_stored)
+    monkeypatch.setattr(uploads, "sweep", broken)
+    async with browser(app) as dashboard:
+        answer = await dashboard.post("/api/chats/forget", headers=JSON,
+                                      json={"chat_id": GROUP, "delete_history": True, "confirm": True})
+    assert answer.status_code == 200
+    assert traced == [str(GROUP)] and not gone.exists()
+
+
+async def removed(app, how) -> bool:
+    """Expire, wipe or delete the plugin's uploads as Dom does: whether it went through."""
+    if how == "delete":
+        row = next(row for row in await app.store.list_plugins() if row["name"] == "tally")
+        answer = await app.plugins.delete("tally", row["hash"])
+        assert answer in ("Deleted", "Could not delete plugin.")
+        return answer == "Deleted"
+    try:
+        await (uploads.expire(app) if how == "expire" else uploads.wipe(app, "tally"))
+    except OSError:
+        return False
+    return True
+
+
+PAST = timedelta(days=uploads.KEEP_DAYS, minutes=1)
+REMOVALS = ["expire", "wipe", "delete"]
+
+
+@pytest.mark.parametrize("how", REMOVALS)
+async def test_uploads_behind_an_unreachable_linked_root_wait_for_it(make_app, monkeypatch, tmp_path, how):
+    app, _, _, _, _ = await page_in_groups(make_app, monkeypatch)
+    target, away = tmp_path / "mounted", tmp_path / "away"
+    target.mkdir()
+    (app.home.root / uploads.FOLDER).symlink_to(target)
+    gone = await kept_from_before(app, "gone", age=PAST)
+    unrelated = gone.with_name("unrelated.png")
+    unrelated.write_bytes(b"x")
+    target.rename(away)
+
+    assert not await removed(app, how)
+    assert await app.store.plugin_upload_ids() == {"gone"}
+    assert [plugin.manifest.name for plugin in await app.plugins.approved()] == ["tally"]
+
+    away.rename(target)
+    assert await removed(app, how)
+    assert not gone.exists() and unrelated.exists()  # only what was recorded goes through a link
+    assert await app.store.plugin_upload_ids() == set()
+
+
+@pytest.mark.parametrize("how", REMOVALS)
+async def test_an_upload_file_that_will_not_go_keeps_its_row_to_try_again(make_app, monkeypatch, how):
+    app, _, _, _, _ = await page_in_groups(make_app, monkeypatch)
+    stuck = await kept_from_before(app, "stuck", age=PAST)
+    stuck.unlink()
+    stuck.mkdir()  # unlinking a folder raises OSError
+
+    assert not await removed(app, how)
+    assert await app.store.plugin_upload_ids() == {"stuck"} and stuck.is_dir()
+    assert [plugin.manifest.name for plugin in await app.plugins.approved()] == ["tally"]
+
+    stuck.rmdir()
+    stuck.write_bytes(b"data")
+    assert await removed(app, how)
+    assert not stuck.exists() and await app.store.plugin_upload_ids() == set()
+
+
+async def test_a_stuck_expired_upload_holds_up_neither_the_others_nor_the_orphans(make_app):
+    app = make_app()
+    await app.store.stage_plugins([("tally", "0" * 64, "{}")])
+    stuck = await kept_from_before(app, "stuck", age=PAST + timedelta(days=1))  # the oldest: tried first
+    healthy = await kept_from_before(app, "healthy", age=PAST)
+    fresh = await kept_from_before(app, "fresh")
+    stuck.unlink()
+    stuck.mkdir()  # unlinking a folder raises OSError
+    old_orphan, new_orphan = healthy.with_name("old.png"), healthy.with_name("new.png")
+    old_orphan.write_bytes(b"x")
+    new_orphan.write_bytes(b"x")
+    old = time.time() - uploads.ORPHAN_SECONDS - 60
+    os.utime(old_orphan, (old, old))
+
+    with pytest.raises(OSError):
+        await uploads.sweep(app)
+    assert await app.store.plugin_upload_ids() == {"stuck", "fresh"}
+    assert stored(app) == ["fresh.png", "new.png"] and stuck.is_dir()
+
+    stuck.rmdir()
+    stuck.write_bytes(b"data")
+    await uploads.sweep(app)
+    assert await app.store.plugin_upload_ids() == {"fresh"}
+    assert stored(app) == ["fresh.png", "new.png"]
 
 
 BROWSER_PROBE = """
@@ -314,32 +516,14 @@ with tempfile.TemporaryDirectory() as work:
 TRUSTED = UPLOADING + 'submit = "count"\nfields = [{name="quantity", type="integer", limit=999}]\n'
 
 
-async def test_template_short_phones_cancel_and_confirm(make_app, monkeypatch, working_browser):
-    import asyncio
-    import socket
-    import sys
-    from test_plugin_acceptance import BROWSER
-    import uvicorn
-
-    app = make_app()
-    sharing(app)
-    _, ran = await approved(app, monkeypatch, TRUSTED, TEMPLATE_FILES)
-    state, _ = state_for(app)
-    group = await shared(app, state)
-    status, ticket = await state.open_share(init_data(group, FRIEND))
-    assert status == 200
+@asynccontextmanager
+async def serving(state, middleware):
+    """The pages app served live on a free port, with `middleware` watching it; startup and the body share 60 seconds."""
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         state._origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
         web = plugin_pages.create_pages_app(state)
-        traffic = []
-
-        @web.middleware("http")
-        async def observe(request, call_next):
-            if request.method == "POST":
-                traffic.append((request.url.path, await request.json()))
-            return await call_next(request)
-
+        web.middleware("http")(middleware)
         server = plugin_pages.PagesServer(uvicorn.Config(web, log_level="error"))
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
@@ -348,14 +532,35 @@ async def test_template_short_phones_cancel_and_confirm(make_app, monkeypatch, w
                     if task.done():
                         await task
                     await asyncio.sleep(0.01)
-                proc = await asyncio.create_subprocess_exec(
-                    sys.executable, "-c", BROWSER_PROBE, BROWSER, state.origin, ticket, base64.b64encode(png()).decode(),
-                    stdout=asyncio.subprocess.PIPE)
-                out, _ = await proc.communicate()
-                assert proc.returncode == 0
+                yield
         finally:
             server.should_exit = True
             await task
+
+
+async def test_template_short_phones_cancel_and_confirm(make_app, monkeypatch, working_browser):
+    from test_plugin_acceptance import BROWSER
+
+    app = make_app()
+    sharing(app)
+    _, ran = await approved(app, monkeypatch, TRUSTED, TEMPLATE_FILES)
+    state, _ = state_for(app)
+    group = await shared(app, state)
+    status, ticket = await state.open_share(init_data(group, FRIEND))
+    assert status == 200
+    traffic = []
+
+    async def observe(request, call_next):
+        if request.method == "POST":
+            traffic.append((request.url.path, await request.json()))
+        return await call_next(request)
+
+    async with serving(state, observe):
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", BROWSER_PROBE, BROWSER, state.origin, ticket, base64.b64encode(png()).decode(),
+            stdout=asyncio.subprocess.PIPE)
+        out, _ = await proc.communicate()
+        assert proc.returncode == 0
     summary = json.loads(out)
     assert all(word in summary for word in ("tally", "Board games", "quantity", "43", "Manual"))
     assert [path for path, _ in traffic] == ["/api/confirm", "/api/call"]
@@ -447,8 +652,8 @@ async def test_template_denies_send_and_storage(make_app, monkeypatch):
         assert "send" not in a and "/api/send" not in shell.text and "<iframe" not in shell.text
         assert "frame-src 'none'" in shell.headers["content-security-policy"]
         assert not state.frames
-        for path in ("send", "upload", "uploads", "upload/get", "upload/delete"):
-            assert (await post(http, a, "/api/" + path, {"data": base64.b64encode(png()).decode()})).status_code == 403
+        for path in ("/api/send", *UPLOAD_ROUTES):
+            assert (await post(http, a, path, {"data": base64.b64encode(png()).decode()})).status_code == 403
 
 
 async def test_template_binds_known_records(make_app, monkeypatch):
@@ -683,12 +888,6 @@ with tempfile.TemporaryDirectory() as work:
 
 @pytest.mark.parametrize("conflict_shape", ["with_records", "bare"])
 async def test_money_list_in_real_shared_template(make_app, monkeypatch, working_browser, conflict_shape):
-    import asyncio
-    import socket
-    import sys
-
-    import uvicorn
-
     from test_plugin_acceptance import BROWSER, LocalPlugins
 
     app = make_app()
@@ -720,40 +919,25 @@ async def test_money_list_in_real_shared_template(make_app, monkeypatch, working
         tickets.append(ticket)
     tickets.append((await state.owner_link("tally", share_id=group)).split("/")[-1])
 
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        state._origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-        web = plugin_pages.create_pages_app(state)
-        dropped = False
+    dropped = False
 
-        @web.middleware("http")
-        async def drop_first_save_response(request, call_next):
-            nonlocal dropped
-            response = await call_next(request)
-            if request.url.path == "/api/call" and operations and not dropped:
-                dropped = True
-                return plugin_pages.JSONResponse({"ok": False}, status_code=503)
-            return response
+    async def drop_first_save_response(request, call_next):
+        nonlocal dropped
+        response = await call_next(request)
+        if request.url.path == "/api/call" and operations and not dropped:
+            dropped = True
+            return plugin_pages.JSONResponse({"ok": False}, status_code=503)
+        return response
 
-        server = plugin_pages.PagesServer(uvicorn.Config(web, log_level="error"))
-        task = asyncio.create_task(server.serve(sockets=[listener]))
+    async with serving(state, drop_first_save_response):
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", MONEY_BROWSER, BROWSER, state.origin, *tickets)
         try:
-            async with asyncio.timeout(60):
-                while not server.started:
-                    if task.done():
-                        await task
-                    await asyncio.sleep(0.01)
-                proc = await asyncio.create_subprocess_exec(
-                    sys.executable, "-c", MONEY_BROWSER, BROWSER, state.origin, *tickets)
-                try:
-                    assert await proc.wait() == 0, operations
-                finally:
-                    if proc.returncode is None:
-                        proc.kill()
-                        await proc.wait()
+            assert await proc.wait() == 0, operations
         finally:
-            server.should_exit = True
-            await task
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
 
     first, retry, newer, peer_edit, conflict, edit = operations
     assert first == retry and first["values"] == ["Gasket", "420", "910"]
@@ -765,16 +949,3 @@ async def test_money_list_in_real_shared_template(make_app, monkeypatch, working
     persisted = json.loads(app.store.read_plugin_storage("tally", row["hash"], chat=GROUP))
     assert [item["revision"] for item in persisted["records"]] == [1, 3]
     assert len(persisted["ops"]) == 4 and app.store.read_plugin_storage("tally", row["hash"], chat=OTHER) is None
-
-
-async def test_unsupported_files_do_not_use_the_successful_upload_allowance(make_app, monkeypatch):
-    _, state, group, _, _ = await page_in_groups(make_app, monkeypatch, legacy=True)
-    async with client(state) as http:
-        _, config = await opened_share(http, init_data(group, FRIEND))
-        empty = await upload(http, config, b"")
-        assert "empty" in empty.json()["error"].lower()
-        for raw in (b"x", b"GIF89a", b"<svg>", b"invalid", png()[:16]):
-            assert (await upload(http, config, raw)).status_code == 415
-        for _ in range(plugin_pages.UPLOADS_PER_VIEWER):
-            assert (await upload(http, config, png())).status_code == 200
-        assert (await upload(http, config, png())).status_code == 429

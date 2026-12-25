@@ -148,8 +148,6 @@ def start(req):
         return {"error": "the project folder is not in this desktop (is the projects folder mounted?)"}
     if not os.path.isdir(os.path.join(root, ".git")):
         git(root, "init", "-q", check=True)
-        git(root, "add", "-A", check=True)
-        git(root, "commit", "-q", "--allow-empty", "--no-verify", "-m", req["message"], check=True)
     head = git(root, "rev-parse", "--verify", "HEAD")
     if head.returncode:
         git(root, "add", "-A", check=True)
@@ -262,7 +260,6 @@ _OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({
 
 def serve(req):
     port = req["port"]
-    stop(req)
     if _answers(port):
         return {"status": None, "error": f"port {port} already answers before the app started"}
     with open(req["log"], "wb") as log:
@@ -287,20 +284,16 @@ def serve(req):
             time.sleep(0.3)
     else:
         error = f"port {port} did not answer within {req['seconds']:.0f}s"
-    bind = "unknown"
     if status is not None:
         listeners = _listeners(port)
-        if listeners is not None:
-            if all(_LOOPBACK.match(address) for address in listeners):
-                bind = "loopback"
-            else:
-                stop(req)
-                return {"status": None, "error": "the app listened on every network interface; it must bind 127.0.0.1 ($HOST) on $PORT",
-                        "log": _log_tail(req["log"])}
+        if listeners is not None and not all(_LOOPBACK.match(address) for address in listeners):
+            stop(req)
+            return {"status": None, "error": "the app listened on every network interface; it must bind 127.0.0.1 ($HOST) on $PORT",
+                    "log": _log_tail(req["log"])}
     if status is None:
         stop(req)
-        return {"status": None, "error": error, "bind": bind, "log": _log_tail(req["log"])}
-    return {"status": status, "error": error, "bind": bind, "log": _log_tail(req["log"]), "pid": process.pid}
+        return {"status": None, "error": error, "log": _log_tail(req["log"])}
+    return {"status": status, "error": error, "log": _log_tail(req["log"]), "pid": process.pid}
 
 
 def _log_tail(path):
@@ -330,41 +323,17 @@ def restore(root, base, path, message):
 
 
 def close(req):
-    """After the engine stopped: commit what it left, put the manifest back as the build began with it, then say what
-    changed since the build began."""
+    """After the engine stopped: commit what it left and put the manifest back as the build began with it."""
     root, base = req["root"], req["base"]
     git(root, "add", "-A", check=True)
-    commit = None
     if git(root, "diff", "--cached", "--quiet").returncode:
         git(root, "commit", "-q", "--no-verify", "-m", req["message"], check=True)
-        commit = git(root, "rev-parse", "HEAD", check=True).stdout.strip()
     if git(root, "cat-file", "-e", f"{base}^{{commit}}").returncode:
         head = git(root, "rev-parse", "--verify", "HEAD", check=True).stdout.strip()
-        return {"head": head, "commit": commit, "error": "the commit the build started from is gone"}
-    if req.get("manifest") and restore(root, base, req["manifest"], f"{req['message']}: put back {req['manifest']}"):
-        commit = git(root, "rev-parse", "HEAD", check=True).stdout.strip()
-    head = git(root, "rev-parse", "--verify", "HEAD", check=True).stdout.strip()
-    files = insertions = deletions = 0
-    for line in git(root, "diff", "--numstat", "--no-renames", "--no-textconv", "--no-ext-diff", base, head, check=True).stdout.splitlines():
-        added, removed, _ = (line.split("\t", 2) + ["", ""])[:3]
-        files += 1
-        insertions += int(added) if added.isdigit() else 0
-        deletions += int(removed) if removed.isdigit() else 0
-    changed = []
-    for line in git(root, "diff", "--name-status", "--no-renames", "--no-textconv", "--no-ext-diff", base, head, check=True).stdout.splitlines()[:500]:
-        status, _, path = line.partition("\t")
-        changed.append([status[:1], path])
-    commits = []
-    for line in git(root, "log", "-n", "8", "--format=%H%x1f%s%x1f%cI", head).stdout.splitlines():
-        sha, subject, when = (line.split("\x1f") + ["", "", ""])[:3]
-        commits.append({"sha": sha[:12], "subject": subject[:120], "at": when})
-    left_out = git(root, "ls-files", "--others", "-z").stdout.count("\0")
-    return {"head": head, "commit": commit, "diff": {"files": files, "insertions": insertions, "deletions": deletions},
-            "changed": changed, "commits": commits, "left_out": left_out}
-
-
-
-
+        return {"head": head, "error": "the commit the build started from is gone"}
+    if req.get("manifest"):
+        restore(root, base, req["manifest"], f"{req['message']}: put back {req['manifest']}")
+    return {"head": git(root, "rev-parse", "--verify", "HEAD", check=True).stdout.strip()}
 
 
 def _touches(pid, mount, proc):
@@ -518,8 +487,7 @@ def edit(req):
     updated = text[:match.start()] + replacement + text[match.end():]
     with open(target, "w", encoding="utf-8", newline="") as handle:
         handle.write(updated)
-    return {"path": os.path.relpath(target, os.path.realpath(req["root"])),
-            "lines": len(newline.findall(updated)) - len(newline.findall(text))}
+    return {"path": os.path.relpath(target, os.path.realpath(req["root"]))}
 
 
 def search(req):
@@ -528,7 +496,7 @@ def search(req):
     if folder is None:
         return {"error": "folder must be inside this project (not .git)"}
     relative = os.path.relpath(folder, os.path.realpath(root))
-    if shutil_which("rg"):
+    if shutil.which("rg", path=PATH):
         command = ["rg", "-n", "--no-heading", "--color", "never", "--max-columns", str(SEARCH_COLUMNS),
                    "--max-count", "20", "--glob", "!.git", "-e", req["pattern"], "--", relative]
     else:
@@ -541,13 +509,6 @@ def search(req):
         return {"error": f"pattern is not a valid search: {tail(done.stderr)[-200:].strip()}"}
     lines = done.stdout.decode("utf-8", errors="replace").splitlines()
     return {"lines": [line[:SEARCH_COLUMNS] for line in lines[:SEARCH_LINES]], "more": len(lines) > SEARCH_LINES}
-
-
-def shutil_which(name):
-    for folder in PATH.split(":"):
-        if os.access(os.path.join(folder, name), os.X_OK):
-            return True
-    return False
 
 
 ACTIONS = {"start": start, "test": run_tests, "serve": serve, "stop": stop, "close": close, "git": run_git,

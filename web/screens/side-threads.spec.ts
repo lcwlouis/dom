@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { test } from "./classic";
 import { expect, type Page } from "@playwright/test";
-import { PREVIEW_PORT as PORT } from "./preview";
+import { watch } from "./preview";
 
 // Side threads on the chat page (docs/superpowers/specs/2026-12-08-side-threads.md), against the preview's owner DM:
 // a side thread off "Are we still on for board games on Friday?" (tests/web_preview.py seed_talk).
@@ -9,18 +9,6 @@ import { PREVIEW_PORT as PORT } from "./preview";
 const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");
 const viewports = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
 const ANCHOR = "Are we still on for board games on Friday?";
-
-async function watch(page: Page) {
-  const problems: string[] = [];
-  page.on("console", (message) => {
-    if (/Content Security Policy|Refused to/i.test(message.text())) problems.push(message.text());
-  });
-  page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (url.host !== `127.0.0.1:${PORT}`) problems.push(`external request: ${url.origin}`);
-  });
-  return problems;
-}
 
 for (const [device, viewport] of Object.entries(viewports)) {
   for (const scheme of ["light", "dark"] as const) {

@@ -157,7 +157,7 @@ All in `src/app.css`, for both themes; every text pair is checked for WCAG AA by
   `$lib/highlight` only once opened, with a copy button. Talk's conversation and the Turn log's trace page
   (`/app/system/turns/<id>`) both use them.
 - **`AppPicker`**: the app's own combobox for a choice from a list, with a visible label and type-to-filter, in
-  place of a native `<select>`. `compact` lets it fit a bar on a phone (Talk's Chat picker).
+  place of a native `<select>`.
 - **`NativeSelect`**: a native `<select>` for a short filter or form choice (Waiting's Kind and Source, Access's
   filters), with the app's own chevron inset from the border instead of the browser's arrow on it. `size="sm"` fits a
   table cell (Memory → Activities' levels).

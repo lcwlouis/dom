@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from between_chats_sim.checks import check_run
@@ -29,7 +29,6 @@ class Estimate:
     judge_requests: int = 0
     chat_seconds: float = GUESS_CHAT_SECONDS
     measured: bool = False
-    per_scenario: dict[str, int] = field(default_factory=dict)
 
     @property
     def minutes(self) -> float:
@@ -63,7 +62,6 @@ async def estimate(scenarios: list[Scenario], cast: Cast, *, recordings: Recordi
             est.runs += times
             est.chat_calls += chat * times
             est.jev_calls += sum(c.route == "jev" for c in live) * times
-            est.per_scenario[scenario.id] = chat * times
             requests, _ = build_requests([Outcome(scenario, record, check_run(record, scenario, cast))], cast)
             est.judge_requests += len(requests) * times
     return est

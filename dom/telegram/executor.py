@@ -187,42 +187,38 @@ async def retry_telegram(
     call: Callable[[], Awaitable[T]],
     *,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    max_retries: int = MAX_FLOOD_RETRIES,
     budget: FloodBudget | None = None,
     retry_refused: bool = False,
     delivery: bool = False,
 ) -> T:
     """Retry bounded flood waits and, when requested, a refused connection before any request was sent."""
-    for attempt in range(max_retries + 1):
+    for attempt in range(MAX_FLOOD_RETRIES + 1):
         try:
             with turn_log.measure_phase("delivery") if delivery else nullcontext():
                 return await call()
         except TelegramRetryAfter as exc:
             wait = max(0.0, float(exc.retry_after))
             if budget is not None:
-                if attempt >= max_retries or wait > budget.remaining:
+                if attempt >= MAX_FLOOD_RETRIES or wait > budget.remaining:
                     budget.exhausted = True
                     budget.retry_after = wait
                     log.warning(
                         "Telegram flood control exceeded budget (need %.1fs, %.1fs left; attempt %d/%d)",
-                        wait, budget.remaining, attempt + 1, max_retries,
+                        wait, budget.remaining, attempt + 1, MAX_FLOOD_RETRIES,
                     )
                     raise FloodBudgetExhausted(str(exc)) from exc
-                started = monotonic()
-                log.warning("Telegram flood control: waiting %.1fs (attempt %d/%d)", wait, attempt + 1, max_retries)
-                with turn_log.measure_phase("repair_retry"):
-                    await sleep(wait)
+            elif attempt >= MAX_FLOOD_RETRIES:
+                raise
+            started = monotonic()
+            log.warning("Telegram flood control: waiting %.1fs (attempt %d/%d)", wait, attempt + 1, MAX_FLOOD_RETRIES)
+            with turn_log.measure_phase("repair_retry"):
+                await sleep(wait)
+            if budget is not None:
                 budget.remaining = max(0.0, budget.remaining - max(wait, monotonic() - started))
-            else:
-                if attempt >= max_retries:
-                    raise
-                log.warning("Telegram flood control: waiting %.1fs (attempt %d/%d)", wait, attempt + 1, max_retries)
-                with turn_log.measure_phase("repair_retry"):
-                    await sleep(wait)
         except TelegramNetworkError as exc:
             cause = exc.__cause__
             if (
-                not retry_refused or attempt >= max_retries
+                not retry_refused or attempt >= MAX_FLOOD_RETRIES
                 or not isinstance(cause, ClientConnectorError) or cause.os_error.errno != ECONNREFUSED
             ):
                 raise
@@ -262,22 +258,19 @@ class TypingIndicator:
     """Refresh Telegram's cosmetic indicator and count the time it was actually visible. A flooded or failed send
     stops the refreshing; the indicator lapses by itself a few seconds later."""
 
-    def __init__(
-        self, bot, chat_id: int, thread_id: int | None, clock=monotonic,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    ):
+    def __init__(self, bot, chat_id: int, thread_id: int | None, clock=monotonic):
         self.clock = clock
         self._shown_at: float | None = None
         self._previous = 0.0
-        self._task = asyncio.create_task(self._keep(bot, chat_id, thread_id, sleep))
+        self._task = asyncio.create_task(self._keep(bot, chat_id, thread_id))
 
-    async def _keep(self, bot, chat_id: int, thread_id: int | None, sleep) -> None:
+    async def _keep(self, bot, chat_id: int, thread_id: int | None) -> None:
         while True:
             if not await _send_typing(bot, chat_id, thread_id):
                 return
             self._previous = self.seconds
             self._shown_at = self.clock()
-            await sleep(TYPING_REFRESH_SECONDS)
+            await asyncio.sleep(TYPING_REFRESH_SECONDS)
 
     @property
     def seconds(self) -> float:
@@ -600,6 +593,10 @@ async def perform(
                     log.warning("reaction %r not sent in chat %s (result=%s)", actions.react, chat_id, reaction_result)
         return True
 
+    def flooded(retry_after: float | None = None) -> PerformResult:
+        return PerformResult(sent_ids, reacted=reaction_result is True, reaction_result=reaction_result,
+                             flood_limited=True, retry_after=retry_after)
+
     sent_ids = []
     # "typing" already showed while Dom thought, so that time counts against the reply's budget; a long reply in
     # many bubbles would otherwise keep the friend waiting minutes after it was written.
@@ -650,13 +647,7 @@ async def perform(
                 on_migrate(actions.model_copy(update={"bubbles": _strip_reply_to(bubbles[index:]), "react": None}))
             raise
         except FloodBudgetExhausted:
-            return PerformResult(
-                sent_ids,
-                reacted=reaction_result is True,
-                reaction_result=reaction_result,
-                flood_limited=True,
-                retry_after=flood.retry_after,
-            )
+            return flooded(flood.retry_after)
         except TelegramAPIError as error:
             if report_send_failure:
                 await _note_failure(
@@ -720,12 +711,7 @@ async def perform(
                     on_migrate(Actions(sticker=actions.sticker, gif=actions.gif))
                 raise
             except FloodBudgetExhausted:
-                return PerformResult(
-                    sent_ids,
-                    reacted=reaction_result is True,
-                    reaction_result=reaction_result,
-                    flood_limited=True,
-                )
+                return flooded()
             if sticker_id is not None:
                 sent_ids.append(sticker_id)
             else:
@@ -755,12 +741,7 @@ async def perform(
                     on_migrate(Actions(gif=actions.gif))
                 raise
             except FloodBudgetExhausted:
-                return PerformResult(
-                    sent_ids,
-                    reacted=reaction_result is True,
-                    reaction_result=reaction_result,
-                    flood_limited=True,
-                )
+                return flooded()
         else:
             gif_id = None
         if gif_id is not None:
@@ -795,12 +776,7 @@ async def perform(
                 on_migrate(Actions(bubbles=[Bubble(text=fallback_text)]))
             raise
         except FloodBudgetExhausted:
-            return PerformResult(
-                sent_ids,
-                reacted=reaction_result is True,
-                reaction_result=reaction_result,
-                flood_limited=True,
-            )
+            return flooded()
         except TelegramAPIError as error:
             await _note_failure(
                 store, chat_id, "telegram-reply",
@@ -822,8 +798,7 @@ async def perform(
             await on_sent(sent.message_id)
 
     if not reaction_done and actions.react and trigger_msg_id is not None:
-        if not await enter_send_boundary():
-            return PerformResult(sent_ids, reacted=False, reaction_result=None, flood_limited=True)
+        await enter_send_boundary()
 
     if queue_studio is not None and not actions.private and not flood.exhausted:
         if await enter_send_boundary():
@@ -997,11 +972,13 @@ async def _deliver_studio(
     ) -> bool | None:
         # None is a refused job. A failed video job may still fall back to an allowed voice note. `scene` is where a
         # video note is filmed, and `place` the key of the known place Dom named for the picture, if any.
+        async def failed(code: str, sentence: str) -> None:
+            await _note_failure(app.store, chat_id, f"studio-{kind}-{code}", sentence, thread_id=thread_id)
+
         if not await allowed(kind):
-            await _note_failure(
-                app.store, chat_id, f"studio-{kind}-policy",
+            await failed(
+                "policy",
                 f"The requested {kind.replace('_', ' ')} was not sent because media is not allowed in this chat right now.",
-                thread_id=thread_id,
             )
             return None
         if client is not None:
@@ -1015,19 +992,15 @@ async def _deliver_studio(
         if not reuse_video_voice and not local_ready and not cloud_ready and not (
             kind in {"video_note", "special"} and voice_backup
         ):
-            await _note_failure(
-                app.store, chat_id, f"studio-{kind}-unavailable",
+            await failed(
+                "unavailable",
                 f"The requested {kind.replace('_', ' ')} was not made because no studio provider was available.",
-                thread_id=thread_id,
             )
             return None
         async with app.studio_quota.reserve(app.config.studio, scope, chat_id, kind, now()) as reserved:
             if not reserved or not await allowed(kind):
                 reason = "its media limit or minimum gap was reached" if not reserved else "media stopped being allowed"
-                await _note_failure(
-                    app.store, chat_id, f"studio-{kind}-limit",
-                    f"The requested {kind.replace('_', ' ')} was not sent because {reason}.", thread_id=thread_id,
-                )
+                await failed("limit", f"The requested {kind.replace('_', ' ')} was not sent because {reason}.")
                 return None
             if kind == "voice":
                 action, filename, send = "record_voice", "voice.ogg", app.bot.send_voice
@@ -1195,16 +1168,12 @@ async def _deliver_studio(
                 took = monotonic() - began
                 if data is None:
                     reason = "the spend cap stopped the provider call" if cloud_refused else "generation failed"
-                    await _note_failure(
-                        app.store, chat_id, f"studio-{kind}-generation",
-                        f"The requested {kind.replace('_', ' ')} was not made because {reason}.", thread_id=thread_id,
-                    )
+                    await failed("generation", f"The requested {kind.replace('_', ' ')} was not made because {reason}.")
                     return False
                 if not await allowed(kind):
-                    await _note_failure(
-                        app.store, chat_id, f"studio-{kind}-policy",
+                    await failed(
+                        "policy",
                         f"The generated {kind.replace('_', ' ')} was held because media stopped being allowed before send.",
-                        thread_id=thread_id,
                     )
                     return None
                 if kind == "photo" and data.startswith(b"\xff\xd8\xff"):

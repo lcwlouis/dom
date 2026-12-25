@@ -319,9 +319,8 @@ def _known_links(text: str, domains: set[str]) -> bool:
 
 
 def _note(job: dict, now: datetime, found: list[webread.Result], *, preview: bool = False) -> str:
-    """The job's turn note. A preview runs whenever the owner asks, so it writes the message for the job's own time
-    (R3-9: at 01:39, "It is time for a scheduled job" next to "scheduled 08:00" read as a run out of its time, and every
-    preview chose no_response over results the real 08:00 run wrote a headline from)."""
+    """The job's turn note. A preview runs whenever the owner asks, so it writes the message for the job's own time:
+    worded as due now, it read as a run out of its time and the model chose no_response (R3-9)."""
     title = escape(job["title"], {'"': "&quot;"})
     listing = "\n".join(
         f"[{number}] {escape(result.title)} ({escape(result.domain)}): {escape(result.snippet)}"
@@ -922,10 +921,7 @@ class ScheduledJobs:
                     described_research = verdict[3] is False
                 elif why or verdict != [True, True, True, True]:
                     log.info("scheduled job output held: output screen %s", why or "flagged the message")
-                    reason = {"unavailable": UNAVAILABLE, "undecided": UNDECIDED}.get(
-                        why, "the message may contain private details" if verdict and verdict[:2] == [True, True] and not verdict[2]
-                        else FLAGGED,
-                    )
+                    reason = UNDECIDED if why == "undecided" else UNAVAILABLE
             if not reason:
                 draft = [bubble.text for bubble in actions.bubbles]
                 if save_draft is not None and not await save_draft(draft):
@@ -1010,8 +1006,7 @@ class ScheduledJobs:
         elif paused:
             await self._notice(owner, f"Scheduled job paused after 3 failed runs: {job['title']}", shown_detail(detail), job=job)
         elif notify:
-            await self._notice(owner, f"Scheduled job held: {job['title']}" if state == "held" else f"Scheduled job failed: {job['title']}",
-                               detail, job=job)
+            await self._notice(owner, f"Scheduled job failed: {job['title']}", detail, job=job)
         return result
 
     async def _deliver_pending_held_notices(self, owner: int) -> None:

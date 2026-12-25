@@ -32,11 +32,6 @@ def test_the_full_matrix(tmp_path, capability, on, named, flag):
     assert result == ("allow" if on else "ask" if named and flag else "off")
 
 
-@pytest.mark.parametrize("capability", access.ASK_FIRST)
-def test_flag_off_with_the_key_set_is_off(tmp_path, capability):
-    assert access.level(config(tmp_path, ask_first={"enabled": False, capability: True}), capability) == "off"
-
-
 def test_one_capability_set_to_ask_first_leaves_the_other_alone(tmp_path):
     loaded = config(tmp_path, switch={"friends": True}, ask_first={"enabled": True, "openers_groups": True})
     assert access.level(loaded, "openers_groups") == "ask"

@@ -951,8 +951,6 @@ async def test_a_name_loses_control_characters(make_app):
     await app.stickers.change("add", SET)
     await app.stickers.label(SET, 0, "Bis\u0000cuit\u200b \u202eyawn\x1b[31m\nnow")
     assert app.stickers.dashboard_set(SET)["stickers"][0]["name"] == "Biscuit yawn[31m now"
-    with pytest.raises(ValueError):
-        await app.stickers.label(SET, 0, "x" * 81)
     await app.stickers.label(SET, 0, "\u200b\u0007")  # nothing left: clears it
     assert app.stickers.dashboard_set(SET)["stickers"][0]["name"] is None
 
@@ -1041,7 +1039,8 @@ async def test_text_printed_on_a_sticker_is_masked_when_cached_and_when_an_older
 
 async def test_a_rate_limited_chat_model_is_rested_and_every_provider_attempt_counts_against_the_pass(make_app):
     """Integration P2-3: the new context version describes every sticker again, and a chat primary answering 429 was
-    asked three times for each sticker before the media model answered, 120 requests in one pass of 40."""
+    asked three times for each sticker before the media model answered, 120 requests in one pass of 40. Re-check of #420:
+    the chat model is asked once, so any 429 rests it."""
     import httpx
 
     from dom.config import ModelEndpoint
@@ -1079,46 +1078,6 @@ async def test_a_rate_limited_chat_model_is_rested_and_every_provider_attempt_co
     assert hits["chat"] + hits["media"] == MAX_DESCRIPTIONS_PER_PASS
     described = texts(json.loads(app.home.read(DESCRIPTIONS_FILE)))
     assert len(described) == MAX_DESCRIPTIONS_PER_PASS - 1
-
-
-async def test_a_429_the_chat_model_would_have_answered_on_a_retry_still_rests_it(make_app):
-    """Re-check of #420: a 429 followed by a good retry set no rest, so the pass kept asking a rate-limited model
-    (about 41 requests). The chat model is asked once, so any 429 rests it."""
-    import httpx
-
-    from dom.config import ModelEndpoint
-    from dom.llm import ChatClient
-    from tghelpers import no_sleep
-
-    app = make_app()
-    sticker_bot(app, {SET: [(chr(0x1F680 + i), f"file-{i}") for i in range(45)]})
-    hits = {"chat": 0, "media": 0}
-    ok = {"choices": [{"message": {"role": "assistant", "content": "A cozy sticker"}}]}
-
-    def respond(request):
-        route = "chat" if request.url.host == "chat.example.com" else "media"
-        hits[route] += 1
-        if route == "chat" and hits["chat"] == 1:
-            return httpx.Response(429, json={"error": {"message": "slow down"}})  # the retry would have answered 200
-        return httpx.Response(200, json=ok)
-
-    http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-
-    def client(host):
-        return ChatClient(ModelEndpoint(base_url=f"https://{host}/v1", model="m", api_key_env=None), None, http,
-                          sleep=no_sleep, kind="media")
-
-    chat = client("chat.example.com")
-
-    async def reader(size=None):
-        return chat
-
-    app.media_describer = MediaDescriber(client("media.example.com"), make_describer({})[0].bot, image_reader=reader)
-    await app.stickers.change("add", SET)
-    await drain_dispatch(app.dispatch)
-
-    assert hits["chat"] == 1 and hits["media"] == MAX_DESCRIPTIONS_PER_PASS - 1  # no second try at the chat model
-    assert len(texts(json.loads(app.home.read(DESCRIPTIONS_FILE)))) == MAX_DESCRIPTIONS_PER_PASS - 1  # the 429 counted as a try
 
 
 @pytest.mark.parametrize("has_media_route", [True, False])

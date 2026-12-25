@@ -1,57 +1,25 @@
 """`cross_chat_auto_send` and the owner's own `/relay <chat> <text>`: it goes out verbatim without a card, and only when every check is clean. Dom's drafts are in test_cross_chat_undo.py."""
 
-import httpx
 import pytest
 
 from dom.cross_chat import RELAY_SETTING
 
-from dom.jev import JevClient
 from dom.store.store import AUTO_SENT_SOURCE
-from dom.usage import UsageRecorder
 from dom.telegram.handlers import handle_edited_message, handle_message
-from test_cross_chat import approve_chat, draft, process_ready
+from test_cross_chat import approve_chat, process_ready
+from test_cross_chat_undo import client, ready, use_jev  # noqa: F401
 from test_owner_events import events
 from test_web_auth import POST_HEADERS
 from tghelpers import FRIEND, GROUP, OWNER, tg
 
 
-def use_jev(app, client, score):
-    def respond(request):
-        return httpx.Response(200, json={"answers": {"leak": {"type": "score", "score": score}}, "usage": {"input_tokens": 7, "cost": 0.0001}})
-
-    app.dispatch.jev = JevClient(client(respond), "fake", "guard", usage=UsageRecorder(app.store, app.dispatch.now))
-
-
-@pytest.fixture
-def client():
-    clients = []
-
-    def make(handler):
-        clients.append(httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-        return clients[-1]
-
-    yield make
-
-
 GROUP2 = -1002
-
-
-def enable(app):
-    app.config = app.config.model_copy(update={"cross_chat_auto_send": True})  # the default; stated for the reader
 
 
 async def relay(app, text="/relay Book club lunch at 2, see you there", msg_id=10, **kwargs):
     before = len(app.bot.of("send", OWNER))
     await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text=text, msg_id=msg_id, **kwargs))
     return [m[2] for m in app.bot.of("send", OWNER)][before:]
-
-
-async def ready(make_app, client, score=0.1):
-    app = make_app()
-    enable(app)
-    await approve_chat(app, GROUP, "Book club")
-    use_jev(app, client, score)
-    return app
 
 
 async def test_the_owners_relay_goes_out_verbatim_without_a_card(make_app, client):
@@ -109,13 +77,6 @@ async def test_a_title_mention_in_a_message_to_dom_never_sends(make_app, client)
     for text in ("What happened in Book club?", "tell Book club that lunch is at 2", " /relay Book club hi"):
         await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text=text))
     assert await app.store.cross_chat_items() == []
-
-
-async def test_a_draft_outside_an_owner_dm_reply_gets_a_card(make_app, client):
-    app = await ready(make_app, client, 0.0)
-    assert (await draft(app)).startswith("Waiting for the owner's OK")
-    assert len(await app.proposals.pending()) == 1
-    assert [m[2] for m in app.bot.of("send", GROUP)] == []
 
 
 @pytest.mark.parametrize("extra", [
@@ -188,7 +149,6 @@ async def test_a_raised_leak_score_gets_a_reply_and_no_send(make_app, client, sc
 
 async def test_no_leak_score_gets_a_reply_and_no_send(make_app):
     app = make_app()
-    enable(app)
     await approve_chat(app, GROUP, "Book club")
     app.dispatch.jev = None
     [reply] = await relay(app)

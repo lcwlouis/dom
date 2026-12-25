@@ -516,7 +516,7 @@ class Home:
         still_held = [*new.split("\n"), *(line for line, _ in former)]
         former.extend((line, "replaced") for line in _missing_lines(current, still_held))
         former_rel = notes.former_rel(rel)
-        before = self._read_regular(former_rel)
+        before = self.read_memory_file(former_rel)
         after = _appended(before, [notes.former_line(line, today, reason) for line, reason in former])
         record = {"note": rel, "archive": former_rel, "before": current, "text": new,
                   "former_before": before, "former": after}
@@ -549,7 +549,7 @@ class Home:
             self._set_aside(rel, pending, f"its record doesn't hold together ({problem})")
             return
         former_rel = notes.former_rel(rel)
-        text, former = self._read_regular(rel), self._read_regular(former_rel)
+        text, former = self.read_memory_file(rel), self.read_memory_file(former_rel)
         found = text == record["before"]
         if former == record["former_before"] and found:
             self._write_regular(former_rel, record["former"])
@@ -608,21 +608,12 @@ class Home:
     def notes_needing_look(self) -> list[str]:
         """Every note this Home can read that waits for the owner's look (see `needs_look`)."""
         found: list[str] = []
-        for folder in self._note_folders():
-            try:
-                base = self._regular_path(folder)
-            except ValueError:
-                continue
-            if base.is_dir():
-                for path in sorted(base.glob(f"*{notes.UNSETTLED}*.json")):
-                    rel = f"{folder}/{path.name.split(notes.UNSETTLED, 1)[0]}.md"
-                    if path.is_file() and rel not in found:
-                        found.append(rel)
+        for folder, base in self._note_dirs():
+            for path in sorted(base.glob(f"*{notes.UNSETTLED}*.json")):
+                rel = f"{folder}/{path.name.split(notes.UNSETTLED, 1)[0]}.md"
+                if path.is_file() and rel not in found:
+                    found.append(rel)
         return found
-
-    def _read_regular(self, rel: str) -> str:
-        path = self._regular_path(rel)
-        return path.read_text() if path.is_file() else ""
 
     def _current(self, rel: str, *, staged: bool = True) -> str:
         """A note's text for a write, after finishing any change of it a crash cut short. Called under the memory lock.
@@ -630,19 +621,13 @@ class Home:
         if staged and self._stage is not None and rel in self._stage:
             return self._stage[rel].text
         self._settle(rel)
-        return self._read_regular(rel)
+        return self.read_memory_file(rel)
 
     def settle_changes(self) -> int:
         """At start-up: finish every note change a crash cut short (see `_commit`). Returns how many there were."""
         found = 0
         with _MEMORY_WRITE_LOCK:
-            for folder in self._note_folders():
-                try:
-                    base = self._regular_path(folder)
-                except ValueError:
-                    continue
-                if not base.is_dir():
-                    continue
+            for folder, base in self._note_dirs():
                 for pending in sorted(base.glob("*.pending.json")):
                     if pending.is_file() and not pending.is_symlink():
                         self._settle(f"{folder}/{pending.name.removesuffix('.pending.json')}.md")
@@ -652,6 +637,16 @@ class Home:
     def _note_folders(self) -> tuple[str, ...]:
         folders = ("memory", "memory/people", "memory/chats", "memory/places", "memory/projects", "memory/goals")
         return (*folders, *(("private",) if self.allow_private else ()))
+
+    def _note_dirs(self) -> Iterator[tuple[str, Path]]:
+        """Each note folder there is, as (relative name, path), in `_note_folders` order. A link is left out."""
+        for folder in self._note_folders():
+            try:
+                base = self._regular_path(folder)
+            except ValueError:
+                continue
+            if base.is_dir():
+                yield folder, base
 
     def save_memory(
         self, rel: str, text: str, expected: str, *, pin: bool = True, today: date | None = None,
@@ -772,7 +767,7 @@ class Home:
                 if not has_room(note):
                     continue
                 self._settle(note)
-                lines = self._read_regular(rel).split("\n")
+                lines = self.read_memory_file(rel).split("\n")
                 gone = 0
                 for index, raw in enumerate(lines):
                     former = notes.parse_former(raw)
@@ -835,45 +830,30 @@ class Home:
 
     def list_memory_notes(self) -> tuple[list[str], list[str]]:
         """List regular per-person and per-chat Markdown notes in the public Home scope."""
-        home = self.scoped(allow_private=False)
+        return self._list_notes("memory/people"), self._list_notes("memory/chats")
 
-        def names(directory: str) -> list[str]:
-            try:
-                folder = home._regular_path(directory)
-                return sorted(f"{directory}/{p.name}" for p in folder.glob("*.md") if not p.is_symlink() and p.is_file() and not notes.is_former(p.name))
-            except (OSError, ValueError):
-                return []
-
-        return names("memory/people"), names("memory/chats")
+    def _list_notes(self, directory: str) -> list[str]:
+        """One folder's current Markdown notes in the public scope: none if the folder is a link or can't be read."""
+        try:
+            folder = self.scoped(allow_private=False)._regular_path(directory)
+            return sorted(
+                f"{directory}/{p.name}" for p in folder.glob("*.md")
+                if not p.is_symlink() and p.is_file() and not notes.is_former(p.name)
+            )
+        except (OSError, ValueError):
+            return []
 
     def former_files(self) -> list[str]:
         """Every `.former.md` file beside the notes, private ones too when this Home is private-scoped."""
-        found = []
-        for folder in self._note_folders():
-            try:
-                base = self._regular_path(folder)
-            except ValueError:
-                continue
-            if base.is_dir():
-                found.extend(
-                    f"{folder}/{p.name}" for p in sorted(base.glob("*.former.md")) if p.is_file() and not p.is_symlink()
-                )
-        return found
+        return [
+            f"{folder}/{p.name}" for folder, base in self._note_dirs()
+            for p in sorted(base.glob("*.former.md")) if p.is_file() and not p.is_symlink()
+        ]
 
     def list_entity_notes(self) -> list[str]:
         """Place, project and goal notes, excluding their read-only former siblings."""
-        home = self.scoped(allow_private=False)
-        found = []
-        for directory in ("memory/places", "memory/projects", "memory/goals"):
-            try:
-                folder = home._regular_path(directory)
-                found.extend(
-                    f"{directory}/{p.name}" for p in sorted(folder.glob("*.md"))
-                    if p.is_file() and not p.is_symlink() and not notes.is_former(p.name)
-                )
-            except (OSError, ValueError):
-                continue
-        return found
+        return [rel for directory in ("memory/places", "memory/projects", "memory/goals")
+                for rel in self._list_notes(directory)]
 
     def read_memory_file(self, rel: str) -> str:
         path = self._regular_path(rel)

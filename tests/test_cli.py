@@ -215,17 +215,11 @@ async def test_run_starts_even_when_the_sticker_refresh_crashes(home, monkeypatc
 
 
 def test_init_sets_timezone(tmp_path):
-    from dom.cli import main
-    from dom.config import load_config
-
-    assert main(["init", str(tmp_path / "h"), "--timezone", "Asia/Singapore"]) == 0
+    assert cli.main(["init", str(tmp_path / "h"), "--timezone", "Asia/Singapore"]) == 0
     assert load_config(tmp_path / "h").timezone == "Asia/Singapore"
 
 
 def test_init_defaults_to_machine_timezone(tmp_path, monkeypatch):
-    from dom.cli import main
-    from dom.config import load_config
-
     monkeypatch.setenv("TZ", "Europe/Berlin")
-    assert main(["init", str(tmp_path / "h")]) == 0
+    assert cli.main(["init", str(tmp_path / "h")]) == 0
     assert load_config(tmp_path / "h").timezone == "Europe/Berlin"

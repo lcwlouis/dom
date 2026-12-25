@@ -8,7 +8,6 @@ the scenario says, and on the way the runner runs the periodic work the bot woul
 from __future__ import annotations
 
 import asyncio
-import json
 from unittest import mock
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta

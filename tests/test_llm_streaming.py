@@ -82,7 +82,6 @@ async def test_a_stream_gives_the_message_the_plain_body_would():
 
     reply = await client(handler).complete([{"role": "user", "content": "yo"}], [])
     assert reply == {"role": "assistant", "content": "hi"}
-    assert reply["content"] == OK["choices"][0]["message"]["content"]
     assert seen[0]["stream"] is True and seen[0]["stream_options"] == {"include_usage": True}
 
 

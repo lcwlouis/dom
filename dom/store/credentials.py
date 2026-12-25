@@ -23,44 +23,40 @@ def policy_rows(conn: sqlite3.Connection, action: str, site: str | None) -> tupl
 
 
 class CredentialsMixin:
+    async def _write(self, sql: str, params: tuple[Any, ...]) -> tuple[int, int | None]:
+        """One statement in its own `_tx`: its rowcount and lastrowid, read with the cursor under the store's lock."""
+        def write() -> tuple[int, int | None]:
+            with self._tx() as conn:
+                cur = conn.execute(sql, params)
+                return cur.rowcount, cur.lastrowid
+
+        return await self._run(write)
+
     # ---- encrypted secrets (v0.8.5 W3, shared with W4) -----------------------------------------------------------
 
     async def put_encrypted_secret(
         self, namespace: str, key: str, key_id: str, ciphertext: str, now: str,
     ) -> None:
-        def upsert() -> None:
-            with self._tx() as conn:
-                conn.execute(
-                    "INSERT INTO encrypted_secrets (namespace, key, key_id, ciphertext, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(namespace, key) DO UPDATE SET key_id = excluded.key_id, "
-                    "ciphertext = excluded.ciphertext, updated_at = excluded.updated_at",
-                    (namespace, key, key_id, ciphertext, now, now),
-                )
-
-        await self._run(upsert)
+        await self._write(
+            "INSERT INTO encrypted_secrets (namespace, key, key_id, ciphertext, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(namespace, key) DO UPDATE SET key_id = excluded.key_id, "
+            "ciphertext = excluded.ciphertext, updated_at = excluded.updated_at",
+            (namespace, key, key_id, ciphertext, now, now),
+        )
 
     async def get_encrypted_secret(self, namespace: str, key: str) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute(
-                "SELECT namespace, key, key_id, ciphertext, created_at, updated_at "
-                "FROM encrypted_secrets WHERE namespace = ? AND key = ?",
-                (namespace, key),
-            ).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one(
+            "SELECT namespace, key, key_id, ciphertext, created_at, updated_at "
+            "FROM encrypted_secrets WHERE namespace = ? AND key = ?",
+            (namespace, key),
+        )
 
     async def delete_encrypted_secret(self, namespace: str, key: str) -> bool:
-        def delete() -> bool:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "DELETE FROM encrypted_secrets WHERE namespace = ? AND key = ?",
-                    (namespace, key),
-                )
-                return cur.rowcount > 0
-
-        return await self._run(delete)
+        rowcount, _ = await self._write(
+            "DELETE FROM encrypted_secrets WHERE namespace = ? AND key = ?", (namespace, key),
+        )
+        return rowcount > 0
 
     async def all_encrypted_secrets(self) -> list[dict[str, Any]]:
         return await self._run(lambda: [
@@ -105,11 +101,7 @@ class CredentialsMixin:
         return await self._run(select)
 
     async def get_saved_login(self, login_id: int) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute("SELECT * FROM saved_logins WHERE id = ?", (login_id,)).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one("SELECT * FROM saved_logins WHERE id = ?", (login_id,))
 
     async def create_saved_login(
         self,
@@ -122,17 +114,13 @@ class CredentialsMixin:
         match_subdomains: bool,
         now: str,
     ) -> int:
-        def insert() -> int:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "INSERT INTO saved_logins "
-                    "(site, label, username_masked, has_username, has_password, match_subdomains, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (site, label, username_masked, int(has_username), int(has_password), int(match_subdomains), now, now),
-                )
-                return int(cur.lastrowid)
-
-        return await self._run(insert)
+        _, rowid = await self._write(
+            "INSERT INTO saved_logins "
+            "(site, label, username_masked, has_username, has_password, match_subdomains, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (site, label, username_masked, int(has_username), int(has_password), int(match_subdomains), now, now),
+        )
+        return int(rowid)
 
     async def update_saved_login(
         self,
@@ -146,25 +134,19 @@ class CredentialsMixin:
         match_subdomains: bool,
         now: str,
     ) -> bool:
-        def update() -> bool:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "UPDATE saved_logins SET site = ?, label = ?, username_masked = ?, "
-                    "has_username = ?, has_password = ?, match_subdomains = ?, updated_at = ? "
-                    "WHERE id = ?",
-                    (site, label, username_masked, int(has_username), int(has_password), int(match_subdomains), now, login_id),
-                )
-                return cur.rowcount == 1
-
-        return await self._run(update)
+        rowcount, _ = await self._write(
+            "UPDATE saved_logins SET site = ?, label = ?, username_masked = ?, "
+            "has_username = ?, has_password = ?, match_subdomains = ?, updated_at = ? "
+            "WHERE id = ?",
+            (site, label, username_masked, int(has_username), int(has_password), int(match_subdomains), now, login_id),
+        )
+        return rowcount == 1
 
     async def delete_saved_login(self, login_id: int) -> bool:
-        def delete() -> bool:
-            with self._tx() as conn:
-                cur = conn.execute("DELETE FROM saved_logins WHERE id = ?", (login_id,))
-                return cur.rowcount == 1
-
-        return await self._run(delete)
+        rowcount, _ = await self._write(
+            "DELETE FROM saved_logins WHERE id = ?", (login_id,),
+        )
+        return rowcount == 1
 
     async def list_owner_secrets(self) -> list[dict[str, Any]]:
         return await self._run(lambda: [
@@ -174,23 +156,17 @@ class CredentialsMixin:
         ])
 
     async def upsert_owner_secret(self, key: str, label: str, now: str) -> None:
-        def upsert() -> None:
-            with self._tx() as conn:
-                conn.execute(
-                    "INSERT INTO owner_secrets (key, label, created_at, updated_at) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(key) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at",
-                    (key, label, now, now),
-                )
-
-        await self._run(upsert)
+        await self._write(
+            "INSERT INTO owner_secrets (key, label, created_at, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at",
+            (key, label, now, now),
+        )
 
     async def delete_owner_secret(self, key: str) -> bool:
-        def delete() -> bool:
-            with self._tx() as conn:
-                cur = conn.execute("DELETE FROM owner_secrets WHERE key = ?", (key,))
-                return cur.rowcount > 0
-
-        return await self._run(delete)
+        rowcount, _ = await self._write(
+            "DELETE FROM owner_secrets WHERE key = ?", (key,),
+        )
+        return rowcount > 0
 
     # ---- desktop browser permissions & approvals history (v0.8.5 W3) ---------------------------------------------
 
@@ -206,18 +182,14 @@ class CredentialsMixin:
         """Store `action`'s policy. With `unchanged_since`, only if the stored policy is not Never and was last set no
         later than then (False is returned otherwise): an approval saved after its action ran never overwrites what
         the owner set meanwhile."""
-        def upsert() -> bool:
-            with self._tx() as conn:
-                guard = " WHERE desktop_action_policies.policy <> 'never' AND desktop_action_policies.updated_at <= ?"
-                cur = conn.execute(
-                    "INSERT INTO desktop_action_policies (action, policy, updated_at) VALUES (?, ?, ?) "
-                    "ON CONFLICT(action) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at"
-                    + (guard if unchanged_since is not None else ""),
-                    (action, policy, now, *(() if unchanged_since is None else (unchanged_since,))),
-                )
-                return cur.rowcount > 0
-
-        return await self._run(upsert)
+        guard = " WHERE desktop_action_policies.policy <> 'never' AND desktop_action_policies.updated_at <= ?"
+        rowcount, _ = await self._write(
+            "INSERT INTO desktop_action_policies (action, policy, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(action) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at"
+            + (guard if unchanged_since is not None else ""),
+            (action, policy, now, *(() if unchanged_since is None else (unchanged_since,))),
+        )
+        return rowcount > 0
 
     async def desktop_action_policy_rows(self) -> dict[str, dict[str, str]]:
         """Each stored action policy with when it was last set: what a policy's revision is made of."""
@@ -266,37 +238,23 @@ class CredentialsMixin:
         return await self._run(select)
 
     async def set_desktop_site_permission(self, site: str, action: str, policy: str, now: str) -> None:
-        def upsert() -> None:
-            with self._tx() as conn:
-                conn.execute(
-                    "INSERT INTO desktop_site_permissions (site, action, policy, updated_at) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(site, action) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at",
-                    (site, action, policy, now),
-                )
-
-        await self._run(upsert)
+        await self._write(
+            "INSERT INTO desktop_site_permissions (site, action, policy, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(site, action) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at",
+            (site, action, policy, now),
+        )
 
     async def delete_desktop_site_permission(self, site: str, action: str) -> bool:
-        def delete() -> bool:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "DELETE FROM desktop_site_permissions WHERE site = ? AND action = ?",
-                    (site, action),
-                )
-                return cur.rowcount > 0
-
-        return await self._run(delete)
+        rowcount, _ = await self._write(
+            "DELETE FROM desktop_site_permissions WHERE site = ? AND action = ?", (site, action),
+        )
+        return rowcount > 0
 
     async def clear_desktop_site_allows(self, action: str) -> int:
-        def delete() -> int:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "DELETE FROM desktop_site_permissions WHERE action = ? AND policy = 'allow'",
-                    (action,),
-                )
-                return int(cur.rowcount)
-
-        return await self._run(delete)
+        rowcount, _ = await self._write(
+            "DELETE FROM desktop_site_permissions WHERE action = ? AND policy = 'allow'", (action,),
+        )
+        return int(rowcount)
 
     async def create_desktop_permission_request(
         self,
@@ -309,36 +267,22 @@ class CredentialsMixin:
         task_id: int | None = None,
         self_task_id: int | None = None,
     ) -> int:
-        def insert() -> int:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "INSERT INTO desktop_permission_history "
-                    "(task_id, self_task_id, action, site, detail, status, decided_via, token_hash, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, 'pending', '', ?, ?)",
-                    (task_id, self_task_id, action, site, detail, token_hash, created_at),
-                )
-                return int(cur.lastrowid)
-
-        return await self._run(insert)
+        _, rowid = await self._write(
+            "INSERT INTO desktop_permission_history "
+            "(task_id, self_task_id, action, site, detail, status, decided_via, token_hash, created_at) "
+            "VALUES (?, ?, ?, ?, ?, 'pending', '', ?, ?)",
+            (task_id, self_task_id, action, site, detail, token_hash, created_at),
+        )
+        return int(rowid)
 
     async def set_desktop_permission_card(self, request_id: int, message_id: int) -> None:
-        def update() -> None:
-            with self._tx() as conn:
-                conn.execute(
-                    "UPDATE desktop_permission_history SET card_message_id = ? WHERE id = ?",
-                    (message_id, request_id),
-                )
-
-        await self._run(update)
+        await self._write(
+            "UPDATE desktop_permission_history SET card_message_id = ? WHERE id = ?",
+            (message_id, request_id),
+        )
 
     async def get_desktop_permission_request(self, request_id: int) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute(
-                "SELECT * FROM desktop_permission_history WHERE id = ?", (request_id,),
-            ).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one("SELECT * FROM desktop_permission_history WHERE id = ?", (request_id,))
 
     async def desktop_policy(self, action: str, site: str | None) -> tuple[str | None, str | None]:
         """The stored global policy of `action` and, with a `site`, that site's rule for it: what `effective_policy`
@@ -408,17 +352,13 @@ class CredentialsMixin:
         task_id: int | None = None,
         self_task_id: int | None = None,
     ) -> int:
-        def insert() -> int:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "INSERT INTO desktop_permission_history "
-                    "(task_id, self_task_id, action, site, detail, status, decided_via, token_hash, created_at, decided_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?)",
-                    (task_id, self_task_id, action, site, detail, status, decided_via, at, at),
-                )
-                return int(cur.lastrowid)
-
-        return await self._run(insert)
+        _, rowid = await self._write(
+            "INSERT INTO desktop_permission_history "
+            "(task_id, self_task_id, action, site, detail, status, decided_via, token_hash, created_at, decided_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?)",
+            (task_id, self_task_id, action, site, detail, status, decided_via, at, at),
+        )
+        return int(rowid)
 
     async def pending_desktop_permission_requests(self) -> list[dict[str, Any]]:
         return await self._run(lambda: [
@@ -480,13 +420,8 @@ class CredentialsMixin:
         offers, so nothing was kept."""
         def insert() -> tuple[int | None, list[datetime]]:
             with self._tx() as conn:
-                conn.execute(  # offers past their time are closed here too, so old rows do not wait for a restart
-                    "UPDATE booking_offers SET state = 'expired', settled_at = ? WHERE state = 'offered' AND expires_at <= ?", (at, at),
-                )
-                conn.execute(
-                    "DELETE FROM booking_offers WHERE state IN ('booked', 'declined', 'expired') AND settled_at < ?",
-                    ((datetime.fromisoformat(at) - timedelta(days=14)).isoformat(),),
-                )
+                # offers past their time are closed here too, so old rows do not wait for a restart
+                self._close_old_offers(conn, at)
                 slots = choose(self._held_booking_slots(conn, at))
                 (open_offers,) = conn.execute(
                     "SELECT COUNT(*) FROM booking_offers WHERE chat_id = ? AND state IN ('offered', 'awaiting', 'booking') AND expires_at > ?",
@@ -504,11 +439,18 @@ class CredentialsMixin:
         return await self._run(insert)
 
     async def get_booking_offer(self, offer_id: int) -> dict[str, Any] | None:
-        def read() -> dict[str, Any] | None:
-            row = self._conn.execute("SELECT * FROM booking_offers WHERE id = ?", (offer_id,)).fetchone()
-            return dict(row) if row is not None else None
+        return await self._one("SELECT * FROM booking_offers WHERE id = ?", (offer_id,))
 
-        return await self._run(read)
+    @staticmethod
+    def _close_old_offers(conn: sqlite3.Connection, at: str, keep_days: int = 14) -> None:
+        """Expire offers past their time and delete settled ones older than `keep_days`, in the caller's transaction."""
+        conn.execute(
+            "UPDATE booking_offers SET state = 'expired', settled_at = ? WHERE state = 'offered' AND expires_at <= ?", (at, at),
+        )
+        conn.execute(
+            "DELETE FROM booking_offers WHERE state IN ('booked', 'declined', 'expired') AND settled_at < ?",
+            ((datetime.fromisoformat(at) - timedelta(days=keep_days)).isoformat(),),
+        )
 
     @staticmethod
     def _held_booking_slots(conn: sqlite3.Connection, at: str, chat_id: int | None = None) -> list[tuple[datetime, int]]:
@@ -536,10 +478,7 @@ class CredentialsMixin:
         return await self._run(lambda: self._held_booking_slots(self._conn, at, chat_id))
 
     async def booking_offers_in(self, state: str) -> list[dict[str, Any]]:
-        def read() -> list[dict[str, Any]]:
-            return [dict(row) for row in self._conn.execute("SELECT * FROM booking_offers WHERE state = ? ORDER BY id", (state,)).fetchall()]
-
-        return await self._run(read)
+        return await self._all("SELECT * FROM booking_offers WHERE state = ? ORDER BY id", (state,))
 
     async def move_booking_offer(
         self, offer_id: int, expect: str, state: str, at: str, *, unexpired_at: str | None = None, **fields: Any,
@@ -552,15 +491,12 @@ class CredentialsMixin:
         columns = "".join(f", {name} = ?" for name in fields)
         settled = state in ("booked", "declined", "expired")
 
-        def update() -> bool:
-            with self._tx() as conn:
-                return conn.execute(
-                    f"UPDATE booking_offers SET state = ?{columns}{', settled_at = ?' if settled else ''} WHERE id = ? AND state = ?"
-                    f"{' AND expires_at > ?' if unexpired_at else ''}",
-                    (state, *fields.values(), *([at] if settled else []), offer_id, expect, *([unexpired_at] if unexpired_at else [])),
-                ).rowcount == 1
-
-        return await self._run(update)
+        rowcount, _ = await self._write(
+            f"UPDATE booking_offers SET state = ?{columns}{', settled_at = ?' if settled else ''} WHERE id = ? AND state = ?"
+            f"{' AND expires_at > ?' if unexpired_at else ''}",
+            (state, *fields.values(), *([at] if settled else []), offer_id, expect, *([unexpired_at] if unexpired_at else [])),
+        )
+        return rowcount == 1
 
     async def sweep_booking_offers(self, at: str, *, keep_days: int = 14) -> list[dict[str, Any]]:
         """Close what can no longer be answered and forget what is old. An offer past its time is expired; one still
@@ -571,13 +507,7 @@ class CredentialsMixin:
             with self._tx() as conn:
                 lost = [dict(row) for row in conn.execute("SELECT * FROM booking_offers WHERE state = 'awaiting'").fetchall()]
                 conn.execute("UPDATE booking_offers SET state = 'expired', settled_at = ? WHERE state = 'awaiting'", (at,))
-                conn.execute(
-                    "UPDATE booking_offers SET state = 'expired', settled_at = ? WHERE state = 'offered' AND expires_at <= ?", (at, at),
-                )
-                conn.execute(
-                    "DELETE FROM booking_offers WHERE state IN ('booked', 'declined', 'expired') AND settled_at < ?",
-                    ((datetime.fromisoformat(at) - timedelta(days=keep_days)).isoformat(),),
-                )
+                self._close_old_offers(conn, at, keep_days)
                 return lost
 
         return await self._run(sweep)
@@ -605,41 +535,24 @@ class CredentialsMixin:
         created_at: str,
         expires_at: str,
     ) -> int:
-        def insert() -> int:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "INSERT INTO secret_requests "
-                    "(label, reason, target, target_key, token_hash, status, created_at, expires_at) "
-                    "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
-                    (label, reason, target, target_key, token_hash, created_at, expires_at),
-                )
-                return int(cur.lastrowid)
-
-        return await self._run(insert)
+        _, rowid = await self._write(
+            "INSERT INTO secret_requests "
+            "(label, reason, target, target_key, token_hash, status, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+            (label, reason, target, target_key, token_hash, created_at, expires_at),
+        )
+        return int(rowid)
 
     async def set_secret_request_card(self, request_id: int, message_id: int) -> None:
-        def update() -> None:
-            with self._tx() as conn:
-                conn.execute(
-                    "UPDATE secret_requests SET card_message_id = ? WHERE id = ?",
-                    (message_id, request_id),
-                )
-
-        await self._run(update)
+        await self._write(
+            "UPDATE secret_requests SET card_message_id = ? WHERE id = ?", (message_id, request_id),
+        )
 
     async def get_secret_request(self, request_id: int) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute("SELECT * FROM secret_requests WHERE id = ?", (request_id,)).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one("SELECT * FROM secret_requests WHERE id = ?", (request_id,))
 
     async def get_secret_request_by_hash(self, token_hash: str) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute("SELECT * FROM secret_requests WHERE token_hash = ?", (token_hash,)).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one("SELECT * FROM secret_requests WHERE token_hash = ?", (token_hash,))
 
     async def pending_secret_requests(self, now: str) -> list[dict[str, Any]]:
         return await self._run(lambda: [
@@ -651,56 +564,37 @@ class CredentialsMixin:
         ])
 
     async def resolve_secret_request(self, request_id: int, status: str, resolved_at: str) -> bool:
-        def update() -> bool:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "UPDATE secret_requests SET status = ?, resolved_at = ? "
-                    "WHERE id = ? AND status = 'pending'",
-                    (status, resolved_at, request_id),
-                )
-                return cur.rowcount == 1
-
-        return await self._run(update)
+        rowcount, _ = await self._write(
+            "UPDATE secret_requests SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'",
+            (status, resolved_at, request_id),
+        )
+        return rowcount == 1
 
     async def claim_secret_request(self, request_id: int) -> bool:
         """Atomically transition a pending request to `submitting` while its value is being written."""
-        def update() -> bool:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "UPDATE secret_requests SET status = 'submitting' "
-                    "WHERE id = ? AND status = 'pending'",
-                    (request_id,),
-                )
-                return cur.rowcount == 1
-
-        return await self._run(update)
+        rowcount, _ = await self._write(
+            "UPDATE secret_requests SET status = 'submitting' WHERE id = ? AND status = 'pending'",
+            (request_id,),
+        )
+        return rowcount == 1
 
     async def reopen_secret_request(self, request_id: int) -> bool:
         """Revert a `submitting` request back to `pending` if writing the secret failed."""
-        def update() -> bool:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "UPDATE secret_requests SET status = 'pending', resolved_at = NULL "
-                    "WHERE id = ? AND status = 'submitting'",
-                    (request_id,),
-                )
-                return cur.rowcount == 1
-
-        return await self._run(update)
+        rowcount, _ = await self._write(
+            "UPDATE secret_requests SET status = 'pending', resolved_at = NULL WHERE id = ? AND status = 'submitting'",
+            (request_id,),
+        )
+        return rowcount == 1
 
     async def complete_secret_request(self, request_id: int, status: str, resolved_at: str) -> bool:
         """Finalize a request once its secret has been durably written. A request that crossed its expiry mid-write
         (`expired`) is finalized too: the secret exists, so the row must not claim otherwise."""
-        def update() -> bool:
-            with self._tx() as conn:
-                cur = conn.execute(
-                    "UPDATE secret_requests SET status = ?, resolved_at = ? "
-                    "WHERE id = ? AND status IN ('submitting', 'expired')",
-                    (status, resolved_at, request_id),
-                )
-                return cur.rowcount == 1
-
-        return await self._run(update)
+        rowcount, _ = await self._write(
+            "UPDATE secret_requests SET status = ?, resolved_at = ? "
+            "WHERE id = ? AND status IN ('submitting', 'expired')",
+            (status, resolved_at, request_id),
+        )
+        return rowcount == 1
 
     async def latest_cancelled_secret_request(self) -> str | None:
         """Return the most recent cancellation timestamp for dismissal cooldown enforcement."""

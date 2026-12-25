@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from statistics import median
+from statistics import StatisticsError, correlation, median
 from typing import Literal
 
 # Dashes the room never typed: figure, en, em and the horizontal bar.
@@ -593,12 +593,10 @@ def _share(flags: Iterable[bool]) -> float | None:
 def _correlation(xs: Sequence[float], ys: Sequence[float]) -> float | None:
     if len(xs) < 3:
         return None
-    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
-    sx = sum((x - mx) ** 2 for x in xs) ** 0.5
-    sy = sum((y - my) ** 2 for y in ys) ** 0.5
-    if not sx or not sy:
+    try:
+        return correlation(xs, ys)
+    except StatisticsError:  # one side never varies
         return None
-    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (sx * sy)
 
 
 def _median(values: Sequence[float]) -> float | None:

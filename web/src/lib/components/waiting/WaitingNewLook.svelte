@@ -1,7 +1,5 @@
 <script lang="ts">
-  import Bell from "@lucide/svelte/icons/bell";
   import CalendarCheck from "@lucide/svelte/icons/calendar-check";
-  import CalendarClock from "@lucide/svelte/icons/calendar-clock";
   import CheckCheck from "@lucide/svelte/icons/check-check";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import ChevronUp from "@lucide/svelte/icons/chevron-up";
@@ -11,15 +9,10 @@
   import ListFilter from "@lucide/svelte/icons/list-filter";
   import MessageSquarePlus from "@lucide/svelte/icons/message-square-plus";
   import Monitor from "@lucide/svelte/icons/monitor";
-  import Network from "@lucide/svelte/icons/network";
   import NotebookPen from "@lucide/svelte/icons/notebook-pen";
-  import Puzzle from "@lucide/svelte/icons/puzzle";
-  import Radio from "@lucide/svelte/icons/radio";
   import Send from "@lucide/svelte/icons/send";
-  import Sparkles from "@lucide/svelte/icons/sparkles";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
-  import WandSparkles from "@lucide/svelte/icons/wand-sparkles";
   import { Popover } from "bits-ui";
   import { onMount, tick, type Component } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
@@ -66,6 +59,7 @@
   import EditGroup from "$lib/components/waiting/EditGroup.svelte";
   import ImportReview from "$lib/components/waiting/ImportReview.svelte";
   import JobDetail from "$lib/components/waiting/JobDetail.svelte";
+  import { KINDS, ICONS, MEMORY_KINDS, ACTIVITY_KINDS, googleService } from "$lib/components/waiting/kinds";
   import ReminderDetail from "$lib/components/waiting/ReminderDetail.svelte";
   import {
     approveAllMessage,
@@ -97,48 +91,6 @@
     | { kind: "chat"; id: number }
     | { kind: "permission"; id: number }
     | { kind: "secret"; id: string };
-
-  const KINDS: Record<string, string> = {
-    soul_edit: "Soul edit",
-    skill: "Skill",
-    plugin: "Plugin",
-    memory_fact: "Memory fact",
-    memory_edit: "Memory edit",
-    lan_address: "LAN address",
-    cross_chat: "Message to another chat",
-    chat_approval: "Chat approval",
-    activity_draft: "New activity",
-    activity_level: "Let a chat hear more",
-    reminder: "Imported reminder",
-    desktop_task: "Desktop task",
-    job: "Scheduled job",
-  };
-
-  const ICONS: Record<string, Component> = {
-    soul_edit: Sparkles,
-    skill: WandSparkles,
-    plugin: Puzzle,
-    memory_fact: Lightbulb,
-    memory_edit: NotebookPen,
-    lan_address: Network,
-    cross_chat: Send,
-    activity_draft: Radio,
-    activity_level: Lightbulb,
-    reminder: Bell,
-    desktop_task: Monitor,
-    job: CalendarClock,
-  };
-
-  const MEMORY_KINDS = new Set(["memory_edit", "memory_fact"]);
-  const ACTIVITY_KINDS = new Set(["activity_draft", "activity_level"]);
-
-  function googleService(action: string): string {
-    if (action.startsWith("calendar_")) return "Google Calendar";
-    if (action.startsWith("doc_")) return "Google Docs";
-    if (action.startsWith("sheet_")) return "Google Sheets";
-    if (action === "booking_confirm") return "Booking";
-    return "Gmail";
-  }
 
   const page = new WorkPage<WaitingData>("/api/waiting");
   const wide = new MediaQuery("(min-width: 640px)");
@@ -365,7 +317,6 @@
         title: card.title,
         origin: crossChatInspectOrigin(card),
         quote: card.text,
-        effect: undefined,
         revision: card.revision,
         proposal: card,
       };
@@ -375,7 +326,6 @@
       title: card.title,
       origin: card.label !== KINDS[card.kind] && !ACTIVITY_KINDS.has(card.kind) ? card.label : undefined,
       quote: card.kind === "memory_fact" ? card.text : undefined,
-      effect: undefined,
       revision: card.revision,
       proposal: card,
     };
@@ -437,6 +387,12 @@
   }
 
   async function decideProposal(card: Proposal, approve: boolean) {
+    // Open the settled list on this card, where what became of it now shows.
+    const showSettled = () => {
+      settledOpen = true;
+      settledProposalId = card.id;
+      lastSettledId = card.id;
+    };
     if (editingJob === card.id) editingJob = null;
     const shownRevision = inspectedSnapshot?.proposal?.id === card.id ? inspectedSnapshot.revision : card.revision;
     const answer = await page.answer<{ approval?: string; delivery?: string | null; current?: Proposal | null }>(
@@ -486,11 +442,7 @@
       if (outcome.deliveryNote) {
         deliveryNotes = { ...deliveryNotes, [card.id]: outcome.deliveryNote };
       }
-      if (settledRow) {
-        settledOpen = true;
-        settledProposalId = card.id;
-        lastSettledId = card.id;
-      }
+      if (settledRow) showSettled();
       announce(`${card.title}: ${outcome.announcement}`);
       return;
     }
@@ -517,19 +469,13 @@
     if (answer?.ok) {
       const text = answer.message || (approve ? "Approved." : "Rejected.");
       inspectResult = { tone: approve ? "ok" : "refused", text };
-      if (settledRow) {
-        settledOpen = true;
-        settledProposalId = card.id;
-        lastSettledId = card.id;
-      }
+      if (settledRow) showSettled();
       announce(`${card.title}: ${text}`);
     } else if (answer === null) {
       if (!reconcileFailed && settledRow) {
         const text = `Connection dropped. Dom's records show this was settled: ${settledOutcomeLabel(settledRow)}.`;
         inspectResult = { tone: "unknown", text };
-        settledOpen = true;
-        settledProposalId = card.id;
-        lastSettledId = card.id;
+        showSettled();
         announce(text);
       } else if (!reconcileFailed && stillPending) {
         if (freshCard) inspectedSnapshot = snapshotForProposal(freshCard);
@@ -545,9 +491,7 @@
     } else if (settledRow) {
       const text = `Already settled: ${settledOutcomeLabel(settledRow)}.`;
       inspectResult = { tone: "unknown", text };
-      settledOpen = true;
-      settledProposalId = card.id;
-      lastSettledId = card.id;
+      showSettled();
       announce(text);
     } else if (stillPending) {
       const text = answer.message || "Could not decide this item. It is still pending.";

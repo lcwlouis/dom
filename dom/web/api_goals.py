@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom.goals import CATEGORIES, MAX_NOTE, MAX_TEXT, RHYTHMS, STATUSES
 from dom.notice import shorten
 from dom.web.model_settings import _input
-from dom.web.shared import PublicRef, owner_app, ref_key
+from dom.web.shared import PublicRef, Strict, owner_app, ref_key
 
 router = APIRouter()
 PREFIX = "/api/goals"
@@ -19,10 +19,6 @@ JSON_POSTS = {
     f"{PREFIX}/update",
     f"{PREFIX}/status",
 }
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class GoalCreate(Strict):

@@ -730,14 +730,13 @@ class VideoLinks:
         return held_back
 
     async def _oembed(self, link: Link, report: Report) -> None:
-        site = "youtube" if link.platform == "youtube" else "tiktok"
         query = urlencode({"url": link.url, "format": "json"})
         try:
-            data = json.loads(await self.web.fetch(f"https://www.{site}.com/oembed?{query}", (f"{site}.com",), META_BYTES))
+            data = json.loads(await self.web.fetch(f"https://www.{link.platform}.com/oembed?{query}", (f"{link.platform}.com",), META_BYTES))
             report.title = _text(data.get("title"), TITLE_CHARS)
             report.author = _text(data.get("author_name"), AUTHOR_CHARS)
         except (Refused, httpx.HTTPError, ValueError, AttributeError, TimeoutError) as exc:
-            log.info("no oEmbed details for a %s video (%s)", site, type(exc).__name__)
+            log.info("no oEmbed details for a %s video (%s)", link.platform, type(exc).__name__)
 
     async def _player(self, link: Link, report: Report) -> dict | None:
         """YouTube's own player answer: the length and the caption tracks, without yt-dlp. Only the video id is sent."""

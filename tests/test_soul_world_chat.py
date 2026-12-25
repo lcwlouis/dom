@@ -7,7 +7,7 @@ import pytest
 
 from dom import notes
 from dom.home import limit_for
-from dom.proposals import Refused, apply_world_edit, soul_edit_lines, world_edit_problem
+from dom.proposals import apply_world_edit, soul_edit_lines, world_edit_problem
 from dom.review import SERVER
 from test_web_auth import ORIGIN
 from tghelpers import rev
@@ -154,7 +154,6 @@ async def test_world_edit_checks_and_writes_directly(make_app):
         await app.proposals.create("soul_edit", "x", {"file": "private/USER.md", "old": "a", "new": "b"}, "dashboard", notify=False)
     assert soul_edit_lines({"file": WORLD, "old": "", "new": "A"}) == ["+A"]
     assert soul_edit_lines({"old": "A", "new": ""}) == ["-A", "+"]  # SOUL.md's card is as it was
-    assert issubclass(Refused, ValueError)
 
 
 async def test_an_approved_world_edit_is_the_owners_call_not_dom_weekly_change(make_app):

@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
-import httpx
-import pytest
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.methods import GetChat, GetChatMember
+from aiogram.methods import GetChat
 
 from aiogram.types import CallbackQuery, Chat, Message, User
 

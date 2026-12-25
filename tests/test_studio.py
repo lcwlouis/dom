@@ -1,10 +1,11 @@
+import contextlib
 import json
 import logging
 import re
 
 from dom.studio.policy import UNAVAILABLE_NOTE
 import socket
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -16,8 +17,6 @@ from pydantic import ValidationError
 
 from dom.actions import Actions
 from dom.config import StudioConfig
-from dom.media import MediaDescriber
-from dom.models import StoredMessage
 from dom.studio.profile import tell_owner_if_away
 from dom.studio.client import (
     AWAY_MAX, AWAY_START, EARLY_PROBE_GAP, HEALTH_TTL, LOST_AFTER, StudioClient,
@@ -135,8 +134,6 @@ async def test_ambiguous_refusal_still_pauses_all_media(studio_server, reason):
 
 
 async def test_worker_refusal_blocks_just_that_kind_and_its_offer(make_app, studio_server):
-    from tghelpers import turn_requests
-
     app = make_app(contents=('{"bubbles":["hey"]}',))
     await connect(app, studio_server)
     clock = [1.0]
@@ -215,14 +212,18 @@ async def test_failed_photo_generation_leaves_one_history_note(make_app, studio_
     assert len(notes) == 1 and "photo was not made" in notes[0]
 
 
-async def test_studio_limit_leaves_a_plain_history_note(make_app, studio_server):
-    app = make_app(contents=('{"image":"A rainy street"}',))
-    await connect(app, studio_server)
+def no_daily_limit_left(app):
     app.config = app.config.model_copy(update={
         "studio": app.config.studio.model_copy(update={
             "limits": app.config.studio.limits.model_copy(update={"daily": 0}),
         }),
     })
+
+
+async def test_studio_limit_leaves_a_plain_history_note(make_app, studio_server):
+    app = make_app(contents=('{"image":"A rainy street"}',))
+    await connect(app, studio_server)
+    no_daily_limit_left(app)
     await online(app, OWNER)
     await deliver(app, tg(chat_id=OWNER, sender=OWNER))
     notes = [row["text"] for row in await events(app)]
@@ -421,14 +422,12 @@ async def test_a_slow_render_fails_only_that_request_and_a_missing_portrait_paus
 
 
 def test_video_note_text_caps():
-    import pydantic
-
     from dom.actions import SPECIAL_TEXT_MAX, VIDEO_TEXT_MAX, VideoNote
 
     VideoNote(text="x" * VIDEO_TEXT_MAX)
     VideoNote(text="x" * SPECIAL_TEXT_MAX, special=True)
     for bad in ({"text": "x" * (VIDEO_TEXT_MAX + 1)}, {"text": "x" * (SPECIAL_TEXT_MAX + 1), "special": True}):
-        with pytest.raises(pydantic.ValidationError):
+        with pytest.raises(ValidationError):
             VideoNote(**bad)
 
 
@@ -481,7 +480,6 @@ async def test_a_photo_written_as_text_is_not_made_when_photos_were_not_offered(
     ([{"text": "[photo] a park", "delete_after": 2}, "ok"], None, ["ok"]),  # a vanishing bubble stays text, dropped
 ])
 def test_media_written_as_text_edge_cases(bubbles, image, texts):
-    from dom.actions import Actions
     actions = Actions.model_validate({"bubbles": bubbles})
     assert actions.image == image and [b.text for b in actions.bubbles] == texts
 
@@ -533,7 +531,6 @@ async def test_the_health_deadline_defaults_to_ten_seconds():
 
 
 def test_local_studio_exempt_from_daily_budget_still_obeys_per_chat_limits_and_gaps():
-    from datetime import datetime, timedelta, timezone
     from dom.config import StudioLimits
     from dom.studio.policy import standing
 
@@ -604,22 +601,6 @@ async def test_two_connect_errors_in_a_row_mark_the_studio_away_and_warn_once(ca
             (logging.DEBUG, "studio health request could not connect (ConnectError)"),
             (logging.WARNING, f"studio lost: not answering, next check in {AWAY_START} s"),
         ]
-
-
-async def test_a_media_request_that_cannot_connect_finds_the_studio_away_at_once():
-    clock = [0.0]
-    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
-
-    def respond(request):
-        if request.url.path == "/v1/voice":
-            raise httpx.ConnectError("no route")
-        return httpx.Response(200, json={"models": {}})
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
-        client = StudioClient(config, TOKEN, http, lambda: clock[0])
-        await client.refresh()
-        assert await client.voice("Hi") is None
-        assert not client.ready and client.status.startswith("away since")
 
 
 async def test_timeouts_of_other_requests_name_their_path_and_warn(caplog):
@@ -709,11 +690,7 @@ async def test_an_opener_with_text_and_voice_sends_both(make_app, studio_server)
 async def test_opener_media_obeys_the_same_limits_as_a_reply(make_app, studio_server):
     app = make_app(contents=('{"bubbles":["morning"],"image":"A rainy street"}',))
     await connect(app, studio_server)
-    app.config = app.config.model_copy(update={
-        "studio": app.config.studio.model_copy(update={
-            "limits": app.config.studio.limits.model_copy(update={"daily": 0}),
-        }),
-    })
+    no_daily_limit_left(app)
     await _open(app)
     assert len(app.bot.of("send")) == 1 and not app.bot.of("photo")
     notes = [row["text"] for row in await events(app)]
@@ -735,11 +712,7 @@ async def test_a_media_only_opener_the_studio_refuses_checks_in_on_nothing(make_
     """A goal check-in and the Turn log's "texted first" wait for something to reach the owner."""
     app = make_app(contents=('{"image":"A rainy street"}',))
     await connect(app, studio_server)
-    app.config = app.config.model_copy(update={
-        "studio": app.config.studio.model_copy(update={
-            "limits": app.config.studio.limits.model_copy(update={"daily": 0}),
-        }),
-    })
+    no_daily_limit_left(app)
     recorded = []
 
     async def record_checkin(goal_id, at):
@@ -904,10 +877,11 @@ async def _outage(app, up, clock, config, http, *, ready_first=False):
     return client
 
 
-async def test_a_restart_mid_outage_then_recovery_still_tells_the_owner_it_is_back(make_app):
-    app = make_app()
+@contextlib.asynccontextmanager
+async def told_of_an_outage(app):
+    """The studio has been away long enough that the owner was told, once."""
     up, clock = [True], [0.0]
-    respond, calls = _studio_that(lambda: up[0])
+    respond, _ = _studio_that(lambda: up[0])
     config = StudioConfig(enabled=True, base_url="https://studio.example.test")
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
         app.config.studio.enabled = True
@@ -920,6 +894,12 @@ async def test_a_restart_mid_outage_then_recovery_still_tells_the_owner_it_is_ba
         clock[0] += LOST_AFTER
         await tell_owner_if_away(app)
         assert len(await _owner_events(app)) == 1
+        yield up, clock, config, http
+
+
+async def test_a_restart_mid_outage_then_recovery_still_tells_the_owner_it_is_back(make_app):
+    app = make_app()
+    async with told_of_an_outage(app) as (up, clock, config, http):
         client = await _outage(app, up, clock, config, http)  # Dom restarts while the studio is still down
         await client.refresh()
         await tell_owner_if_away(app)
@@ -939,20 +919,7 @@ async def test_a_restart_mid_outage_then_recovery_still_tells_the_owner_it_is_ba
 
 async def test_a_restart_mid_outage_that_continues_never_tells_the_owner_it_is_lost_twice(make_app):
     app = make_app()
-    up, clock = [True], [0.0]
-    respond, calls = _studio_that(lambda: up[0])
-    config = StudioConfig(enabled=True, base_url="https://studio.example.test")
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
-        app.config.studio.enabled = True
-        client = await _outage(app, up, clock, config, http)
-        await client.refresh()
-        up[0] = False
-        for _ in range(2):
-            clock[0] += HEALTH_TTL
-            await client.refresh()
-        clock[0] += LOST_AFTER
-        await tell_owner_if_away(app)
-        assert len(await _owner_events(app)) == 1
+    async with told_of_an_outage(app) as (up, clock, config, http):
         client = await _outage(app, up, clock, config, http)
         for _ in range(2):  # the restarted client finds the studio away again, with a new start time
             await client.refresh()

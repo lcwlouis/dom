@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { test } from "./classic";
-import { expect, type Page } from "@playwright/test";
-import { PREVIEW_PORT as PORT } from "./preview";
+import { expect, type Page, type Route } from "@playwright/test";
+import { PREVIEW_PORT as PORT, watch } from "./preview";
 
 /** tests/web_preview.py's NOW: the fictional Dom's clock, which the browser's is pinned to. */
 const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");
@@ -124,7 +124,6 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "waiting-sending", path: "/app/waiting", heading: "Waiting for you", sending: true },
   // The phone's menu, open over a page: every destination with its tabs, and what waits for the owner.
   { name: "menu", path: "/app/work/briefs", heading: "Briefs", menu: true, phoneOnly: true },
-  // The soul request on its own screen.
   // The search page: grouped hits, with another chat's message shown as a preview only.
   { name: "search", path: "/app/search?q=plan", heading: "Search" },
   { name: "memory-soul", path: "/app/memory", heading: "Memory", click: "Talk to Dom about his soul and world" },
@@ -134,7 +133,40 @@ const pages: { name: string; path: string; heading: string; tab?: string; click?
   { name: "memory-soul-world", path: "/app/memory?talk=world&from=world", heading: "Memory" },
 ];
 
-/** Collect every CSP violation and every request that leaves Dom's origin. */
+/** Two reminders imported from another assistant, as a card list: one ready, one waiting on scheduled jobs. */
+const importedReminders = [
+  { id: "p000000000000001", title: "Stretching", text: "Daily, starting 2026-12-01 20:10", can_approve: true, unavailable: "" },
+  {
+    id: "p000000000000002",
+    title: "Send a morning market brief",
+    text: "Daily, starting 2026-12-01 09:00\nTurn on scheduled jobs in Settings to run this.",
+    can_approve: false,
+    unavailable: "Turn on scheduled jobs in Settings to run this.",
+    can_make_job: false,
+  },
+].map((card) => ({ kind: "reminder", label: "Reminder imported from ChatGPT", ...card }));
+
+async function expectImportedReminders(page: Page) {
+  const reminder = page.getByRole("group", { name: /Stretching/ });
+  const task = page.getByRole("group", { name: /Send a morning market brief/ });
+  await expect(reminder.getByRole("button", { name: "Approve" })).toBeVisible();
+  await expect(reminder.getByText("Daily, starting 2026-12-01 20:10")).toBeVisible();
+  await expect(task.getByText("Daily, starting 2026-12-01 09:00")).toBeVisible();
+  await expect(task.getByText("Turn on scheduled jobs in Settings to run this.")).toBeVisible();
+  await expect(task.getByRole("button", { name: "Approve" })).toHaveCount(0);
+  await expect(task.getByRole("button", { name: "Make it a job" })).toHaveCount(0);
+  await expect(task.getByRole("button", { name: "Dismiss" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+}
+
+/** Answer a route with the preview's own answer, edited: status and headers (CSP) stay the server's. */
+async function patchJson(route: Route, edit: (data: any) => void) {
+  const response = await route.fetch();
+  const data = await response.json();
+  edit(data);
+  await route.fulfill({ response, json: data });
+}
+
 /** The public ids the preview's seeded rows carry (tests/web_preview.py gives them the numbers its old links use), found by what each row says. */
 async function seeded(page: Page) {
   const get = async (path: string) => (await page.request.get(path)).json();
@@ -154,23 +186,6 @@ async function openJob(page: Page, role: string) {
   const line = page.locator(`button[aria-controls="${role}-details"]`);
   if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
   await expect(line).toHaveAttribute("aria-expanded", "true");
-}
-
-async function watch(page: Page) {
-  const problems: string[] = [];
-  page.on("console", (message) => {
-    if (/Content Security Policy|Refused to/i.test(message.text())) problems.push(message.text());
-  });
-  page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (url.host !== `127.0.0.1:${PORT}`) problems.push(`external request: ${url.origin}`);
-  });
-  await page.addInitScript(() => {
-    document.addEventListener("securitypolicyviolation", (event) => {
-      console.error(`Refused to: ${event.violatedDirective} ${event.blockedURI}`);
-    });
-  });
-  return problems;
 }
 
 /** Open another chat from the conversation's title: the chat switcher, then that chat's row. */
@@ -274,32 +289,11 @@ for (const scheme of ["dark", "light"] as const) {
         await page.route(/\/api\/waiting\?kind=reminder/, async (route) => {
           const response = await route.fetch();
           const data = await response.json();
-          const common = { type: "proposal", kind: "reminder", label: "Reminder imported from ChatGPT" };
-          await route.fulfill({ response, json: { ...data, count: 2, cards: [
-            { ...common, id: "p000000000000001", title: "Stretching", text: "Daily, starting 2026-12-01 20:10", can_approve: true, unavailable: "" },
-            {
-              ...common,
-              id: "p000000000000002",
-              title: "Send a morning market brief",
-              text: "Daily, starting 2026-12-01 09:00\nTurn on scheduled jobs in Settings to run this.",
-              can_approve: false,
-              unavailable: "Turn on scheduled jobs in Settings to run this.",
-              can_make_job: false,
-            },
-          ] } });
+          await route.fulfill({ response, json: { ...data, count: 2, cards: importedReminders.map((card) => ({ type: "proposal", ...card })) } });
         });
         await page.goto("/app/waiting");
         await filterWaiting(page, "reminder");
-        const reminder = page.getByRole("group", { name: /Stretching/ });
-        const task = page.getByRole("group", { name: /Send a morning market brief/ });
-        await expect(reminder.getByRole("button", { name: "Approve" })).toBeVisible();
-        await expect(reminder.getByText("Daily, starting 2026-12-01 20:10")).toBeVisible();
-        await expect(task.getByText("Daily, starting 2026-12-01 09:00")).toBeVisible();
-        await expect(task.getByText("Turn on scheduled jobs in Settings to run this.")).toBeVisible();
-        await expect(task.getByRole("button", { name: "Approve" })).toHaveCount(0);
-        await expect(task.getByRole("button", { name: "Make it a job" })).toHaveCount(0);
-        await expect(task.getByRole("button", { name: "Dismiss" })).toBeVisible();
-        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+        await expectImportedReminders(page);
         await page.screenshot({ path: info.outputPath("imported-reminders-waiting.png"), fullPage: true });
         expect(problems).toEqual([]);
       });
@@ -309,31 +303,10 @@ for (const scheme of ["dark", "light"] as const) {
         await page.route(/\/api\/memory$/, async (route) => {
           const response = await route.fetch();
           const data = await response.json();
-          const common = { kind: "reminder", label: "Reminder imported from ChatGPT" };
-          await route.fulfill({ response, json: { ...data, reminders: [
-            { ...common, id: "p000000000000001", title: "Stretching", text: "Daily, starting 2026-12-01 20:10", can_approve: true, unavailable: "" },
-            {
-              ...common,
-              id: "p000000000000002",
-              title: "Send a morning market brief",
-              text: "Daily, starting 2026-12-01 09:00\nTurn on scheduled jobs in Settings to run this.",
-              can_approve: false,
-              unavailable: "Turn on scheduled jobs in Settings to run this.",
-              can_make_job: false,
-            },
-          ] } });
+          await route.fulfill({ response, json: { ...data, reminders: importedReminders } });
         });
         await page.goto("/app/memory/review");
-        const reminder = page.getByRole("group", { name: /Stretching/ });
-        const task = page.getByRole("group", { name: /Send a morning market brief/ });
-        await expect(reminder.getByRole("button", { name: "Approve" })).toBeVisible();
-        await expect(reminder.getByText("Daily, starting 2026-12-01 20:10")).toBeVisible();
-        await expect(task.getByText("Daily, starting 2026-12-01 09:00")).toBeVisible();
-        await expect(task.getByText("Turn on scheduled jobs in Settings to run this.")).toBeVisible();
-        await expect(task.getByRole("button", { name: "Approve" })).toHaveCount(0);
-        await expect(task.getByRole("button", { name: "Make it a job" })).toHaveCount(0);
-        await expect(task.getByRole("button", { name: "Dismiss" })).toBeVisible();
-        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+        await expectImportedReminders(page);
         await page.screenshot({ path: info.outputPath("imported-reminders-memory-review.png"), fullPage: true });
         expect(problems).toEqual([]);
       });
@@ -794,20 +767,24 @@ test.describe("interactions under the CSP", () => {
 
   test("files: a workspace listing that lands after switching area is dropped, so Upload never shows for the wrong place", async ({ page }) => {
     const problems = await watch(page);
-    let release: () => void = () => {};
-    const held = new Promise<void>((resolve) => (release = resolve));
-    let landed = false;
-    await page.route("**/api/files/list?area=workspace*", async (route) => {
-      const response = await route.fetch();
-      await held;
-      await route.fulfill({ response });
-      landed = true;
-    });
+    const holdWorkspace = async () => {
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let landed = false;
+      await page.route("**/api/files/list?area=workspace*", async (route) => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({ response });
+        landed = true;
+      });
+      return { release, landed: () => landed };
+    };
+    const first = await holdWorkspace();
     await page.goto("/app/work/files");
     await page.getByRole("button", { name: "Guest desktop", exact: true }).click();
     await expect(page.getByRole("list", { name: /^Guest desktop tasks with screenshots/ })).toBeVisible();
-    release();
-    await expect.poll(() => landed).toBe(true);
+    first.release();
+    await expect.poll(first.landed).toBe(true);
     await page.waitForTimeout(100); // give the late answer every chance to be (wrongly) used
     await expect(page.getByRole("button", { name: "Guest desktop", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("button", { name: "Upload here" })).toHaveCount(0);
@@ -815,22 +792,14 @@ test.describe("interactions under the CSP", () => {
 
     // The same for a folder: Dom's files answers first, the held workspace answer after, and Dom's files stays.
     await page.unroute("**/api/files/list?area=workspace*");
-    let releaseAgain: () => void = () => {};
-    const heldAgain = new Promise<void>((resolve) => (releaseAgain = resolve));
-    let landedAgain = false;
-    await page.route("**/api/files/list?area=workspace*", async (route) => {
-      const response = await route.fetch();
-      await heldAgain;
-      await route.fulfill({ response });
-      landedAgain = true;
-    });
+    const second = await holdWorkspace();
     await page.getByRole("button", { name: "Workspace", exact: true }).click();
     await page.getByRole("button", { name: "Dom's files", exact: true }).click();
     const entries = page.getByRole("list", { name: "Files and folders" });
     await expect(page.getByRole("navigation", { name: "Folder" }).getByRole("button", { name: "Dom's files" })).toBeVisible();
     await expect(entries.getByRole("button", { name: "memory, folder" })).toBeVisible();
-    releaseAgain();
-    await expect.poll(() => landedAgain).toBe(true);
+    second.release();
+    await expect.poll(second.landed).toBe(true);
     await page.waitForTimeout(100);
     await expect(entries.getByRole("button", { name: "memory, folder" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Upload here" })).toHaveCount(0);
@@ -1376,9 +1345,8 @@ test.describe("interactions under the CSP", () => {
 
   test("Home's vibe strip shows each pick's mood as text, and Add the moods writes once and clears the notice", async ({ page }) => {
     const problems = await watch(page);
-    const now = new Date("2026-11-22T20:30:00Z");
-    await page.clock.install({ time: new Date(now.getTime() - 60_000) });
-    await page.clock.pauseAt(now);
+    await page.clock.install({ time: new Date(PREVIEW_NOW.getTime() - 60_000) });
+    await page.clock.pauseAt(PREVIEW_NOW);
     const notice = "Your Classic preset lists no moods, so Dom picks it when nothing else suits and now and then at random. One tap adds a moods line.";
     let added = 0;
     await page.route("**/api/home", async (route) => {
@@ -2212,26 +2180,23 @@ test.describe("interactions under the CSP", () => {
     const problems = await watch(page);
     await page.clock.setFixedTime(PREVIEW_NOW);
     const get = async (path: string) => (await page.request.get(path)).json();
-    const desk = await get("/api/work/desk");
-    const task = desk.history.find((row: { brief: string }) => row.brief.startsWith("Look up opening hours"));
-    expect(task.id).toMatch(/^d[0-9a-f]{15}$/);
-    await page.goto(`/app/work?task=${task.id}`);
+    const ids = await seeded(page);
+    expect(ids.desk).toMatch(/^d[0-9a-f]{15}$/);
+    await page.goto(`/app/work?task=${ids.desk}`);
     await expect(page.getByRole("region", { name: "Look up opening hours for the library", exact: true })).toBeVisible();
-    const own = (await get("/api/work/own")).tasks.find((row: { goal: string }) => row.goal.startsWith("Check the weather page"));
-    expect(own.id).toMatch(/^s[0-9a-f]{15}$/);
-    await page.goto(`/app/work?own=${own.id}`);
+    expect(ids.own).toMatch(/^s[0-9a-f]{15}$/);
+    await page.goto(`/app/work?own=${ids.own}`);
     await expect(page.getByRole("region", { name: "Check the weather page for Saturday" })).toBeVisible();
-    const reminder = (await get("/api/work/reminders")).reminders.find((row: { text: string }) => row.text.includes("Pack a charger"));
-    expect(reminder.id).toMatch(/^r[0-9a-f]{15}$/);
-    await page.goto(`/app/work/reminders?id=${reminder.id}`);
-    await expect(page.locator(`#reminder-row-${reminder.id}`)).toBeFocused();
+    expect(ids.charger).toMatch(/^r[0-9a-f]{15}$/);
+    await page.goto(`/app/work/reminders?id=${ids.charger}`);
+    await expect(page.locator(`#reminder-row-${ids.charger}`)).toBeFocused();
     const waiting = await get("/api/waiting");
     const card = waiting.cards.find((item: { type: string }) => item.type === "proposal");
     expect(card.id).toMatch(/^p[0-9a-f]{15}$/);
     await page.goto(`/app/waiting?proposal=${card.id}`);
     await expect(page.locator(`#waiting-proposal-${card.id}`)).toBeFocused();
     // An id of another kind names nothing.
-    await page.goto(`/app/waiting?proposal=${reminder.id}`);
+    await page.goto(`/app/waiting?proposal=${ids.charger}`);
     await expect(page.getByRole("status").filter({ hasText: "That proposal is gone." })).toBeVisible();
     expect(problems).toEqual([]);
   });
@@ -3026,12 +2991,9 @@ test.describe("interactions under the CSP", () => {
 
   test("turns: the owner DM's traced turn links to the standalone trace page", async ({ page }) => {
     const problems = await watch(page);
-    await page.route("**/api/system/turns", async (route) => {
-      const response = await route.fetch();
-      const data = await response.json();
+    await page.route("**/api/system/turns", (route) => patchJson(route, (data) => {
       data.turns = data.turns.map((turn: object) => ({ ...turn, has_trace: true }));
-      await route.fulfill({ response, json: data });
-    });
+    }));
     await page.goto("/app/system/turns");
     await page.getByRole("button", { name: /^Replied in 1 bubble.*Your DM/ }).first().click();
     // Talk's window holds only the newest messages, so every turn, the owner's included, opens its own trace page.
@@ -3041,17 +3003,14 @@ test.describe("interactions under the CSP", () => {
 
   test("waiting: a Google approval card is not labelled as a desktop permission", async ({ page }) => {
     const problems = await watch(page);
-    await page.route("**/api/waiting", async (route) => {
-      const response = await route.fetch();
-      const data = await response.json();
+    await page.route("**/api/waiting", (route) => patchJson(route, (data) => {
       const card = { site: "", created_at: "2026-11-22T20:00:00+00:00", can_allow_always: true, dashboard_only: false };
       data.desktop_permissions = [
         { ...card, id: 7001, action: "calendar_add", action_label: "Add a calendar event", google: true, detail: "Add: Dentist" },
         { ...card, id: 7002, action: "visit_site", action_label: "Visit unfamiliar sites", google: false, site: "example.org", detail: "" },
       ];
       data.count += 2;
-      await route.fulfill({ response, json: data });
-    });
+    }));
     await page.goto("/app/waiting");
     const google = page.getByRole("group", { name: "Add a calendar event" });
     await expect(google).toContainText("Google approval");
@@ -3070,19 +3029,13 @@ test.describe("interactions under the CSP", () => {
       { ...card, id: 7101, action_label: "Guest asked for the desktop", detail: "Book club: compare two library apps", can_allow_session: true, session_hours: 5 },
       { ...card, id: 7102, action_label: "Owner-started guest run", detail: "Book club: find the venue's hours", can_allow_session: false },
     ];
-    await page.route("**/api/waiting", async (route) => {
-      const response = await route.fetch();
-      const data = await response.json();
+    await page.route("**/api/waiting", (route) => patchJson(route, (data) => {
       data.desktop_permissions = perms;
       data.count += 2;
-      await route.fulfill({ response, json: data });
-    });
-    await page.route("**/api/access", async (route) => {
-      const response = await route.fetch();
-      const data = await response.json();
+    }));
+    await page.route("**/api/access", (route) => patchJson(route, (data) => {
       data.pending_permissions = perms;
-      await route.fulfill({ response, json: data });
-    });
+    }));
     await page.goto("/app/waiting");
     const guest = page.getByRole("group", { name: "Guest asked for the desktop" });
     const owner = page.getByRole("group", { name: "Owner-started guest run" });
@@ -3110,13 +3063,10 @@ test.describe("interactions under the CSP", () => {
       { ...card, id: 7202, action_label: "Add with two guests", detail: "Add: Team\nWith: sam@example.org, pat@example.org", invitees: ["sam@example.org", "pat@example.org"] },
       { ...card, id: 7203, action_label: "Add with no guests", detail: "Add: Alone\nWith: no attendees", invitees: [] },
     ];
-    await page.route("**/api/waiting", async (route) => {
-      const response = await route.fetch();
-      const data = await response.json();
+    await page.route("**/api/waiting", (route) => patchJson(route, (data) => {
       data.desktop_permissions = perms;
       data.count += 3;
-      await route.fulfill({ response, json: data });
-    });
+    }));
     let decided: unknown = null;
     await page.route("**/api/access/decide", async (route) => {
       decided = route.request().postDataJSON();
@@ -3130,12 +3080,9 @@ test.describe("interactions under the CSP", () => {
     await one.getByRole("button", { name: "Always allow invites to this address" }).click();
     await expect.poll(() => decided).toEqual({ id: 7201, decision: "invites" });
 
-    await page.route("**/api/access", async (route) => {
-      const response = await route.fetch();
-      const data = await response.json();
+    await page.route("**/api/access", (route) => patchJson(route, (data) => {
       data.pending_permissions = perms;
-      await route.fulfill({ response, json: data });
-    });
+    }));
     await page.goto("/app/system/access");
     const pending = page.getByText("Pending approvals (3)").locator("xpath=ancestor::*[@data-slot='card'][1]");
     await expect(pending.getByRole("button", { name: /^Always allow invites/ })).toHaveCount(2);
@@ -3301,7 +3248,6 @@ test.describe("interactions under the CSP", () => {
     await page.getByRole("button", { name: "Add login" }).click();
     await expect(page.locator("#login-password")).toHaveAttribute("autocomplete", "off");
     await page.getByRole("button", { name: "Cancel" }).first().click();
-    // Check accessibility on Saved logins tab.
     const axe1 = await new AxeBuilder({ page }).analyze();
     expect(axe1.violations).toEqual([]);
 
@@ -3355,7 +3301,6 @@ test.describe("interactions under the CSP", () => {
     await page.goto("/app/secret#t=preview-secret-token");
     await expect(page.getByRole("heading", { level: 1, name: "Enter secret" })).toBeVisible();
     await expect(page.getByText("Weather API key")).toBeVisible();
-    // Fragment token must be scrubbed from the URL bar.
     expect(page.url()).not.toContain("preview-secret-token");
     // Query-string ?t= must NOT be accepted (directs to Waiting for you fallback instead).
     await page.goto("/app/secret?t=leaked-query-token");
@@ -3644,14 +3589,11 @@ test.describe("interactions under the CSP", () => {
   test("talk: Dom right now pairs the DM's presence with the DM's own activity, never another chat's", async ({ page }) => {
     const problems = await watch(page);
     // Dom asleep in the DM while a turn runs in a group: the global activity is "replying", the DM's is "asleep".
-    await page.route("**/api/chats/list", async (route) => {
-      const response = await route.fetch();
-      const data = await response.json();
+    await page.route("**/api/chats/list", (route) => patchJson(route, (data) => {
       data.summary.dm_presence = { ...data.summary.dm_presence, state: "asleep" };
       data.summary.activity = "replying";
       data.summary.dm_activity = "asleep";
-      await route.fulfill({ response, json: data });
-    });
+    }));
     for (const viewport of [viewports.phone, viewports.desktop]) {
       await page.setViewportSize(viewport);
       await page.goto("/app");
@@ -3812,10 +3754,10 @@ test.describe("interactions under the CSP", () => {
     await expect.poll(() => bodies.length).toBe(1);
     expect(bodies[0]).toEqual({ text: "/wake" });
     await expect(draft).toHaveValue("");
-    await expect(page.getByText("Commands work in Telegram.")).toHaveCount(0);
     const log = page.getByRole("log", { name: "Conversation with Dom" });
     await expect(log.getByText("/wake")).toBeVisible();
     await expect(log.getByText("Dom is up.")).toBeVisible();
+    await expect(page.locator("[role=status][aria-live=polite] > p")).toHaveCount(0); // the toaster stays empty
     expect(problems).toEqual([]);
   });
 

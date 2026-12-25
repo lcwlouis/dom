@@ -2,7 +2,6 @@ import { expect, test, type Page } from "@playwright/test";
 import type { DeskData } from "../src/lib/api";
 
 const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");
-const lookOn = (page: Page) => page.addInitScript(() => localStorage.setItem("dom-look", "new"));
 
 function buildDeskFixture(opts: { empty?: boolean; finished?: boolean; steps?: number } = {}): DeskData {
   const empty = opts.empty ?? false;
@@ -151,7 +150,6 @@ for (const [device, width] of [
     test.use({ viewport: { width, height: 900 } });
 
     test("opens Inspect from compact active row, keeps failed checks visible, and handles disconnect", async ({ page }) => {
-      await lookOn(page);
       await page.clock.install({ time: PREVIEW_NOW });
       let failNext = false;
       let emptyMode = true;
@@ -205,7 +203,6 @@ for (const [device, width] of [
 
 for (const pending of [false, true]) {
   test(`eight revisions fit the short phone with ${pending ? "a pending change" : "all changes applied"}`, async ({ page }) => {
-    await lookOn(page);
     await page.setViewportSize({ width: 375, height: 568 });
     await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
     await page.clock.install({ time: PREVIEW_NOW });
@@ -230,7 +227,6 @@ for (const pending of [false, true]) {
     const ageBox = (await age.boundingBox())!;
     const tabsBox = (await tabs.boundingBox())!;
     const bottom = ({ y, height }: { y: number; height: number }) => Math.round(y + height);
-    console.log(`375×568: evidence y=${Math.round(evidenceBox.y)}–${bottom(evidenceBox)}, age ends at ${bottom(ageBox)}, tabs y=${Math.round(tabsBox.y)}–${bottom(tabsBox)}`);
     expect(evidenceBox.y).toBeGreaterThanOrEqual(0);
     expect(bottom(ageBox)).toBeLessThanOrEqual(tabsBox.y);
     expect(bottom(tabsBox)).toBeLessThanOrEqual(568);
@@ -250,7 +246,6 @@ test.describe("build inspector deep links, tab persistence, Waiting, and session
   test.use({ viewport: { width: 1280, height: 900 } });
 
   test("Waiting links to exact active attempt, keeps selected tab on refresh, and session expiry clears private text", async ({ page }) => {
-    await lookOn(page);
     await page.clock.install({ time: PREVIEW_NOW });
     let finished = false;
     await page.route("**/api/waiting*", async (route) => {
@@ -315,7 +310,6 @@ test.describe("build inspector history receipt fetch and query priority", () => 
   test.use({ viewport: { width: 1280, height: 900 } });
 
   test("opening Inspect on a history item without telemetry loads ?task=...&attempt=... even with another linked item", async ({ page }) => {
-    await lookOn(page);
     await page.clock.install({ time: PREVIEW_NOW });
     const askedQueries: string[] = [];
     await page.route("**/api/work/desk*", (route) => {
@@ -348,7 +342,6 @@ for (const [width, height, colorScheme] of [
   [1280, 800, "light"], [1280, 800, "dark"],
 ] as const) {
   test(`inspect evidence ${width} ${colorScheme}`, async ({ page }) => {
-    await lookOn(page);
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
     await page.clock.install({ time: PREVIEW_NOW });
@@ -437,7 +430,6 @@ test("a fresh phone opens Inspect and can switch attempts without mixing activit
 });
 
 test("a completed build opens its checks and revision before unrelated own work loads", async ({ page }) => {
-  await lookOn(page);
   await page.setViewportSize({ width: 375, height: 568 });
   const data = buildDeskFixture({ finished: true });
   const row = data.history[0];
@@ -468,7 +460,6 @@ test("a completed build opens its checks and revision before unrelated own work 
 });
 
 test("an unchanged screen reuses only the visible frame until it is revoked", async ({ page }) => {
-  await lookOn(page);
   await page.clock.install({ time: PREVIEW_NOW });
   await page.setViewportSize({ width: 1280, height: 800 });
   const reads: (string | null)[] = [];

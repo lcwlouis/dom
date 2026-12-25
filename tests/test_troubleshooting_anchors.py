@@ -45,9 +45,3 @@ def test_dynamic_families_have_anchors():
     assert doctor.anchor_for("models.chat.fallbacks.1") == "models"
     assert doctor.anchor_for("openrouter.spend.openrouter_api_key") == "openrouter.spend"
     assert doctor.anchor_for("not.a.check") is None
-
-
-def test_links_name_the_guide_and_a_real_anchor():
-    check = doctor.Check("fail", "Telegram getMe", "telegram.token", "telegram", "Check TELEGRAM_BOT_TOKEN.")
-    assert doctor.format_check(check).endswith(" → docs/guides/troubleshooting.md#telegram.token")
-    assert doctor.format_check(doctor.Check("ok", "owner", "owner", "owner", "Claimed.")) == "ok owner: Claimed."

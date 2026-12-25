@@ -289,7 +289,6 @@ async def test_a_provider_save_applies_only_the_backup_chains_it_changed(dashboa
 
 
 async def test_a_backup_key_holding_a_chat_key_value_is_refused_at_validation_and_runtime(dashboard):
-    from pydantic import ValidationError
     from dom.studio.cloud import _backup_key
 
     app, path, browser = dashboard

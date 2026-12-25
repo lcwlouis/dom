@@ -10,7 +10,7 @@ from dom.desktop import files
 from dom.desktop.files import bind_inbox, download_results, safe_filename, stage_inbox, upload_inbox
 from dom.desktop.worker import DesktopWorker
 from dom.home import Home
-from dom.telegram.handlers import handle_edited_message, handle_message
+from dom.telegram.handlers import handle_message
 from test_desktop_worker import Sandbox, adopt, call, task_row, wait_task, worker_for
 from test_usage import online
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, ref, tg
@@ -253,12 +253,18 @@ async def test_documents_are_sent_to_owner_after_result(make_app, monkeypatch):
     ]
 
 
-async def test_only_owner_dm_documents_are_staged_and_noted(make_app, monkeypatch):
+def desktop_app(make_app, mode="local"):
+    """An app with a fake desktop, in its own home folder."""
     app = make_app()
     app.home = Home(app.home.root / 'home')
     app.sandbox = Sandbox()
     adopt(app, DesktopWorker(app, app.sandbox))
-    app.config = app.config.model_copy(update={"desktop_mode": "remote"})
+    app.config = app.config.model_copy(update={"desktop_mode": mode})
+    return app
+
+
+async def test_only_owner_dm_documents_are_staged_and_noted(make_app, monkeypatch):
+    app = desktop_app(make_app, "remote")
     downloaded = []
 
     async def download(document, *, destination):
@@ -283,11 +289,7 @@ async def test_only_owner_dm_documents_are_staged_and_noted(make_app, monkeypatc
 
 
 async def test_intake_checks_declared_and_actual_size(make_app, monkeypatch):
-    app = make_app()
-    app.home = Home(app.home.root / 'home')
-    app.sandbox = Sandbox()
-    adopt(app, DesktopWorker(app, app.sandbox))
-    app.config = app.config.model_copy(update={"desktop_mode": "local"})
+    app = desktop_app(make_app)
     monkeypatch.setattr("dom.desktop.files.MAX_FILE_BYTES", 3)
     downloads = []
 
@@ -312,11 +314,7 @@ async def test_intake_checks_declared_and_actual_size(make_app, monkeypatch):
     "/desktop@dombotx", "/desktop:", "/desktop_now", " /desktop",
 ])
 async def test_documents_without_a_desktop_caption_are_just_chat(make_app, monkeypatch, caption):
-    app = make_app()
-    app.home = Home(app.home.root / 'home')
-    app.sandbox = Sandbox()
-    adopt(app, DesktopWorker(app, app.sandbox))
-    app.config = app.config.model_copy(update={"desktop_mode": "local"})
+    app = desktop_app(make_app)
     downloads = []
 
     async def download(document, *, destination):
@@ -335,11 +333,7 @@ async def test_documents_without_a_desktop_caption_are_just_chat(make_app, monke
 
 @pytest.mark.parametrize("caption", ["/desktop", "/desktop read it", "/Desktop\nread it", "/desktop@dombot read", "/desktop@DomBot"])
 async def test_the_exact_desktop_command_stages_the_document(make_app, monkeypatch, caption):
-    app = make_app()
-    app.home = Home(app.home.root / 'home')
-    app.sandbox = Sandbox()
-    adopt(app, DesktopWorker(app, app.sandbox))
-    app.config = app.config.model_copy(update={"desktop_mode": "local"})
+    app = desktop_app(make_app)
     downloads = []
 
     async def download(document, *, destination):
@@ -370,11 +364,7 @@ def test_inbox_caps_files_and_total_bytes(tmp_path, monkeypatch):
 
 
 async def test_full_inbox_replies_and_does_not_stage(make_app, monkeypatch):
-    app = make_app()
-    app.home = Home(app.home.root / 'home')
-    app.sandbox = Sandbox()
-    adopt(app, DesktopWorker(app, app.sandbox))
-    app.config = app.config.model_copy(update={"desktop_mode": "local"})
+    app = desktop_app(make_app)
     for number in range(5):
         stage_inbox(app.home.root, f"{number}.txt", b"x")
 
@@ -454,11 +444,7 @@ async def test_images_go_as_photos_and_fall_back_to_files(make_app):
 async def test_a_follow_up_sent_during_a_document_download_is_recorded_after_it(make_app, monkeypatch):
     """The download stays under the owner DM's ingest lock: a message sent meanwhile cannot be recorded, answered or
     marked read before the /desktop message (review of PR #22)."""
-    app = make_app()
-    app.home = Home(app.home.root / 'home')
-    app.sandbox = Sandbox()
-    adopt(app, DesktopWorker(app, app.sandbox))
-    app.config = app.config.model_copy(update={"desktop_mode": "local"})
+    app = desktop_app(make_app)
     started, release = asyncio.Event(), asyncio.Event()
 
     async def download(document, *, destination):
@@ -483,11 +469,7 @@ async def test_a_follow_up_sent_during_a_document_download_is_recorded_after_it(
 
 
 async def test_a_stuck_document_download_gives_up_and_still_records_the_message(make_app, monkeypatch):
-    app = make_app()
-    app.home = Home(app.home.root / 'home')
-    app.sandbox = Sandbox()
-    adopt(app, DesktopWorker(app, app.sandbox))
-    app.config = app.config.model_copy(update={"desktop_mode": "local"})
+    app = desktop_app(make_app)
     monkeypatch.setattr("dom.telegram.handlers.DOCUMENT_TIMEOUT", 0.05)
 
     async def download(document, *, destination):

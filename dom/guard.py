@@ -181,8 +181,9 @@ def _read_private(
     return files, complete
 
 
-def _private_candidates(home: Home) -> tuple[list[str], bool]:
-    """Every candidate term of the private files, and whether both files were read."""
+def private_term_set(home: Home) -> tuple[frozenset[str], bool]:
+    """The full set of private terms, case-folded, with no cap and no swallowed read error: `complete` is False when a
+    private file couldn't be read, so a check that needs every term refuses (PAC draft check V4)."""
     files, complete = _read_private(home)
     text = "\n".join(content for _, content in files)
     labels = [*_HEADINGS.findall(text), *(a or b for a, b in _BOLD.findall(text))]
@@ -193,14 +194,7 @@ def _private_candidates(home: Home) -> tuple[list[str], bool]:
         *(_NUMBERS.findall(text)),
         *filtered_names,
     ]
-    return list(dict.fromkeys(term for term in candidates if term)), complete
-
-
-def private_term_set(home: Home) -> tuple[frozenset[str], bool]:
-    """The full set of private terms, case-folded, with no cap and no swallowed read error: `complete` is False when a
-    private file couldn't be read, so a check that needs every term refuses (PAC draft check V4)."""
-    terms, complete = _private_candidates(home)
-    return frozenset(term.casefold() for term in terms), complete
+    return frozenset(term.casefold() for term in candidates if term), complete
 
 
 class PrivateUnreadable(OSError):

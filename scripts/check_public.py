@@ -39,7 +39,7 @@ DOC_NETWORKS = tuple(map(ipaddress.IPv4Network, ("192.0.2.0/24", "198.51.100.0/2
 CARRIER_NAT = ipaddress.IPv4Network("100.64.0.0/10")
 # app/: built from web/, scanned there; only release tags track it. plugins/vendor/: axe-core, pinned by sha256
 # (dom.plugins.pages.AXE_SHA256)
-VENDORED = ("dom/web/static/novnc/", "dom/web/static/fonts/", "dom/web/static/app/", "dom/plugins/vendor/")
+VENDORED = ("dom/web/static/novnc/", "dom/web/static/app/", "dom/plugins/vendor/")
 EXCLUDED = {"uv.lock", "web/package-lock.json"}
 POLICY_PATH = Path("scripts/check_public.toml")
 CSS_RULES = {

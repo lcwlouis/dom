@@ -58,7 +58,7 @@ def _surfaces(manifest: Manifest) -> tuple:
 class PluginRegistry:
     def __init__(
         self, home: Home, store: Store, on_change: Callable[[], Awaitable[None]] | None = None,
-        *, runner: PluginRunner | None = None, is_running: Callable[[str], bool] | None = None,
+        *, runner: PluginRunner | None = None,
     ):
         self.home = home.scoped(allow_private=False)
         self.store = store
@@ -70,7 +70,6 @@ class PluginRegistry:
         self._trial_lock = asyncio.Lock()
         self._trials: dict[tuple[str, str], asyncio.Task[dict | None]] = {}
         self.on_change = on_change  # called after the owner approves, rejects, disables or deletes a plugin
-        self.is_running = is_running or self.runner.is_running
 
     def _read_all(self) -> dict[str, Plugin]:
         found = {}
@@ -203,13 +202,17 @@ class PluginRegistry:
                 return earlier
         return None
 
-    async def update_of(self, name: str, digest: str) -> dict | None:
-        """For a version staged as an update of an approved one: that version's hash and test run, else None."""
-        raw = await self.store.kv_get(update_key(name))
+    async def _kv_json(self, key: str) -> object:
+        """A JSON kv value, or None when it is unset or unreadable; callers check its shape."""
+        raw = await self.store.kv_get(key)
         try:
-            found = json.loads(raw) if raw else None
+            return json.loads(raw) if raw else None
         except ValueError:
             return None
+
+    async def update_of(self, name: str, digest: str) -> dict | None:
+        """For a version staged as an update of an approved one: that version's hash and test run, else None."""
+        found = await self._kv_json(update_key(name))
         if not isinstance(found, dict) or found.get("for") != digest or not isinstance(found.get("hash"), str):
             return None
         return {"hash": found["hash"], "test_run": found.get("test_run")}
@@ -265,11 +268,7 @@ class PluginRegistry:
 
     async def live(self, name: str, digest: str) -> dict | None:
         """This version's live checks: how many ran, the last result and whether it passed; None before the first."""
-        raw = await self.store.kv_get(f"plugin-live:{name}:{digest}")
-        try:
-            found = json.loads(raw) if raw else None
-        except ValueError:
-            return None
+        found = await self._kv_json(f"plugin-live:{name}:{digest}")
         return found if isinstance(found, dict) and isinstance(found.get("tries"), int) else None
 
     async def live_check(self, name: str, digest: str) -> dict:
@@ -323,11 +322,7 @@ class PluginRegistry:
     async def build_info(self, name: str, digest: str) -> dict | None:
         """The build that made this version (its task, project, commit, receipt lines and its tests, which are not
         shipped), or None for a plugin that was not built."""
-        raw = await self.store.kv_get(f"plugin-build:{name}:{digest}")
-        try:
-            found = json.loads(raw) if raw else None
-        except ValueError:
-            return None
+        found = await self._kv_json(f"plugin-build:{name}:{digest}")
         return found if isinstance(found, dict) else None
 
     async def _check_commands(self, plugin: Plugin, rows: list[dict]) -> None:
@@ -376,13 +371,10 @@ class PluginRegistry:
     async def scan(self) -> dict[str, Plugin]:
         async with self.lock:
             found = await self._scan()
-            trials = self._matching_trials(found)
+            trials = [trial for (name, digest), trial in self._trials.items()
+                      if name in found and found[name].hash == digest]
         await asyncio.gather(*(asyncio.shield(trial) for trial in trials))
         return found
-
-    def _matching_trials(self, found: dict[str, Plugin]) -> list[asyncio.Task[dict | None]]:
-        return [trial for (name, digest), trial in self._trials.items()
-                if name in found and found[name].hash == digest]
 
     async def listing(self) -> list[dict]:
         async with self.lock:
@@ -411,9 +403,6 @@ class PluginRegistry:
             if row["status"] == "approved" and row["name"] in found
             and found[row["name"]].hash == row["approved_hash"]
         ]
-
-    async def _approved(self) -> list[Plugin]:
-        return self._matching_approved(*await self._scan_rows())
 
     async def _view(self) -> tuple[dict[str, Plugin], list[dict]]:
         """Only for describing tools and receipts. Approval and execution always call the fresh scan."""
@@ -533,8 +522,6 @@ class PluginRegistry:
                 disk_hash = read_plugin(target).hash
             except (OSError, ValueError, RecursionError):
                 disk_hash = db_row["hash"] if db_row is not None else None
-            if db_row is not None and disk_hash is not None and db_row["hash"] != disk_hash:
-                return target, True, disk_hash  # changed on disk since staged
             return target, True, disk_hash
         return target, False, db_row["hash"] if db_row is not None else None
 
@@ -545,7 +532,7 @@ class PluginRegistry:
         if not expected_hash:
             return STALE_MESSAGE
         async with self.lock:
-            if self.is_running is not None and self.is_running(name):
+            if self.runner.is_running(name):
                 return f"Cannot delete plugin {name} while it is running."
             snapshot = await self.store.plugin_state_snapshot(name)
             db_row = snapshot["plugin"]
@@ -575,7 +562,7 @@ class PluginRegistry:
 
         async with self.lock:
             try:
-                if self.is_running is not None and self.is_running(name):
+                if self.runner.is_running(name):
                     await asyncio.to_thread(archive.rollback)
                     return f"Cannot delete plugin {name} while it is running."
                 # Re-check hash under self.lock (the same lock draft() and decide() use) so a concurrent
@@ -643,7 +630,8 @@ class PluginRegistry:
     async def approved_folder(self, plugin: Plugin) -> Path | None:
         """The plugin's folder if exactly this version is still approved. The runner pins the hash again."""
         async with self.lock:
-            if not any(p.manifest.name == plugin.manifest.name and p.hash == plugin.hash for p in await self._approved()):
+            approved = self._matching_approved(*await self._scan_rows())  # a fresh scan, never the cached view
+            if not any(p.manifest.name == plugin.manifest.name and p.hash == plugin.hash for p in approved):
                 return None
             return self.home._regular_path(f"plugins/{plugin.manifest.name}")
 

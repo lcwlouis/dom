@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import hmac
 import json
 import logging
 import os
@@ -30,7 +29,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from dom.config import Config, _read_dotenv, set_dotenv, set_dotenv_many
+from dom.config import _ENV_VALUE, Config, _read_dotenv, set_dotenv, set_dotenv_many
 from dom.notice import dashboard_url, send_notice
 
 if TYPE_CHECKING:
@@ -48,7 +47,6 @@ _HKDF_SALT = b"dom-secret-store-v1"
 _NAMESPACE_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _KEY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
-_ENV_VALUE_RE = re.compile(r"^[\x21-\x7e]{1,512}$")
 _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+={0,2}$")
 
 SECRET_REQUEST_TTL = timedelta(minutes=15)
@@ -653,15 +651,20 @@ class SecretRequests:
             for row in rows
         ]
 
+    async def _find(self, token: str | None, request_id: int | None) -> dict[str, Any] | None:
+        """The row a caller names: by its one-time token (matched on the stored hash) when one is given, else by id.
+        Whether it is still open is each caller's check."""
+        if token:
+            return await self.app.store.get_secret_request_by_hash(_hash_token(token))
+        if request_id is not None:
+            return await self.app.store.get_secret_request(request_id)
+        return None
+
     async def lookup(self, *, token: str | None = None, request_id: int | None = None) -> dict[str, Any] | None:
         """Inspect a pending secret request for the authenticated owner dashboard form."""
         await self.expire_pending()
         now = self._now().isoformat()
-        row = None
-        if token:
-            row = await self.app.store.get_secret_request_by_hash(_hash_token(token))
-        elif request_id is not None:
-            row = await self.app.store.get_secret_request(request_id)
+        row = await self._find(token, request_id)
         if row is None or row["status"] != "pending" or row["expires_at"] <= now:
             return None
         overwrites = False
@@ -694,13 +697,7 @@ class SecretRequests:
         app = self.app
         await self.expire_pending()
         now_iso = self._now().isoformat()
-        row = None
-        if token:
-            row = await app.store.get_secret_request_by_hash(_hash_token(token))
-            if row is not None and not hmac.compare_digest(row["token_hash"], _hash_token(token)):
-                row = None
-        elif request_id is not None:
-            row = await app.store.get_secret_request(request_id)
+        row = await self._find(token, request_id)
         if row is None or row["status"] != "pending" or row["expires_at"] <= now_iso:
             raise ValueError("This secret request has expired or was already used.")
 
@@ -713,7 +710,7 @@ class SecretRequests:
         clean_username = ""
         if target == "env":
             _validate_requestable_env_key(target_key, app.config)
-            if not isinstance(value, str) or not _ENV_VALUE_RE.fullmatch(value):
+            if not isinstance(value, str) or not _ENV_VALUE.fullmatch(value):
                 raise ValueError("An .env value must be 1 to 512 printable ASCII characters with no spaces.")
         elif target == "login":
             from dom.desktop.permissions import normalize_site
@@ -771,11 +768,7 @@ class SecretRequests:
 
     async def cancel(self, *, token: str | None = None, request_id: int | None = None) -> bool:
         now_iso = self._now().isoformat()
-        row = None
-        if token:
-            row = await self.app.store.get_secret_request_by_hash(_hash_token(token))
-        elif request_id is not None:
-            row = await self.app.store.get_secret_request(request_id)
+        row = await self._find(token, request_id)
         if row is None or row["status"] != "pending":
             return False
         changed = await self.app.store.resolve_secret_request(row["id"], "cancelled", now_iso)

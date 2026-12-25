@@ -18,33 +18,25 @@ the hash of the bytes it was drawn from, under the same path checks as the file.
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
-import logging
 from pathlib import PurePosixPath
 from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom import projects, workspace
 from dom.web.model_settings import _input
-from dom.web.shared import owner_app
+from dom.web.shared import Strict, file_bytes, owner_app
 from dom.workspace import IMAGE_TYPES, MAX_FILE_BYTES, Tree, WorkspaceError
 
-log = logging.getLogger(__name__)
 router = APIRouter()
 PREFIX = "/api/files"
 GUARDED_PREFIX = PREFIX + "/"
 JSON_POSTS = {f"{PREFIX}/upload", f"{PREFIX}/delete"}
 MAX_UPLOAD = MAX_FILE_BYTES * 4 // 3 + 4096  # the file as base64 with JSON around it
 Area = Literal["workspace", "home", "projects"]
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class Upload(Strict):
@@ -172,10 +164,7 @@ async def raw_file(
 async def upload_file(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Upload, MAX_UPLOAD)
-    try:
-        raw = base64.b64decode(update.data, validate=True)
-    except (binascii.Error, ValueError):
-        raise HTTPException(422, "Couldn't read that file. Choose it again.") from None
+    raw = file_bytes(update.data)
     tree = workspace.workspace(app.home.root)
     try:
         await asyncio.to_thread(workspace.ensure_workspace, app.home.root)

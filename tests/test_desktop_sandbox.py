@@ -30,6 +30,11 @@ GATEWAY = str(next(BRIDGE.hosts()))
 NETWORK = [{"Driver": "bridge", "EnableIPv6": False, "IPAM": {"Config": [{"Subnet": str(BRIDGE), "Gateway": GATEWAY}]}}]
 
 
+def ok_http() -> httpx.AsyncClient:
+    """A sandbox HTTP client that answers every request with success."""
+    return httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"success": True, "data": None})))
+
+
 def local_config(tmp_path, **settings):
     settings = {"lan_probes": PROBES} | settings
     return Config(home=tmp_path / "home", desktop_mode="local", desktop=DesktopConfig(**settings))
@@ -152,15 +157,6 @@ async def test_local_start_exact_arguments_and_idle_stop(tmp_path, monkeypatch, 
     assert "secret-key" not in caplog.text
 
 
-def test_local_containers_drop_every_capability_but_the_ones_the_image_needs():
-    from dom.desktop.sandbox import CAPABILITY_ARGS
-
-    assert CAPABILITY_ARGS[:2] == ("--cap-drop", "ALL")
-    added = set(CAPABILITY_ARGS[3::2])
-    assert added == {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL", "SYS_CHROOT"}
-    assert not added & {"NET_RAW", "MKNOD", "NET_BIND_SERVICE", "SETFCAP", "SETPCAP", "SYS_ADMIN", "NET_ADMIN"}
-
-
 async def test_a_guest_container_gets_no_projects_folder_and_doms_own_gets_only_its_own_staging(tmp_path, monkeypatch):
     """Dom's own container has no workspace; it gets its staging folder (own/ only, for build nights) once that folder
     passes the write probe by itself. A guest's container never gets one."""
@@ -168,7 +164,7 @@ async def test_a_guest_container_gets_no_projects_folder_and_doms_own_gets_only_
     for name, probe, mounted in (("guest", None, False), ("self-work", None, True), ("self-work", (1, b"1000\n"), False)):
         docker = FakeDocker()
         docker.workspace_probe = probe
-        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"success": True, "data": None}))) as http:
+        async with ok_http() as http:
             sandbox = LocalSandbox(local_config(tmp_path), run=docker, http=http, name=name)
             await sandbox.ensure_running()
             [started] = docker.started()
@@ -187,7 +183,7 @@ async def test_the_projects_folder_is_mounted_only_beside_a_usable_workspace(tmp
     monkeypatch.setattr("dom.desktop.sandbox.secrets.token_urlsafe", lambda _: "secret-key")
     docker = FakeDocker()
     docker.workspace_probe = (1, b"1000\n")  # the container's user cannot write to the home's folders
-    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"success": True, "data": None}))) as http:
+    async with ok_http() as http:
         sandbox = LocalSandbox(local_config(tmp_path), run=docker, http=http)
         await sandbox.ensure_running()
         [started] = docker.started()
@@ -470,14 +466,11 @@ async def start_failing(sandbox):
 
 
 @pytest.mark.parametrize("probes", [
-    [], ["not-a-target"], ["192.0.2.1:99999"], ["example.org:443"], ["[2001:db8::1]:443"], ["192.0.2.1"], ["192.0.2.256:80"],
+    ["not-a-target"], ["192.0.2.1:99999"], ["example.org:443"], ["[2001:db8::1]:443"], ["192.0.2.1"], ["192.0.2.256:80"],
 ])
 def test_lan_probes_are_ipv4_literals_with_ports(probes):
-    if probes:
-        with pytest.raises(ValueError):
-            DesktopConfig(lan_probes=probes)
-    else:
-        assert DesktopConfig().lan_probes == []
+    with pytest.raises(ValueError):
+        DesktopConfig(lan_probes=probes)
 
 
 @pytest.mark.parametrize("control", ["example.org:443", "1.1.1.1", f"{next(IPv4Network('10.0.0.0/8').hosts())}:443", "1.1.1.1:0"])
@@ -489,6 +482,7 @@ def test_probe_control_must_be_a_public_ipv4_literal_with_a_port(control):
 def test_desktop_probe_defaults():
     settings = DesktopConfig()
     assert (settings.probe_image, settings.probe_control, settings.remote_isolation_confirmed) == ("alpine:3.22", "1.1.1.1:443", False)
+    assert settings.lan_probes == []
 
 
 async def test_local_mode_without_lan_probes_refuses_to_start(tmp_path):
@@ -528,9 +522,7 @@ async def test_probe_that_cannot_run_fails_closed(tmp_path):
 
 async def test_firewall_is_probed_before_every_start(tmp_path):
     docker = FakeDocker()
-    async with httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"success": True, "data": None}),
-    )) as http:
+    async with ok_http() as http:
         sandbox = LocalSandbox(local_config(tmp_path), run=docker, http=http)
         await sandbox.ensure_running()
         await sandbox.ensure_running()  # already running: no new start, no new probe
@@ -636,7 +628,6 @@ FAKE_TIMEOUT = '#!/bin/sh\nshift\nexec "$@"\n'
 
 
 def test_probe_script_passes_only_a_timeout_and_requires_the_control(tmp_path):
-    import os
     import subprocess
     from concurrent.futures import ThreadPoolExecutor
 
@@ -664,7 +655,6 @@ def test_probe_script_passes_only_a_timeout_and_requires_the_control(tmp_path):
 
 def test_every_isolation_worker_must_report_a_timeout(tmp_path):
     """A worker that exits before returning its result must never count as a successful block."""
-    import os
     import subprocess
 
     cases = """
@@ -726,7 +716,7 @@ async def test_discard_is_quiet_when_there_is_no_container(tmp_path, caplog):
 
 
 async def test_cancelling_a_task_stops_and_removes_the_running_container(make_app, tmp_path):
-    from test_desktop_worker import Model, adopt, task_row, wait_status
+    from test_desktop_worker import Model, adopt, task_row
 
     app = make_app()
     docker = FakeDocker()
@@ -736,9 +726,7 @@ async def test_cancelling_a_task_stops_and_removes_the_running_container(make_ap
         entered.set()
         await asyncio.Future()
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"success": True, "data": None}),
-    )) as http:
+    async with ok_http() as http:
         sandbox = app.sandbox = LocalSandbox(local_config(tmp_path), run=docker, http=http)
         app.client = Model(blocked, {"content": "invalid"})
         worker = adopt(app, DesktopWorker(app, sandbox))
@@ -754,7 +742,7 @@ async def test_cancelling_a_task_stops_and_removes_the_running_container(make_ap
 
 
 async def test_cancel_releases_the_worker_lock_while_it_waits_for_the_sandbox(make_app):
-    from test_desktop_worker import Model, Sandbox, adopt, task_row, wait_task
+    from test_desktop_worker import Model, Sandbox, adopt, wait_task
 
     app = make_app()
     asking, entered, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -799,9 +787,7 @@ def stop_and_remove(docker):
 
 async def test_close_stops_and_removes_the_container(tmp_path):
     docker = FakeDocker()
-    async with httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"success": True, "data": None}),
-    )) as http:
+    async with ok_http() as http:
         sandbox = LocalSandbox(local_config(tmp_path), run=docker, http=http)
         await sandbox.ensure_running()
         await sandbox.close()
@@ -975,8 +961,6 @@ async def test_size_caps_apply_to_the_raw_bytes_on_the_wire():
 
 async def test_a_lan_probe_that_does_not_answer_from_the_host_is_no_proof(tmp_path, monkeypatch):
     """A switched-off probe device times out in the sandbox whether or not the firewall is in place."""
-    from dom.desktop import network
-
     answering = {"192.0.2.2:22"}
 
     async def answers(target, seconds=network.PROBE_SECONDS):

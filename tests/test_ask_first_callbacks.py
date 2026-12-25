@@ -80,11 +80,6 @@ def _approvers() -> set[tuple[str, str]]:
     return found
 
 
-def test_only_known_decision_paths_approve():
-    found = _approvers()
-    assert found - APPROVERS == set(), "a new path approves a proposal or queues a card's message"
-
-
 def test_queueing_an_approved_card_is_reached_only_from_a_decision():
     """`CrossChat.approved` is called by the decide path and by the worker settling a card whose proposal a decision
     already approved, and from nowhere else."""
@@ -102,4 +97,4 @@ def test_queueing_an_approved_card_is_reached_only_from_a_decision():
 
 
 def test_the_approver_scan_still_sees_every_listed_path():
-    assert _approvers() == APPROVERS
+    assert _approvers() == APPROVERS, "a new path approves a proposal or queues a card's message"

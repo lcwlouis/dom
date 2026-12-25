@@ -1,5 +1,4 @@
-"""Tools the model may call while replying, each limited to the scopes that may use it.
-notes are written by the background memory pass (dom/memory_pass.py)."""
+"""Tools the model may call while replying, each limited to the scopes that may use it."""
 
 from __future__ import annotations
 
@@ -749,11 +748,7 @@ JOBS_TOOL = Tool(
 
 async def _goals(args: dict, ctx: TurnCtx) -> str:
     app = ctx.app
-    if (
-        app is None or ctx.owner_id is None or ctx.scope != "owner_dm"
-        or ctx.chat_id != ctx.owner_id or app.owner_id != ctx.owner_id
-        or (ctx.sender_id is not None and ctx.sender_id != ctx.owner_id)
-    ):
+    if app is None or not ctx.is_owner_dm():
         return "error: goals are available only in the owner's DM"
     if contextual.guarded(args, ctx):
         return await contextual.run(_goals, args, ctx, "goal")
@@ -1265,13 +1260,6 @@ SKILL_MANAGE_TOOL = Tool(
     handler=_skill_manage,
     scopes=set(ALL_SCOPES),
 )
-
-
-_OWNER_ONLY_SCOPE = frozenset({"owner_dm"})
-
-
-def _is_owner_only(tool: Tool) -> bool:
-    return tool.scopes == _OWNER_ONLY_SCOPE
 
 
 def _shared_core_tools(search: SearchClient | SearchRouter | None = None) -> list[Tool]:
@@ -1874,7 +1862,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
     if await global_preset_name(app.store) == AUTO and scope in SWITCH_VIBE_TOOL.scopes:
         shared.append(SWITCH_VIBE_TOOL)
     plugin_tools = sorted(await offered(app, scope), key=lambda tool: tool.name)
-    shared.extend(tool for tool in plugin_tools if not _is_owner_only(tool))
+    shared.extend(tool for tool in plugin_tools if tool.scopes != {"owner_dm"})
     if (pages := getattr(app, "pages", None)) is not None and pages.mini_app:  # set at start, so cache-stable
         shared.append(SHARE_PAGE_TOOL)
     if scope != "owner_dm":
@@ -1921,7 +1909,7 @@ async def enabled_tools(app: App, scope: Scope) -> list[Tool]:
         owner_only.extend(TOOLS)
     owner_only.extend(await google_tools.offered(app, scope))
     owner_only.extend(await google_files.offered(app, scope))
-    owner_only.extend(tool for tool in plugin_tools if _is_owner_only(tool))
+    owner_only.extend(tool for tool in plugin_tools if tool.scopes == {"owner_dm"})
     # Offered while the Carried history holds a row, which flips rarely, so the tool list stays cache-stable (PAC §6.7).
     if (active := getattr(app, "active_context", None)) is not None and active.history_offered():
         owner_only.append(CARRIED_HISTORY_TOOL)

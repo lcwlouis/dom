@@ -462,6 +462,18 @@ class PluginRunner:
         })
         return read_plugin(folder), (payload + "\n").encode()
 
+    @contextmanager
+    def _locked(self):
+        """The sandbox for one call: tested, then held by this call alone. A busy one refuses instead of queueing."""
+        if not self.self_test():  # before the acquire: its probe takes _PROCESS, which is not reentrant
+            raise PluginsUnavailable("Plugins are unavailable because the sandbox could not be verified.")
+        if not _PROCESS.acquire(blocking=False):
+            raise PluginBusy("plugin busy, try again")
+        try:
+            yield
+        finally:
+            _PROCESS.release()
+
     def run(self, plugin_dir: Path, tool: str, args: dict, manifest: Manifest, *, approved_hash: str,
             chat: int | None = None, secrets: dict[str, str] | None = None) -> str:
         return self.run_request(plugin_dir, {"tool": tool, "args": args}, manifest, approved_hash=approved_hash,
@@ -494,42 +506,35 @@ class PluginRunner:
             online = self._online_runner()
             with self.active(manifest.name):
                 return online.run_request(plugin_dir, request, manifest, approved_hash=approved_hash, chat=chat)
-        if not self.self_test():
-            raise PluginsUnavailable("Plugins are unavailable because the sandbox could not be verified.")
-        if not _PROCESS.acquire(blocking=False):
-            raise PluginBusy("plugin busy, try again")
-        try:
-            with self.active(manifest.name):
+        with self._locked(), self.active(manifest.name):
+            try:
+                snapshot = read_plugin(plugin_dir)
+                if snapshot.manifest != manifest or snapshot.hash != approved_hash:
+                    raise PluginError("Plugin changed since approval.")
+                if not manifest.storage:
+                    return self._invoke(snapshot, request, manifest.network, structured="panel" in request)
+                store = self.store
+                if store is None:
+                    raise PluginError("Plugin storage is unavailable.")
+                name = snapshot.manifest.name
+
+                def save(value: str) -> None:
+                    if scrub is not None:  # a value parked in storage would come back on a later call
+                        value = _storage_json(scrub(value).encode("utf-8"))
+                    store.write_plugin_storage(name, approved_hash, value, chat=chat)
+
                 try:
-                    snapshot = read_plugin(plugin_dir)
-                    if snapshot.manifest != manifest or snapshot.hash != approved_hash:
-                        raise PluginError("Plugin changed since approval.")
-                    if not manifest.storage:
-                        return self._invoke(snapshot, request, manifest.network, structured="panel" in request)
-                    store = self.store
-                    if store is None:
-                        raise PluginError("Plugin storage is unavailable.")
-                    name = snapshot.manifest.name
-
-                    def save(value: str) -> None:
-                        if scrub is not None:  # a value parked in storage would come back on a later call
-                            value = _storage_json(scrub(value).encode("utf-8"))
-                        store.write_plugin_storage(name, approved_hash, value, chat=chat)
-
-                    try:
-                        value = store.read_plugin_storage(name, approved_hash, chat=chat)
-                        return self._invoke(
-                            snapshot, {**request, "storage": json.loads(value) if value is not None else None},
-                            False, structured="panel" in request, save_storage=save,
-                        )
-                    except PluginError:
-                        raise
-                    except ValueError as error:
-                        raise PluginError(str(error)) from None
-                except OSError:
-                    raise PluginError("Could not start or read the plugin.") from None
-        finally:
-            _PROCESS.release()
+                    value = store.read_plugin_storage(name, approved_hash, chat=chat)
+                    return self._invoke(
+                        snapshot, {**request, "storage": json.loads(value) if value is not None else None},
+                        False, structured="panel" in request, save_storage=save,
+                    )
+                except PluginError:
+                    raise
+                except ValueError as error:
+                    raise PluginError(str(error)) from None
+            except OSError:
+                raise PluginError("Could not start or read the plugin.") from None
 
     def trial(self, snapshot: Plugin, sample: dict, *, network: bool = False) -> dict:
         """Run staged bytes offline with synthetic arguments and disposable empty state. `network` is the owner's live
@@ -537,47 +542,37 @@ class PluginRunner:
         limits and network guard as a live call."""
         if network and snapshot.manifest.network and self.online is not self:
             return self._online_runner().trial(snapshot, sample, network=True)
-        if not self.self_test():
-            raise PluginsUnavailable("Plugins are unavailable because the sandbox could not be verified.")
-        if not _PROCESS.acquire(blocking=False):
-            raise PluginBusy("plugin busy, try again")
-        try:
-            request = {**sample, "trial": True}
-            if snapshot.manifest.secrets:
-                request["secrets"] = _trial_secrets(snapshot)
-            if network and snapshot.manifest.network:  # the self-test sees it as _dom.online()
-                return self._invoke(snapshot, {**request, "online": True}, True, structured=True)
-            if snapshot.manifest.storage:
-                request["storage"] = None
-                return self._invoke(snapshot, request, False, structured=True, save_storage=lambda value: None)
-            return self._invoke(snapshot, request, False, structured=True)
-        except OSError:
-            raise PluginError("Could not start the plugin test.") from None
-        finally:
-            _PROCESS.release()
+        with self._locked():
+            try:
+                request = {**sample, "trial": True}
+                if snapshot.manifest.secrets:
+                    request["secrets"] = _trial_secrets(snapshot)
+                if network and snapshot.manifest.network:  # the self-test sees it as _dom.online()
+                    return self._invoke(snapshot, {**request, "online": True}, True, structured=True)
+                if snapshot.manifest.storage:
+                    request["storage"] = None
+                    return self._invoke(snapshot, request, False, structured=True, save_storage=lambda value: None)
+                return self._invoke(snapshot, request, False, structured=True)
+            except OSError:
+                raise PluginError("Could not start the plugin test.") from None
 
     def page_call(self, snapshot: Plugin, tool: str, args: dict, storage: PageStorage | None = None) -> str:
         """One of a staged plugin's tools, called by its page during the page check: offline, with disposable empty
         storage (what it saves is dropped), as a trial is. The acceptance run (dom.desktop.acceptance) passes
         `storage`, its own throwaway blob for the viewer's chat, read before the call and written after it."""
-        if not self.self_test():
-            raise PluginsUnavailable("Plugins are unavailable because the sandbox could not be verified.")
-        if not _PROCESS.acquire(blocking=False):
-            raise PluginBusy("plugin busy, try again")
-        try:
-            request = {"tool": tool, "args": args}
-            if snapshot.manifest.secrets:
-                request["secrets"] = _trial_secrets(snapshot)
-            if snapshot.manifest.storage:
-                load, save = storage if storage is not None else (lambda: None, lambda value: None)
-                value = load()
-                return self._invoke(snapshot, {**request, "storage": json.loads(value) if value is not None else None},
-                                    False, structured=False, save_storage=save)
-            return self._invoke(snapshot, request, False, structured=False)
-        except OSError:
-            raise PluginError("Could not start the plugin.") from None
-        finally:
-            _PROCESS.release()
+        with self._locked():
+            try:
+                request = {"tool": tool, "args": args}
+                if snapshot.manifest.secrets:
+                    request["secrets"] = _trial_secrets(snapshot)
+                if snapshot.manifest.storage:
+                    load, save = storage if storage is not None else (lambda: None, lambda value: None)
+                    value = load()
+                    return self._invoke(snapshot, {**request, "storage": json.loads(value) if value is not None else None},
+                                        False, structured=False, save_storage=save)
+                return self._invoke(snapshot, request, False, structured=False)
+            except OSError:
+                raise PluginError("Could not start the plugin.") from None
 
     def _invoke(
         self, snapshot: Plugin, request: dict, network: bool, *, structured: bool,

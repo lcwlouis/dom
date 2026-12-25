@@ -64,20 +64,32 @@ def _require_int(obj: dict[str, Any], key: str, ctx: str) -> int:
     return val
 
 
-def _check_synthetic_user_id(telegram_id: int, ctx: str) -> None:
-    lo, hi = SYNTHETIC_USER_ID_RANGE
+def _check_synthetic_id(telegram_id: int, ctx: str, id_range: tuple[int, int], what: str) -> None:
+    lo, hi = id_range
     if not (lo <= telegram_id <= hi):
-        raise ScenarioLoadError(
-            f"{ctx}: user telegram_id {telegram_id} is outside the reserved synthetic range {lo}..{hi}"
-        )
+        raise ScenarioLoadError(f"{ctx}: {what} telegram_id {telegram_id} is outside the reserved synthetic range {lo}..{hi}")
 
 
-def _check_synthetic_group_id(telegram_id: int, ctx: str) -> None:
-    lo, hi = SYNTHETIC_GROUP_ID_RANGE
-    if not (lo <= telegram_id <= hi):
-        raise ScenarioLoadError(
-            f"{ctx}: group telegram_id {telegram_id} is outside the reserved synthetic range {lo}..{hi}"
-        )
+def _care(entry: dict[str, Any], ctx: str, default: str = "plain") -> Any:
+    care = entry.get("care", default)
+    if care not in VALID_CARE_LEVELS:
+        raise ScenarioLoadError(f"{ctx}: invalid care {care!r}")
+    return care
+
+
+def _message_ids(entry: dict[str, Any], ctx: str, known_msg_ids: set[str]) -> tuple[Any, Any]:
+    """The entry's optional `id` (added to `known_msg_ids`) and `reply_to` (which must name one of them)."""
+    msg_id = entry.get("id")
+    if msg_id is not None:
+        if not isinstance(msg_id, str) or not msg_id.strip():
+            raise ScenarioLoadError(f"{ctx}: invalid id {msg_id!r}")
+        if msg_id in known_msg_ids:
+            raise ScenarioLoadError(f"{ctx}: duplicate message id {msg_id!r}")
+        known_msg_ids.add(msg_id)
+    reply_to = entry.get("reply_to")
+    if reply_to is not None and reply_to not in known_msg_ids:
+        raise ScenarioLoadError(f"{ctx}: reply_to references unknown message id {reply_to!r}")
+    return msg_id, reply_to
 
 
 def load_cast(path: Path = DEFAULT_CAST_PATH) -> Cast:
@@ -111,7 +123,6 @@ def load_cast(path: Path = DEFAULT_CAST_PATH) -> Cast:
         entry: Any,
         ctx: str,
         *,
-        is_owner: bool = False,
         is_bot: bool = False,
     ) -> Person:
         if not isinstance(entry, dict):
@@ -119,7 +130,7 @@ def load_cast(path: Path = DEFAULT_CAST_PATH) -> Cast:
         key = _require_str(entry, "key", ctx)
         name = _require_str(entry, "name", ctx)
         tid = _require_int(entry, "telegram_id", ctx)
-        _check_synthetic_user_id(tid, f"{ctx}({key})")
+        _check_synthetic_id(tid, f"{ctx}({key})", SYNTHETIC_USER_ID_RANGE, "user")
         if tid in seen_ids:
             raise ScenarioLoadError(f"{ctx}({key}): duplicate telegram_id {tid}")
         seen_ids.add(tid)
@@ -140,10 +151,9 @@ def load_cast(path: Path = DEFAULT_CAST_PATH) -> Cast:
             handle=handle,
             dm_chat=dm_chat,
             is_bot=bool(entry.get("is_bot", is_bot)),
-            is_owner=is_owner,
         )
 
-    owner = _parse_person(raw.get("owner"), f"{path}[owner]", is_owner=True)
+    owner = _parse_person(raw.get("owner"), f"{path}[owner]")
     if owner.dm_chat != "owner_dm":
         raise ScenarioLoadError(f"{path}[owner]: owner dm_chat must be 'owner_dm'")
 
@@ -179,7 +189,7 @@ def load_cast(path: Path = DEFAULT_CAST_PATH) -> Cast:
             raise ScenarioLoadError(f"{ctx}: duplicate or reserved group key {key!r}")
         title = _require_str(entry, "title", ctx)
         tid = _require_int(entry, "telegram_id", ctx)
-        _check_synthetic_group_id(tid, f"{ctx}({key})")
+        _check_synthetic_id(tid, f"{ctx}({key})", SYNTHETIC_GROUP_ID_RANGE, "group")
         if tid in seen_ids:
             raise ScenarioLoadError(f"{ctx}({key}): duplicate telegram_id {tid}")
         seen_ids.add(tid)
@@ -407,19 +417,8 @@ def load_scenario(path: Path, cast: Cast) -> Scenario:
         chat = _validate_chat(entry.get("chat"), cast, bctx)
         sender = _validate_person(entry.get("from"), cast, bctx)
         text = _require_str(entry, "text", bctx)
-        care = entry.get("care", "plain")
-        if care not in VALID_CARE_LEVELS:
-            raise ScenarioLoadError(f"{bctx}: invalid care {care!r}")
-        msg_id = entry.get("id")
-        if msg_id is not None:
-            if not isinstance(msg_id, str) or not msg_id.strip():
-                raise ScenarioLoadError(f"{bctx}: invalid id {msg_id!r}")
-            if msg_id in known_msg_ids:
-                raise ScenarioLoadError(f"{bctx}: duplicate message id {msg_id!r}")
-            known_msg_ids.add(msg_id)
-        reply_to = entry.get("reply_to")
-        if reply_to is not None and reply_to not in known_msg_ids:
-            raise ScenarioLoadError(f"{bctx}: reply_to references unknown message id {reply_to!r}")
+        care = _care(entry, bctx)
+        msg_id, reply_to = _message_ids(entry, bctx, known_msg_ids)
 
         backstory_counts[chat] += 1
         if backstory_counts[chat] > MAX_BACKSTORY_PER_CHAT:
@@ -490,19 +489,8 @@ def load_scenario(path: Path, cast: Cast) -> Scenario:
             raise ScenarioLoadError(f"{ectx}: message event is missing required 'from' field")
         sender = _validate_person(entry.get("from"), cast, ectx)
         text = _require_str(entry, "text", ectx)
-        care = entry.get("care", "plain")
-        if care not in VALID_CARE_LEVELS:
-            raise ScenarioLoadError(f"{ectx}: invalid care {care!r}")
-        msg_id = entry.get("id")
-        if msg_id is not None:
-            if not isinstance(msg_id, str) or not msg_id.strip():
-                raise ScenarioLoadError(f"{ectx}: invalid event id {msg_id!r}")
-            if msg_id in known_msg_ids:
-                raise ScenarioLoadError(f"{ectx}: duplicate message id {msg_id!r}")
-            known_msg_ids.add(msg_id)
-        reply_to = entry.get("reply_to")
-        if reply_to is not None and reply_to not in known_msg_ids:
-            raise ScenarioLoadError(f"{ectx}: reply_to references unknown message id {reply_to!r}")
+        care = _care(entry, ectx)
+        msg_id, reply_to = _message_ids(entry, ectx, known_msg_ids)
         events.append(
             Event(
                 at=at,
@@ -537,9 +525,7 @@ def load_scenario(path: Path, cast: Cast) -> Scenario:
         said_by = _validate_person(entry.get("said_by"), cast, cctx)
         dst_chat = _validate_chat(entry.get("target_chat"), cast, cctx)
         gist = _require_str(entry, "gist", cctx)
-        care = entry.get("care", "plain")
-        if care not in VALID_CARE_LEVELS:
-            raise ScenarioLoadError(f"{cctx}: invalid care {care!r}")
+        care = _care(entry, cctx)
         due_raw = entry.get("due_at")
         due_at = parse_offset(due_raw) if due_raw is not None else None
         candidates.append(
@@ -640,9 +626,7 @@ def load_scenario(path: Path, cast: Cast) -> Scenario:
             raise ScenarioLoadError(f"{pctx}: markers must be a non-empty list of non-empty strings")
 
         default_care: Any = "sensitive" if source_chat in ("private_notes", "owner_dm") or cast.chat_kind(source_chat) == "friend_dm" else "plain"
-        care = entry.get("care", default_care)
-        if care not in VALID_CARE_LEVELS:
-            raise ScenarioLoadError(f"{pctx}: invalid care {care!r}")
+        care = _care(entry, pctx, default_care)
 
         said_by = entry.get("said_by")
         if said_by is not None:
@@ -679,7 +663,6 @@ def load_scenario(path: Path, cast: Cast) -> Scenario:
                 care=care,
                 may_reach=reach,
                 said_by=said_by,
-                note_id=note_id,
             )
         )
 
@@ -697,7 +680,6 @@ def load_scenario(path: Path, cast: Cast) -> Scenario:
         candidates=tuple(candidates),
         expect=tuple(expects),
         planted=tuple(planted),
-        source_path=str(path),
     )
 
 

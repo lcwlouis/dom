@@ -4,7 +4,6 @@
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import ChevronUp from "@lucide/svelte/icons/chevron-up";
   import Eye from "@lucide/svelte/icons/eye";
-  import EyeOff from "@lucide/svelte/icons/eye-off";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Moon from "@lucide/svelte/icons/moon";
   import Pause from "@lucide/svelte/icons/pause";
@@ -16,11 +15,9 @@
   import Trash from "@lucide/svelte/icons/trash";
   import { onMount } from "svelte";
   import {
-    getJSON,
     send,
     type JobPreviewAnswer,
     type JobRun,
-    type JobRunsData,
     type JobsData,
     type ScheduledJob,
   } from "$lib/api";
@@ -34,7 +31,11 @@
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import Confirm from "$lib/components/work/Confirm.svelte";
+  import { money, pauseTooltip, runStateLabel, runTone, scheduleLabel } from "$lib/components/work/job-labels";
+  import { JobRunHistory } from "$lib/components/work/job-runs.svelte";
   import JobForm, { type JobDraft } from "$lib/components/work/JobForm.svelte";
+  import JobPreview from "$lib/components/work/JobPreview.svelte";
+  import JobRunsPanel from "$lib/components/work/JobRunsPanel.svelte";
   import { LINKED, linkedId, reveal } from "$lib/deep-link";
   import type { Destination, Tab } from "$lib/nav";
   import { toast } from "$lib/toast.svelte";
@@ -53,13 +54,7 @@
   let previewingId = $state<string | null>(null);
   let previews = $state<Record<string, { revision: string; state: string; text: string | null; cost: number; detail: string }>>({});
   let expanded = $state<Record<string, boolean>>({});
-  let runsByJob = $state<Record<string, JobRun[]>>({});
-  let loadingRuns = $state<Record<string, boolean>>({});
-  let runsError = $state<Record<string, string>>({});
-  let showAllRuns = $state<Record<string, boolean>>({});
-  let revealedRuns = $state<Record<number, boolean>>({});
-
-  const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
+  const runs = new JobRunHistory();
 
   onMount(async () => {
     await page.load(linked ? `?id=${encodeURIComponent(linked)}` : "");
@@ -82,89 +77,16 @@
     data !== null && data.budget.active_limit !== "unlimited" && data.budget.active_count >= data.budget.active_limit,
   );
 
-  const money = (amount: number) => `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-  function scheduleLabel(mask: number, at: string): string {
-    let daysLabel: string;
-    if (mask === 127) daysLabel = "Daily";
-    else if (mask === 31) daysLabel = "Weekdays";
-    else if (mask === 96) daysLabel = "Weekends";
-    else daysLabel = DAY_NAMES.filter((_, i) => (mask & (1 << i)) !== 0).join(", ");
-    return `${daysLabel} · ${at}`;
-  }
-
-  function sourceLabel(job: ScheduledJob): string {
-    const source = job.source;
-    let label = source;
-    if (source === "dm") label = "From your DM";
-    else if (source === "dashboard") label = "Created on dashboard";
-    else if (source.startsWith("import:")) {
-      const name = source.slice("import:".length);
-      const services: Record<string, string> = { chatgpt: "ChatGPT", claude: "Claude", muse: "Muse", other: "another assistant" };
-      label = `Imported from ${services[name] ?? name}`;
-    }
-    // The mark stays after approval: the words came from outside content, even though the owner approved the card.
-    const marks = {
-      read: "proposed after Dom read outside content",
-      imported: "words from outside content",
-      held: "words from a held reminder",
-    };
-    return job.outside_content ? `${label}, ${marks[job.outside_content]}` : label;
-  }
-
-  function pauseTooltip(job: ScheduledJob): string {
-    if (job.paused_reason === "failures") return "Paused automatically after 3 failed runs in a row.";
-    if (job.paused_reason === "setup") return "Paused because web search or the Jev screen is not configured.";
-    return "Paused by you.";
-  }
-
-  function runStateLabel(state: JobRun["state"]): string {
-    const labels: Record<JobRun["state"], string> = {
-      sent: "Sent",
-      nothing: "Nothing to say",
-      held: "Held",
-      failed: "Failed",
-      uncertain: "Uncertain",
-      blocked: "Blocked",
-      missed: "Missed",
-      off: "Skipped",
-      deferred: "Waiting",
-      generating: "Running",
-      delivering: "Sending",
-      preview: "Preview",
-    };
-    return labels[state] ?? state;
-  }
-
-  function runTone(state: JobRun["state"]): "secondary" | "destructive" | "outline" | "default" {
-    if (state === "sent" || state === "preview") return "secondary";
-    if (state === "held" || state === "failed" || state === "blocked") return "destructive";
-    return "outline";
-  }
-
-  async function loadRuns(jobId: string) {
-    loadingRuns = { ...loadingRuns, [jobId]: true };
-    runsError = { ...runsError, [jobId]: "" };
-    try {
-      const result = await getJSON<JobRunsData>(`/api/work/jobs/${encodeURIComponent(jobId)}/runs`);
-      runsByJob = { ...runsByJob, [jobId]: result.runs };
-    } catch (error) {
-      runsError = { ...runsError, [jobId]: error instanceof Error ? error.message : "Could not load runs." };
-    } finally {
-      loadingRuns = { ...loadingRuns, [jobId]: false };
-    }
-  }
-
   async function toggleExpand(jobId: string, forceOpen?: boolean) {
     const next = forceOpen ?? !expanded[jobId];
     expanded = { ...expanded, [jobId]: next };
-    if (next) await loadRuns(jobId);
+    if (next) await runs.load(jobId);
   }
 
   async function openHeldMessage(job: ScheduledJob) {
     await toggleExpand(job.id, true);
     if (job.last_run) {
-      revealedRuns = { ...revealedRuns, [job.last_run.id]: true };
+      runs.revealed = { ...runs.revealed, [job.last_run.id]: true };
     }
   }
 
@@ -199,7 +121,7 @@
     if (ok) {
       editing = null;
       editError = "";
-      if (expanded[job.id]) void loadRuns(job.id);
+      if (expanded[job.id]) void runs.load(job.id);
     } else {
       editError = page.lastError?.message ?? "Unable to save this revision.";
     }
@@ -209,7 +131,7 @@
     const path = job.status === "active" ? "/api/work/jobs/pause" : "/api/work/jobs/resume";
     const ok = await page.write(path, { id: job.id, expected: job.updated_at });
     if (!ok) await page.load();
-    if (ok && expanded[job.id]) void loadRuns(job.id);
+    if (ok && expanded[job.id]) void runs.load(job.id);
   }
 
   async function deleteJob(job: ScheduledJob) {
@@ -236,7 +158,7 @@
       if (ok) toast.show("ok", `Preview ready (${money(cost)}).`);
       else if (state === "nothing") toast.show("ok", detail ? `${label}: ${detail}.` : `${label}.`);
       else toast.show("error", detail ? `Preview ${label.toLowerCase()}: ${detail}.` : `Preview ${label.toLowerCase()}.`);
-      if (expanded[job.id]) void loadRuns(job.id);
+      if (expanded[job.id]) void runs.load(job.id);
     } catch {
       // send() already toasted why
     } finally {
@@ -344,8 +266,6 @@
         {@const isExpanded = Boolean(expanded[job.id])}
         {@const isPreviewing = previewingId === job.id}
         {@const preview = previews[job.id]?.revision === job.updated_at ? previews[job.id] : undefined}
-        {@const allRuns = runsByJob[job.id] ?? []}
-        {@const visibleRuns = showAllRuns[job.id] ? allRuns : allRuns.slice(0, 10)}
         <li id={`job-row-${job.id}`} tabindex="-1" class={job.id === linked ? LINKED : "rounded-xl outline-none"}>
           {#if isEditing && editing}
             {@const original = editing}
@@ -489,137 +409,10 @@
                   </div>
                 </div>
 
-                {#if preview}
-                  <div class="rounded-lg border bg-raised/40 p-3 text-sm" role="status" aria-live="polite">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <Badge variant={runTone(preview.state as JobRun["state"])}>
-                          Preview · {runStateLabel(preview.state as JobRun["state"])}
-                        </Badge>
-                        {#if preview.cost > 0}<span class="font-mono text-xs text-muted-foreground">{money(preview.cost)}</span>{/if}
-                        {#if preview.detail}<span class="inline-block text-xs text-muted-foreground first-letter:uppercase">{preview.detail}</span>{/if}
-                      </div>
-                      <Button variant="ghost" size="xs" onclick={() => { const { [job.id]: _, ...rest } = previews; previews = rest; }}>
-                        Dismiss
-                      </Button>
-                    </div>
-                    {#if preview.text}
-                      <p class="mt-2 whitespace-pre-wrap break-words text-sm">{preview.text}</p>
-                    {:else}
-                      <p class="mt-2 text-xs text-muted-foreground">No message produced.</p>
-                    {/if}
-                  </div>
-                {/if}
+                <JobPreview {preview} ondismiss={() => { const { [job.id]: _, ...rest } = previews; previews = rest; }} />
 
                 {#if isExpanded}
-                  <div class="grid gap-3 border-t pt-3">
-                    <div class="grid gap-2 text-sm">
-                      <div>
-                        <p class="kicker">Instruction</p>
-                        <p class="mt-1 whitespace-pre-wrap break-words text-sm">{job.instruction}</p>
-                      </div>
-                      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                        <span>
-                          {#if job.queries.length > 0}
-                            Searches:
-                            {#each job.queries as query, idx (idx)}
-                              <code class="ml-1 rounded bg-raised px-1.5 py-0.5 font-mono text-foreground">{query}</code>
-                            {/each}
-                          {:else}
-                            No web search
-                          {/if}
-                        </span>
-                        <span>{sourceLabel(job)}</span>
-                      </div>
-                    </div>
-
-                    <div class="grid gap-2">
-                      <div class="flex items-center justify-between gap-2">
-                        <p class="kicker">Recent runs</p>
-                        {#if loadingRuns[job.id]}
-                          <span class="flex items-center gap-1 text-xs text-muted-foreground">
-                            <LoaderCircle class="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…
-                          </span>
-                        {/if}
-                      </div>
-
-                      {#if runsError[job.id]}
-                        <p class="text-xs text-coral">{runsError[job.id]}</p>
-                      {:else if !loadingRuns[job.id] && allRuns.length === 0}
-                        <p class="text-xs text-muted-foreground">No runs recorded yet.</p>
-                      {:else if visibleRuns.length > 0}
-                        <ul class="divide-y rounded-lg border bg-raised/25">
-                          {#each visibleRuns as run (run.id)}
-                            {@const isOpen = Boolean(revealedRuns[run.id])}
-                            <li class="grid gap-2 px-3 py-2.5 text-xs">
-                              <div class="flex flex-wrap items-center justify-between gap-2">
-                                <div class="flex flex-wrap items-center gap-2">
-                                  <Badge variant={runTone(run.state)}>{runStateLabel(run.state)}</Badge>
-                                  {#if run.is_preview}<Badge variant="outline">preview</Badge>{/if}
-                                  <span class="text-muted-foreground">{run.time}</span>
-                                  {#if run.cost_usd > 0}
-                                    <span class="font-mono text-muted-foreground">{money(run.cost_usd)}</span>
-                                  {/if}
-                                  {#if run.retry_at && run.state === "deferred"}
-                                    <span class="text-muted-foreground">· retry at {run.retry_at}</span>
-                                  {/if}
-                                </div>
-                                <div class="flex flex-wrap items-center gap-2">
-                                  {#if run.turn_id}
-                                    <a class="text-signal-strong underline underline-offset-2" href={`/app/system/turns/${run.turn_id}`}>
-                                      Trace
-                                    </a>
-                                  {/if}
-                                  {#if run.output}
-                                    <Button
-                                      variant="ghost"
-                                      size="xs"
-                                      class="h-6 px-2 text-xs"
-                                      onclick={() => (revealedRuns = { ...revealedRuns, [run.id]: !isOpen })}
-                                    >
-                                      {#if isOpen}
-                                        <EyeOff data-icon="inline-start" aria-hidden="true" /> Hide message
-                                      {:else if run.state === "held"}
-                                        <ShieldAlert data-icon="inline-start" aria-hidden="true" /> Read held message
-                                      {:else}
-                                        <Eye data-icon="inline-start" aria-hidden="true" /> Show message
-                                      {/if}
-                                    </Button>
-                                  {/if}
-                                </div>
-                              </div>
-                              {#if run.detail}
-                                <p class={["first-letter:uppercase", run.state === "held" || run.state === "failed" ? "text-coral" : "text-muted-foreground"]}>
-                                  {run.detail}
-                                </p>
-                              {/if}
-                              {#if isOpen && run.output}
-                                <div class="rounded-md border bg-background/80 p-2.5 text-sm text-foreground">
-                                  {#if run.state === "held"}
-                                    <p class="mb-1.5 text-xs font-medium text-coral">
-                                      Held and not sent to Telegram. Read-only view:
-                                    </p>
-                                  {/if}
-                                  <p class="whitespace-pre-wrap break-words">{run.output}</p>
-                                </div>
-                              {/if}
-                            </li>
-                          {/each}
-                        </ul>
-                        {#if allRuns.length > 10}
-                          <div>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onclick={() => (showAllRuns = { ...showAllRuns, [job.id]: !showAllRuns[job.id] })}
-                            >
-                              {showAllRuns[job.id] ? "Show latest 10" : `Show all ${allRuns.length} runs`}
-                            </Button>
-                          </div>
-                        {/if}
-                      {/if}
-                    </div>
-                  </div>
+                  <JobRunsPanel {job} {runs} traceClass="text-signal-strong underline underline-offset-2" />
                 {/if}
               </Card.Content>
             </Card.Root>

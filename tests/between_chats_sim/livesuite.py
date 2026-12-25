@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -36,7 +36,6 @@ class LiveSettings:
     retry_pause: float = RETRY_PAUSE
     sleep: Callable[[float], object] = asyncio.sleep
     stopped: Callable[[], bool] = lambda: False  # asked at each scenario boundary (Ctrl-C)
-    stop_reasons: list[str] = field(default_factory=list)
 
     @property
     def secrets(self) -> tuple[str | None, ...]:

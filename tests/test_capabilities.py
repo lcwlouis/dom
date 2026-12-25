@@ -1,4 +1,3 @@
-import json
 import re
 
 import pytest
@@ -261,7 +260,6 @@ async def test_a_guest_desktop_the_owner_disabled_is_not_advertised(make_app, mo
     "Dom can now see photos",
     "Dom is able to see images",
     "I can send voice notes",
-    "Dom is allowed to use the desktop",
     "Dom no longer sees photos",
     "Dom lost access to the calendar",
     "Dominic will be able to search the web soon",

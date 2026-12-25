@@ -12,7 +12,7 @@ from dom.desktop.client import SandboxClient, SandboxError
 from dom.desktop.sandbox import (
     CONTAINER_MEMORY_MB, Host, LocalSandbox, RemoteSandbox, container_name, desktop_profile_path,
 )
-from test_desktop_sandbox import BRIDGE, GATEWAY, NETWORK, PROBES, Process
+from test_desktop_sandbox import NETWORK, PROBES, Process
 
 
 class Docker:
@@ -242,7 +242,6 @@ from datetime import datetime, timezone
 
 from dom.config import WebConfig
 from dom.desktop.fleet import DesktopFleet
-from dom.desktop.worker import DesktopWorker
 from test_desktop_worker import call
 from tghelpers import OWNER, ref
 

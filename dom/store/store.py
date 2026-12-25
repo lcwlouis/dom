@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, NamedTuple, TypeVar
+from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeVar
 from xml.sax.saxutils import escape, quoteattr
 
 from dom.secret_patterns import mask_shapes
@@ -714,8 +714,7 @@ def _normalize_handle(handle: str | None) -> str | None:
 
 
 def _row_to_message(row: sqlite3.Row) -> StoredMessage:
-    keys = row.keys()
-    pac_seen = row["pac_seen"] if "pac_seen" in keys else 0
+    pac_seen = row["pac_seen"]
     withdrawn = pac_seen == 2
     return StoredMessage(
         id=row["id"],
@@ -739,11 +738,11 @@ def _row_to_message(row: sqlite3.Row) -> StoredMessage:
         is_deleted=bool(row["is_deleted"]),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
-        origin=row["origin"] if "origin" in keys else None,
-        authored=bool(row["authored"]) if "authored" in keys else False,
+        origin=row["origin"],
+        authored=bool(row["authored"]),
         pac_seen=pac_seen,
-        is_command=bool(row["is_command"]) if "is_command" in keys else False,
-        forwarded=bool(row["forwarded"]) if "forwarded" in keys else False,
+        is_command=bool(row["is_command"]),
+        forwarded=bool(row["forwarded"]),
     )
 
 
@@ -772,16 +771,6 @@ class OutdatedDatabase(ValueError):
     def __init__(self, version: int, target: int):
         super().__init__(f"state.db is at schema version {version}, older than this release's {target}")
         self.version, self.target = version, target
-
-
-def _media_kind(media_json: str | None) -> str | None:
-    if not media_json:
-        return None
-    try:
-        kind = json.loads(media_json).get("kind")
-    except (ValueError, AttributeError):
-        return None
-    return kind if isinstance(kind, str) else None
 
 
 def style_lines(
@@ -825,11 +814,12 @@ def style_lines(
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
         who = "dom" if role == "assistant" else "bot" if is_bot else "human"
-        kind = _media_kind(media_json) if media else None
+        kind = _read_media_json(media_json).get("kind") if media else None
         text = text or ""
         if media_json and text.startswith("["):
             text = ""  # a label like "[sticker]", which nobody typed
-        lines.append(Line(who=who, sender=sender, text=text, at=when, chat=str(chat), media=kind))
+        lines.append(Line(who=who, sender=sender, text=text, at=when, chat=str(chat),
+                          media=kind if isinstance(kind, str) else None))
     lines.reverse()
     return lines
 
@@ -1026,6 +1016,18 @@ class Store(
                 return fn(*args)
 
         return await asyncio.to_thread(locked)
+
+    async def _one(self, sql: str, params: Sequence[Any] | Mapping[str, Any] = ()) -> dict[str, Any] | None:
+        """One `_run` call: the first row of a single SELECT as a dict, or None."""
+        def read() -> dict[str, Any] | None:
+            row = self._conn.execute(sql, params).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self._run(read)
+
+    async def _all(self, sql: str, params: Sequence[Any] | Mapping[str, Any] = ()) -> list[dict[str, Any]]:
+        """One `_run` call: every row of a single SELECT as dicts."""
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(sql, params)])
 
     async def pac_tx(self, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         """Run `fn(conn, *args)` in one BEGIN IMMEDIATE transaction: the Protected Active Context commit path."""

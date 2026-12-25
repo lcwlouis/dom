@@ -122,7 +122,6 @@ async def test_telegram_job_card_buttons_and_preview_callback_never_records_hist
     )
     prop_ref = await app.store.public_id("p", proposal_id)
     card_msg = [call for call in app.bot.of("send", OWNER) if call[3].get("reply_markup")][-1]
-    card_id = card_msg[0].message_id if hasattr(card_msg[0], "message_id") else None
     buttons = [b.callback_data for row in card_msg[3]["reply_markup"].inline_keyboard for b in row]
     revision = rev(app, proposal_id)
     assert buttons == [f"prop:yes:{prop_ref}:{revision}", f"prop:no:{prop_ref}:{revision}", f"prop:preview:{prop_ref}"]
@@ -131,21 +130,19 @@ async def test_telegram_job_card_buttons_and_preview_callback_never_records_hist
     await press(app, f"prop:preview:{prop_ref}")
     await asyncio.gather(*list(app.dispatch._tasks), return_exceptions=True)
 
-    # Preview sends a notice replying to the card, counts toward job spend, and does not enter chat history.
+    # Preview sends a notice replying to the card and does not enter chat history.
     history_after = app.store._conn.execute("SELECT COUNT(*) FROM messages WHERE role IN ('user', 'assistant')").fetchone()[0]
     assert history_after == history_before
     notices = [call for call in app.bot.of("send", OWNER) if "Preview: Tech brief" in call[2]]
     assert len(notices) == 1 and prop_ref not in notices[0][2]
     assert "Here is the morning brief." in notices[0][2]
     assert notices[0][3].get("reply_parameters") is not None
-    assert await app.scheduled.spent_today() >= 0
     runs = app.store._conn.execute("SELECT slot, state, output FROM job_runs").fetchall()
     assert len(runs) == 1 and runs[0]["slot"].startswith("preview:") and runs[0]["state"] == "preview"
     # No job row created yet.
     assert await app.store.list_jobs() == []
     # Card summary now reflects preview cost (and updated_at unchanged).
     assert "unknown yet" not in proposals.summary(await app.store.get_proposal(proposal_id))
-    assert card_id is None or True  # card message existed in FakeBot
 
 
 async def test_preview_counts_toward_day_budget_and_blocks_next_run(make_app):

@@ -10,7 +10,6 @@ recorded hash is compared with the one before it.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 from typing import TYPE_CHECKING
 
@@ -69,8 +68,7 @@ def cache_series(rows: list[dict]) -> dict:
 async def _sheets(app: App) -> list[dict]:
     sheets = []
     # One plugin scan for the three scopes; each still keeps only the tools its own scope may see.
-    inventory = getattr(getattr(app, "plugins", None), "inventory", None)
-    async with inventory() if inventory is not None else contextlib.nullcontext():
+    async with app.plugins.inventory():
         for scope in SCOPES:
             text = await capabilities.sheet(app, scope, await enabled_tools(app, scope))
             sheets.append({"scope": scope, "label": SCOPE_LABELS[scope], "text": text, "chars": len(text)})

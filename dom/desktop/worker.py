@@ -29,6 +29,7 @@ import httpx
 
 from dom.actions import SendFile
 from dom.agent import _well_formed
+from dom.config import SUBSCRIPTION_LABELS
 from dom.desktop import build as building, checks, guest_files, inspection, navigation, network, offline, samples, subscription, tools
 from dom.desktop.build_shadow import BuildShadow
 from dom.desktop.client import DEFAULT_RESOLUTION, PHONE_RESOLUTION, ActionNotDispatched, FileMissing, NotRemoved, SandboxClient, SandboxError, url_host
@@ -627,6 +628,7 @@ PAGE_TOOLS = frozenset({"browse", "click", "press", "fill", "read_page", "list_e
 # browse away, type another saved secret, read a skill. Everything that could read the page (its DOM, its pixels, or
 # the sandbox, whose shell reaches Chrome's DevTools port) is refused, as is finish with files. Redaction matches the
 # exact value only, so a script that spells it out spaced or reversed would get past it: the field is not read at all.
+SEARCHES_USED = f"Blocked: this task has used its {tools.MAX_SEARCHES} searches. Read what you found and call finish."
 SECRET_LIVE_TOOLS = frozenset({"click", "browse", "type_secret", "skill_view"})
 SECRET_LIVE = (
     "Blocked: a typed secret is still in a field on this page. Save the form (click its save or submit button) or "
@@ -937,15 +939,14 @@ class DesktopWorker:
             if not self.can_resize_screen():
                 raise ScreenBusy("screen size can only change while idle or during a handoff")
             client = getattr(self.sandbox, "client", None)
-            setter = getattr(client, "set_browser_resolution", None)
-            if setter is None:
+            if client is None:
                 raise SandboxError("desktop is not ready")
             target = PHONE_RESOLUTION if phone else DEFAULT_RESOLUTION
             stops = self._stops
             if target != DEFAULT_RESOLUTION:
                 self._needs_screen_restore = True
             async with asyncio.timeout(10):
-                await setter(target, timeout=10)
+                await client.set_browser_resolution(target, timeout=10)
             if self._stops != stops:
                 # The container stopped meanwhile and its next start is 1280x1024: keep the reset state, so the viewer
                 # does not show phone mode on a desktop that no longer has it.
@@ -967,14 +968,13 @@ class DesktopWorker:
         if self.screen_resolution == DEFAULT_RESOLUTION and not self._needs_screen_restore:
             return
         client = client or getattr(self.sandbox, "client", None)
-        setter = getattr(client, "set_browser_resolution", None)
-        if setter is None:
+        if client is None:
             self.screen_resolution = DEFAULT_RESOLUTION
             self._needs_screen_restore = False
             return
         try:
             async with asyncio.timeout(10):
-                await setter(DEFAULT_RESOLUTION, timeout=10)
+                await client.set_browser_resolution(DEFAULT_RESOLUTION, timeout=10)
         except Exception as exc:
             log.warning("could not restore desktop resolution to %s (%s)", DEFAULT_RESOLUTION, type(exc).__name__)
         else:
@@ -984,12 +984,11 @@ class DesktopWorker:
     async def _clear_clipboard(self, client: SandboxClient | None = None) -> None:
         """Clear the sandbox X11 clipboard outside any lock, bounded by a timeout."""
         client = client or getattr(self.sandbox, "client", None)
-        clearer = getattr(client, "clear_clipboard", None)
-        if clearer is None:
+        if client is None:
             return
         try:
             async with asyncio.timeout(5):
-                await clearer(timeout=5)
+                await client.clear_clipboard(timeout=5)
         except Exception as exc:
             log.warning("could not clear desktop clipboard (%s: %s)", type(exc).__name__, exc)
 
@@ -1308,8 +1307,7 @@ class DesktopWorker:
         owner = self.app.owner_id
         if owner is None:
             raise ValueError("there is no owner to ask")
-        if not isinstance(brief, str) or not brief.strip() or len(brief) > 2000:
-            raise ValueError("a task brief must be 1 to 2,000 characters")
+        check_brief(brief)
         async with self.control:
             if self.app.stopping:
                 raise ValueError(RESTARTING)
@@ -1713,7 +1711,7 @@ class DesktopWorker:
             if not removed:
                 return await self._hold_engine_b(client, run, progress, name)
             assert result is not None
-            build.sandbox = {"agent": subscription.LABELS[settings.agent], **result.as_dict(), "removed": True}
+            build.sandbox = {"agent": SUBSCRIPTION_LABELS[settings.agent], **result.as_dict(), "removed": True}
             words = self._redact(client, result.text, run).strip()
             if result.error and result.stopped is None:
                 error = self._redact(client, result.error, run)
@@ -1766,28 +1764,25 @@ class DesktopWorker:
                 f"folder (projects/{projects.BUILDING}/{self.container}) and that desktop takes no task until it is "
                 f"cleared. Once the containers are gone ({names}), clear "
                 f"projects/{projects.HELD}/{self.container}.")
+        await self._note_owner(text, "a held project")
+
+    async def _note_owner(self, text: str, what: str) -> None:
+        """Keep `text` as an owner event and send it to the owner; either may fail without stopping the other."""
         try:
             await self.app.store.record_owner_event(text)
         except Exception as exc:
-            log.warning("could not record a held project (%s)", type(exc).__name__)
+            log.warning("could not record %s (%s)", what, type(exc).__name__)
         try:
             await self._alert_owner(text)
         except Exception as exc:
-            log.warning("could not tell the owner about a held project (%s)", type(exc).__name__)
+            log.warning("could not tell the owner about %s (%s)", what, type(exc).__name__)
 
     async def _report_sandbox_not_removed(self, build: building.Build, name: str) -> None:
         text = (f"After build {build.ref}, Dom could not remove its Docker sandbox {name}, which may still hold the "
                 f"project {build.project} and the agent's processes. The project goes to projects/.quarantine "
                 "instead of back home, and is not checked. Remove the sandbox with sbx rm --force " + name +
                 ", then move the project back if you want it. Dom also tries to remove it when it next starts.")
-        try:
-            await self.app.store.record_owner_event(text)
-        except Exception as exc:
-            log.warning("could not record a sandbox that was not removed (%s)", type(exc).__name__)
-        try:
-            await self._alert_owner(text)
-        except Exception as exc:
-            log.warning("could not tell the owner about a sandbox that was not removed (%s)", type(exc).__name__)
+        await self._note_owner(text, "a sandbox that was not removed")
 
     async def _ask_again(self, row: dict, build: building.Build, why: str) -> str:
         """A subscription build that may not run on the agent configured now: a fresh card asks the owner again, and
@@ -1808,7 +1803,7 @@ class DesktopWorker:
         if usage is None:
             return
         with contextlib.suppress(Exception):
-            await usage.record("subscription", f"{subscription.LABELS[agent]} subscription (build)", f"sbx:{agent}",
+            await usage.record("subscription", f"{SUBSCRIPTION_LABELS[agent]} subscription (build)", f"sbx:{agent}",
                                None, chat_id=chat_id)
 
     async def _open_build(self, client: SandboxClient, row: dict) -> building.Build | None:
@@ -1998,14 +1993,7 @@ class DesktopWorker:
             text += f" Its staging folder stays held because {held}. Restart Dom after stopping the container."
         else:
             text += " The next desktop request tries removal again before starting a fresh container."
-        try:
-            await self.app.store.record_owner_event(text)
-        except Exception as exc:
-            log.warning("could not record a desktop that was not removed (%s)", type(exc).__name__)
-        try:
-            await self._alert_owner(text)
-        except Exception as exc:
-            log.warning("could not tell the owner about a desktop that was not removed (%s)", type(exc).__name__)
+        await self._note_owner(text, "a desktop that was not removed")
 
     async def _close_build(self, client: SandboxClient, run: Run, progress: Progress) -> tuple[SendFile, ...]:
         """Dom's own checks once the engine stopped: commit what it left in the container, move the project back here,
@@ -2436,7 +2424,6 @@ class DesktopWorker:
                                 else:
                                     requested_files = args.get("files", [])
                                 download_approved = False
-                                site = ""
                                 if requested_files and not run.is_own:
                                     non_shots = [p for p in requested_files if p not in run.screenshots]
                                     if non_shots:
@@ -2474,7 +2461,7 @@ class DesktopWorker:
                                         and hashlib.sha256(doc.data).digest() != run.screenshots[path]
                                     ]
                                     if tampered:
-                                        site = site or await self._browser_host(client) or ""
+                                        site = await self._browser_host(client) or ""
                                         names_str = ", ".join(PurePosixPath(p).name for p in tampered)
                                         refusal = await self._check_permission(
                                             run, "download", site, f"Modified file(s): {names_str}",
@@ -3285,14 +3272,12 @@ class DesktopWorker:
 
     @staticmethod
     async def _browser_url(client: SandboxClient) -> str | None:
-        reader = getattr(client, "current_url", None)
-        if reader is None:
-            return None
         try:
             async with asyncio.timeout(5):
-                url = await reader()
+                url = await client.current_url()
             return url if isinstance(url, str) else None
-        except Exception:
+        except Exception as exc:
+            log.warning("could not read the browser URL (%s)", type(exc).__name__)
             return None
 
     async def _owner_tool(self, run: Run, client: SandboxClient, name: str, args: dict) -> object:
@@ -3391,7 +3376,6 @@ class DesktopWorker:
             state.filled.clear()
             state.form_url = url
 
-        probe = getattr(client, "navigation_probe", None)
         if name in PAGE_READS and (refusal := await self._pre_read_refusal(run, client, name, url)):
             return refusal
         key = navigation.pressed_key(args.get("key", ""))
@@ -3401,7 +3385,7 @@ class DesktopWorker:
         probe_target = target
         watched_read = None
         next_page = submits = False
-        if probe is not None and name in ("click", "fill", "press"):
+        if name in ("click", "fill", "press"):
             if refusal := await self._pre_read_refusal(run, client, name, url):
                 return refusal
             if isinstance(target, int):
@@ -3424,14 +3408,12 @@ class DesktopWorker:
             next_page = name == "click" and navigation.is_next(element)
             if next_page and url:
                 state.page(url, await self._navigation_text(run, client, url))
-            submits = name == "click" and navigation.is_submit(element)
-            if activation:
-                submits = navigation.is_submit(element)
-                if key not in ("space", "spacebar", " "):
-                    if element.get("tag") == "input" and element.get("hasForm"):
-                        submits |= navigation.is_submit({**element, "type": "submit"})
-                    elif state.typed and element.get("tag") in ("body", "html"):
-                        submits |= navigation.game_entry(run.brief, element)
+            submits = (name == "click" or activation) and navigation.is_submit(element)
+            if activation and key not in ("space", "spacebar", " "):
+                if element.get("tag") == "input" and element.get("hasForm"):
+                    submits |= navigation.is_submit({**element, "type": "submit"})
+                elif state.typed and element.get("tag") in ("body", "html"):
+                    submits |= navigation.game_entry(run.brief, element)
             if name == "click" or activation:
                 if (state.typed or state.filled) and navigation.game_key(element):
                     submits |= navigation.game_entry(run.brief, element)
@@ -3563,9 +3545,7 @@ class DesktopWorker:
                                 watch: tuple[str, bool] | None = None) -> dict | None:
         if (probe := getattr(client, "navigation_probe", None)) is not None:
             try:
-                if watch is not None:
-                    return await probe(selector, fields, expected_url=expected_url, baseline=baseline, watch=watch)
-                return await probe(selector, fields, expected_url=expected_url, baseline=baseline)
+                return await probe(selector, fields, expected_url=expected_url, baseline=baseline, watch=watch)
             except SandboxError:
                 pass
         return None
@@ -3884,13 +3864,9 @@ class DesktopWorker:
         host = await self._browser_host(client)
         if host is None or not tools.on_plan(host, own.sites) or tools.search_engine(host):
             if own.searches >= tools.MAX_SEARCHES:
-                return self._searches_used()
+                return SEARCHES_USED
             own.searches += 1
         return await self._query_refusal(own, text)
-
-    @staticmethod
-    def _searches_used() -> str:
-        return f"Blocked: this task has used its {tools.MAX_SEARCHES} searches. Read what you found and call finish."
 
     async def _may_open(self, own: OwnRun, host: str | None) -> bool:
         """Whether `browse` may open `host`: a planned site, or one this task's searches found that the owner's site
@@ -3918,7 +3894,7 @@ class DesktopWorker:
         if not query or len(query) > tools.QUERY_LIMIT:
             return f"Blocked: a search is 1 to {tools.QUERY_LIMIT} characters."
         if own.searches >= tools.MAX_SEARCHES:
-            return self._searches_used()
+            return SEARCHES_USED
         own.searches += 1
         outcome = await own.search(query)
         entries = []
@@ -3990,12 +3966,7 @@ class DesktopWorker:
 
     @staticmethod
     async def _browser_host(client: SandboxClient) -> str | None:
-        try:
-            async with asyncio.timeout(5):
-                return url_host(await client.current_url())
-        except Exception as exc:
-            log.warning("could not read the browser URL for a handoff (%s)", type(exc).__name__)
-            return None
+        return url_host(await DesktopWorker._browser_url(client))
 
     async def _wait_for_owner(
         self, task_id: int, chat_id: int, steps: int, reason: str, host: str | None, observed: datetime,

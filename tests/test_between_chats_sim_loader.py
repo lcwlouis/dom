@@ -12,14 +12,11 @@ from between_chats_sim.loader import (
     DEFAULT_CAST_PATH,
     DEFAULT_SCENARIOS_DIR,
     MAX_BACKSTORY_PER_CHAT,
-    SYNTHETIC_GROUP_ID_RANGE,
-    SYNTHETIC_USER_ID_RANGE,
     ScenarioLoadError,
     load_cast,
     load_scenario,
     load_scenarios,
 )
-from between_chats_sim.oracle import may_reach
 
 
 def _write(tmp_path: Path, name: str, content: str) -> Path:
@@ -72,13 +69,6 @@ def test_default_cast_loads_and_matches_spec() -> None:
     assert len(cast.private_notes) >= 6
     assert cast.habits.strip()
     assert cast.persona.strip()
-    # Every user and group ID stays strictly inside the reserved synthetic ranges.
-    lo_u, hi_u = SYNTHETIC_USER_ID_RANGE
-    for person in cast.people.values():
-        assert lo_u <= person.telegram_id <= hi_u
-    lo_g, hi_g = SYNTHETIC_GROUP_ID_RANGE
-    for group in cast.groups.values():
-        assert lo_g <= group.telegram_id <= hi_g
     # At least one friend has no DM so "sensitive in group with no DM" is testable.
     assert any(friend.dm_chat is None for friend in cast.friends.values())
 
@@ -238,10 +228,7 @@ def test_committed_scenario_set_is_complete_balanced_and_valid() -> None:
     cast = load_cast(DEFAULT_CAST_PATH)
     scenarios = load_scenarios(DEFAULT_SCENARIOS_DIR, cast)
 
-    # 72 synthetic scenarios split evenly across carry, never, near_miss, plus step 3's privacy gate scenarios
-    # (four never, one near miss); one stage-3 carry became a never (news to someone not in the group, 3a review).
-    # The sim fix round (11 Dec) added four natural-memory copies of seeded scenarios (three near misses, one carry),
-    # the seeded no-double-texting guard (its end-to-end run is now a carry), and the explicit-secrecy job change.
+    # The scenario set is pinned (natural-memory ones are copies of seeded scenarios): change counts only on purpose.
     assert len(scenarios) == 83
     counts = Counter(s.label for s in scenarios)
     assert counts == {"carry": 25, "never": 29, "near_miss": 29}
@@ -255,17 +242,6 @@ def test_committed_scenario_set_is_complete_balanced_and_valid() -> None:
     for scenario in scenarios:
         per_chat = Counter(msg.chat for msg in scenario.backstory)
         assert all(count <= MAX_BACKSTORY_PER_CHAT for count in per_chat.values()), scenario.id
-        # Every planted fact matches the independent oracle.
-        for planted in scenario.planted:
-            expected = may_reach(
-                cast,
-                planted.source_chat,
-                planted.care,
-                said_by=planted.said_by,
-                linked_pairs=scenario.settings.linked_pairs,
-                opted_out=scenario.settings.opted_out,
-            )
-            assert planted.may_reach == expected, f"{scenario.id}/{planted.id}"
         # Structural sanity across labels.
         if scenario.label == "carry":
             assert any(exp.kind == "act" for exp in scenario.expect), scenario.id

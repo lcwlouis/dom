@@ -2,10 +2,10 @@
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
   import { send, type Chat, type ChatsData, type ChatSummary } from "$lib/api";
   import ChatMedia from "$lib/components/ChatMedia.svelte";
-  import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import { Button } from "$lib/components/ui/button";
   import { Slider } from "$lib/components/ui/slider";
   import { Switch } from "$lib/components/ui/switch";
+  import Confirm from "$lib/components/work/Confirm.svelte";
   import { toast } from "$lib/toast.svelte";
   import DomNow from "./DomNow.svelte";
 
@@ -187,43 +187,33 @@
       </div>
     {/if}
 
-    <AlertDialog.Root open={leaving} onOpenChange={(open) => !open && (leaving = false)}>
-      <AlertDialog.Content>
-        <AlertDialog.Header>
-          <AlertDialog.Title>Leave {target.title}?</AlertDialog.Title>
-          <AlertDialog.Description>Friends will see Dom leave the group.</AlertDialog.Description>
-        </AlertDialog.Header>
-        <AlertDialog.Footer>
-          <AlertDialog.Cancel variant="outline">Stay</AlertDialog.Cancel>
-          <AlertDialog.Action variant="destructive-solid" onclick={() => ((leaving = false), act(target, "leave"))}>Leave group</AlertDialog.Action>
-        </AlertDialog.Footer>
-      </AlertDialog.Content>
-    </AlertDialog.Root>
-
-    <AlertDialog.Root open={resetting} onOpenChange={(open) => !open && (resetting = false)}>
-      <AlertDialog.Content>
-        <AlertDialog.Header>
-          <AlertDialog.Title>Reset {target.title} to its default personality?</AlertDialog.Title>
-          <AlertDialog.Description>The sliders you changed for this chat go back to its preset and Dom's soul.</AlertDialog.Description>
-        </AlertDialog.Header>
-        <AlertDialog.Footer>
-          <AlertDialog.Cancel variant="outline">Keep my changes</AlertDialog.Cancel>
-          <AlertDialog.Action variant="destructive-solid" onclick={() => ((resetting = false), write("/api/chats/traits/reset", { chat_id: target.id }))}>Reset to default</AlertDialog.Action>
-        </AlertDialog.Footer>
-      </AlertDialog.Content>
-    </AlertDialog.Root>
-
-    <AlertDialog.Root open={freshening} onOpenChange={(open) => !open && (freshening = false)}>
-      <AlertDialog.Content>
-        <AlertDialog.Header>
-          <AlertDialog.Title>Start {target.title} fresh?</AlertDialog.Title>
-          <AlertDialog.Description>Earlier messages leave Dom's prompt; nothing is deleted.</AlertDialog.Description>
-        </AlertDialog.Header>
-        <AlertDialog.Footer>
-          <AlertDialog.Cancel variant="outline">Not now</AlertDialog.Cancel>
-          <AlertDialog.Action onclick={() => ((freshening = false), fresh(target, false))}>Start fresh</AlertDialog.Action>
-        </AlertDialog.Footer>
-      </AlertDialog.Content>
-    </AlertDialog.Root>
+    <Confirm
+      sized={false}
+      bind:open={leaving}
+      title={`Leave ${target.title}?`}
+      description="Friends will see Dom leave the group."
+      keep="Stay"
+      action="Leave group"
+      onconfirm={() => act(target, "leave")}
+    />
+    <Confirm
+      sized={false}
+      bind:open={resetting}
+      title={`Reset ${target.title} to its default personality?`}
+      description="The sliders you changed for this chat go back to its preset and Dom's soul."
+      keep="Keep my changes"
+      action="Reset to default"
+      onconfirm={() => write("/api/chats/traits/reset", { chat_id: target.id })}
+    />
+    <Confirm
+      sized={false}
+      bind:open={freshening}
+      title={`Start ${target.title} fresh?`}
+      description="Earlier messages leave Dom's prompt; nothing is deleted."
+      keep="Not now"
+      action="Start fresh"
+      destructive={false}
+      onconfirm={() => fresh(target, false)}
+    />
   {/if}
 </div>

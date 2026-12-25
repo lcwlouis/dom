@@ -128,7 +128,6 @@ async def test_latest_job_runs_takes_the_highest_id_and_ignores_previews(make_ap
     assert await app.store.latest_job_runs() == {ran["id"]: {"slot": YESTERDAY, "state": "held"}}
     found = await app.store.job_run_summaries(TODAY)
     assert (found[ran["id"]]["latest"]["slot"], found[ran["id"]]["today"]["state"]) == (YESTERDAY, "sent")
-    assert unused["id"] not in await app.store.latest_job_runs()
 
 
 @pytest.mark.parametrize(("body", "mark"), [

@@ -465,14 +465,18 @@ async def test_declining_a_second_social_opener_does_not_cancel_an_invited_goal_
 
 
 class Jev:
-    """Scripted decisions: `answers` by question key; any other key has no answer."""
+    """Scripted decisions: `answers` by question key (a prefix ending in "_" answers every key it starts); any other
+    key has no answer."""
 
     def __init__(self, **answers):
         self.answers, self.calls = answers, []
 
     async def decide(self, state, questions):
         self.calls.append((state, questions))
-        return {key: self.answers.get(key) for key in questions}
+        return {key: self.answers.get(key) or next(
+            (answer for prefix, answer in self.answers.items() if prefix.endswith("_") and key.startswith(prefix)),
+            None,
+        ) for key in questions}
 
 
 CHECK_IN = json.dumps({"bubbles": [{"text": "Survived the afternoon yet?"}]})

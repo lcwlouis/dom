@@ -276,8 +276,8 @@ async def test_a_photo_still_attached_is_not_described(make_app):
     await deliver(app, photo_message(caption="look"))
     assert not describer.calls  # Dom said nothing, so the photo is still the newest unanswered media: attached again
     await deliver(app, tg(msg_id=2, text="hello?"))
-    assert not describer.calls or json.loads(
-        (await app.store.get_recent_chat_window(GROUP))[0].media_json)["description"]
+    assert len(describer.calls) == 1
+    assert json.loads((await app.store.get_recent_chat_window(GROUP))[0].media_json)["description"]
 
 
 async def test_aged_media_is_not_described_over_the_spend_cap_or_for_the_wrong_kind(make_app):
@@ -404,8 +404,7 @@ async def test_a_photo_that_cannot_be_loaded_is_described_instead(make_app):
         raise OSError("down")
 
     app.bot.download = broken
-    describing = MediaDescriber(describer, SimpleNamespace(download=FakeDownload().download))  # the media route still can
-    app.media_describer = describing
+    app.media_describer = MediaDescriber(describer, SimpleNamespace(download=FakeDownload().download))  # the media route still can
     await deliver(app, photo_message(caption="look"))
     content = turn_requests(app)[0]["messages"][1]["content"]
     assert isinstance(content, str) and "A fox &amp; a crescent moon." in content and "couldn't be loaded" not in content
@@ -595,13 +594,7 @@ async def test_it_never_loops_however_the_checks_answer(make_app, studio_server)
     assert len(app.bot.of("photo")) == 1
 
 
-async def test_a_local_video_notes_first_frame_is_checked_and_redone_once(make_app, studio_server, monkeypatch):
-    from dom.studio import look
-
-    async def frame(video):
-        return b"\xff\xd8\xffframe"
-
-    monkeypatch.setattr(look, "first_frame", frame)
+async def test_a_local_video_notes_first_frame_is_checked_and_redone_once(make_app, studio_server, frames):
     app = make_app(contents=(
         json.dumps({"bubbles": ["hey"], "video_note": {"text": "waving hello"}}),
         '{"match": false, "fix": "waving hello, facing the camera"}', '{"better": "B"}',
@@ -787,9 +780,6 @@ async def test_a_fresh_start_applies_to_a_forum_topics_window_too(make_app):
 
 
 # --- the owner's API ---------------------------------------------------------------------------------------------------------
-
-JSON = {"Origin": "https://dom.test", "Content-Type": "application/json"}
-
 
 async def test_the_dashboard_can_start_any_chat_fresh_and_undo(make_app, browser):
     from test_web_auth import ORIGIN

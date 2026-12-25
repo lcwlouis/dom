@@ -185,11 +185,7 @@ def test_backup_never_follows_a_media_link_out_of_the_home(source, tmp_path):
     (outside / "places").mkdir(parents=True)
     (outside / "places" / "secret.jpg").write_bytes(b"not dom's")
     (source / "media").symlink_to(outside, target_is_directory=True)
-    try:
-        code = main(["backup", str(source)])
-    except ValueError:
-        code = 1
-    assert code != 0
+    assert main(["backup", str(source)]) == 1
     for archive in (tmp_path / "backups").glob("*.tar.gz"):
         with tarfile.open(archive) as tar:
             assert "media/places/secret.jpg" not in tar.getnames()

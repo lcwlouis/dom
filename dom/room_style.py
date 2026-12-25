@@ -18,7 +18,7 @@ from typing import Literal, Protocol
 
 from dom.models import StoredMessage
 from dom.style import (
-    BASELINE, ENERGY_WINDOW, PARTICLES, SLANG, Line, RoomStyle, Share, dom_share, emoji_share, energy_label, length_p90,
+    BASELINE, ENERGY_WINDOW, PARTICLES, SLANG, Line, RoomStyle, Share, dom_share, emoji_share, energy_label,
     media_shares, measure_room, punctuation, top_emoji, usual_quarter,
 )
 from dom.triage import Triage
@@ -48,7 +48,6 @@ class RoomProfile:
     double_bang: float | None = None
     ellipsis: float | None = None
     sticker_gif: float | None = None  # stickers and GIFs, of all the people's messages
-    p90_length: int | None = None
     usual_quarter: float | None = None  # the people's messages in an active quarter-hour, usually
     measured: int = 0
 
@@ -96,7 +95,6 @@ def build_profile(lines: Sequence[Line]) -> RoomProfile | None:
         double_bang=marks.get("double_bang"),
         ellipsis=marks.get("ellipsis"),
         sticker_gif=(media["sticker"] + media["gif"]) if media else None,
-        p90_length=length_p90(texts),
         usual_quarter=usual_quarter(lines, lines[-1].at) if lines else None,
         measured=style.measured,
     )

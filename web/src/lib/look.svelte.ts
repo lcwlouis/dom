@@ -1,17 +1,12 @@
 import { getContext, setContext } from "svelte";
+import { readStored, writeStored } from "./storage";
 
 /** "new" is the redesign's look; "classic" is the dashboard as it was. A view preference like the theme (theme.svelte.ts),
  * remembered in this browser. Classic is an explicit opt-out. It holds no private data. */
 export type Look = "new" | "classic";
 const KEY = "dom-look";
 
-function stored(): Look {
-  try {
-    return localStorage.getItem(KEY) === "classic" ? "classic" : "new";
-  } catch {
-    return "new";
-  }
-}
+const stored = (): Look => (readStored(KEY) === "classic" ? "classic" : "new");
 
 class LookState {
   value = $state<Look>(stored());
@@ -22,11 +17,7 @@ class LookState {
 
   set(value: Look) {
     this.value = value;
-    try {
-      localStorage.setItem(KEY, value);
-    } catch {
-      // Private windows may refuse storage; the look still switches for this visit.
-    }
+    writeStored(KEY, value);
   }
 }
 

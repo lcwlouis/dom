@@ -129,6 +129,7 @@ def test_unavailable(monkeypatch, tmp_path, platform, exists):
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("started a process"))
     instance = PluginRunner(home=tmp_path)
     assert instance.self_test() is False
+    assert "Linux" in instance.last_failure and "bubblewrap" in instance.last_failure
     with pytest.raises(PluginsUnavailable):
         instance.run(tmp_path / "convert", "length", {}, Manifest.parse(MANIFEST), approved_hash="0" * 64)
 
@@ -173,11 +174,6 @@ def test_failed_self_test_is_retried_after_five_minutes_and_success_is_kept(monk
     assert instance.self_test() and len(probes) == 2
 
 
-def test_unsupported_host_reports_why(monkeypatch, tmp_path):
-    monkeypatch.setattr(sys, "platform", "darwin")
-    instance = PluginRunner(home=tmp_path)
-    assert not instance.self_test()
-    assert "Linux" in instance.last_failure and "bubblewrap" in instance.last_failure
 
 
 def test_probe_checks_offline_only(monkeypatch, tmp_path):
@@ -342,6 +338,41 @@ def test_busy_sandbox_is_refused_instead_of_queued(monkeypatch, tmp_path):
     with runner._PROCESS:
         with pytest.raises(PluginError, match="plugin busy, try again"):
             PluginRunner(home=tmp_path).run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash)
+
+
+_STAGED_CALLS = {
+    "trial": (lambda instance, plugin: instance.trial(plugin, {"tool": "length", "args": {}}),
+              "Could not start the plugin test."),
+    "page_call": (lambda instance, plugin: instance.page_call(plugin, "length", {}), "Could not start the plugin."),
+}
+
+
+@pytest.mark.parametrize("entry", _STAGED_CALLS)
+def test_busy_sandbox_refuses_a_staged_plugin_and_keeps_the_other_calls_lock(monkeypatch, tmp_path, entry):
+    plugin = read_plugin(write_plugin(tmp_path))
+    monkeypatch.setattr(PluginRunner, "self_test", lambda self: True)
+    monkeypatch.setattr(PluginRunner, "_execute_locked", lambda *a, **k: pytest.fail("ran while busy"))
+    with runner._PROCESS:
+        with pytest.raises(runner.PluginBusy, match="plugin busy, try again"):
+            _STAGED_CALLS[entry][0](PluginRunner(home=tmp_path), plugin)
+        assert runner._PROCESS.locked()
+
+
+@pytest.mark.parametrize("entry", _STAGED_CALLS)
+def test_a_staged_plugin_that_cannot_start_releases_the_sandbox(monkeypatch, tmp_path, entry):
+    plugin = read_plugin(write_plugin(tmp_path))
+    monkeypatch.setattr(PluginRunner, "self_test", lambda self: True)
+
+    def cannot_start(*args, **kwargs):
+        assert runner._PROCESS.locked()
+        raise OSError("no sandbox")
+
+    monkeypatch.setattr(PluginRunner, "_execute_locked", cannot_start)
+    call, message = _STAGED_CALLS[entry]
+    with pytest.raises(PluginError) as refused:
+        call(PluginRunner(home=tmp_path), plugin)
+    assert str(refused.value) == message
+    assert not runner._PROCESS.locked()
 
 
 async def test_storage_plugin_preserves_plugins_unavailable(monkeypatch, tmp_path):

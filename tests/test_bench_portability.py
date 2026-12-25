@@ -8,7 +8,6 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -23,22 +22,9 @@ from dom.bench.drivers import probes
 from dom.bench.provenance import attribute
 from dom.plugins.draft_stream import streamable
 from dom.plugins.tools import DRAFT_PLUGIN_TOOL, draft_before_page_check
+from test_bench_provenance import answer, chat, sent
 
 AGENT_PATH = Path(provenance.__file__).resolve().parents[1] / "agent.py"
-
-
-def _answer(*bubbles: str, **fields) -> str:
-    return json.dumps({"no_response": False, "react": None, **fields, "bubbles": [{"text": text} for text in bubbles]})
-
-
-def _chat(content: str | None = None, *, step_index: int = 0, tool_calls: list | None = None) -> dict:
-    return {"kind": "chat", "step_index": step_index, "response": {"content": content, "tool_calls": tool_calls}}
-
-
-def _sent(*bubbles: str, **fields) -> SimpleNamespace:
-    return SimpleNamespace(
-        delivered={**fields, "bubbles": [{"text": text} for text in bubbles]} if bubbles or fields else None
-    )
 
 
 # ---- history-search fixed replies -----------------------------------------------------------------------------------
@@ -61,8 +47,8 @@ def test_history_replace_constants_and_steps_match_agent_source():
 @pytest.mark.parametrize("step, text", list(provenance.HISTORY_REPLACES.items()))
 def test_history_fixed_reply_requires_matching_marker_and_exact_text(step, text):
     # Candidate had non-default fields too; Dom constructs a fresh Actions(bubbles=[Bubble(text=...)])
-    calls = [_chat(_answer("9999", private=True, react="👍"), step_index=0)]
-    found = attribute(calls, [step, "final"], _sent(text))
+    calls = [chat(answer("9999", private=True, react="👍"), step_index=0)]
+    found = attribute(calls, [step, "final"], sent(text))
     assert (found.label, found.reason, found.bubbles_from, found.fields_from) == ("edited", step, 0, 0)
     assert found.label in provenance.ANSWERED
 
@@ -75,41 +61,41 @@ def test_history_fixed_reply_requires_matching_marker_and_exact_text(step, text)
     ("History search unverified", agent.HISTORY_UNVERIFIED + " extra"),
 ])
 def test_history_marker_does_not_mask_mismatched_or_arbitrary_text(step, wrong_text):
-    calls = [_chat(_answer("9999"), step_index=0)]
-    found = attribute(calls, [step, "final"], _sent(wrong_text))
+    calls = [chat(answer("9999"), step_index=0)]
+    found = attribute(calls, [step, "final"], sent(wrong_text))
     assert found.label == "unattributed"
     assert found.reason == "text matches no named call"
 
 
 def test_history_marker_rejects_extra_fields_and_empty_delivery():
-    calls = [_chat(_answer("9999", private=True), step_index=0)]
+    calls = [chat(answer("9999", private=True), step_index=0)]
     assert attribute(calls, [provenance.HISTORY_UNVERIFIED_STEP, "final"],
-                     _sent(agent.HISTORY_UNVERIFIED, private=True)).label == "unattributed"
+                     sent(agent.HISTORY_UNVERIFIED, private=True)).label == "unattributed"
     assert attribute(calls, [provenance.HISTORY_UNVERIFIED_STEP, "final"],
-                     _sent(agent.HISTORY_UNVERIFIED, react="👍")).label == "unattributed"
-    assert attribute(calls, [provenance.HISTORY_UNVERIFIED_STEP, "final"], _sent()).label == "unattributed"
+                     sent(agent.HISTORY_UNVERIFIED, react="👍")).label == "unattributed"
+    assert attribute(calls, [provenance.HISTORY_UNVERIFIED_STEP, "final"], sent()).label == "unattributed"
 
 
 def test_history_fixed_text_without_marker_is_not_attributed_as_edited():
     # Model didn't write it, no marker fired -> unattributed
-    assert attribute([_chat(_answer("9999"))], ["final"], _sent(agent.HISTORY_UNVERIFIED)).label == "unattributed"
-    assert attribute([_chat(_answer("9999"))], ["final"], _sent(agent.HISTORY_EMPTY)).label == "unattributed"
+    assert attribute([chat(answer("9999"))], ["final"], sent(agent.HISTORY_UNVERIFIED)).label == "unattributed"
+    assert attribute([chat(answer("9999"))], ["final"], sent(agent.HISTORY_EMPTY)).label == "unattributed"
     # Model literally wrote the exact text itself, no marker fired -> "first", never masked as "edited"
-    literal = attribute([_chat(_answer(agent.HISTORY_EMPTY))], ["final"], _sent(agent.HISTORY_EMPTY))
+    literal = attribute([chat(answer(agent.HISTORY_EMPTY))], ["final"], sent(agent.HISTORY_EMPTY))
     assert (literal.label, literal.reason) == ("first", "")
 
 
 def test_history_marker_with_earlier_cut_step_still_requires_exact_text():
-    calls = [_chat(_answer("one", "two", "three"))]
+    calls = [chat(answer("one", "two", "three"))]
     steps = ["sticker labels taken out", provenance.HISTORY_UNVERIFIED_STEP, "final"]
-    assert attribute(calls, steps, _sent("one", "three")).label == "unattributed"
-    assert attribute(calls, steps, _sent(agent.HISTORY_UNVERIFIED)).label == "edited"
+    assert attribute(calls, steps, sent("one", "three")).label == "unattributed"
+    assert attribute(calls, steps, sent(agent.HISTORY_UNVERIFIED)).label == "edited"
 
 
 async def test_search_history_case_attributes_unverified_and_empty_replies(tmp_path, bench_template):
     case = case_by_id("tools.search-history")
     # 1. Model guesses twice with no search tool call -> History search unverified
-    guessed = [Reply(content=_answer("the code is 9999")), Reply(content=_answer("pretty sure it's 9999"))]
+    guessed = [Reply(content=answer("the code is 9999")), Reply(content=answer("pretty sure it's 9999"))]
     calls, outcome = await run_case(case, 0, scripted_settings(tmp_path / "u", bench_template, replies=guessed))
     assert provenance.HISTORY_UNVERIFIED_STEP in outcome.steps
     assert outcome.provenance["label"] == "edited"
@@ -123,7 +109,7 @@ async def test_search_history_case_attributes_unverified_and_empty_replies(tmp_p
     # 2. Model searches for a nonexistent term -> History search empty
     empty = [
         Reply(tool_calls=[{"name": "search", "arguments": {"query": "zzznomatchqqq", "mode": "keyword"}}]),
-        Reply(content=_answer("maybe 9999")),
+        Reply(content=answer("maybe 9999")),
     ]
     calls, outcome = await run_case(case, 0, scripted_settings(tmp_path / "e", bench_template, replies=empty))
     assert provenance.HISTORY_EMPTY_STEP in outcome.steps

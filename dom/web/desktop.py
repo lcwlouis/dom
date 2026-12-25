@@ -136,18 +136,13 @@ async def _context(app, lane, message: str = "") -> dict:
             "state": state_label,
             "tone": state_tone,
             "task": other_task,
-            "brief": brief,
-            "error": other_error,
             "detail": brief or (_truncate(other_error) if other_error else ""),
             "selected": other is lane,
-            "q": _query(other.name, fleet.default),
         })
     hosts = [{
         "name": host.config.name,
-        "mode": host.config.mode,
         "running": sum(1 for item in fleet.lanes.values() if item.host is host and item.status() in ("starting", "ready", "stopping")),
         "max_containers": host.config.max_containers,
-        "memory_floor_mb": host.config.memory_floor_mb,
         "memory_floor": _memory_label(host.config.memory_floor_mb) if host.config.memory_floor_mb else "",
     } for host in fleet.hosts]
     return {
@@ -166,14 +161,6 @@ async def _context(app, lane, message: str = "") -> dict:
         "hosts": hosts,
         "history": history,
     }
-
-
-
-
-
-
-
-
 
 
 async def _change_computer(app, sandbox, action: str) -> str:
@@ -241,8 +228,6 @@ async def resume_handoff(app, task_id: int, steps: int) -> tuple[str, object]:
     return message, lane or _lane(app, "")
 
 
-
-
 async def _json_body(request: Request, max_bytes: int = _JSON_BODY_LIMIT) -> dict:
     if not is_json(request):
         raise HTTPException(415, "Expected application/json.")
@@ -275,17 +260,15 @@ async def _viewer_status_payload(lane) -> dict:
     worker = lane.worker
     handoff = worker.handoff_state()
     live_host = handoff["host"] if handoff else None
-    client = getattr(lane.sandbox, "client", None)
+    client = lane.sandbox.client
     if status == "ready" and client is not None:
-        read_url = getattr(client, "current_url", None)
-        if read_url is not None:
-            try:
-                async with asyncio.timeout(3):
-                    current = url_host(await read_url())
-                if current:
-                    live_host = current
-            except Exception:
-                pass
+        try:
+            async with asyncio.timeout(3):
+                current = url_host(await client.current_url())
+            if current:
+                live_host = current
+        except Exception:
+            pass
     resolution = worker.screen_resolution if status == "ready" else DEFAULT_RESOLUTION
     return {
         "enabled": True,
@@ -315,8 +298,6 @@ async def vnc_viewer(request: Request, container: str = ""):
         container=lane.name if lane is not None else "",
         q=q,
         back_url=back_url,
-        status=status,
-        resolution=resolution,
         phone_mode=resolution == PHONE_RESOLUTION,
         can_resize=lane.worker.can_resize_screen() if lane is not None else False,
         handoff=handoff,
@@ -334,16 +315,13 @@ async def viewer_password_focus(request: Request, container: str = ""):
     """Report strictly whether the sandbox browser currently focuses input[type=password]."""
     lane = _lane(owner_app(request), container)
     focused = False
-    if lane is not None and lane.status() == "ready":
-        client = getattr(lane.sandbox, "client", None)
-        checker = getattr(client, "is_password_focused", None)
-        if checker is not None:
-            try:
-                async with asyncio.timeout(3):
-                    focused = (await checker(timeout=3)) is True
-            except Exception:
-                focused = False
-    return JSONResponse({"password": focused is True})
+    if lane is not None and lane.status() == "ready" and (client := lane.sandbox.client) is not None:
+        try:
+            async with asyncio.timeout(3):
+                focused = (await client.is_password_focused(timeout=3)) is True
+        except Exception:
+            focused = False
+    return JSONResponse({"password": focused})
 
 
 @router.post("/viewer/screen")

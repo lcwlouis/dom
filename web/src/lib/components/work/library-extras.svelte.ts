@@ -13,7 +13,6 @@ export class LibraryExtras {
       getJSON<OwnData>("/api/work/own").then(value => this.own = value, () => this.own = null);
       getJSON<BriefsData>("/api/work/briefs").then(value => this.briefCount = value.briefs.length, () => this.briefCount = null);
     };
-    if (typeof IntersectionObserver === "undefined") return load();
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();

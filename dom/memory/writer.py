@@ -267,10 +267,8 @@ def apply(
         conn.execute("RELEASE memory_op")
         if why:
             out.refused.append(why)
-    out.unit_id = unit.id
     engine.drop_if_empty(unit)
-    if not conn.execute("SELECT 1 FROM memory_change_units WHERE id = ?", (unit.id,)).fetchone():
-        out.unit_id = None
+    out.unit_id = unit.id if unit.seq else None
     return out
 
 
@@ -299,15 +297,14 @@ def _one(
     row, sender = window.messages.get(msg, (None, None)) if msg is not None else (None, None)
     if forget_request.repeats(text, row, sender, out):
         return "someone just asked to forget this"
-    changes = model_id(op.get("fact")) if op["op"] != "add" else None
-    if held := next((item for item in window.asked if item.holds_fact(changes, text, row)), None):
+    fact_id = model_id(op.get("fact")) if op["op"] != "add" else None
+    if held := next((item for item in window.asked if item.holds_fact(fact_id, text, row)), None):
         return held.WHY
     if op["op"] == "add":
         voice = _voice(op)
         if window.said is not None and voice == "said":
             text = said_only(text, window.said, window.said_reasons)
         return _add(conn, unit, owner_id, scope, chat_id, op, text, row, sender, window, out, voice=voice)
-    fact_id = model_id(op.get("fact"))
     if fact_id is None or fact_id not in window.shown:
         return "a fact this chat wasn't shown"
     fact = db.fact_row(conn, fact_id)

@@ -52,11 +52,11 @@ def test_moments_are_classified_and_picked_with_a_fixed_seed(tmp_path):
     rows = groups["g1"]
     kinds = {replay.classify(rows, i) for i in range(len(rows))}
     assert kinds == {None, "answered", "member", "quiet", "addressed"}
-    first = replay.pick_moments("g1", rows, 8, random.Random(7))
-    again = replay.pick_moments("g1", rows, 8, random.Random(7))
+    first = replay.pick_moments(rows, 8, random.Random(7))
+    again = replay.pick_moments(rows, 8, random.Random(7))
     assert first == again and len(first) == 8
     assert {m.kind for m in first} == set(replay.KINDS)  # every kind is in
-    assert len(replay.pick_moments("g1", rows, 500, random.Random(7))) < 500  # never more than there are
+    assert len(replay.pick_moments(rows, 500, random.Random(7))) < 500  # never more than there are
 
 
 def test_masking_keeps_names_but_not_links_contacts_or_handles():
@@ -79,14 +79,6 @@ def test_the_two_arms_differ_only_in_the_room_line(tmp_path):
     assert 'from="p2"' in a[1]["content"]
 
 
-def test_the_judge_parses_strictly():
-    assert replay.parse_verdict('x {"fit": {"1": 4, "2": 2}, "best": "1"} y', 2)["fit"] == {1: 4, 2: 2}
-    assert replay.parse_verdict('{"fit": {"1": 9, "2": 2}, "best": "1"}', 2) is None
-    assert replay.parse_verdict('{"fit": {"1": 4}, "best": "1"}', 2) is None
-    assert replay.parse_verdict('{"fit": {"1": 4, "2": 2}, "best": "3"}', 2) is None
-    assert replay.parse_verdict("no json", 2) is None
-
-
 STRUCTURED = '{"fit": {"1": 4, "2": 2, "3": 5}, "out_of_place": {"1": false, "2": true, "3": false}, "best": "3"}'
 REALISTIC = {
     "structured": STRUCTURED,
@@ -96,7 +88,8 @@ REALISTIC = {
     "string numbers": '{"fit": {"1": "4", "2": "2", "3": "5"}, "out_of_place": {"1": "false", "2": "true"}, "best": 3}',
 }
 GARBAGE = ["", "Reply 3 fits best.", '{"fit": {"1": 4, "2": 2}, "best": "1"}', '{"fit": [4, 2, 9], "best": "1"}',
-           '{"fit": {"1": "four", "2": 2, "3": 5}, "best": "1"}', '{"fit": {"1": 4, "2": 2, "3": 5}', "[1, 2, 3]"]
+           '{"fit": {"1": "four", "2": 2, "3": 5}, "best": "1"}', '{"fit": {"1": 4, "2": 2, "3": 5}', "[1, 2, 3]",
+           '{"fit": {"1": 4, "2": 2, "3": 5}, "best": "4"}']
 
 
 @pytest.mark.parametrize("text", REALISTIC.values(), ids=REALISTIC.keys())

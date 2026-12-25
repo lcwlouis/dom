@@ -8,18 +8,10 @@ import pytest
 
 from dom.memory import db, engine
 from dom.memory.engine import Refused, UndoConflict
-from dom.store import Store
 
 OWNER = 7
 GROUP = "-1001"
 FRIEND = 42
-
-
-@pytest.fixture
-def store(tmp_path):
-    s = Store(tmp_path, owner_id=OWNER)
-    yield s
-    s.close()
 
 
 def tx(store, fn):
@@ -363,13 +355,8 @@ def test_a_merged_page_takes_no_new_facts_and_finds_its_target(store):
         tx(store, lambda conn: engine.open_unit(conn, "owner", "x").add(b, "x", voice="said", source_kind="owner"))
 
 
-def test_reflections_are_a_separate_table_no_fact_read_touches(store):
-    """Dom's feelings about people live on his own page only: the fact reads never join `dom_reflections`."""
-    import inspect
-
-    from dom.memory import db as memory_db
-
-    assert "dom_reflections" not in inspect.getsource(memory_db)
+def test_dom_own_voice_is_refused_by_the_fact_table(store):
+    """Dom's feelings about people are never facts: the table itself refuses the voice."""
     with pytest.raises(sqlite3.IntegrityError):
         store._conn.execute("INSERT INTO memory_facts (about_entity_id, text, voice, source_kind, layer, content_hash, "
                             "created_at, updated_at) VALUES (1, 'x', 'dom_own', 'owner', 'hot', 'h', 'n', 'n')")

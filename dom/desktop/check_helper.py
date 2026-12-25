@@ -40,7 +40,6 @@ import urllib.error
 import urllib.request
 
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-TAIL = 3000
 EXPORT_BYTES = 200_000_000  # a commit whose files are larger than this is not checked
 EXPORT_FILES = 50_000
 WALK_LIMIT = 200_000  # entries looked at when counting what the build left outside the commit
@@ -85,11 +84,6 @@ def make_home(work):
     return home
 
 
-def tail(data):
-    text = data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
-    return text[-TAIL:]
-
-
 def safe_parts(path):
     parts = path.split("/")
     if not path or path.startswith("/") or any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
@@ -109,8 +103,7 @@ def git_env(work, objects):
 
 
 def git(env, *args, data=None):
-    done = subprocess.run(["git", "--no-pager", *args], input=data, capture_output=True, env=env, timeout=120)
-    return done
+    return subprocess.run(["git", "--no-pager", *args], input=data, capture_output=True, env=env, timeout=120)
 
 
 def blob_id(data, sha):

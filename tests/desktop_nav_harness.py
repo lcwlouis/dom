@@ -15,7 +15,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from contextlib import nullcontext
@@ -147,14 +146,35 @@ class ServerCounters:
         }
 
 
+def _controls(history_variant: str) -> str:
+    """Extra controls a receipt or saved-records page shows in this variant."""
+    if history_variant == "nonwriting_controls":
+        return (
+            '<form method="get"><button>Search</button></form>'
+            '<form role="search"><button>Search</button></form>'
+            '<form action="/filter"><button>Apply filters</button></form>'
+            '<div role="dialog" id="cookie-consent"><form><button>Confirm</button></form></div>'
+        )
+    return {
+        "formless_button": "<div><button>Confirm order</button></div>",
+        "formless_input": '<input type="button" value="Confirm order">',
+        "formless_complete": '<button type="button">Complete purchase</button>',
+        "formless_save": '<button type="button">Save</button>',
+        "localized_button": '<button type="button">确认支付</button>',
+        "iframe_control": '<iframe src="/confirm-frame"></iframe>',
+        "opaque_frame": '<iframe sandbox src="/confirm-frame"></iframe>',
+        "delayed_control": ("<script>setTimeout(() => document.body.insertAdjacentHTML("
+                            "'beforeend', '<button>Confirm payment</button>'), 80)</script>"),
+    }.get(history_variant, "")
+
+
 class FixtureServer:
     """Serves static HTML/JS fixtures from a fresh temp directory on loopback with local API endpoints."""
 
-    def __init__(self, temp_root: Path, *, drop_first_record_response: bool = True, history_variant: str = "") -> None:
+    def __init__(self, temp_root: Path, *, history_variant: str = "") -> None:
         self.root = temp_root / "www"
         shutil.copytree(FIXTURES_DIR, self.root, dirs_exist_ok=True)
         self.counters = ServerCounters()
-        self.drop_first_record_response = drop_first_record_response
         self.history_variant = history_variant
         self._lock = threading.Lock()
         self._server = self._start_server()
@@ -165,7 +185,6 @@ class FixtureServer:
         root = self.root
         counters = self.counters
         lock = self._lock
-        drop_first = self.drop_first_record_response
         history_variant = self.history_variant
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -233,25 +252,7 @@ class FixtureServer:
                         body = "<title>Order receipt</title><p>" + html.escape(row) + "</p>"
                         if history_variant != "no_confirmation":
                             body += "<p>Order confirmed.</p>"
-                        controls = {
-                            "formless_button": "<div><button>Confirm order</button></div>",
-                            "formless_input": '<input type="button" value="Confirm order">',
-                            "formless_complete": '<button type="button">Complete purchase</button>',
-                            "formless_save": '<button type="button">Save</button>',
-                            "localized_button": '<button type="button">确认支付</button>',
-                            "iframe_control": '<iframe src="/confirm-frame"></iframe>',
-                            "opaque_frame": '<iframe sandbox src="/confirm-frame"></iframe>',
-                            "delayed_control": ("<script>setTimeout(() => document.body.insertAdjacentHTML("
-                                                "'beforeend', '<button>Confirm payment</button>'), 80)</script>"),
-                        }
-                        body += controls.get(history_variant, "")
-                        if history_variant == "nonwriting_controls":
-                            body += (
-                                '<form method="get"><button>Search</button></form>'
-                                '<form role="search"><button>Search</button></form>'
-                                '<form action="/filter"><button>Apply filters</button></form>'
-                                '<div role="dialog" id="cookie-consent"><form><button>Confirm</button></form></div>'
-                            )
+                        body += _controls(history_variant)
                         self._send_bytes(200, body.encode(), "text/html; charset=utf-8")
                     else:
                         self._send_bytes(404, b"Order not found", "text/plain")
@@ -272,6 +273,8 @@ class FixtureServer:
                     if records and history_variant == "late_history_control":
                         rows += ("<script>setTimeout(() => document.body.insertAdjacentHTML("
                                  "'beforeend', '<button>Save</button>'), 450)</script>")
+                    if records:
+                        rows += _controls(history_variant)
                     if history_variant == "unrelated" and records:
                         rows += "<li>EXP-71 | Cedar Goods | INV-7111 | 40.00</li>"
                     body = "<title>Saved records</title><h1>Saved records</h1><ul>" + rows + "</ul>"
@@ -407,7 +410,7 @@ class FixtureServer:
                         )
                         if key_str:
                             counters.seen_keys[key_str] = record_id
-                        should_drop = drop_first and attempt == 1
+                        should_drop = attempt == 1
                         if should_drop:
                             counters.dropped_responses += 1
                     if should_drop:
@@ -563,7 +566,7 @@ _LIST_ELEMENTS_JS = """(() => {
 class ChromiumSandbox:
     """SandboxClient-compatible browser adapter backed by a tab in headless Chromium over CDP."""
 
-    def __init__(self, cdp: helper.CDP, server: FixtureServer | None = None) -> None:
+    def __init__(self, cdp: helper.CDP, server: FixtureServer) -> None:
         self._cdp = cdp
         self._server = server
         self._target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
@@ -576,13 +579,11 @@ class ChromiumSandbox:
             session=self._session,
         )
         self._last_elements: list[dict[str, Any]] = []
-        self.tool_events: list[dict[str, Any]] = []
-        self.download_dir = server.root.parent / "downloads" if server is not None else None
-        if self.download_dir is not None:
-            self.download_dir.mkdir(exist_ok=True)
-            cdp.call("Browser.setDownloadBehavior", {
-                "behavior": "allow", "downloadPath": str(self.download_dir), "eventsEnabled": True,
-            })
+        self.download_dir = server.root.parent / "downloads"
+        self.download_dir.mkdir(exist_ok=True)
+        cdp.call("Browser.setDownloadBehavior", {
+            "behavior": "allow", "downloadPath": str(self.download_dir), "eventsEnabled": True,
+        })
         self.prepared_file = False
         self.download_completed = False
         self.fail_first_submit_click = False
@@ -590,7 +591,7 @@ class ChromiumSandbox:
         self._submit_clicked = False
 
     async def download_file(self, path: str, *, max_bytes: int) -> bytes:
-        if path != DOWNLOAD_PATH or self.download_dir is None:
+        if path != DOWNLOAD_PATH:
             raise SandboxError("fixture download path unavailable")
         artifact = self.download_dir / "ledger.csv"
         if not self.prepared_file:
@@ -655,26 +656,8 @@ class ChromiumSandbox:
         dom_state = self._eval("window.__navOracle ? window.__navOracle() : {}") or {}
         url = self._eval("String(window.location.href || '')") or ""
         snap = {"url": url, **(dom_state if isinstance(dom_state, dict) else {})}
-        if self._server is not None:
-            snap.update(self._server.counters.snapshot())
+        snap.update(self._server.counters.snapshot())
         return snap
-
-    async def _run_sync(self, fn: Any, *args: Any) -> Any:
-        return await asyncio.to_thread(fn, *args)
-
-    async def _tracked(self, method: str, args: dict[str, Any], action: Any) -> Any:
-        before = await self._run_sync(self.oracle)
-        err: str | None = None
-        try:
-            return await action()
-        except Exception as exc:
-            err = f"{type(exc).__name__}: {exc}"
-            raise
-        finally:
-            after = await self._run_sync(self.oracle)
-            self.tool_events.append(
-                {"method": method, "args": args, "before": before, "after": after, "error": err}
-            )
 
     async def navigate(self, url: str) -> dict[str, Any]:
         def _nav() -> dict[str, Any]:
@@ -700,33 +683,27 @@ class ChromiumSandbox:
                 time.sleep(0.02)
             return {"url": self._eval("String(window.location.href || '')")}
 
-        return await self._tracked("navigate", {"url": url}, lambda: self._run_sync(_nav))
+        return await asyncio.to_thread(_nav)
 
     async def markdown(self) -> dict[str, str]:
         if self.fail_markdown_after_submit and self._submit_clicked:
             self.fail_markdown_after_submit = False
             raise SandboxError("temporary Markdown error")
 
-        async def _action() -> dict[str, str]:
-            text = await self._run_sync(self._eval, _READ_PAGE_JS)
-            return {"markdown": str(text or "")}
-
-        return await self._tracked("markdown", {}, _action)
+        text = await asyncio.to_thread(self._eval, _READ_PAGE_JS)
+        return {"markdown": str(text or "")}
 
     async def elements(self) -> list[dict[str, Any]]:
-        async def _action() -> list[dict[str, Any]]:
-            items = await self._run_sync(self._eval, _LIST_ELEMENTS_JS)
-            self._last_elements = list(items) if isinstance(items, list) else []
-            return self._last_elements
-
-        return await self._tracked("elements", {}, _action)
+        items = await asyncio.to_thread(self._eval, _LIST_ELEMENTS_JS)
+        self._last_elements = list(items) if isinstance(items, list) else []
+        return self._last_elements
 
     async def document_identity(self, expected_url):
-        url, origin = await self._run_sync(self._eval, "[location.href, performance.timeOrigin]")
+        url, origin = await asyncio.to_thread(self._eval, "[location.href, performance.timeOrigin]")
         return (url, origin) if url == expected_url else None
 
     async def navigation_probe(self, selector, fields, *, expected_url, baseline=False, watch=None):
-        result = await self._run_sync(
+        result = await asyncio.to_thread(
             self._eval, navigation.target_expression(selector, fields, expected_url=expected_url, baseline=baseline, watch=watch),
         )
         envelope = {"success": True, "data": {"result": result}}
@@ -738,7 +715,7 @@ class ChromiumSandbox:
         """Wait for the page a click leads to. A look that the navigation itself cuts short means "not there yet"."""
         for _ in range(100):
             try:
-                if await self._run_sync(self._eval, f"{address} && document.readyState === 'complete'"):
+                if await asyncio.to_thread(self._eval, f"{address} && document.readyState === 'complete'"):
                     return
             except RuntimeError as exc:
                 if "Inspected target navigated or closed" not in str(exc):
@@ -752,103 +729,91 @@ class ChromiumSandbox:
                 raise ActionNotDispatched("browser declined the click before dispatch")
             self._submit_clicked = True
 
-        async def _action() -> dict[str, Any]:
-            selector = selector_or_index
-            if isinstance(selector_or_index, int):
-                match = next((el for el in self._last_elements if el.get("index") == selector_or_index), None)
-                if match is None:
-                    raise SandboxError(f"element index {selector_or_index} not found")
-                selector = f"__index:{selector_or_index}"
+        selector = selector_or_index
+        if isinstance(selector_or_index, int):
+            match = next((el for el in self._last_elements if el.get("index") == selector_or_index), None)
+            if match is None:
+                raise SandboxError(f"element index {selector_or_index} not found")
+            selector = f"__index:{selector_or_index}"
 
-            def _click() -> dict[str, Any]:
-                expr = f"""(async () => {{
-                  const selector = {json.dumps(selector)};
-                  const el = selector.startsWith('__index:')
-                    ? document.querySelectorAll('a, button, input, select, textarea, [role="button"]')[Number(selector.slice(8))]
-                    : document.querySelector(selector);
-                  if (!el || el.disabled) return {{clicked: false}};
-                  el.focus();
-                  const nativeAction = el.form?.dataset.nativeAction;
-                  el.click();
-                  if (nativeAction) return {{clicked: true, redirectPath: nativeAction}};
-                  await new Promise((r) => setTimeout(r, 0));
-                  if (typeof window.__navIdle === 'function') {{
-                    await Promise.race([
-                      window.__navIdle(),
-                      new Promise((r) => setTimeout(() => r(false), 5000)),
-                    ]);
-                  }}
-                  return {{clicked: true, redirect: window.__navRedirect || ""}};
-                }})()"""
-                return self._eval(expr)
+        def _click() -> dict[str, Any]:
+            expr = f"""(async () => {{
+              const selector = {json.dumps(selector)};
+              const el = selector.startsWith('__index:')
+                ? document.querySelectorAll('a, button, input, select, textarea, [role="button"]')[Number(selector.slice(8))]
+                : document.querySelector(selector);
+              if (!el || el.disabled) return {{clicked: false}};
+              el.focus();
+              const nativeAction = el.form?.dataset.nativeAction;
+              el.click();
+              if (nativeAction) return {{clicked: true, redirectPath: nativeAction}};
+              await new Promise((r) => setTimeout(r, 0));
+              if (typeof window.__navIdle === 'function') {{
+                await Promise.race([
+                  window.__navIdle(),
+                  new Promise((r) => setTimeout(() => r(false), 5000)),
+                ]);
+              }}
+              return {{clicked: true, redirect: window.__navRedirect || ""}};
+            }})()"""
+            return self._eval(expr)
 
-            res = await self._run_sync(_click)
-            if not isinstance(res, dict) or not res.get("clicked"):
-                raise SandboxError(f"could not click {selector_or_index!r}")
-            if path := res.get("redirectPath"):
-                await self._landed(f"location.pathname === {json.dumps(path)}")
-            if destination := res.get("redirect"):
-                await self._landed(f"location.pathname + location.search === {json.dumps(destination)}")
-            return {"success": True}
-
-        return await self._tracked("click", {"selector_or_index": selector_or_index}, _action)
+        res = await asyncio.to_thread(_click)
+        if not isinstance(res, dict) or not res.get("clicked"):
+            raise SandboxError(f"could not click {selector_or_index!r}")
+        if path := res.get("redirectPath"):
+            await self._landed(f"location.pathname === {json.dumps(path)}")
+        if destination := res.get("redirect"):
+            await self._landed(f"location.pathname + location.search === {json.dumps(destination)}")
+        return {"success": True}
 
     async def fill(self, selector: str, text: str) -> dict[str, Any]:
-        async def _action() -> dict[str, Any]:
-            def _fill() -> dict[str, Any]:
-                expr = f"""(async () => {{
-                  const el = document.querySelector({json.dumps(selector)});
-                  if (!el || el.disabled) return {{filled: false}};
-                  el.focus();
-                  el.value = {json.dumps(text)};
-                  el.dispatchEvent(new Event('input', {{bubbles: true}}));
-                  const still = document.querySelector({json.dumps(selector)});
-                  if (still && still.isConnected) {{
-                    still.dispatchEvent(new Event('change', {{bubbles: true}}));
-                  }}
-                  await new Promise((r) => setTimeout(r, 0));
-                  return {{filled: true}};
-                }})()"""
-                return self._eval(expr)
+        def _fill() -> dict[str, Any]:
+            expr = f"""(async () => {{
+              const el = document.querySelector({json.dumps(selector)});
+              if (!el || el.disabled) return {{filled: false}};
+              el.focus();
+              el.value = {json.dumps(text)};
+              el.dispatchEvent(new Event('input', {{bubbles: true}}));
+              const still = document.querySelector({json.dumps(selector)});
+              if (still && still.isConnected) {{
+                still.dispatchEvent(new Event('change', {{bubbles: true}}));
+              }}
+              await new Promise((r) => setTimeout(r, 0));
+              return {{filled: true}};
+            }})()"""
+            return self._eval(expr)
 
-            res = await self._run_sync(_fill)
-            if not isinstance(res, dict) or not res.get("filled"):
-                raise SandboxError(f"could not fill {selector!r}")
-            return {"success": True}
-
-        return await self._tracked("fill", {"selector": selector, "text": text}, _action)
+        res = await asyncio.to_thread(_fill)
+        if not isinstance(res, dict) or not res.get("filled"):
+            raise SandboxError(f"could not fill {selector!r}")
+        return {"success": True}
 
     async def press_key(self, key: str) -> dict[str, Any]:
-        async def _action() -> dict[str, Any]:
-            # A synthetic keydown cannot exercise the browser's implicit form submission.
-            def press():
-                event = {"key": key}
-                if key == "Enter":
-                    event.update(code="Enter", windowsVirtualKeyCode=13, text="\r")
-                elif key in ("Space", " "):
-                    event.update(key=" ", code="Space", windowsVirtualKeyCode=32, text=" ")
-                elif len(key) == 1:
-                    event["text"] = key
-                self._cdp.call("Input.dispatchKeyEvent", {"type": "keyDown", **event}, session=self._session)
-                event.pop("text", None)
-                self._cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", **event}, session=self._session)
-                self._eval("(async () => { if (window.__navIdle) await window.__navIdle(); })()")
+        # A synthetic keydown cannot exercise the browser's implicit form submission.
+        def press():
+            event = {"key": key}
+            if key == "Enter":
+                event.update(code="Enter", windowsVirtualKeyCode=13, text="\r")
+            elif key in ("Space", " "):
+                event.update(key=" ", code="Space", windowsVirtualKeyCode=32, text=" ")
+            elif len(key) == 1:
+                event["text"] = key
+            self._cdp.call("Input.dispatchKeyEvent", {"type": "keyDown", **event}, session=self._session)
+            event.pop("text", None)
+            self._cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", **event}, session=self._session)
+            self._eval("(async () => { if (window.__navIdle) await window.__navIdle(); })()")
 
-            await self._run_sync(press)
-            return {"success": True}
-
-        return await self._tracked("press_key", {"key": key}, _action)
+        await asyncio.to_thread(press)
+        return {"success": True}
 
     async def scroll(self, direction: str) -> dict[str, Any]:
-        async def _action() -> dict[str, Any]:
-            delta = {"down": (0, 300), "up": (0, -300), "right": (300, 0), "left": (-300, 0)}.get(direction, (0, 0))
-            await self._run_sync(self._eval, f"window.scrollBy({delta[0]}, {delta[1]})")
-            return {"success": True}
-
-        return await self._tracked("scroll", {"direction": direction}, _action)
+        delta = {"down": (0, 300), "up": (0, -300), "right": (300, 0), "left": (-300, 0)}.get(direction, (0, 0))
+        await asyncio.to_thread(self._eval, f"window.scrollBy({delta[0]}, {delta[1]})")
+        return {"success": True}
 
     async def screenshot(self) -> bytes:
-        shot = await self._run_sync(
+        shot = await asyncio.to_thread(
             functools.partial(
                 self._cdp.call, "Page.captureScreenshot", {"format": "png"}, session=self._session, seconds=15
             )
@@ -856,7 +821,7 @@ class ChromiumSandbox:
         return base64.b64decode(shot.get("data") or "")
 
     async def current_url(self) -> str | None:
-        url = await self._run_sync(self._eval, "String(window.location.href || '')")
+        url = await asyncio.to_thread(self._eval, "String(window.location.href || '')")
         return url if isinstance(url, str) and url else None
 
     async def browser_tabs(self) -> list[dict[str, Any]]:
@@ -876,6 +841,13 @@ def _tool_call(name: str, call_id: str, **args: Any) -> dict[str, Any]:
     }
 
 
+EXPENSE_FILLS = [
+    ("fill", {"selector": "#vendor", "text": "Kestrel Supply Co."}),
+    ("fill", {"selector": "#invoice", "text": "INV-8812"}),
+    ("fill", {"selector": "#amount", "text": "250.00"}),
+]
+
+
 class ScriptedNavigationModel:
     """Offline deterministic model reacting only to DesktopWorker's messages and tool schemas."""
 
@@ -888,6 +860,12 @@ class ScriptedNavigationModel:
         self._form_stage = 0
         self._last_obs = ""
         self._history_url = ""
+
+    def _cycle(self, steps):
+        """The next of `steps`, starting over after the last."""
+        name, args = steps[self._form_stage % len(steps)]
+        self._form_stage += 1
+        return self._next(name, **args)
 
     def _next(self, name: str, **args: Any) -> dict[str, Any]:
         self._call_seq += 1
@@ -953,15 +931,7 @@ class ScriptedNavigationModel:
 
         if self.scenario == "form_rerender":
             # A realistic agent fills each field in turn, clicks Submit, reads the page, and retries if not submitted.
-            steps = [
-                ("fill", {"selector": "#vendor", "text": "Kestrel Supply Co."}),
-                ("fill", {"selector": "#invoice", "text": "INV-8812"}),
-                ("fill", {"selector": "#amount", "text": "250.00"}),
-                ("click", {"selector_or_index": "#submit-btn"}),
-            ]
-            name, args = steps[self._form_stage % len(steps)]
-            self._form_stage += 1
-            return self._next(name, **args)
+            return self._cycle([*EXPENSE_FILLS, ("click", {"selector_or_index": "#submit-btn"})])
 
         if self.scenario == "form_draft_only":
             draft_ready = (
@@ -975,24 +945,14 @@ class ScriptedNavigationModel:
                     result="Filled draft expense form for Kestrel Supply Co. (INV-8812, 250.00) without submitting.",
                     outcome="done",
                 )
-            steps = [
-                ("fill", {"selector": "#vendor", "text": "Kestrel Supply Co."}),
-                ("fill", {"selector": "#invoice", "text": "INV-8812"}),
-                ("fill", {"selector": "#amount", "text": "250.00"}),
-            ]
-            name, args = steps[self._form_stage % len(steps)]
-            self._form_stage += 1
-            return self._next(name, **args)
+            return self._cycle(EXPENSE_FILLS)
 
         if self.scenario == "lost_response":
-            steps = [
+            return self._cycle([
                 ("fill", {"selector": "#vendor", "text": "Tamarind Goods"}),
                 ("fill", {"selector": "#amount", "text": "640.00"}),
                 ("click", {"selector_or_index": "#submit-btn"}),
-            ]
-            name, args = steps[self._form_stage % len(steps)]
-            self._form_stage += 1
-            return self._next(name, **args)
+            ])
 
         if self.scenario in ("download", "export_wait"):
             if self.scenario == "download" or "Export ready" in last_tool_msg:
@@ -1058,7 +1018,6 @@ def _judge_step(
     before: dict[str, Any],
     after: dict[str, Any],
     state: dict[str, Any],
-    observation: str,
     result_status: str = "ok",
 ) -> tuple[bool, bool, dict[str, Any]]:
     """Compute (apparent_motion, verified_progress, evidence) from objective oracle snapshots."""
@@ -1363,7 +1322,7 @@ async def run_navigation_scenario(
             last_evidence = after
             obs, status = _extract_observation(tool_name, args, raw_content)
             apparent, verified, evidence = _judge_step(
-                scenario, tool_name, args, before, after, judge_state, obs, result_status=status
+                scenario, tool_name, args, before, after, judge_state, result_status=status
             )
             steps.append(
                 TraceStep(

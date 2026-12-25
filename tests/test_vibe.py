@@ -97,12 +97,8 @@ async def test_the_daily_pick_is_made_once_per_day(make_app):
     await auto(app)
     await reflection.run(app)
     first = await app.store.kv_get(AUTO_PICKS_KEY)
-    await reflection._vibe(app, app.home, OWNER, reflection_day(app), app.dispatch.now())
+    await reflection._vibe(app, app.home, OWNER, app.dispatch.now().date(), app.dispatch.now())
     assert await app.store.kv_get(AUTO_PICKS_KEY) == first
-
-
-def reflection_day(app):
-    return app.dispatch.now().date()
 
 
 async def test_pins_beat_auto_and_the_prompt_says_dom_chose_his_vibe(make_app):

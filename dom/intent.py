@@ -46,7 +46,6 @@ _NOT_A_REQUEST = (
     "messages."
 )
 _YES_NO = {"yes": "Yes: he asks Dom to do this now.", "no": "No: nothing in his new messages asks for this."}
-_ALL_CRITERIA = frozenset({"yes", "no", "one", "several"})
 
 LOOKUP_FOLLOWUP = {
     "type": "choice",
@@ -204,16 +203,15 @@ def partial(unread: Sequence[UnreadText]) -> bool:
     return len(lines) > 1 and len("\n".join(("<new>", *lines, "</new>"))) > NEW_BLOCK_CHARS
 
 
-def p_asked(answer: object, criteria: Collection[str] | None = None) -> float | None:
+def p_asked(answer: object, criteria: Collection[str]) -> float | None:
     """Probability that the owner asked for the action, or None for a missing, refused or malformed answer."""
     if not isinstance(answer, dict) or answer.get("type") != "choice":
         return None
     probs = answer.get("probabilities")
     if isinstance(probs, dict) and type(p := probs.get("no")) in (int, float) and 0 <= p <= 1:
         return 1.0 - p  # "one" and "several" both count as asked
-    valid = _ALL_CRITERIA if criteria is None else criteria
     confidence = answer.get("confidence")
-    if answer.get("choice") not in valid or type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+    if answer.get("choice") not in criteria or type(confidence) not in (int, float) or not 0 <= confidence <= 1:
         return None
     return 1.0 - confidence if answer["choice"] == "no" else float(confidence)
 

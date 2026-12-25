@@ -152,8 +152,7 @@ def test_replaying_an_upgrade_changes_nothing(store, tmp_path):
 def test_start_up_moves_what_an_older_release_left_behind(store, tmp_path):
     """An upgrade recorded before this release moved only the chat row: the rest moves on the next start."""
     seed(store, tmp_path)
-    store._conn.execute("INSERT INTO chat_migrations (old_chat_id, new_chat_id, migrated_at) VALUES (?, ?, ?)",
-                        (str(OLD), str(NEW), NOW))
+    recorded_upgrade(store)
     store._set_chat_auth_status(str(NEW), "approved", "Book Club", None, None)
     store.close()
     reopened = Store(tmp_path, owner_id=OWNER)
@@ -481,8 +480,7 @@ def test_a_mind_item_keeps_the_chat_its_message_is_in(store):
 def test_a_mind_item_an_earlier_build_moved_finds_its_message_in_the_old_chat(store, tmp_path):
     """Dominic Dev ran an upgrade with a build that moved `mind.source_chat_id` and had no message chat: an item noted
     before the upgrade rests on a message in the old chat, one noted after it on the supergroup's own."""
-    store._conn.execute("INSERT INTO chat_migrations (old_chat_id, new_chat_id, migrated_at) VALUES (?, ?, ?)",
-                        (str(OLD), str(NEW), NOW))
+    recorded_upgrade(store)
     store._set_chat_auth_status(str(NEW), "approved", "Book Club", None, None)
     before, after = "2026-12-10T07:00:00+00:00", "2026-12-10T09:00:00+00:00"
     for created in (before, after):

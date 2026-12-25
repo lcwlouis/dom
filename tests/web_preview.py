@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
 import io
 import json
 import os
@@ -829,7 +828,7 @@ async def seed_talk(app: handlers.App) -> None:
     store._conn.execute("UPDATE turns SET id = ? WHERE id = ?", (TRACED_TURN, row))
     await store.link_usage_to_turn(TRACED_TURN, [spent])
 
-    writer = tracer.TraceWriter(tracer.TraceStore(app.home.root / "traces.db"), lambda: (7, 256_000_000), lambda: ())
+    writer = tracer.TraceWriter(tracer.TraceStore(app.home.root / "traces.db"), lambda: (7, 256_000_000), tracer.Secrets)
     app.traces = writer
     trace = turn_log.TurnTrace(chat_id=OWNER, scope="owner_dm", started=start.timestamp(), outcome="Replied",
                                model="example/chat-model", row_id=TRACED_TURN)
@@ -1097,7 +1096,6 @@ async def seed_jobs(app: handlers.App) -> None:
         nudge["id"], fresh_nudge["updated_at"], "paused", "failures", now.replace(hour=9, minute=5).isoformat(),
     )
     store._conn.execute("UPDATE jobs SET public_id = 'j' || printf('%015x', id)")
-    store._conn.commit()
 
 
 WEEKEND_EDIT = {"file": "memory/MEMORY.md", "op": "add", "text": "- Check weekend times too.", "reason": "The next trip is on Saturday."}

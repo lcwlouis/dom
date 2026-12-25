@@ -29,14 +29,27 @@ def settled_labels(app) -> list[str]:
     return [b.text for call_ in app.bot.of("markup") for row in call_[3].inline_keyboard for b in row]
 
 
-async def ask(app, action, site=""):
+async def ask(app, action, site="", detail="test", **kwargs):
     """Open an owner card for `action` at the gate and return the waiting task and its pending request."""
-    waiting = asyncio.create_task(app.desktop_permissions.request_approval(action=action, site=site, detail="test"))
+    waiting = asyncio.create_task(app.desktop_permissions.request_approval(action=action, site=site, detail=detail, **kwargs))
     return waiting, await _wait_for_pending_perm(app)
 
 
 async def request_status(app, request_id) -> str:
     return (await app.store.get_desktop_permission_request(request_id))["status"]
+
+
+async def waiting_download(app):
+    """A desktop task that finishes with a file, stopped at its download card. Returns the worker and the card."""
+    worker = await worker_for(
+        app,
+        call("finish", result="Here is the file", files=["/tmp/report.pdf"]),
+        call("finish", result="Could not download."),
+        {"content": '{"bubbles":[{"text":"ok"}]}'},
+    )
+    worker.sandbox.url = "https://files.example.org/doc"
+    await worker.enqueue(OWNER, "Get PDF")
+    return worker, await _wait_for_pending_perm(app)
 
 
 # ---- 1. a stale Allow always: refused, nothing runs, the policy stays Never ----------------------------------------
@@ -228,15 +241,7 @@ async def test_an_approved_desktop_step_set_to_never_meanwhile_does_not_run(make
         return outcome
 
     monkeypatch.setattr(perms, "request_approval", then_never)
-    worker = await worker_for(
-        app,
-        call("finish", result="Here is the file", files=["/tmp/report.pdf"]),
-        call("finish", result="Could not download."),
-        {"content": '{"bubbles":[{"text":"ok"}]}'},
-    )
-    worker.sandbox.url = "https://files.example.org/doc"
-    await worker.enqueue(OWNER, "Get PDF")
-    row = await _wait_for_pending_perm(app)
+    worker, row = await waiting_download(app)
     assert (await perms.decide(row["id"], "once", via="dashboard"))[0] is True
     await wait_task(worker)
     assert "is set to never on files.example.org" in json.dumps(app.client.requests).lower()
@@ -376,10 +381,7 @@ async def test_invite_allowances_are_not_written_when_never_is_set_between_the_c
 async def test_a_malformed_allowance_address_refuses_the_approval_and_leaves_the_card_pending(make_app):
     app = make_app()
     perms = app.desktop_permissions
-    waiting = asyncio.create_task(perms.request_approval(
-        action="type_secret", site="keys.example.org", detail="openai", allowance=("openai", "keys.example.org"),
-    ))
-    row = await _wait_for_pending_perm(app)
+    waiting, row = await ask(app, "type_secret", "keys.example.org", detail="openai", allowance=("openai", "keys.example.org"))
     perms._allowances[row["id"]] = ("", "keys.example.org")  # an allowance that cannot be made
     approved, message = await perms.decide(row["id"], "always", via="dashboard")
     assert approved is False and message == "the allowance for this one is not valid, so nothing was saved"
@@ -391,10 +393,7 @@ async def test_a_malformed_allowance_address_refuses_the_approval_and_leaves_the
 async def test_a_card_made_with_a_malformed_allowance_offers_no_always(make_app):
     app = make_app()
     perms = app.desktop_permissions
-    waiting = asyncio.create_task(perms.request_approval(
-        action="type_secret", site="keys.example.org", detail="openai", allowance=("", "keys.example.org"),
-    ))
-    row = await _wait_for_pending_perm(app)
+    waiting, row = await ask(app, "type_secret", "keys.example.org", detail="openai", allowance=("", "keys.example.org"))
     assert row["id"] not in perms._allowances  # never kept, so the card has nothing to make
     buttons = [b.callback_data for send in app.bot.of("send", OWNER) for r in send[3]["reply_markup"].inline_keyboard for b in r]
     assert any(":once:" in data for data in buttons) and any(":reject:" in data for data in buttons)
@@ -407,10 +406,7 @@ async def test_a_card_made_with_a_malformed_allowance_offers_no_always(make_app)
 async def test_a_type_secret_allowance_is_refused_with_its_claim_under_never(make_app):
     app = make_app()
     perms = app.desktop_permissions
-    waiting = asyncio.create_task(perms.request_approval(
-        action="type_secret", site="keys.example.org", detail="openai", allowance=("openai", "keys.example.org"),
-    ))
-    row = await _wait_for_pending_perm(app)
+    waiting, row = await ask(app, "type_secret", "keys.example.org", detail="openai", allowance=("openai", "keys.example.org"))
     await app.store.set_desktop_action_policy("type_secret", "never", "2099-01-01T00:00:00+00:00")
     assert await perms.decide(row["id"], "always", via="dashboard") == (False, SET_TO_NEVER)
     assert await asyncio.wait_for(waiting, 2) == "cancelled"
@@ -420,10 +416,7 @@ async def test_a_type_secret_allowance_is_refused_with_its_claim_under_never(mak
 async def test_a_type_secret_allowance_is_made_with_its_claim(make_app):
     app = make_app()
     perms = app.desktop_permissions
-    waiting = asyncio.create_task(perms.request_approval(
-        action="type_secret", site="keys.example.org", detail="openai", allowance=("openai", "keys.example.org"),
-    ))
-    row = await _wait_for_pending_perm(app)
+    waiting, row = await ask(app, "type_secret", "keys.example.org", detail="openai", allowance=("openai", "keys.example.org"))
     assert (await perms.decide(row["id"], "always", via="dashboard"))[0] is True
     assert await asyncio.wait_for(waiting, 2) == "allowed_always"
     assert await app.store.pac_read(allowances.allowed, "site_secret", "openai", "keys.example.org")
@@ -448,15 +441,7 @@ async def test_a_telegram_tap_refused_for_never_says_so(setup):
 async def test_a_desktop_step_whose_card_never_closed_tells_the_worker_it_was_cancelled(make_app):
     app = make_app()
     await app.desktop_permissions.set_policy("download", "ask")
-    worker = await worker_for(
-        app,
-        call("finish", result="Here is the file", files=["/tmp/report.pdf"]),
-        call("finish", result="Could not download."),
-        {"content": '{"bubbles":[{"text":"ok"}]}'},
-    )
-    worker.sandbox.url = "https://files.example.org/doc"
-    await worker.enqueue(OWNER, "Get PDF")
-    row = await _wait_for_pending_perm(app)
+    worker, row = await waiting_download(app)
     await app.desktop_permissions.set_policy("download", "never")
     await wait_task(worker)
     assert await request_status(app, row["id"]) == "cancelled"
@@ -504,3 +489,31 @@ async def test_a_restart_with_no_owner_yet_expires_cards_without_an_owner_event(
     before = await owner_events(app)
     assert await app.desktop_permissions.expire_pending() == 1
     assert await owner_events(app) == before
+
+
+# ---- an expiry settles only the card it expired ---------------------------------------------------------------------
+
+
+async def test_a_cancelled_wait_expires_the_request_and_settles_its_card(make_app):
+    app = make_app()
+    waiting, row = await ask(app, "visit_site", site="example.org")
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert await request_status(app, row["id"]) == "expired"
+    assert settled_labels(app)[-1] == "Expired"
+
+
+async def test_an_expiry_that_lost_to_a_decision_neither_relabels_the_card_nor_wins(make_app):
+    app = make_app()
+    waiting, row = await ask(app, "visit_site", site="example.org")
+    decided = await app.store.decide_desktop_permission_request(
+        row["id"], "rejected", "dashboard", app.desktop_permissions._now())
+    assert decided
+    before = settled_labels(app)
+    assert await app.desktop_permissions._expire_or_committed(row["id"]) == "rejected"
+    assert settled_labels(app) == before and await request_status(app, row["id"]) == "rejected"
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert settled_labels(app) == before

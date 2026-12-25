@@ -424,11 +424,8 @@ class Assistant:
         config = self.app.config.assistant
         messages = []
         for kind in KINDS:
-            try:
-                last = json.loads(await self.app.store.kv_get(f"assistant:{kind}:last") or "null")
-            except ValueError:
-                last = None
-            known = isinstance(last, dict) and last.get("state") in LABELS
+            last = await self._last(kind)
+            known = last is not None and last.get("state") in LABELS
             messages.append({
                 "id": kind, "time": getattr(config, kind),
                 "last": {"day": last["day"], "at": last["at"], "state": last["state"], "label": LABELS[last["state"]]}

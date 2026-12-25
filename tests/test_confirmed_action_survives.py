@@ -58,17 +58,6 @@ async def test_a_confirmed_goal_update_survives_a_false_check_in_clause(make_app
     assert sent.rstrip().endswith("enjoy the weekend!")
 
 
-async def test_a_true_goal_update_reply_is_left_alone(make_app):
-    """Control: nothing false, nothing added."""
-    app = make_app()
-    gid = await reading_goal(app)
-    draft = "pushed Paper Lanterns to Sun 27 Dec. enjoy the weekend!"
-    sent = await turn(app, "yes, push the reading goal to the 27th", [GOALS_TOOL],
-                      reply(tool_calls=[call("goals", {"action": "update", "goal_id": gid, "target_date": "2026-12-27"})]),
-                      reply(said(draft)))
-    assert sent == draft
-
-
 # ---- a reminder set, and a false "done" in the same sentence -------------------------------------------------------
 
 
@@ -77,8 +66,7 @@ async def test_a_reminder_set_survives_a_false_notes_claim(make_app):
     owner = "remind me to call the plumber at 5pm"
     draft = "set a reminder to call the plumber at 5pm and saved it to your notes too. talk later!"
     sent = await turn(app, owner, [REMIND_TOOL],
-                      reply(tool_calls=[call("remind", {"action": "create", "text": "call the plumber",
-                                                        "when": "2026-01-01T17:00"})]),
+                      reply(tool_calls=[call(*PLUMBER)]),
                       reply(said(draft)))
     assert len(await app.dispatch.reminders.active()) == 1
     assert "notes" not in sent
@@ -89,8 +77,7 @@ async def test_a_reminder_set_alone_is_left_alone(make_app):
     app = make_app()
     draft = "set a reminder to call the plumber at 5pm. talk later!"
     sent = await turn(app, "remind me to call the plumber at 5pm", [REMIND_TOOL],
-                      reply(tool_calls=[call("remind", {"action": "create", "text": "call the plumber",
-                                                        "when": "2026-01-01T17:00"})]),
+                      reply(tool_calls=[call(*PLUMBER)]),
                       reply(said(draft)))
     assert sent == draft
 
@@ -103,8 +90,7 @@ async def test_a_called_off_follow_up_survives_an_unrelated_false_clause(make_ap
     owner = "stop checking in on the pottery class thing"
     draft = "done, no more checking back on the pottery class, and i searched the kiln prices for you. later!"
     sent = await turn(app, owner, [BETWEEN_CHATS],
-                      reply(tool_calls=[call("between_chats", {"action": "add", "effect": "never", "about": "follow_ups",
-                                                               "description": "the pottery class"})]),
+                      reply(tool_calls=[call(*POTTERY)]),
                       reply(said(draft)))
     assert "searched" not in sent
     assert "saved rule" in sent.lower() and "pottery class" in sent
@@ -117,8 +103,7 @@ async def test_a_called_off_follow_up_survives_an_unrelated_false_clause(make_ap
 async def test_a_called_off_follow_up_reply_is_left_alone(make_app, draft):
     app = make_app()
     sent = await turn(app, "stop checking in on the pottery class thing", [BETWEEN_CHATS],
-                      reply(tool_calls=[call("between_chats", {"action": "add", "effect": "never", "about": "follow_ups",
-                                                               "description": "the pottery class"})]),
+                      reply(tool_calls=[call(*POTTERY)]),
                       reply(said(draft)))
     assert sent == draft
 

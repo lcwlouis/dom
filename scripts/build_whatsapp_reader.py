@@ -146,7 +146,6 @@ def main(argv: list[str] | None = None) -> int:
     if sys.platform != "darwin":
         print("Build the reader on the Mac that will run it.", file=sys.stderr)
         return 1
-    shutil.rmtree(ROOT / "dist" / "whatsapp-reader", ignore_errors=True)  # left by earlier builds
     with tempfile.TemporaryDirectory(prefix="dom-wa-build-") as folder:
         try:
             app = build(Path(folder).resolve(), args.identity, args.write_imports, args.advisory_imports)

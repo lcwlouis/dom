@@ -35,6 +35,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Iterable, Sequence
 
 from dom import contextual, notes, workspace
+from dom.home import content_version
 from dom.memory import db, edits as fact_edits, service as memory_service
 from dom.memory_edit import CHAT_SOURCE, NoteUnreadable, PROPOSE_MEMORY_EDIT_TOOL, read_regular_note, resolve_note_path
 from dom.models import StoredMessage
@@ -353,8 +354,6 @@ class Correction:
         if lines.count(target.text) != 1:
             raise ValueError("that note line changed.")
         lines[lines.index(target.text)] = line
-        from dom.home import content_version
-
         return {"file": target.file, "new": "\n".join(lines), "expected_version": content_version(current), "reason": REASON}
 
     def _request(self, line: str) -> dict:

@@ -64,8 +64,7 @@ def assert_current(store, *, shown, hidden):
 @pytest.mark.parametrize("layer", ["hot", "warm"])
 def test_a_correction_is_current_in_every_prompt_and_recall_at_once(store, layer):
     club = seed(store, layer=layer)
-    unit = correct(store, club, NEW)
-    assert unit
+    correct(store, club, NEW)
     assert_current(store, shown=NEW, hidden=OLD)
     assert club in view(store, "group", GROUP, [FRIEND]).loaded  # a small page loads the fact itself, new wording
     assert not any("Harbour" in t for t in recalled(store, "group", GROUP, [FRIEND], "meets at Harbour Hall"))
@@ -405,11 +404,7 @@ async def test_a_scripted_turn_sends_the_corrected_venue_to_the_model_and_the_re
     assert replies == ["Mill Annex, bring the lanterns then."]
     assert "bring the lanterns then" not in sent  # the scripted answer is output, never part of this turn's input
     # the reply is not stored as a fact: the fact table is exactly what the test put there
-    assert db_texts(app.store) == {NEW, PRIVATE, FRIEND_DM}
-
-
-def db_texts(store):
-    return {r[0] for r in store._conn.execute("SELECT text FROM memory_facts")}
+    assert {r[0] for r in app.store._conn.execute("SELECT text FROM memory_facts")} == {NEW, PRIVATE, FRIEND_DM}
 
 
 async def test_a_turn_after_a_restart_and_an_undo_uses_the_restored_wording(make_app):

@@ -3,10 +3,6 @@ import { expect, test } from "@playwright/test";
 import { LAYERED_PORT } from "./preview";
 
 test.use({ baseURL: `http://127.0.0.1:${LAYERED_PORT}` });
-test.beforeEach(async ({page}) => {
-  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
-});
-
 for (const width of [375, 390, 768, 1280]) {
   for (const colorScheme of ["light", "dark"] as const) {
     test(`Dom's life at ${width} in ${colorScheme}`, async ({page}) => {

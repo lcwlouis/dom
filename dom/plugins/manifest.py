@@ -24,7 +24,6 @@ PAGE_FILES = 5
 MAX_BYTES = 320 * 1024  # in all
 MAX_FILES = CODE_FILES + PAGE_FILES
 PAGE_DIR = "page/"
-PAGE_TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml"}
 _PAGE_FILE = re.compile(r"page/[a-z0-9][a-z0-9_-]{0,31}\.(?:html|css|js|svg)")
 MAX_PARAMETERS = 4 * 1024
 SCOPES = ("owner_dm", "friend_dm", "group")

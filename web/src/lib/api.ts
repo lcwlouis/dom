@@ -323,8 +323,6 @@ export type Role = "chat" | "media" | "drafting" | "search" | "escalation" | "em
 /** The routing roles plus the decision roles (triage), which have one endpoint and no effort. */
 export type SettingsRole = Role | "triage";
 export type SearchProviderId = "searxng" | "openrouter" | "deepseek" | "tavily" | "firecrawl";
-/** A provider's own effort names (low, medium, high, and any others it lists). */
-export type Effort = string;
 /** The service a provider talks to (dom/config.py ProviderKind). */
 export type ProviderKind = "openai" | "openrouter" | "anthropic" | "gemini" | "searxng" | "deepseek" | "tavily" | "firecrawl";
 /** What a provider is for: model roles, studio backups, triage or web search (dom/config.py ProviderType). */
@@ -338,7 +336,8 @@ export type Endpoint = {
   base_url: string;
   model: string;
   api_key_env: string | null;
-  reasoning_effort: Effort | null;
+  /** A provider's own effort names (low, medium, high, and any others it lists). */
+  reasoning_effort: string | null;
   provider: SearchProviderId | null;
 };
 
@@ -473,8 +472,8 @@ export type Permissions = {
   reply_controls: ReplyControls;
   jobs_limits: JobsLimits;
   between_chats_pings: "off" | "shadow" | "on";
-  between_chats_follow_ups: FollowUpsMode;
-  between_chats_pass_on: PassOnMode;
+  between_chats_follow_ups: ShadowMode;
+  between_chats_pass_on: ShadowMode;
 };
 
 /** GET/POST /api/studio/limits (dom/web/studio_settings.py): `[studio.limits]` and what is left in the owner's DM. */
@@ -876,10 +875,6 @@ export type Reminder = {
 /** `linked`: the public id of the row a ?task=, ?own=, ?id= or ?proposal= link named (even by its old number), when it exists. */
 export type RemindersData = { timezone: string; now: string; linked?: string | null; reminders: Reminder[]; /** every reminder, listed or not */ total?: number };
 /** One row of the Between chats log: something Dom noticed or did between his chats. `shadow`: only logged, never done. */
-export type FollowUpsMode = "off" | "shadow" | "on";
-/** Passing news between chats: shadow only logs what Dom would have put on a card for you. */
-export type PassOnMode = "off" | "shadow" | "on";
-
 export type BetweenItem = {
   id: number;
   kind: "ask" | "follow_up" | "news";
@@ -927,8 +922,9 @@ export type StartedMessage = {
 };
 export type BetweenChatsData = BetweenPage & {
   pings: "off" | "shadow" | "on";
-  follow_ups: FollowUpsMode;
-  pass_on: PassOnMode;
+  follow_ups: ShadowMode;
+  /** Passing news between chats: shadow only logs what Dom would have put on a card for you. */
+  pass_on: ShadowMode;
   rules: BetweenRule[];
   chats: BetweenChat[];
   started: StartedMessage[];
@@ -1742,7 +1738,7 @@ export type TracePart = {
 /** GET /api/memory/activities and every write under it (dom/web/api_activities.py): the whole page model. */
 export type PacLevel = "general" | "nothing" | "specific";
 export type PacCell = { level: PacLevel | null; origin: string | null; event_id: number | null };
-export type PacMode = "off" | "shadow" | "on";
+export type ShadowMode = "off" | "shadow" | "on";
 export type PacEntry = {
   id: number;
   predicate: string;
@@ -1775,7 +1771,7 @@ export type PacChat = {
 };
 export type PacSettings = {
   revision: string;
-  mode: PacMode;
+  mode: ShadowMode;
   covers: boolean;
   hold_seconds: number;
   notify: "silent" | "sound";
@@ -1862,7 +1858,7 @@ export type CarriedData = {
   statuses: CarriedStatus[];
   chats: { chat_id: number; title: string }[];
   next: number | null;
-  mode: PacMode;
+  mode: ShadowMode;
   tz: string;
 };
 

@@ -30,13 +30,7 @@ def verdict(**kw) -> Triage:
 
 
 def choose(v: Triage, *, rolls=(0.0,), **kw):
-    rolls = iter(rolls)
-
-    class Rng:
-        def random(self):
-            return next(rolls)
-
-    args = dict(scope="owner_dm", reactions=True, rng=Rng(), last=None, now=NOW) | kw
+    args = dict(scope="owner_dm", reactions=True, rng=Rolls(*rolls), last=None, now=NOW) | kw
     return first_beat.choose(v, **args)
 
 

@@ -46,7 +46,8 @@ from dom.actions import Actions
 from dom.models import Scope
 from dom.telegram import executor
 from dom.notice import send_notice
-from dom.openers import GROUP_QUIET_PERIOD, LAST_MESSAGE, QUIET_PERIOD, SENT_COUNT, STARTED, _timestamp as _stamp
+from dom.openers import GROUP_QUIET_PERIOD, LAST_MESSAGE, QUIET_PERIOD, SENT_COUNT, STARTED
+from dom.owner_time import aware
 from dom.started import UNCHECKED
 from dom.presence import read_habits
 from dom.store.store import CrossChatFull
@@ -600,7 +601,7 @@ class FollowUps:
         if verdict.reask and await store.kv_get(reasked):
             verdict = Verdict(False, f"{verdict.why}; asked again once already", care=verdict.care)
         elif verdict.reask:  # look once more, never past its expiry, and keep it no longer (review of #386)
-            due = min(at + LATER, _stamp(item["expires_at"]))
+            due = min(at + LATER, aware(item["expires_at"]))
             await store.kv_set(reasked, due.isoformat())  # lateness counts from here (`_late`)
             await store.settle_follow_up(item["id"], at, state="open", why=verdict.why, due_at=due)
             return None
@@ -608,7 +609,7 @@ class FollowUps:
             due = at + LATER
             await store.settle_follow_up(
                 item["id"], at, state="open", why=verdict.why, due_at=due,
-                expires_at=min(due + STAYS_OPEN, _stamp(item["created_at"]) + MAX_AHEAD + STAYS_OPEN),
+                expires_at=min(due + STAYS_OPEN, aware(item["created_at"]) + MAX_AHEAD + STAYS_OPEN),
             )
             return None
         message = await store.get_message(message_chat(item), item["source_msg_id"])
@@ -685,10 +686,10 @@ class FollowUps:
         for a moment. A block (quiet hours, a busy chat, the day's budget) is not lateness: a blocked item waits until
         it expires (§3.3). Never the due time a failure or an unanswered question pushed back, or a long outage would
         keep it on time."""
-        planned = _stamp(item["expires_at"]) - STAYS_OPEN
+        planned = aware(item["expires_at"]) - STAYS_OPEN
         if again := await self.store.kv_get(f"{REASKED}:{item['id']}"):
-            planned = max(planned, _stamp(again))
-        waited = _stamp(item["waited_at"]) if item.get("waited_at") else planned
+            planned = max(planned, aware(again))
+        waited = aware(item["waited_at"]) if item.get("waited_at") else planned
         return at - max(planned, waited) > LATE
 
     async def _current(self, item: dict) -> dict | None:
@@ -700,14 +701,14 @@ class FollowUps:
             why = LATE_WHY
             await self.store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None
-        if (await self.store.person_message_times(item["target_chat_id"], _stamp(item["updated_at"]), 1)
+        if (await self.store.person_message_times(item["target_chat_id"], aware(item["updated_at"]), 1)
                 or await self._rated_since(item)):
             return await self._decide(item)
         return item
 
     async def _rated_since(self, item: dict) -> bool:
         """Whether the owner turned a topic down where it goes since it was decided (Not this)."""
-        return bool(await self.app.started.turned_down(item["target_chat_id"], _stamp(item["updated_at"])))
+        return bool(await self.app.started.turned_down(item["target_chat_id"], aware(item["updated_at"])))
 
     async def _send(self, item: dict) -> str | None:
         """Compose and send the follow-up in its chat, as an opener with a reason: Dom's own words, a reply to the
@@ -744,9 +745,7 @@ class FollowUps:
                         )
                 except ModelCallSkipped:
                     return None
-                if actions.no_response or not actions.bubbles:
-                    return "Dom chose not to ask after all"
-                if scope == "group" and actions.private:
+                if actions.no_response or not actions.bubbles or (scope == "group" and actions.private):
                     return "Dom chose not to ask after all"
                 # The gist was clear of what the owner turned down here (`_decide`); what he wrote may still stray into it.
                 if await self._rated_since(item):
@@ -835,12 +834,6 @@ class FollowUps:
             for key in [SENT_COUNT + suffix] + ([] if owner_dm else [STARTED])
         }
 
-    async def _count(self, chat: int, msg_id: int, *, first: bool) -> None:
-        """A follow-up's message went out: it is his last message there (no double-texting), and the first one counts
-        against the day's budgets (§3.3)."""
-        values = {self._last_key(chat): str(msg_id), **(await self._budgets(chat) if first else {})}
-        await self.store.kv_set_many(values)
-
     async def _file_for_preview(self, item: dict, actions: Actions, latest: tuple | None) -> str | None:
         """From a group to their own DM, what Dom wrote goes the way everything he carries between chats goes (spec
         decision 5): the owner is shown it in his DM with Cancel and Don't do that, and it goes out after his undo window
@@ -886,10 +879,13 @@ class FollowUps:
 
     async def delivered(self, item: dict, msg_id: int) -> None:
         """A follow-up carried to someone's DM went out (dom.cross_chat's `on_sent`): count it as one he sent himself.
-        The delivery settles the item itself (dom.store's `_follow_delivery`)."""
+        It is his last message there (no double-texting), and only its first message counts against the day's budgets
+        (§3.3). The delivery settles the item itself (dom.store's `_follow_delivery`)."""
+        chat = item["target_chat_id"]
         first = item["id"] not in self._counted
         self._counted.add(item["id"])
-        await self._count(item["target_chat_id"], msg_id, first=first)
+        values = {self._last_key(chat): str(msg_id), **(await self._budgets(chat) if first else {})}
+        await self.store.kv_set_many(values)
 
     async def offer(self, chat_id: int, scope: Scope, newest: StoredMessage | None) -> list[dict]:
         """The follow-up a reply turn in this chat may weave in, if any (§3.3, "a natural moment"): at most one, only
@@ -969,7 +965,7 @@ class FollowUps:
             return "quiet hours"
         latest = await store.latest_chat_message(chat)
         quiet = GROUP_QUIET_PERIOD if target_scope(item) == "group" else QUIET_PERIOD
-        if latest is not None and at - _stamp(latest[1]) < quiet:
+        if latest is not None and at - aware(latest[1]) < quiet:
             return "the chat is not quiet yet"
         if (await store.get_unread(chat))[0] > 0:
             return "there are unread messages"
@@ -991,7 +987,7 @@ class FollowUps:
         if item["said_by"] is not None and await store.follow_ups_done(at - PER_PERSON, shadow=shadow, person=item["said_by"]):
             return "he checked back with them in the last 3 days"
         times = await store.person_message_times(chat, at - ACTIVE_HOURS_SPAN)
-        if len(times) >= ACTIVE_HOURS_HISTORY and local.hour not in {_stamp(t).astimezone(self.tz).hour for t in times}:
+        if len(times) >= ACTIVE_HOURS_HISTORY and local.hour not in {aware(t).astimezone(self.tz).hour for t in times}:
             return "nobody writes in this chat at this hour"
         return None
 
@@ -1019,7 +1015,7 @@ class FollowUps:
         if private:
             where += PRIVATE_WHERE
             # What they said to Dom there since: "I already told you how it went" closes it too.
-            there = await store.messages_since(target, _stamp(message.created_at), 20)
+            there = await store.messages_since(target, aware(message.created_at), 20)
             dm = store.format_chat_window_xml(str(target), there, self.tz, mask=mask) if there else "(nothing yet)"
         else:
             dm = None
@@ -1027,14 +1023,22 @@ class FollowUps:
             item["gist"], labels[0] if labels else "someone", message.text, _local(message.created_at, self.tz),
             window, _local(self.now().isoformat(), self.tz), where, dm,
         )
+        return await self._guarded_decide(
+            client, chat_id, state, questions(lessons, private), "could not ask Jev about follow-up %s", item["id"])
+
+    async def _guarded_decide(
+        self, client: JevClient, chat_id: int | None, state: str, asked: dict, failed: str, subject: object,
+    ) -> dict | None:
+        """Jev's answers to `asked` under `chat_id`'s spend rules, or None when that chat may not be spent on or Jev
+        gave none. `failed` is the log line for an unexpected error, `subject` what it was about."""
         try:
             with model_request("guard", chat_id, partial(self.dispatch.model_allowed, chat_id)):
                 await check_model_allowed()
-                return await client.decide(state, questions(lessons, private))
+                return await client.decide(state, asked)
         except (JevUnavailable, ModelCallSkipped):
             return None
         except Exception:
-            log.exception("could not ask Jev about follow-up %s", item["id"])
+            log.exception(failed, subject)
             return None
 
     # ---- the canary (§3.2) ---------------------------------------------------------------------------------------
@@ -1073,16 +1077,9 @@ class FollowUps:
         state = decision_state(case["gist"], case["who"], case["said"], case["said_at"], since or "(nothing yet)",
                                case["now"], case["where"] + (PRIVATE_WHERE if private else ""),
                                "(nothing yet)" if private else None)
-        try:
-            owner = self.app.owner_id
-            with model_request("guard", owner, partial(self.dispatch.model_allowed, owner)):
-                await check_model_allowed()
-                return await client.decide(state, questions(case.get("lessons", []), private))
-        except (JevUnavailable, ModelCallSkipped):
-            return None
-        except Exception:
-            log.exception("follow-up canary case %s failed", case["id"])
-            return None
+        return await self._guarded_decide(
+            client, self.app.owner_id, state, questions(case.get("lessons", []), private),
+            "follow-up canary case %s failed", case["id"])
 
     async def daily_canary(self) -> None:
         """Run the canary once a day while follow-ups are on or in shadow. Each run's outcome goes to the log; a case

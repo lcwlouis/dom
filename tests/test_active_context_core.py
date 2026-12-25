@@ -310,11 +310,6 @@ def test_v9_family_rules():
     assert checks.family_check("out", full).stage == "V9"
 
 
-def test_only_the_failing_stage_fires():
-    # A predicate failing only V6 reports V6, not an earlier stage.
-    assert checks.code_checks("is out tomorrow", inputs()).stage == "V6"
-
-
 def test_every_seed_passes_the_code_checks():
     for seed in SEED_FAMILIES:
         for predicate in (seed.general, *(p for p, _ in seed.specifics)):

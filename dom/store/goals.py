@@ -10,6 +10,7 @@ from types import EllipsisType
 from typing import TYPE_CHECKING, Any
 
 from dom.deletion import stamp_matches
+from dom.plugins import uploads
 from dom.review import noticing_revision, require
 from dom.store.store import (
     _PRIVATE_SCOPES_SQL,
@@ -51,6 +52,17 @@ class GoalsMixin:
             key: row[key] for key in ("public_id", "text", "status", "target_date")
         })
 
+    @staticmethod
+    def _goal_history(
+        conn: sqlite3.Connection, goal_id: int, kind: str, at: str, source: str, note: str,
+        from_status: str | None = None, to_status: str | None = None,
+    ) -> None:
+        conn.execute(
+            "INSERT INTO goal_history (goal_id, kind, from_status, to_status, note, source, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (goal_id, kind, from_status, to_status, note, source, at),
+        )
+
     async def create_goal(
         self,
         text: str,
@@ -75,18 +87,10 @@ class GoalsMixin:
                     (text, category, target_date, check_in_rhythm, at, at),
                 )
                 gid = cur.lastrowid
-                conn.execute(
-                    "INSERT INTO goal_history (goal_id, kind, to_status, note, source, created_at) "
-                    "VALUES (?, 'created', 'active', ?, ?, ?)",
-                    (gid, text[:300], source, at),
-                )
+                self._goal_history(conn, gid, "created", at, source, text[:300], to_status="active")
                 if progress_note:
                     conn.execute("UPDATE goals SET progress_note = ? WHERE id = ?", (progress_note, gid))
-                    conn.execute(
-                        "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
-                        "VALUES (?, 'progress', ?, ?, ?)",
-                        (gid, progress_note, source, at),
-                    )
+                    self._goal_history(conn, gid, "progress", at, source, progress_note)
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (gid,)).fetchone()
                 self._bind_goal(conn, row)
                 return self._hydrate_goal(conn, row)
@@ -159,11 +163,7 @@ class GoalsMixin:
                         at, goal_id,
                     ),
                 )
-                conn.execute(
-                    "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
-                    "VALUES (?, 'edited', ?, ?, ?)",
-                    (goal_id, new_text[:300], source, at),
-                )
+                self._goal_history(conn, goal_id, "edited", at, source, new_text[:300])
                 moves = self._retime_goal_reminders(
                     conn, goal_id, old["target_date"], retime,
                     later=bool(old["target_date"] and isinstance(target_date, str) and target_date > old["target_date"]),
@@ -234,11 +234,7 @@ class GoalsMixin:
                     "UPDATE goals SET status = ?, updated_at = ?, closed_at = ? WHERE id = ?",
                     (status, at, closed_at, goal_id),
                 )
-                conn.execute(
-                    "INSERT INTO goal_history (goal_id, kind, from_status, to_status, note, source, created_at) "
-                    "VALUES (?, 'status', ?, ?, ?, ?, ?)",
-                    (goal_id, old["status"], status, note, source, at),
-                )
+                self._goal_history(conn, goal_id, "status", at, source, note, old["status"], status)
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
                 self._bind_goal(conn, row)
                 return self._hydrate_goal(conn, row)
@@ -257,11 +253,7 @@ class GoalsMixin:
                     "UPDATE goals SET progress_note = ?, updated_at = ? WHERE id = ?",
                     (note, at, goal_id),
                 )
-                conn.execute(
-                    "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
-                    "VALUES (?, 'progress', ?, ?, ?)",
-                    (goal_id, note, source, at),
-                )
+                self._goal_history(conn, goal_id, "progress", at, source, note)
                 row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
                 self._bind_goal(conn, row)
                 return self._hydrate_goal(conn, row)
@@ -277,11 +269,7 @@ class GoalsMixin:
                 )
                 if cur.rowcount != 1:
                     return False
-                conn.execute(
-                    "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
-                    "VALUES (?, 'checkin', ?, 'opener', ?)",
-                    (goal_id, note, at),
-                )
+                self._goal_history(conn, goal_id, "checkin", at, "opener", note)
                 return True
 
         return await self._run(update)
@@ -317,10 +305,8 @@ class GoalsMixin:
         )
         if cur.rowcount == 1:
             conn.execute("UPDATE goals SET updated_at = ? WHERE id = ?", (at, goal_id))
-            conn.execute(
-                "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
-                "VALUES (?, 'reminder_linked', ?, ?, ?)",
-                (goal_id, f"reminder #{self._public_id_in(conn, 'r', reminder_id)}", source, at),
+            self._goal_history(
+                conn, goal_id, "reminder_linked", at, source, f"reminder #{self._public_id_in(conn, 'r', reminder_id)}",
             )
         self._bind_goal(conn, conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone())
         return "linked"
@@ -336,10 +322,9 @@ class GoalsMixin:
                 if cur.rowcount != 1:
                     return False
                 conn.execute("UPDATE goals SET updated_at = ? WHERE id = ?", (at, goal_id))
-                conn.execute(
-                    "INSERT INTO goal_history (goal_id, kind, note, source, created_at) "
-                    "VALUES (?, 'reminder_unlinked', ?, ?, ?)",
-                    (goal_id, f"reminder #{self._public_id_in(conn, 'r', reminder_id)}", source, at),
+                self._goal_history(
+                    conn, goal_id, "reminder_unlinked", at, source,
+                    f"reminder #{self._public_id_in(conn, 'r', reminder_id)}",
                 )
                 self._bind_goal(conn, conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone())
                 return True
@@ -349,16 +334,27 @@ class GoalsMixin:
     async def delete_goal(
         self, goal_id: int, expected_created_at: str, event_text: str, event_at: str,
     ) -> str:
+        return await self._delete_stamped(
+            "goals", goal_id, expected_created_at, event_text, event_at,
+            children=("DELETE FROM goal_reminders WHERE goal_id = ?", "DELETE FROM goal_history WHERE goal_id = ?"),
+        )
+
+    async def _delete_stamped(
+        self, table: str, row_id: int, expected_created_at: str, event_text: str, event_at: str,
+        *, children: tuple[str, ...] = (),
+    ) -> str:
+        """Delete a row of `table` (a literal name) only while it is the one the owner saw (`created_at`), after its
+        `children`, with the owner event in the same transaction."""
         def delete() -> str:
             with self._tx() as conn:
-                row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
+                row = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
                 if row is None:
                     return "not_found"
                 if not stamp_matches(row["created_at"], expected_created_at):
                     return "stale"
-                conn.execute("DELETE FROM goal_reminders WHERE goal_id = ?", (goal_id,))
-                conn.execute("DELETE FROM goal_history WHERE goal_id = ?", (goal_id,))
-                conn.execute("DELETE FROM goals WHERE id = ?", (goal_id,))
+                for child in children:
+                    conn.execute(child, (row_id,))
+                conn.execute(f"DELETE FROM {table} WHERE id = ?", (row_id,))
                 self._insert_owner_event(conn, event_text, event_at)
             self._append_owner_event_transcript(event_text, event_at)
             return "deleted"
@@ -439,11 +435,7 @@ class GoalsMixin:
         return await self._run(insert)
 
     async def get_noticing(self, noticing_id: int) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute("SELECT * FROM noticings WHERE id = ?", (noticing_id,)).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one("SELECT * FROM noticings WHERE id = ?", (noticing_id,))
 
     async def list_noticings(
         self, *, status: str | None = None, kind: str | None = None, limit: int | None = 50,
@@ -496,15 +488,11 @@ class GoalsMixin:
     ) -> dict[str, Any] | None:
         """The newest pending noticing not yet sent, from `since_day` on; a plugin pitch only when `plugin`, and
         nothing else when `only_plugin`."""
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute(
-                "SELECT * FROM noticings WHERE status = 'pending' AND sent_as_opener_at IS NULL "
-                "AND day >= ? AND (? OR kind != 'plugin') AND (? = 0 OR kind = 'plugin') ORDER BY id DESC LIMIT 1",
-                (since_day, int(plugin), int(only_plugin)),
-            ).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one(
+            "SELECT * FROM noticings WHERE status = 'pending' AND sent_as_opener_at IS NULL "
+            "AND day >= ? AND (? OR kind != 'plugin') AND (? = 0 OR kind = 'plugin') ORDER BY id DESC LIMIT 1",
+            (since_day, int(plugin), int(only_plugin)),
+        )
 
     async def noticing_opener_sent_on(self, start_iso: str, end_iso: str) -> bool:
         return await self._run(lambda: self._conn.execute(
@@ -681,44 +669,34 @@ class GoalsMixin:
             "WHERE s.revoked_at IS NULL AND julianday(s.expires_at) > julianday(?) ORDER BY s.created_at DESC",
             (at,))])
 
-    async def add_plugin_upload(self, row: dict[str, Any], quota: int) -> bool:
-        """Record an upload unless its plugin's uploads in that chat would pass `quota` bytes; one transaction."""
-        def add() -> bool:
+    async def delete_plugin_uploads(self, *, plugin: str) -> None:
+        """Delete every upload of a plugin, rows and files together: a file that won't go keeps every row, to be tried
+        again."""
+        def delete() -> None:
             with self._tx() as conn:
-                used = conn.execute(
-                    "SELECT COALESCE(SUM(size), 0) FROM plugin_uploads WHERE plugin = ? AND chat_id = ?",
-                    (row["plugin"], str(row["chat_id"])),
-                ).fetchone()[0]
-                if used + row["size"] > quota:
-                    return False
-                conn.execute(
-                    "INSERT INTO plugin_uploads (id, plugin, chat_id, viewer, kind, size, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (row["id"], row["plugin"], str(row["chat_id"]), row["viewer"], row["kind"], row["size"],
-                     row["created_at"]),
-                )
-                return True
+                rows = conn.execute("DELETE FROM plugin_uploads WHERE plugin = ? RETURNING *", (plugin,)).fetchall()
+                uploads.unlink(self.home, rows)  # last: raising rolls the rows back
 
-        return await self._run(add)
+        await self._run(delete)
 
-    async def plugin_uploads(self, plugin: str, chat_id: int | str) -> list[dict[str, Any]]:
-        return await self._run(lambda: [dict(row) for row in self._conn.execute(
-            "SELECT * FROM plugin_uploads WHERE plugin = ? AND chat_id = ? ORDER BY created_at, id",
-            (plugin, str(chat_id)))])
+    async def expire_plugin_uploads(self, before: str) -> None:
+        """Delete each upload made before `before`, its file then its row. One whose file won't go keeps its row and
+        holds up no other; the first such error is raised once the rest are committed."""
+        def expire() -> Exception | None:
+            failed = None
+            with self._tx() as conn:
+                for row in conn.execute("SELECT * FROM plugin_uploads WHERE julianday(created_at) < julianday(?) "
+                                        "ORDER BY created_at, id", (before,)).fetchall():
+                    try:
+                        uploads.unlink(self.home, [row])
+                    except (OSError, ValueError) as error:
+                        failed = failed or error
+                    else:
+                        conn.execute("DELETE FROM plugin_uploads WHERE id = ?", (row["id"],))
+            return failed
 
-    async def plugin_upload(self, upload_id: str) -> dict[str, Any] | None:
-        row = await self._run(lambda: self._conn.execute(
-            "SELECT * FROM plugin_uploads WHERE id = ?", (upload_id,)).fetchone())
-        return dict(row) if row else None
-
-    async def delete_plugin_uploads(self, *, upload_id: str | None = None, plugin: str | None = None,
-                                    before: str | None = None) -> list[dict[str, Any]]:
-        """Delete one upload, every upload of a plugin, or every upload made before `before`; the rows deleted."""
-        where, value = (("id = ?", upload_id) if upload_id is not None else ("plugin = ?", plugin)
-                        if plugin is not None else ("julianday(created_at) < julianday(?)", before))
-        assert value is not None
-        return await self._run(lambda: [dict(row) for row in self._conn.execute(
-            f"DELETE FROM plugin_uploads WHERE {where} RETURNING *", (value,))])
+        if error := await self._run(expire):
+            raise error
 
     async def plugin_upload_ids(self) -> set[str]:
         return await self._run(lambda: {row[0] for row in self._conn.execute("SELECT id FROM plugin_uploads")})
@@ -766,16 +744,4 @@ class GoalsMixin:
     async def delete_noticing(
         self, noticing_id: int, expected_created_at: str, event_text: str, event_at: str,
     ) -> str:
-        def delete() -> str:
-            with self._tx() as conn:
-                row = conn.execute("SELECT * FROM noticings WHERE id = ?", (noticing_id,)).fetchone()
-                if row is None:
-                    return "not_found"
-                if not stamp_matches(row["created_at"], expected_created_at):
-                    return "stale"
-                conn.execute("DELETE FROM noticings WHERE id = ?", (noticing_id,))
-                self._insert_owner_event(conn, event_text, event_at)
-            self._append_owner_event_transcript(event_text, event_at)
-            return "deleted"
-
-        return await self._run(delete)
+        return await self._delete_stamped("noticings", noticing_id, expected_created_at, event_text, event_at)

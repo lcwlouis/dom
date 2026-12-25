@@ -211,14 +211,8 @@ async def test_backup_provider_keeps_its_own_index_and_serves_when_primary_is_do
         httpx.AsyncClient(transport=httpx.MockTransport(offline)) as primary_http,
         httpx.AsyncClient(transport=httpx.MockTransport(vectors([]))) as backup_http,
     ):
-        first = EmbeddingProvider(
-            ProviderEndpoint(base_url="https://primary.test/v1", model="primary"), None, primary_http,
-            app.dispatch.usage,
-        )
-        backup = EmbeddingProvider(
-            ProviderEndpoint(base_url="https://backup.test/v1", model="backup"), None, backup_http,
-            app.dispatch.usage,
-        )
+        first = provider_for(app, primary_http, "primary", "https://primary.test/v1")
+        backup = provider_for(app, backup_http, "backup", "https://backup.test/v1")
         index = KnowledgeIndex(
             app.store, app.home, EmbeddingRouter(first, backup), allowed=allowed, chat_id=OWNER,
         )
@@ -242,14 +236,8 @@ async def test_meaning_search_uses_backup_index_when_primary_index_is_stale(make
         httpx.AsyncClient(transport=httpx.MockTransport(vectors(primary_requests))) as primary_http,
         httpx.AsyncClient(transport=httpx.MockTransport(vectors(backup_requests))) as backup_http,
     ):
-        primary = EmbeddingProvider(
-            ProviderEndpoint(base_url="https://primary.test/v1", model="primary"), None, primary_http,
-            app.dispatch.usage,
-        )
-        backup = EmbeddingProvider(
-            ProviderEndpoint(base_url="https://backup.test/v1", model="backup"), None, backup_http,
-            app.dispatch.usage,
-        )
+        primary = provider_for(app, primary_http, "primary", "https://primary.test/v1")
+        backup = provider_for(app, backup_http, "backup", "https://backup.test/v1")
         index = KnowledgeIndex(
             app.store, app.home, EmbeddingRouter(primary, backup), allowed=allowed, chat_id=OWNER,
         )

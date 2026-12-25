@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from tghelpers import FRIEND, GROUP, OWNER
@@ -54,12 +55,13 @@ def inbox(app):
     return [dict(r) for r in app.store._conn.execute("SELECT * FROM memory_inbox ORDER BY id")]
 
 
-def seed(app, page, text, *, confirmed=False, override=None):
+def seed(app, page, text, *, confirmed=False, override=None, **kwargs):
     with app.store._tx() as conn:
         unit = engine.open_unit(conn, "owner", "seed")
         entity = {"owner": lambda: db.owner_entity(conn, OWNER),
                   "friend": lambda: db.person_entity(conn, OWNER, FRIEND, "Fran")}[page]()
-        return unit.add(entity, text, voice="said", source_kind="owner", confirmed=confirmed, override=override)
+        return unit.add(entity, text, voice="said", source_kind="owner", confirmed=confirmed, override=override,
+                        **kwargs)
 
 
 async def test_the_owner_dm_files_onto_his_page_and_tells_him(make_app):
@@ -71,8 +73,6 @@ async def test_the_owner_dm_files_onto_his_page_and_tells_him(make_app):
         {"op": "add", "about": f"person:{FRIEND}", "text": "Fran is moving to Oslo", "voice": "said", "msg": 1},
     ))
     await put(app, OWNER, 1, "I'm allergic to peanuts, and Fran is moving to Oslo", sender=OWNER, name="Lou")
-    sent = []
-    app.bot.send_message = _record(sent, app.bot.send_message)
     assert await MemoryPass(app).run(OWNER)
     f = facts(app)
     peanuts = f["Allergic to peanuts"]
@@ -84,14 +84,7 @@ async def test_the_owner_dm_files_onto_his_page_and_tells_him(make_app):
                                                        "WHERE actor = 'memory_pass'")] == [("memory_pass", str(OWNER))]
     assert not (app.home.root / "private/NOTES.md").exists()  # the notes are not written
     assert await app.store.get_memory_cursor(OWNER) == 1
-    assert any("Allergic to peanuts" in json.dumps(call) for call in sent)
-
-
-def _record(sent, original):
-    async def send(*args, **kwargs):
-        sent.append({"args": [str(a) for a in args], "kwargs": {k: str(v) for k, v in kwargs.items()}})
-        return await original(*args, **kwargs)
-    return send
+    assert any("Allergic to peanuts" in str(call) for call in app.bot.of("send"))
 
 
 async def test_a_group_fact_stays_in_the_group_and_needs_a_person_to_have_said_it(make_app):
@@ -365,10 +358,7 @@ async def test_a_change_needs_a_message_a_person_wrote(make_app):
 
 async def test_a_dated_plan_is_changed_only_when_the_owner_asks(make_app):
     app = await layered(make_app)
-    with app.store._tx() as conn:
-        unit = engine.open_unit(conn, "owner", "seed")
-        plan = unit.add(db.owner_entity(conn, OWNER), "Dentist on 2027-01-05", voice="said", source_kind="owner",
-                        kind="plan", valid_until="2027-01-05")
+    plan = seed(app, "owner", "Dentist on 2027-01-05", kind="plan", valid_until="2027-01-05")
     app.script.contents.append(ops({"op": "outdated", "fact": plan, "msg": 1}))
     await put(app, OWNER, 1, "ugh the dentist again", sender=OWNER, name="Lou")
     assert await MemoryPass(app).run(OWNER)
@@ -387,10 +377,7 @@ async def test_the_owners_note_replaces_a_dated_plan_and_undo_brings_it_back(mak
     from dom.memory import dashboard
 
     app = await layered(make_app)
-    with app.store._tx() as conn:
-        unit = engine.open_unit(conn, "owner", "seed")
-        plan = unit.add(db.owner_entity(conn, OWNER), "Dentist", voice="said", source_kind="owner",
-                        kind="plan", valid_until="2026-12-18")
+    plan = seed(app, "owner", "Dentist", kind="plan", valid_until="2026-12-18")
     app.script.contents.append(ops({"op": "update", "fact": plan, "text": "Dentist on 20 Dec", "msg": 1}))
     await put(app, OWNER, 1, "note that my dentist is on 20 Dec", sender=OWNER, name="Lou")
     assert await MemoryPass(app).run(OWNER)
@@ -421,10 +408,7 @@ class CorrectionJev:
 
 
 def stall_plan(app):
-    with app.store._tx() as conn:
-        unit = engine.open_unit(conn, "owner", "seed")
-        return unit.add(db.owner_entity(conn, OWNER), "Has flea market stall B-27 on 3 Jan", voice="said",
-                        source_kind="owner", kind="plan", valid_until="2027-01-03")
+    return seed(app, "owner", "Has flea market stall B-27 on 3 Jan", kind="plan", valid_until="2027-01-03")
 
 
 async def correct_stall(app, said):
@@ -473,10 +457,7 @@ async def test_a_correction_jev_does_not_confirm_as_his_own_waits_for_the_owner(
 
 
 def fair_plan(app):
-    with app.store._tx() as conn:
-        unit = engine.open_unit(conn, "owner", "seed")
-        return unit.add(db.owner_entity(conn, OWNER), "Booked a table at the Kallang craft fair on Sat 16 Jan, table K-15",
-                        voice="said", source_kind="owner", kind="plan", valid_until="2027-01-16")
+    return seed(app, "owner", "Booked a table at the Kallang craft fair on Sat 16 Jan, table K-15", kind="plan", valid_until="2027-01-16")
 
 
 async def test_an_i_meant_correction_later_in_the_message_replaces_the_plan(make_app):
@@ -639,10 +620,7 @@ VINYL_MOVED = "Signed up for stall V-7 at the Tampines vinyl swap on Sun 24 Jan 
 
 
 def vinyl_plan(app):
-    with app.store._tx() as conn:
-        unit = engine.open_unit(conn, "owner", "seed")
-        return unit.add(db.owner_entity(conn, OWNER), VINYL, voice="said", source_kind="owner", kind="plan",
-                        valid_until="2027-01-23")
+    return seed(app, "owner", VINYL, kind="plan", valid_until="2027-01-23")
 
 
 @pytest.mark.parametrize(("until", "kept_until"), [(None, "2027-01-24"), ("2027-01-25", "2027-01-25")])
@@ -762,10 +740,7 @@ async def test_a_reason_nobody_gave_is_not_filed_as_said(make_app):
     reason. A said fact keeps what a person in the window said (or the fact it updates held)."""
     app = await layered(make_app)
     app.dispatch.jev = CorrectionJev()
-    with app.store._tx() as conn:
-        unit = engine.open_unit(conn, "owner", "seed")
-        plan = unit.add(db.owner_entity(conn, OWNER), "Glaze 20 clay test mugs by Sat 9 Jan 2027", voice="said",
-                        source_kind="owner", kind="plan", valid_until="2027-01-09")
+    plan = seed(app, "owner", "Glaze 20 clay test mugs by Sat 9 Jan 2027", kind="plan", valid_until="2027-01-09")
     app.script.contents.append(ops({
         "op": "update", "fact": plan, "msg": 1,
         "text": "Glaze 20 clay test mugs by Mon 11 Jan 2027, pushed back from Sat 9 Jan to leave room for kiln firing",
@@ -808,10 +783,7 @@ async def test_a_reason_put_in_other_words_stays_when_jev_says_it_was_said(make_
     from Jev both go."""
     app = await layered(make_app)
     app.dispatch.jev = jev
-    with app.store._tx() as conn:
-        unit = engine.open_unit(conn, "owner", "seed")
-        plan = unit.add(db.owner_entity(conn, OWNER), "Glaze 20 clay test mugs by Sat 9 Jan 2027", voice="said",
-                        source_kind="owner", kind="plan", valid_until="2027-01-09")
+    plan = seed(app, "owner", "Glaze 20 clay test mugs by Sat 9 Jan 2027", kind="plan", valid_until="2027-01-09")
     app.script.contents.append(ops({
         "op": "update", "fact": plan, "msg": 1,
         "text": "Glaze 20 clay test mugs by Mon 11 Jan 2027, pushed back from Sat 9 Jan to leave room for kiln firing",
@@ -980,10 +952,7 @@ async def test_a_held_plan_change_tells_the_owner_it_waits_for_his_ok(make_app, 
 
 
 def dentist_plan(app):
-    with app.store._tx() as conn:
-        unit = engine.open_unit(conn, "owner", "seed")
-        return unit.add(db.owner_entity(conn, OWNER), "Dentist on 18 Dec", voice="said", source_kind="owner",
-                        kind="plan", valid_until="2026-12-18")
+    return seed(app, "owner", "Dentist on 18 Dec", kind="plan", valid_until="2026-12-18")
 
 
 @pytest.mark.parametrize("cites", [1, 2])  # re-check of #323: citing the tea note must not vouch for the dentist
@@ -1088,10 +1057,7 @@ async def test_imported_facts_are_filed_on_the_owners_page_after_a_secret_screen
     for text in ("Has two sisters", "My bank password is hunter22", FAKE_PROVIDER_KEY, "Dom can't see videos"):
         assert await app.memory_import.stage(text, "import:chatgpt")
 
-    async def downtime():
-        return True
-
-    monkeypatch.setattr(app.memory_import, "is_downtime", downtime)
+    monkeypatch.setattr(app.memory_import, "is_downtime", AsyncMock(return_value=True))
     result = await app.memory_import.organize_downtime()
     assert result["placed"] == 1 and result["remaining"] == 0
     sisters = facts(app)["Has two sisters"]
@@ -1120,10 +1086,7 @@ async def test_layered_import_proposes_cards_for_scheduled_facts(make_app, monke
     for text in ("Every Monday at 9am send me a news brief", "Has two sisters"):
         assert await app.memory_import.stage(text, "import:chatgpt")
 
-    async def downtime():
-        return True
-
-    monkeypatch.setattr(app.memory_import, "is_downtime", downtime)
+    monkeypatch.setattr(app.memory_import, "is_downtime", AsyncMock(return_value=True))
     await app.memory_import.organize_downtime()
     assert {"Every Monday at 9am send me a news brief", "Has two sisters"} <= set(facts(app))  # both still filed
     assert len(app.script.requests) == 1  # one call, only for the fact that reads like a schedule
@@ -1142,10 +1105,7 @@ async def test_layered_import_ignores_a_card_without_a_real_fact_number(make_app
     app = await layered(make_app, reply)
     assert await app.memory_import.stage("Every Monday at 9am send me a news brief", "import:chatgpt")
 
-    async def downtime():
-        return True
-
-    monkeypatch.setattr(app.memory_import, "is_downtime", downtime)
+    monkeypatch.setattr(app.memory_import, "is_downtime", AsyncMock(return_value=True))
     result = await app.memory_import.organize_downtime()
     assert result["placed"] == 1 and "Every Monday at 9am send me a news brief" in facts(app)  # still filed
     assert not [r for r in await app.proposals.pending() if r["kind"] != "memory_fact"]
@@ -1155,10 +1115,7 @@ async def test_layered_import_keeps_facts_when_the_schedule_check_fails(make_app
     app = await layered(make_app, "not json")
     assert await app.memory_import.stage("Every Monday at 9am send me a news brief", "import:chatgpt")
 
-    async def downtime():
-        return True
-
-    monkeypatch.setattr(app.memory_import, "is_downtime", downtime)
+    monkeypatch.setattr(app.memory_import, "is_downtime", AsyncMock(return_value=True))
     result = await app.memory_import.organize_downtime()
     assert result["placed"] == 1 and "Every Monday at 9am send me a news brief" in facts(app)
     assert await app.memory_import.staged() == []

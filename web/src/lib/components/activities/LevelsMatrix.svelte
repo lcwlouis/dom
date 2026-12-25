@@ -39,18 +39,12 @@
   const blank: PacCell = { level: null, origin: null, event_id: null };
   type Row = ActivitiesData["levels"]["rows"][number];
   const cell = (cells: Record<string, PacCell>, key: string) => cells[key] ?? blank;
-  /** A family's level in a column: its own row, else (for a chat) its class's, else General. */
-  function familyLevel(row: Row, key: string): PacLevel {
-    const own = cell(row.cells, key).level;
+  /** A family's or an entry's level in a column: its own row, else (for a chat) its class's, else General. */
+  function levelIn(cells: Record<string, PacCell>, key: string): PacLevel {
+    const own = cell(cells, key).level;
     if (own) return own;
     const cls = classOf(key);
-    return (cls && cell(row.cells, cls).level) || "general";
-  }
-  function entryLevel(entry: Row["entries"][number], key: string): PacLevel {
-    const own = cell(entry.cells, key).level;
-    if (own) return own;
-    const cls = classOf(key);
-    return (cls && cell(entry.cells, cls).level) || "general";
+    return (cls && cell(cells, cls).level) || "general";
   }
 
   function setFamily(row: Row, key: string, value: string) {
@@ -208,7 +202,7 @@
                     disabled={page.busy}
                     onchange={(event) => setFamily(row, col.key, (event.currentTarget as HTMLSelectElement).value)}
                   >
-                    {#if cls}<option value="">As {classTitle(cls)}: {familyLevel(row, cls) === "nothing" ? "Nothing" : "General"}</option>{/if}
+                    {#if cls}<option value="">As {classTitle(cls)}: {levelIn(row.cells, cls) === "nothing" ? "Nothing" : "General"}</option>{/if}
                     <option value="general">General</option>
                     <option value="nothing">Nothing</option>
                   </NativeSelect>
@@ -225,13 +219,13 @@
                 </th>
                 {#each columns as col (col.key)}
                   {@const own = cell(entry.cells, col.key)}
-                  {@const quiet = familyLevel(row, col.key) === "nothing"}
+                  {@const quiet = levelIn(row.cells, col.key) === "nothing"}
                   {@const boxId = `level-${entry.id}-${col.key.replace(":", "")}`}
                   <td class="border-b border-l px-3 py-2">
                     <div class="flex items-center gap-2">
                       <Checkbox
                         id={boxId}
-                        checked={entryLevel(entry, col.key) === "specific"}
+                        checked={levelIn(entry.cells, col.key) === "specific"}
                         disabled={page.busy || quiet}
                         aria-label={`${col.title} may hear "${entry.predicate}"`}
                         onCheckedChange={(value) => setEntry(entry, col.key, value === true)}

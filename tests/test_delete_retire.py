@@ -7,7 +7,8 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from dom import deletion
+import pytest
+
 from dom.deletion import (
     MANIFEST_FILE,
     STALE_MESSAGE,
@@ -587,6 +588,54 @@ async def test_startup_recovery_rolls_back_uncommitted_and_finishes_committed(ma
     assert (half_committed.folder / STATE_FILE).read_text().strip() == "committed"
 
 
+def test_a_failed_move_restores_the_moved_files_and_keeps_the_archive_until_rollback(tmp_path):
+    home = tmp_path / "instance"
+    home.mkdir()
+    first, second = home / "first.md", home / "second.md"
+    first.write_text("one")
+    (home / "elsewhere.md").write_text("not this")  # a dangling link would just be skipped
+    second.symlink_to(home / "elsewhere.md")
+    archive = stage_deletion(
+        home, "skill", "both", event_text="Deleted both", event_at="2026-11-22T09:00:00+00:00", rows={},
+        sources=[first, second],
+    )
+
+    with pytest.raises(ValueError, match="symlink"):
+        archive.move_in()
+    assert first.read_text() == "one" and second.is_symlink()
+    assert (archive.folder / MANIFEST_FILE).is_file()  # still there for the caller, or the startup sweep
+
+    archive.rollback()
+    assert not archive.folder.exists()
+    assert first.read_text() == "one" and second.is_symlink()
+
+
+def test_a_rollback_that_cannot_restore_leaves_the_archive_on_disk(tmp_path, monkeypatch):
+    home = tmp_path / "instance"
+    home.mkdir()
+    first, second = home / "first.md", home / "second.md"
+    first.write_text("one")
+    second.write_text("two")
+    archive = stage_deletion(
+        home, "skill", "both", event_text="Deleted both", event_at="2026-11-22T09:00:00+00:00", rows={},
+        sources=[first, second],
+    )
+    archive.move_in()
+
+    def refuse(*_):
+        raise OSError("disk says no")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("dom.deletion.os.replace", refuse)
+        with pytest.raises(OSError, match="disk says no"):
+            archive.rollback()
+    assert (archive.folder / "files" / "0").read_text() == "one"
+    assert (archive.folder / "files" / "1").read_text() == "two"
+
+    archive.rollback()  # once the disk answers, everything goes back
+    assert first.read_text() == "one" and second.read_text() == "two" and not archive.folder.exists()
+
+
 # ---- Pruning: older than 30 days or beyond 50 entries ------------------------------------
 
 
@@ -732,7 +781,6 @@ async def test_owner_delete_flow_retries_on_telegram_retry_after(make_app):
     assert await app.store.get_reminder(OWNER, rem_id) is not None
 
     edit_fail = True
-    rem_ref = ref(app, "r", rem_id)
     await press(app, yes_btn.callback_data)
     settled_del = app.bot.of("markup")[-1][3].inline_keyboard[0][0]
     assert settled_del.text == "Deleted" and settled_del.callback_data == "noop"

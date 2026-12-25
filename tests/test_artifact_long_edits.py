@@ -439,7 +439,7 @@ async def test_neither_traces_nor_logs_keep_a_passage(desk, caplog):
     finally:
         turn_log._current.reset(token)
     assert {event["name"] for event in trace.events if event["type"] == "tool"} == {"artifact"}  # no new name to protect
-    assert "Marisol" not in json.dumps(tracer.encode(trace, []))
+    assert "Marisol" not in json.dumps(tracer.encode(trace, tracer.Secrets()))
     assert "tool artifact refused" in caplog.text and "Marisol" not in caplog.text
 
 

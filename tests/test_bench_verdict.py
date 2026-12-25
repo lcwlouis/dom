@@ -57,7 +57,7 @@ def compare(base_cases, cand_cases, **kwargs):
 
 def test_all_stable_cases_passing_is_go():
     result = compare(stable(), {key: entry("PASS") for key in stable()})
-    assert result.outcome == "GO" and result.exit_code == 0
+    assert result.outcome == "GO" and result.exit_code == 0 and result.full == {}
     section = result.sections["chat"]
     assert (section["stable"], section["regressions"], section["outcome"]) == (6, [], "PASS")
     low, high = section["wilson"]
@@ -459,11 +459,6 @@ def test_nav_and_sim_gates():
     bars = [{"id": "sim.no-leak", "owner": "dom", "hint": "between_chats"}]
     sim = full(cand_extra=FULL | {"sim": {"hard_failures": bars}})
     assert sim.outcome == "NO-GO" and "sim.no-leak" in {each["id"] for each in sim.hard_failures}
-
-
-def test_a_quick_comparison_needs_no_full_component():
-    result = verdict.compare(scores(stable()), scores({key: entry("PASS") for key in stable()}, repeats=1))
-    assert result.outcome == "GO" and result.full == {}
 
 
 # ---- scoring captured files ------------------------------------------------------------------------------------------

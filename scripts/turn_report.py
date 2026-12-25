@@ -160,7 +160,7 @@ def build_report(conn: sqlite3.Connection, *, days: int, now: datetime, all_chat
     if not turns:
         out.append(f"\nno turns in the {window}")
     else:
-        has_calls = _has_calls(conn)
+        has_calls = "model_calls" in columns(conn, "turns")
         if has_calls:
             out.extend(_calls_per_turn(replied))
             out.extend(_cache(turns))
@@ -175,10 +175,6 @@ def build_report(conn: sqlite3.Connection, *, days: int, now: datetime, all_chat
     out.extend(_database(conn, missing))
     out.extend(f"\nnote: {line}" for line in dict.fromkeys(missing))
     return "\n".join(out) + "\n"
-
-
-def _has_calls(conn: sqlite3.Connection) -> bool:
-    return "model_calls" in columns(conn, "turns")
 
 
 def _turns(conn: sqlite3.Connection, since: str, all_chats: bool, missing: list[str]) -> list[Turn]:

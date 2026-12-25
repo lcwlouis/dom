@@ -4,14 +4,9 @@ import { initLogging } from "/static/novnc/core/util/logging.js";
 initLogging("warn"); // noVNC logs each keysym at "info": typed passwords must never reach the console
 
 const body = document.body;
-const query = body.dataset.query || (
-    new URLSearchParams(window.location.search).get("container")
-        ? `?${new URLSearchParams({ container: new URLSearchParams(window.location.search).get("container") })}`
-        : ""
-);
+const query = body.dataset.query;
 const scheme = window.location.protocol === "https:" ? "wss" : "ws";
 const wsUrl = `${scheme}://${window.location.host}/desktop/vnc/websockify${query}`;
-const isEmbedded = window.self !== window.top;
 
 const stateEl = document.getElementById("state");
 const stateDot = document.getElementById("state-dot");
@@ -19,8 +14,6 @@ const liveHostEl = document.getElementById("live-host");
 const countdownEl = document.getElementById("countdown");
 const doneBtn = document.getElementById("done-btn");
 const fullscreenBtn = document.getElementById("fullscreen-btn");
-const backLink = document.getElementById("back-link");
-const openFullLink = document.getElementById("open-full");
 const handoffBanner = document.getElementById("handoff-banner");
 const handoffReasonEl = document.getElementById("handoff-reason");
 const viewport = document.getElementById("viewport");
@@ -45,11 +38,6 @@ const ctrlToggleBtn = document.getElementById("ctrl-toggle");
 const form = document.getElementById("type");
 const field = document.getElementById("type-text");
 const secret = document.getElementById("type-secret");
-
-if (isEmbedded) {
-    backLink.hidden = true;
-    openFullLink.hidden = false;
-}
 
 // ---- X11 keysyms ----
 const KEYS = {
@@ -455,11 +443,8 @@ function sendCtrlCombo(letter) {
     if (!rfb || !connected) return;
     const code = `Key${letter.toUpperCase()}`;
     const sym = letter.toLowerCase().codePointAt(0);
-    rfb.sendKey(KEYS.ControlLeft[0], KEYS.ControlLeft[1], true);
-    rfb.sendKey(sym, code, true);
-    rfb.sendKey(sym, code, false);
-    rfb.sendKey(KEYS.ControlLeft[0], KEYS.ControlLeft[1], false);
-    setCtrlLatched(false);
+    setCtrlLatched(true);
+    sendRemoteKey(sym, code);
 }
 
 ctrlToggleBtn.addEventListener("click", () => setCtrlLatched(!ctrlLatched));

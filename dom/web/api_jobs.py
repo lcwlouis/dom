@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Annotated
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import Field, StringConstraints
 
 from dom.deletion import STALE_MESSAGE
 from dom.presence import Habits, read_habits
@@ -24,7 +24,7 @@ from dom.scheduled import JobSpec, shown_detail
 from dom.scheduled_send import WINDOW, scheduled
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import owner_app
+from dom.web.shared import StrictTypes, owner_app
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -46,16 +46,12 @@ JobRef = Annotated[str, StringConstraints(pattern=r"^j[0-9a-f]{15}$")]
 RUNS_LIMIT = 20
 
 
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-
 class JobUpdate(JobSpec):
     id: JobRef
     expected: str = Field(min_length=1, max_length=64)
 
 
-class JobRevision(Strict):
+class JobRevision(StrictTypes):
     id: JobRef
     expected: str = Field(min_length=1, max_length=64)
 

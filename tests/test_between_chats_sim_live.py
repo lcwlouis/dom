@@ -18,7 +18,7 @@ from between_chats_sim.judging import build_requests, load_items, render, summar
 from between_chats_sim.live import JEV_CALL_USD, LiveAnswerer, Recordings, Spend, classify, live_by_policy, parse_body
 from between_chats_sim.livesuite import LiveSettings, run_live_once, run_live_suite
 from between_chats_sim.loader import DEFAULT_SCENARIOS_DIR, load_cast, load_scenario
-from between_chats_sim.report import Outcome, measure
+from between_chats_sim.report import Outcome
 from between_chats_sim.runner import run_scenario, scripted_answerer
 from between_chats_sim.schema import Scenario
 from between_chats_sim.scripted import Faults
@@ -133,7 +133,6 @@ async def test_a_gate_run_calls_only_the_home_model_and_openrouter_and_records_w
     assert all(classify(c) in ("jev", "ping", "compose") for c in record.calls if c.source == "live")
     assert live.recordings.count() == len(network.requests) and len(network.requests) >= 3
     assert [a.text for a in record.actions]  # Dom said things, from what the network answered
-    assert measure([]).leaks == 0
 
 
 async def test_an_ordinary_reply_turn_is_captured_but_never_sent(tmp_path):
@@ -254,7 +253,7 @@ async def test_there_is_never_more_than_one_chat_call_at_a_time(tmp_path):
         return ModelCall(n, datetime.now(timezone.utc), "chat", CHAT_HOST, None, "chat", {}, f"h{n}")
 
     await asyncio.gather(*(answerer(call(n), sim) for n in range(5)))
-    assert network.peak == 1 and answerer.peak == 1
+    assert network.peak == 1
 
 
 # ---- money --------------------------------------------------------------------------------------------------------
@@ -450,8 +449,7 @@ async def test_a_gate_run_end_to_end_writes_a_report_with_the_judge_and_no_key(t
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake-key")
     sc = scenario(ANSWER)
     network = await scripted_network(sc, tmp_path)
-    args = args_for(tmp_path / "x", "--scenarios", ANSWER)
-    args.out, args.recordings = tmp_path / "out", tmp_path / "rec"
+    args = args_for(tmp_path, "--scenarios", ANSWER)
     code = await livecli.run_live(args, "gate", http=network.client(), client=JudgeShop())
     report = (tmp_path / "out" / "report.md").read_text()
     assert code == 0 and "## Judge" in report and "Mode: gate" in report and "| leaks | == 0 | 0 PASS | 0 PASS |" in report

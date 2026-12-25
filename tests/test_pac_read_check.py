@@ -30,8 +30,6 @@ def _fake_config():
 
 
 def _matching_answer(case: dict, question_key: str) -> dict:
-    if (top := (case.get("expect_top") or {}).get(question_key)) is not None:
-        return {"type": "choice", "choice": top, "confidence": 1.0}
     if (expect := (case.get("expect") or {}).get(question_key)) is not None:
         # Use picker's expected threshold/choice structure.
         if isinstance(expect, str):
@@ -44,7 +42,7 @@ def _one_case() -> dict:
     return {
         "kind": "read",
         "text": "heading to dinner",
-        "expect_top": {"family": "out"},
+        "expect": {"family": "out"},
     }
 
 

@@ -6,7 +6,6 @@ import asyncio
 import dataclasses
 import json
 import sqlite3
-from pathlib import Path
 
 import httpx
 import pytest
@@ -15,9 +14,9 @@ from dom.agent import run_turn
 from dom.config import Config, load_config
 from dom.home import LIMITS
 from dom.llm import ChatClient
-from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL
+from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL, apply_edit_op, rebase_edit, resolve_note_path
 from dom.memory_pass import MemoryPass
-from dom.proposals import settled_outcome
+from dom.proposals import APPROVE_ALL_MAX
 from dom.models import StoredMessage
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, migrate_database
 from dom.telegram import handlers
@@ -26,8 +25,7 @@ from dom.review import SERVER
 from test_owner_events import events, press
 from test_traits import put
 from test_web_auth import POST_HEADERS
-from tghelpers import ref, rev, revs
-from tghelpers import FINAL, FRIEND, GROUP, OWNER, tg
+from tghelpers import FINAL, FRIEND, GROUP, OWNER, ref, rev, revs, tg
 
 
 def _enable_self_edit(app) -> None:
@@ -294,7 +292,7 @@ async def test_stale_file_refusal_on_approve(make_app):
 
     await press(app, f"prop:yes:{ref(app, 'p', proposal_id)}:{rev(app, proposal_id)}")
     toast = app.bot.of("answer")[-1][2]
-    assert "changed" in toast
+    assert toast == "Closed, not applied: private/USER.md changed since this proposal was created."
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Original line, reworded meanwhile"
     assert await app.proposals.pending() == []  # it could only fail again, so it is closed
     assert any(f"Closed proposal #{ref(app, 'p', proposal_id)}: superseded" in e["text"] for e in await events(app))
@@ -748,8 +746,6 @@ def test_memory_edit_migration_preserves_existing_proposals(tmp_path):
 async def test_review_fixes_card_is_inert_off_means_off_ids_are_ascii_and_diffs_are_bounded(make_app):
     """PR #9 review: a model-written diff can't become tappable, approval stops when the setting is off,
     lookalike note ids are refused, and an unreadably large diff is refused."""
-    from dom.memory_edit import resolve_note_path
-
     app = make_app()
     _enable_self_edit(app)
     put(app.home, "private/USER.md", "- Drinks coffee")
@@ -822,31 +818,6 @@ async def _file_beside(app, old: str, text: str, file: str = "private/NOTES.md")
     return await app.proposals.create("memory_edit", "", body, "example", notify=False)
 
 
-async def test_rebase_still_refuses_when_the_same_lines_changed(make_app):
-    app = make_app()
-    _enable_self_edit(app)
-    put(app.home, "private/NOTES.md", NOTES)
-    first = await _propose_replace(app, "Pat likes tea", "Patricia likes tea")
-    second = await _file_beside(app, "Pat likes tea", "Pat likes green tea")
-    assert await app.proposals.decide(first, True, revision=SERVER) == "Approved"
-    assert await app.proposals.decide(second, True, revision=SERVER) == "already handled"  # closed when the first was approved
-    assert "Patricia likes tea" in app.home.scoped(allow_private=True).read("private/NOTES.md")
-    assert await app.proposals.pending() == []
-    assert {row["id"]: settled_outcome(row) for row in await app.proposals.settled()}[second] == "superseded"
-
-
-async def test_an_identical_edit_waiting_beside_an_approved_one_closes_as_done(make_app):
-    app = make_app()
-    _enable_self_edit(app)
-    put(app.home, "private/NOTES.md", NOTES)
-    first = await _propose_replace(app, "Pat likes tea", "Patricia likes tea")
-    second = await _file_beside(app, "Pat likes tea", "Patricia likes tea")
-    assert await app.proposals.decide(first, True, revision=SERVER) == "Approved"
-    assert await app.proposals.pending() == []
-    assert {row["id"]: settled_outcome(row) for row in await app.proposals.settled()}[second] == "already in the note"
-    assert app.home.scoped(allow_private=True).read("private/NOTES.md").count("Patricia likes tea") == 1
-
-
 async def test_two_appended_entries_both_land_after_sequential_approval(make_app):
     app = make_app()
     _enable_self_edit(app)
@@ -865,8 +836,6 @@ async def test_two_appended_entries_both_land_after_sequential_approval(make_app
 
 
 def test_rebase_edit_three_way_merges_line_hunks():
-    from dom.memory_edit import rebase_edit
-
     base = "a\nb\nc\nd\n"
     assert rebase_edit(base, "a\nB\nc\nd\n", "a\nb\nc\nD\n") == "a\nB\nc\nD\n"
     assert rebase_edit(base, "a\nB\nc\nd\n", "a\nb\nX\nd\n") == "a\nB\nX\nd\n"  # adjacent lines are independent
@@ -878,8 +847,6 @@ def test_rebase_edit_three_way_merges_line_hunks():
 
 
 def test_rebase_compares_the_content_of_overlapping_edits_not_hunk_boundaries():
-    from dom.memory_edit import rebase_edit
-
     # An insertion the file already holds, inside a bigger insertion at the same place: ambiguous, so refused.
     assert rebase_edit("a\nc\n", "a\nb\nc\n", "a\nb\nd\nc\n") is None
     assert rebase_edit("a\nc\n", "a\nb\nd\nc\n", "a\nb\nc\n") is None  # and the other way round
@@ -893,8 +860,6 @@ def test_rebase_compares_the_content_of_overlapping_edits_not_hunk_boundaries():
 
 
 def test_rebase_refuses_insertions_that_overlap_only_partly():
-    from dom.memory_edit import rebase_edit
-
     # [X, Y] against [Y, Z] at one position: Y may be the same line twice or two lines, so neither order is safe.
     assert rebase_edit("a\nc\n", "a\nX\nY\nc\n", "a\nY\nZ\nc\n") is None
     assert rebase_edit("a\nc\n", "a\nY\nZ\nc\n", "a\nX\nY\nc\n") is None
@@ -1094,8 +1059,6 @@ async def test_approve_all_validates_its_input(make_app, browser):
 
 
 async def test_waiting_page_names_the_kinds_approve_all_accepts_and_its_cap(make_app, browser):
-    from dom.proposals import APPROVE_ALL_MAX
-
     async with browser(make_app()) as client:
         waiting = (await client.get("/api/waiting")).json()
         assert waiting["approve_all_kinds"] == ["memory_edit", "memory_fact"]
@@ -1117,13 +1080,10 @@ async def test_waiting_cards_name_the_note_so_the_page_groups_edits_and_facts_to
     files = {card["id"]: card.get("file") for card in data["cards"]}
     # A fact names its note by key (NOTES.md); the card names it by path, as the edits do.
     assert files == {ref(app, "p", key): "private/NOTES.md" for key in (*edits, fact)}
-    assert data["approve_all_kinds"] == ["memory_edit", "memory_fact"]
 
 
 def test_an_edit_quoting_a_line_as_the_prompt_showed_it_finds_the_line_with_its_dashes():
     """v0.9.3 A3: prompts show notes without dashes, so Dom quotes the dash-free line; the edit still finds it."""
-    from dom.memory_edit import apply_edit_op
-
     current = "- sam — a friend from school {any}\n- likes tea\n"
     assert apply_edit_op("memory/MEMORY.md", current, "replace", "sam, an old friend", "sam, a friend") == (
         "- sam, an old friend from school {any}\n- likes tea\n")

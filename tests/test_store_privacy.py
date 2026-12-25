@@ -1,7 +1,6 @@
 import pytest
 
 from dom.models import StoredMessage
-from dom.store import Store
 
 OWNER, FRIEND = 111, 222
 
@@ -11,13 +10,6 @@ def row(chat_id, msg_id, scope, text):
         chat_id=str(chat_id), msg_id=msg_id, visibility_scope=scope, text=text,
         created_at=f"2026-01-01T00:00:{msg_id:02d}+00:00",
     )
-
-
-@pytest.fixture
-async def store(tmp_path):
-    s = Store(tmp_path, owner_id=OWNER)
-    yield s
-    s.close()
 
 
 @pytest.mark.parametrize("private_scope", ["admin_private", "owner_private"])

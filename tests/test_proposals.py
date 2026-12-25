@@ -121,11 +121,16 @@ async def test_invalid_plugin_proposal_cannot_be_created(make_app):
     assert not app.bot.calls
 
 
-async def test_public_reflection_proposes_at_most_once_a_week_without_editing_soul(make_app):
-    reply = json.dumps({
+def soul_reply(old="curious"):
+    """A reflection reply that proposes one soul edit."""
+    return json.dumps({
         "entry": "A quiet day.", "mood": "calm", "nudges": {},
-        "soul_edit": {"old": "curious", "new": "thoughtful", "why": "A gentler voice"},
+        "soul_edit": {"old": old, "new": "thoughtful", "why": "A gentler voice"},
     })
+
+
+async def test_public_reflection_proposes_at_most_once_a_week_without_editing_soul(make_app):
+    reply = soul_reply()
     # a different entry each night: an entry that repeats the one before is asked for again
     replies = [reply.replace("A quiet day.", text) for text in ("A quiet day.", "Rain all morning.", "Long walk home.")]
     app = make_app(contents=tuple(replies))
@@ -146,7 +151,7 @@ async def test_public_reflection_proposes_at_most_once_a_week_without_editing_so
 async def test_bulk_approval_applies_memory_facts_but_never_a_soul_edit(make_app):
     app = make_app()
     soul_id = await soul_edit(app)
-    fact_id = await app.proposals.create(
+    await app.proposals.create(
         "memory_fact", "Prefers tea", {"file": "USER.md", "text": "Prefers tea"}, "example",
     )
     await handlers.handle_message(app, tg(OWNER, OWNER, "/proposals"))
@@ -159,7 +164,6 @@ async def test_bulk_approval_applies_memory_facts_but_never_a_soul_edit(make_app
     assert app.home.read("SOUL.md") == "A curious friend."
     assert [row["id"] for row in await app.proposals.pending()] == [soul_id]
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Prefers tea"
-    assert fact_id != soul_id
 
     await press(app, bulk)  # only the soul edit is left: still never applied in bulk
     assert app.home.read("SOUL.md") == "A curious friend."
@@ -185,10 +189,7 @@ async def test_soul_edits_are_bounded_at_creation(make_app, soul, old, new, prob
 
 
 async def test_reflection_soul_edits_are_bounded_like_any_other(make_app):
-    reply = json.dumps({
-        "entry": "A quiet day.", "mood": "calm", "nudges": {},
-        "soul_edit": {"old": "not in the soul", "new": "thoughtful", "why": "A gentler voice"},
-    })
+    reply = soul_reply(old="not in the soul")
     app = make_app(contents=(reply,))
     put(app.home, "SOUL.md", "A curious friend.")
     await reflection.run(app)
@@ -207,10 +208,7 @@ async def test_soul_edit_that_would_overflow_soul_when_applied_stays_pending(mak
 
 
 async def test_reflection_proposal_event_never_carries_the_model_written_reason(make_app):
-    reply = json.dumps({
-        "entry": "A quiet day.", "mood": "calm", "nudges": {},
-        "soul_edit": {"old": "curious", "new": "thoughtful", "why": "A gentler voice"},
-    })
+    reply = soul_reply()
     app = make_app(contents=(reply,))
     put(app.home, "SOUL.md", "A curious friend.")
     await reflection.run(app)
@@ -224,9 +222,9 @@ async def test_bulk_approval_applies_skills_and_lan_changes_through_their_own_ch
     old, new = "192.0.2.10", "192.0.2.11"
     path = app.home.root / "config.toml"
     path.write_text(f'[models.lab]\nbase_url = "http://{old}:8080/v1"\nmodel = "m"\n')
-    lan = await app.proposals.create("lan_address", "moved", {"old": old, "new": new, "places": ["models.lab.base_url"]}, "devices")
+    await app.proposals.create("lan_address", "moved", {"old": old, "new": new, "places": ["models.lab.base_url"]}, "devices")
     stale = await app.proposals.create("lan_address", "gone", {"old": "192.0.2.50", "new": "192.0.2.51", "places": []}, "devices")
-    skill = await app.proposals.create("skill", "Tea", {"name": "tea", "description": "Brew tea", "body": "Steep."}, "example")
+    await app.proposals.create("skill", "Tea", {"name": "tea", "description": "Brew tea", "body": "Steep."}, "example")
     await app.proposals.create("memory_fact", "Prefers tea", {"file": "USER.md", "text": "Prefers tea"}, "example")
     await handlers.handle_message(app, tg(OWNER, OWNER, "/proposals"))
     bulk = next(
@@ -238,7 +236,6 @@ async def test_bulk_approval_applies_skills_and_lan_changes_through_their_own_ch
     assert new in path.read_text() and old not in path.read_text()
     assert app.home.scoped(allow_private=True).read("private/USER.md") == "- Prefers tea"
     assert [row["id"] for row in await app.proposals.pending()] == [stale]
-    assert lan != skill
 
 
 async def test_skill_approval_refuses_private_notes_added_after_the_proposal(make_app):

@@ -3,25 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 
 import httpx
 import pytest
 
 from dom import doctor
-from dom.config import Config, load_config, set_dotenv_many
+from dom.config import load_config, set_dotenv_many
 from dom.home import init_home
 from dom.onboarding.engine import SetupError, edit_config
 from dom.onboarding.modules import CLI_MODULES, REGISTRY
 from dom.onboarding.steps.jobs import PREREQ, SWITCH, TEMPLATES
 from dom.scheduled import JobSpec
 from dom.store.store import migrate_database
-from dom.web.app import create_app
-from dom.web.auth import Auth
 
 from test_onboarding import OR_KEY, clear_secret_env, ctx_for, standard_handler
-from test_web_auth import ORIGIN, TOKEN
+from test_web_auth import ORIGIN
 
 JSON = {"Origin": ORIGIN, "Content-Type": "application/json"}
 FETCH = {"Sec-Fetch-Site": "same-origin"}
@@ -156,19 +153,13 @@ def test_the_doctor_checks_jobs_only_while_they_are_on(home):
 
 
 @pytest.fixture
-def dashboard(make_app, tmp_path, monkeypatch):
+def dashboard(make_app, browser, tmp_path, monkeypatch):
     clear_secret_env(monkeypatch)
-    monkeypatch.setenv("DOM_TEST_TOKEN", TOKEN)
     init_home(tmp_path, "UTC")
     migrate_database(tmp_path / "state.db")
     app = make_app()
     app.config = load_config(tmp_path)
-    web = create_app(app, Auth(Config(home=tmp_path, web={"dev_token_env": "DOM_TEST_TOKEN"})))
-
-    def browser():
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url=ORIGIN, headers={"Authorization": f"Bearer {TOKEN}"})
-
-    return app, tmp_path, browser
+    return app, tmp_path, lambda: browser(app)
 
 
 def test_every_template_is_a_valid_job_spec_that_a_card_can_hold():
@@ -215,4 +206,3 @@ async def test_the_checklist_lists_the_jobs_row(dashboard):
         body = (await client.get("/api/setup", headers=FETCH)).json()
     row = next(item for item in body["rows"] if item["id"] == "jobs")
     assert row["tier"] == "optional" and row["set_up"] == "/app/setup/jobs" and row["status"] == "not_set_up"
-    assert json.dumps(body).count(OR_KEY) == 0

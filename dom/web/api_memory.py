@@ -9,20 +9,17 @@ auth, a same-origin Origin and a JSON body, like the settings routes.
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import logging
-from datetime import date
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom import guard, memory_export, memory_import, preferred_name
 from dom.home import LOCAL, MAX_SOUL_EDIT, ROOM_GROWTH, WORLD, content_version, has_room
 from dom.memory.service import export_extra, ready as memory_layered
+from dom.owner_time import owner_today
 from dom.proposals import APPROVE_ALL_MAX, soul_edit_lines
 from dom.reminders import reminder_proposal_view
 from dom.telegram import owner
@@ -32,30 +29,31 @@ from dom.web.shared import (
     ARCHIVE,
     HABITS,
     IMPORT_SERVICES,
+    ImportReview,
     MAX_SOUL_CHAT,
     MAX_SOUL_TURNS,
     OwnerError,
-    _title,
+    PublicRef,
+    ReviewRef,
+    Strict,
     _memory_file,
     _memory_sections,
     _proposals,
+    _title,
     decide_import_batch,
     entity_labels,
-    PublicRef,
-    ReviewRef,
+    file_bytes,
+    import_card,
     owner_app,
-    ref_key,
-    soul_chat,
     preview_memory_import,
+    ref_key,
     run_memory_import,
+    soul_chat,
 )
 
 log = logging.getLogger(__name__)
 
 
-def _today(app) -> date:
-    """The owner's local date: a hand edit's pin carries the day on the owner's clock, not the server's."""
-    return app.dispatch.now().astimezone(ZoneInfo(app.config.timezone)).date()
 router = APIRouter()
 PREFIX = "/api/memory"
 EXPORT_FILE = f"{PREFIX}/export/dom-memory.zip"  # the link ends in a file name, as in api_files.py
@@ -68,10 +66,6 @@ JSON_POSTS = {
 MAX_SAVE = 1024 * 1024 + 4096  # a 1 MB file with JSON around it
 MAX_IMPORT = memory_import.MAX_DOCUMENT_BYTES * 4 // 3 + 4096  # the document as base64 with JSON around it
 EDIT_KINDS = ("soul_edit", "memory_edit", "reminder")  # imports are decided in batches, through /import-review
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class Save(Strict):
@@ -103,13 +97,6 @@ class ImportDocument(ImportPreview):
     service: str = Field(max_length=20)
 
 
-class ImportReview(Strict):
-    id: PublicRef
-    decision: Literal["selected", "all", "reject"]
-    selected: list[PublicRef] = Field(default_factory=list, max_length=1000)
-    revisions: dict[PublicRef, ReviewRef] = Field(default_factory=dict, max_length=1000)  # each fact's, as shown
-
-
 class ProposalDecision(Strict):
     id: PublicRef
     decision: Literal["approve", "reject"]
@@ -120,11 +107,7 @@ class IndexAction(Strict):
     revision: str = Field(min_length=1, max_length=64)
 
 
-class OrganizeRetry(Strict):
-    pass
-
-
-class DoctorRun(Strict):
+class Empty(Strict):
     pass
 
 
@@ -137,11 +120,7 @@ class OrganizeDisputed(Strict):
 async def _waiting(app) -> dict:
     """The memory proposals pending: imports grouped by batch, and soul and note edits with their diff."""
     cards = (await _proposals(app))["cards"]
-    imports = [
-        {"id": card["id"], "service": card["service"],
-         "facts": [{"id": fact["public_id"], "text": fact["body"]["text"], "revision": fact["revision"]} for fact in card["facts"]]}
-        for card in cards if "facts" in card
-    ]
+    imports = [import_card(card) for card in cards if "facts" in card]
     edits = []
     reminders = []
     for card in cards:
@@ -275,8 +254,7 @@ async def index_cancel(request: Request) -> dict:
 
 @router.get(PREFIX + "/file")
 async def read_file(request: Request, file: str) -> dict:
-    file_ = await _memory_file(owner_app(request), file)
-    result = {key: file_[key] for key in ("file", "label", "readonly", "limit", "content", "version", "entities")}
+    result = await _memory_file(owner_app(request), file)
     if has_room(file) and (limit := result["limit"]) is not None:
         result.update(soft_limit=limit, limit=limit * ROOM_GROWTH)
     return result
@@ -300,7 +278,7 @@ async def save_file(request: Request) -> dict:
     home = app.home.scoped(allow_private=update.file.startswith("private/"))
     try:
         # The owner's own save of a note he has looked at: a note that waited for his look stops waiting.
-        result = home.save_memory(update.file, content, update.version, today=_today(app), reconcile=True)
+        result = home.save_memory(update.file, content, update.version, today=owner_today(app), reconcile=True)
     except (OSError, ValueError):
         log.exception("could not save a dashboard memory file")
         raise HTTPException(500, "Couldn't save this file. Check that Dom can write to it.") from None
@@ -344,13 +322,6 @@ async def soul_conversation(request: Request) -> dict:
     return {"reply": reply, "proposal": proposal, **await _waiting(app)}
 
 
-def _document(data: str) -> bytes:
-    try:
-        return base64.b64decode(data, validate=True)
-    except (binascii.Error, ValueError):
-        raise HTTPException(422, "Couldn't read that file. Choose it again.") from None
-
-
 def _parsed(parsed: memory_import.ParsedFacts) -> dict:
     """The facts an import files (or would file) and what it skips, by reason."""
     return {"facts": [{"text": fact} for fact in parsed.facts], **parsed.counts()}
@@ -362,7 +333,7 @@ async def preview_import(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, ImportPreview, MAX_IMPORT)
     try:
-        parsed = await preview_memory_import(app, update.filename, _document(update.data))
+        parsed = await preview_memory_import(app, update.filename, file_bytes(update.data))
     except (OSError, ValueError) as exc:
         raise HTTPException(422, str(exc) if isinstance(exc, ValueError) else "Could not read the import or existing notes.") from None
     return _parsed(parsed)
@@ -372,7 +343,7 @@ async def preview_import(request: Request) -> dict:
 async def import_document(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, ImportDocument, MAX_IMPORT)
-    raw = _document(update.data)
+    raw = file_bytes(update.data)
     try:
         message, parsed = await run_memory_import(app, update.service.strip().lower(), update.filename, raw)
     except (OSError, ValueError) as exc:
@@ -392,7 +363,7 @@ async def review_import(request: Request) -> dict:
 async def retry_organizing(request: Request) -> dict:
     """The owner's Try again: every approved fact still waiting, held or failed, is tried at Dom's next downtime."""
     app = owner_app(request)
-    await _input(request, OrganizeRetry, 1024)
+    await _input(request, Empty, 1024)
     queued = await app.memory_import.retry()
     message = f"Dom will try {'it' if queued == 1 else 'them'} again at his next downtime." if queued else "Nothing is waiting."
     return {"message": message, **await _waiting(app)}
@@ -420,7 +391,7 @@ async def doctor_summary(request: Request) -> dict:
 async def doctor_run(request: Request) -> dict:
     """Run now: the memory doctor checks the notes at once, in the background; the page reads its summary again."""
     app = owner_app(request)
-    await _input(request, DoctorRun, 1024)
+    await _input(request, Empty, 1024)
     if not app.memory_doctor.enabled:
         raise HTTPException(409, "Turn on “Let Dom edit his own memory” in What Dom may do first.")
     started = app.memory_doctor.run_now()

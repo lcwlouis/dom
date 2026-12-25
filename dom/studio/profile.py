@@ -12,7 +12,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile, InputProfilePhotoStatic
 
 from dom.studio.client import LOST_AFTER
-from dom.studio.policy import SWITCH_KINDS, backups, local, outfits, unserved
+from dom.studio.policy import SWITCH_KINDS, SWITCH_LABELS, local, outfits, switch_servable, unserved
 from dom.studio.refusals import tell_owner_if_refusing
 from dom.traits import vibe
 
@@ -106,10 +106,7 @@ async def sync_profile(app: App) -> None:
         await app.store.kv_set(PROFILE_OUTFIT, outfit)
 
 
-SWITCH_NAMES = {
-    "voice": "Voice notes", "video_notes": "Round video notes", "images": "Photos", "special": "Special video notes",
-    "profile_photo_follows_preset": "Profile photo",
-}
+SWITCH_NAMES = {switch: label.removeprefix("the ").capitalize() for switch, label in SWITCH_LABELS.items()}
 
 
 def _has_key(config: Config, running: Iterable[str] = ()) -> Callable[[str], bool]:
@@ -138,8 +135,7 @@ def switch_states(config: Config, ready: set[str]) -> dict[str, str]:
     for switch in SWITCH_NAMES:
         if not getattr(studio, switch):
             state = "off"
-        elif (switch in ready and local(studio)) or any(
-                has_key(backup.api_key_env) for kind in SWITCH_KINDS[switch] for backup in backups(studio, kind)):
+        elif switch_servable(studio, switch, has_key, studio_up=switch in ready):
             state = "available"
         elif local(studio):
             state = "unavailable for now"

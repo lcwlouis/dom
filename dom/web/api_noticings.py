@@ -5,20 +5,16 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom.noticings import LISTED_KINDS, STATUSES
 from dom.review import CHANGED, noticing_revision
 from dom.web.model_settings import _input
-from dom.web.shared import PublicRef, ReviewRef, owner_app, ref_key
+from dom.web.shared import PublicRef, ReviewRef, Strict, owner_app, ref_key
 
 router = APIRouter()
 PREFIX = "/api/noticings"
 JSON_POSTS = {f"{PREFIX}/decide", f"{PREFIX}/delete"}
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class DecideNoticing(Strict):

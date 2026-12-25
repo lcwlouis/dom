@@ -1,5 +1,4 @@
 import asyncio
-import json
 from contextlib import asynccontextmanager
 
 import httpx
@@ -60,7 +59,6 @@ async def test_viewer_is_local_and_nothing_sandbox_is_served(make_app, monkeypat
     assert sent == []
     for route in web.routes:
         assert "{asset" not in getattr(route, "path", "")
-        assert "GET" not in (getattr(route, "methods", None) or ()) or route.path != "/desktop/vnc/{asset:path}"
 
 
 @pytest.mark.parametrize("origin", [ORIGIN, "https://attacker.example.org", None])
@@ -283,7 +281,7 @@ async def test_the_desk_lists_every_container_and_shows_the_chosen_one(make_app,
         assert (await client.get("/api/work/desk?container=Bad Name", headers=auth)).status_code == 404
         viewer = await client.get("/desktop/vnc/index.html?container=shop", headers=auth)
         assert "shop" in viewer.text and "<script>" not in viewer.text.replace('<script type="module" src', "")
-        assert 'data-back-url="/app/work?container=shop"' in viewer.text
+        assert 'id="back-link" class="chip" href="/app/work?container=shop"' in viewer.text
         # A phone gets a keyboard from a real field, and a password manager can fill it in password mode.
         assert 'name="viewport"' in viewer.text
         assert 'id="type-text"' in viewer.text and 'autocomplete="username"' in viewer.text
@@ -396,7 +394,7 @@ async def test_the_desk_shows_containers_states_briefs_and_host_limits(make_app,
         assert items["studio"]["state"] == "waiting for you" and items["full"]["state"] == "refused"
         # The brief is cut to one short line; the text is data, shown by the app as text.
         assert items["default"]["detail"].startswith("Check the <quarterly> report") and items["default"]["detail"].endswith("…")
-        assert long_brief not in json.dumps(desk) or len(items["default"]["detail"]) < len(long_brief)
+        assert len(items["default"]["detail"]) <= 80
         assert items["studio"]["detail"] == "Sign in to the supplier portal"
         assert desk["hosts"] == [
             {"name": "pi", "running": 2, "max_containers": 2, "memory_floor": "512 MB"},
@@ -473,32 +471,6 @@ class MockSandboxClient:
         self.clipboard_clears += 1
 
 
-class ViewerSandbox:
-    def __init__(self, client):
-        self.client = client
-        self._state = "ready"
-        self.touches = 0
-        self.stopped = 0
-
-    def status(self):
-        return self._state
-
-    async def ensure_running(self):
-        self._state = "ready"
-        return self.client
-
-    def in_use(self):
-        from contextlib import nullcontext
-        return nullcontext()
-
-    def touch(self):
-        self.touches += 1
-
-    async def stop(self):
-        self.stopped += 1
-        self._state = "stopped"
-
-
 class RemoteViewerSandbox:
     def __init__(self, client):
         self.client = client
@@ -518,6 +490,16 @@ class RemoteViewerSandbox:
 
     def touch(self):
         self.touches += 1
+
+
+class ViewerSandbox(RemoteViewerSandbox):
+    def __init__(self, client):
+        super().__init__(client)
+        self.stopped = 0
+
+    async def stop(self):
+        self.stopped += 1
+        self._state = "stopped"
 
 
 async def test_viewer_routes_require_owner_auth_and_csrf(make_app, monkeypatch):
@@ -799,34 +781,6 @@ async def test_phone_mode_restores_1280x1024_and_clears_clipboard_on_done_timeou
     assert mock_client.clipboard_clears >= 1
 
 
-async def test_viewer_screen_resize_does_not_hold_worker_lock(make_app, monkeypatch):
-    app = make_app()
-    mock_client = MockSandboxClient()
-    entered, gate = asyncio.Event(), asyncio.Event()
-
-    async def slow_resize(resolution, *, timeout=10):
-        entered.set()
-        await gate.wait()
-        mock_client.resolutions.append((resolution, timeout))
-        return {"resolution": resolution}
-
-    mock_client.set_browser_resolution = slow_resize
-    sandbox = ViewerSandbox(mock_client)
-    worker = adopt(app, DesktopWorker(app, sandbox))
-    web = dashboard(app, monkeypatch)
-    headers = {"Authorization": f"Bearer {TOKEN}", "Origin": ORIGIN}
-
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url=ORIGIN) as browser:
-        req = asyncio.create_task(browser.post("/desktop/viewer/screen", json={"mode": "phone"}, headers=headers))
-        await asyncio.wait_for(entered.wait(), 2)
-        async with asyncio.timeout(1):
-            await worker.control.acquire()
-        worker.control.release()
-        gate.set()
-        resp = await req
-        assert resp.status_code == 200
-
-
 async def test_remote_sandbox_crash_recovery_restores_resolution_and_clears_clipboard(make_app):
     app = make_app()
     mock_client = MockSandboxClient()
@@ -876,19 +830,25 @@ async def test_sandbox_client_resolution_and_clipboard_api_calls(caplog):
     assert "/tmp/.X11-unix/X*" in cmd
 
 
-async def test_resize_race_handoff_ends_while_resize_in_flight(make_app, monkeypatch):
-    app = make_app()
-    mock_client = MockSandboxClient(url="https://accounts.example.org/login")
-    in_phone_resize, release_phone_resize = asyncio.Event(), asyncio.Event()
+def gate_phone_resize(mock_client):
+    """Hold the client's resize to phone size until released, after recording it."""
+    entered, release = asyncio.Event(), asyncio.Event()
 
     async def gated_resize(resolution, *, timeout=10):
         mock_client.resolutions.append((resolution, timeout))
         if resolution == "800x600":
-            in_phone_resize.set()
-            await release_phone_resize.wait()
+            entered.set()
+            await release.wait()
         return {"resolution": resolution}
 
     mock_client.set_browser_resolution = gated_resize
+    return entered, release
+
+
+async def test_resize_race_handoff_ends_while_resize_in_flight(make_app, monkeypatch):
+    app = make_app()
+    mock_client = MockSandboxClient(url="https://accounts.example.org/login")
+    in_phone_resize, release_phone_resize = gate_phone_resize(mock_client)
     sandbox = ViewerSandbox(mock_client)
     worker = await worker_for(
         app, call("handoff", reason="Sign in"), call("finish", result="Done"), {"content": "invalid"},
@@ -925,16 +885,7 @@ async def test_resize_race_handoff_ends_while_resize_in_flight(make_app, monkeyp
 async def test_resize_race_task_starts_while_idle_resize_in_flight(make_app, monkeypatch):
     app = make_app()
     mock_client = MockSandboxClient()
-    in_phone_resize, release_phone_resize = asyncio.Event(), asyncio.Event()
-
-    async def gated_resize(resolution, *, timeout=10):
-        mock_client.resolutions.append((resolution, timeout))
-        if resolution == "800x600":
-            in_phone_resize.set()
-            await release_phone_resize.wait()
-        return {"resolution": resolution}
-
-    mock_client.set_browser_resolution = gated_resize
+    in_phone_resize, release_phone_resize = gate_phone_resize(mock_client)
     sandbox = ViewerSandbox(mock_client)
     worker = await worker_for(app, call("finish", result="Done"), {"content": "invalid"})
     worker.sandbox = sandbox

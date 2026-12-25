@@ -65,15 +65,8 @@ async def test_the_leak_reference_for_a_chat_leaves_out_what_that_chat_may_read(
 
 async def test_a_group_message_is_judged_against_the_facts_it_may_not_read(make_app, monkeypatch):
     app = await seeded(make_app)
-    seen = {}
-
-    async def leak_score(jev, private, text, **kwargs):
-        seen["private"] = private
-        return 0.0
-
-    monkeypatch.setattr(guard, "leak_score", leak_score)
-    await guard.chat_leak_score(app, object(), GROUP, "Hope the treatment goes well!")
-    assert SECRET in seen["private"] and GROUP_FACT not in seen["private"]
+    _, private = await scored_reference(app, monkeypatch, GROUP)
+    assert SECRET in private and GROUP_FACT not in private
 
 
 async def scored_reference(app, monkeypatch, chat_id, thread_id=None):

@@ -7,9 +7,10 @@ import re
 import httpx
 import pytest
 
-from dom.actions import REQUESTED_ACTIONS
+from dom.actions import REQUESTED_ACTIONS, Actions, Bubble, requested_actions
 from dom.agent import run_turn
 from dom.tools import GOALS_TOOL
+from dom.turn_ledger import UNSET_REMINDER, TurnLedger, receipt, verify
 from test_agent import Script, call, reply, said
 from test_confirmed_action_survives import owner_ctx, reading_goal
 from test_usage import chat
@@ -72,8 +73,6 @@ async def test_a_refusal_with_no_change_is_left_alone(make_app):
 
 def test_a_drive_write_google_could_not_confirm_is_not_a_done_change():
     """dom.google_tools._outcome's "uncertain:" answer: the write may not exist, so no receipt says it does."""
-    from dom.turn_ledger import receipt
-
     function = {"name": "drive", "arguments": '{"action": "append", "file": "docidabcdef123", "text": "milk"}'}
     unsure = receipt(function, "uncertain: Google did not answer in time. Check 'Shopping' before asking again.")
     assert unsure.mutation and unsure.outcome == "refused"
@@ -84,9 +83,6 @@ def test_a_drive_write_google_could_not_confirm_is_not_a_done_change():
 
 
 async def test_a_drive_change_needs_more_than_an_approval_or_an_uncertain_response(make_app):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     ctx = owner_ctx(make_app(), "add milk to the shopping doc")
     function = {"name": "drive", "arguments": '{"action":"append","text":"milk","file":"docidabcdef123"}'}
     for result, expected in [
@@ -103,9 +99,6 @@ async def test_a_drive_change_needs_more_than_an_approval_or_an_uncertain_respon
 
 
 async def test_changelog_causative_is_not_a_reminder_creation(make_app):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     ctx = owner_ctx(make_app(), "what changed in your last update?")
     ledger = TurnLedger()
     ledger.record({"name": "own_code", "arguments": '{"action":"changelog"}'},
@@ -144,9 +137,6 @@ async def test_changelog_causative_is_not_a_reminder_creation(make_app):
     ("I opened the site and I'll send the hours once it's done.", False),
 ])
 async def test_desktop_start_is_evidence_only_of_start(make_app, line, allowed):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     ctx = owner_ctx(make_app(), "Use the desktop to look up the library hours")
     ledger = TurnLedger()
     ledger.record({"name": "start_desktop_task", "arguments": "{}"},
@@ -159,9 +149,6 @@ async def test_desktop_start_is_evidence_only_of_start(make_app, line, allowed):
 
 @pytest.mark.parametrize("queued", [True, False])
 async def test_unset_reminder_preserves_a_real_build_receipt(make_app, queued):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import UNSET_REMINDER, TurnLedger, verify
-
     ctx = owner_ctx(make_app(), "Build a tracker and remind me to check it tomorrow")
     ledger = TurnLedger()
     ledger.record({"name": "draft_plugin", "arguments": '{"name":"tracker"}'},
@@ -189,9 +176,6 @@ async def test_unset_reminder_preserves_a_real_build_receipt(make_app, queued):
     ("drive", "append", "Done, the line's in the document now."),
 ])
 async def test_refused_edits_cannot_end_in_a_bare_confirmation(make_app, tool, action, claim):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     ctx = owner_ctx(make_app(), "Please edit this")
     ledger = TurnLedger()
     ledger.record(call(tool, {"action": action})["function"], "error: changed since selection", (tool, "", 1))
@@ -206,9 +190,6 @@ async def test_refused_edits_cannot_end_in_a_bare_confirmation(make_app, tool, a
     "Done reading, but I didn't save the edit.", "I saved it yesterday, not this time.",
 ])
 async def test_refused_edits_keep_questions_and_honest_answers(make_app, draft):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     ctx = owner_ctx(make_app(), "Please edit this")
     ledger = TurnLedger()
     ledger.record(call("files", {"action": "write"})["function"], "error: no file selected", ("files", "", 1))
@@ -218,9 +199,6 @@ async def test_refused_edits_keep_questions_and_honest_answers(make_app, draft):
 
 @pytest.mark.parametrize("draft", ["Moved on to chapter 4, I see.", "I've moved on to the next question."])
 async def test_progress_is_not_confirmation_of_a_refused_event_move(make_app, draft):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     ctx = owner_ctx(make_app(), "Move my lesson, then read the next question.")
     ledger = TurnLedger()
     ledger.record(call("calendar", {"action": "move"})["function"], "error: stale", ("calendar", "", 1))
@@ -229,9 +207,6 @@ async def test_progress_is_not_confirmation_of_a_refused_event_move(make_app, dr
 
 
 async def test_a_refusal_does_not_cancel_a_later_save_receipt(make_app):
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     ctx = owner_ctx(make_app(), "Please edit this")
     ledger = TurnLedger()
     function = call("files", {"action": "write"})["function"]
@@ -248,9 +223,6 @@ NO_RESULT = "i haven't got a search result to go on here."
 
 
 async def checked(app, owner_text: str, *lines: str, ledger=None) -> list[str]:
-    from dom.actions import Actions, Bubble
-    from dom.turn_ledger import TurnLedger, verify
-
     draft = Actions(bubbles=[Bubble(text=line) for line in lines])
     answer = await verify(draft, ledger or TurnLedger(), (), owner_ctx(app, owner_text), True)
     return [bubble.text for bubble in answer.bubbles]
@@ -309,9 +281,6 @@ async def test_someone_else_is_no_answer_to_a_lookup_asked_of_dom(make_app, owne
 
 
 async def test_her_lookup_is_no_answer_on_a_turn_that_asked_for_an_action(make_app):
-    from dom.actions import Actions, Bubble, requested_actions
-    from dom.turn_ledger import TurnLedger, verify
-
     owner_text, line = "remind me to call mei at 9", "She looked it up and the 9 o'clock one is in."
     answer = await verify(Actions(bubbles=[Bubble(text=line)]), TurnLedger(), requested_actions(owner_text),
                           owner_ctx(make_app(), owner_text), True)
@@ -337,8 +306,6 @@ async def test_only_doms_own_lookup_is_cut_beside_hers(make_app):
     ("web_search", '[{"title": "last train 23:00"}]', True),
 ])
 async def test_a_lookup_of_this_turn_decides_with_its_result(make_app, tool, result, allowed):
-    from dom.turn_ledger import TurnLedger
-
     ledger = TurnLedger()
     ledger.record(call(tool, {"query": "last train"})["function"], result, (tool, "", 1))
     line = "She looked it up and the last train was at 11."

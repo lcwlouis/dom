@@ -60,7 +60,6 @@
   let shown = $state<SoulFile>(file); // the file beside the conversation; a proposal to the other one switches to it
   let files = $state<Partial<Record<SoulFile, MemoryFile>>>({});
   let fileError = $state("");
-  const soulError = $derived(fileError);
   let log = $state<HTMLOListElement | null>(null);
 
   const pending = $derived(new Set(index.edits.map((edit) => edit.id)));
@@ -184,8 +183,8 @@
       <Tabs.Content value={which} class={cn("px-4 py-4 lg:px-5", scroll)}>
         {#if content}
           <Markdown file text={content.content} class="text-sm" />
-        {:else if soulError}
-          <StatusNote tone="error" title={`Couldn't load ${which}`} detail={soulError}>
+        {:else if fileError}
+          <StatusNote tone="error" title={`Couldn't load ${which}`} detail={fileError}>
             <Button variant="secondary" onclick={() => loadSoul(which)}>Retry</Button>
           </StatusNote>
         {:else}

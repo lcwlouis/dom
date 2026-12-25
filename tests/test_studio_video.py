@@ -286,8 +286,7 @@ async def test_video_backup_keeps_the_turn_gates(make_app, cloud_server, clip, b
     text = "The fictional private passphrase is lemon waffles" if blocked == "leak" else "Happy birthday"
     special = "true" if blocked == "special_group" else "false"
     app = make_app(contents=(f'{{"video_note":{{"text":"{text}","special":{special}}}}}',))
-    video = VIDEO
-    configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(video,), enabled=False, default_outfit="casual")
+    configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,), enabled=False, default_outfit="casual")
     portrait(app)
     serve_video(cloud_server, clip)
     record_notes(app)
@@ -297,7 +296,7 @@ async def test_video_backup_keeps_the_turn_gates(make_app, cloud_server, clip, b
         app.config = app.config.model_copy(update={"daily_spend_cap_usd": 0.5})
         await app.dispatch.usage.record("chat", "fixture", "example.org", {"cost": 0.5})
     if blocked == "quota":
-        configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(video,), enabled=False,
+        configure(app, cloud_server, voice=(VOICE,), video_fallbacks=(VIDEO,), enabled=False,
                   limits=app.config.studio.limits.model_copy(update={"daily": 0}))
     chat = GROUP if blocked == "special_group" else OWNER
     await online(app, chat)
@@ -305,9 +304,8 @@ async def test_video_backup_keeps_the_turn_gates(make_app, cloud_server, clip, b
     assert bool(cloud_server[1]) is (blocked == "none")  # the leak screen, caps and spend cap come first
 
 
+@needs_ffmpeg
 async def test_video_note_encode_refuses_garbage():
-    if not shutil.which("ffmpeg"):
-        pytest.skip("requires ffmpeg")
     with pytest.raises(ValueError):
         await asyncio.wait_for(cloud.video_note(b"not a video", b"not audio", 0.1), 30)
 

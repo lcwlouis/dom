@@ -55,44 +55,16 @@
   ];
   let saving = $state(false);
 
-  async function saveFollowUps(value: string) {
-    if (saving || value === followUps) return;
-    saving = true;
-    try {
-      const result = await send<Permissions>("/api/permissions/between-chats/follow-ups", { revision, follow_ups: value });
-      revision = result.revision;
-      onsaved(result);
-      toast.show("ok", `Follow-ups: ${FOLLOW_UP_MODES.find((mode) => mode.value === value)!.label.toLowerCase()}.`);
-    } catch {
-      // send() already showed why
-    } finally {
-      saving = false;
-    }
-  }
+  type Mode = { value: string; label: string; detail: string };
 
-  async function savePassOn(value: string) {
-    if (saving || value === passOn) return;
+  async function saveMode(path: string, key: string, current: string, value: string, modes: Mode[], prefix: string) {
+    if (saving || value === current) return;
     saving = true;
     try {
-      const result = await send<Permissions>("/api/permissions/between-chats/pass-on", { revision, pass_on: value });
+      const result = await send<Permissions>(path, { revision, [key]: value });
       revision = result.revision;
       onsaved(result);
-      toast.show("ok", `Passing news on: ${PASS_ON_MODES.find((mode) => mode.value === value)!.label.toLowerCase()}.`);
-    } catch {
-      // send() already showed why
-    } finally {
-      saving = false;
-    }
-  }
-
-  async function save(value: string) {
-    if (saving || value === pings) return;
-    saving = true;
-    try {
-      const result = await send<Permissions>("/api/permissions/between-chats", { revision, pings: value });
-      revision = result.revision;
-      onsaved(result);
-      toast.show("ok", `Pings between chats: ${MODES.find((mode) => mode.value === value)!.label.toLowerCase()}.`);
+      toast.show("ok", `${prefix}: ${modes.find((mode) => mode.value === value)!.label.toLowerCase()}.`);
     } catch {
       // send() already showed why
     } finally {
@@ -101,56 +73,37 @@
   }
 </script>
 
-<SettingCard
-  id="between-chats-card"
-  title="When someone asks for you"
-  description="When someone in a group or a friend's DM asks for you, Dom tells you in your DM and, in that chat, knows he did. With follow-ups, he checks back on something someone told him, in the chat where they said it. Passing news on: news from a group, for someone who missed it, never from a DM. Your rules and each chat's switch are on Today → Between chats."
->
+{#snippet modeRow(id: string, label: string, value: string, modes: Mode[], choose: (value: string) => void, showSaving = false)}
   <div class="flex flex-wrap items-center gap-2">
-    <span id="between-chats-pings-label" class="text-sm font-medium">Pings</span>
-    <Select.Root type="single" value={pings} onValueChange={save}>
-      <Select.Trigger class="h-8 w-32" aria-labelledby="between-chats-pings-label" disabled={saving}>
-        {MODES.find((mode) => mode.value === pings)?.label}
+    <span {id} class="text-sm font-medium">{label}</span>
+    <Select.Root type="single" {value} onValueChange={choose}>
+      <Select.Trigger class="h-8 w-32" aria-labelledby={id} disabled={saving}>
+        {modes.find((mode) => mode.value === value)?.label}
       </Select.Trigger>
       <Select.Content>
-        {#each MODES as mode (mode.value)}
+        {#each modes as mode (mode.value)}
           <Select.Item value={mode.value} label={mode.label} />
         {/each}
       </Select.Content>
     </Select.Root>
-    {#if saving}
+    {#if showSaving}
       <span role="status" class="flex items-center gap-1.5 text-xs text-muted-foreground">
         <LoaderCircle class="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…
       </span>
     {/if}
   </div>
-  <p class="text-sm text-muted-foreground">{MODES.find((mode) => mode.value === pings)?.detail}</p>
-  <div class="flex flex-wrap items-center gap-2">
-    <span id="between-chats-follow-ups-label" class="text-sm font-medium">Follow-ups</span>
-    <Select.Root type="single" value={followUps} onValueChange={saveFollowUps}>
-      <Select.Trigger class="h-8 w-32" aria-labelledby="between-chats-follow-ups-label" disabled={saving}>
-        {FOLLOW_UP_MODES.find((mode) => mode.value === followUps)?.label}
-      </Select.Trigger>
-      <Select.Content>
-        {#each FOLLOW_UP_MODES as mode (mode.value)}
-          <Select.Item value={mode.value} label={mode.label} />
-        {/each}
-      </Select.Content>
-    </Select.Root>
-  </div>
-  <p class="text-sm text-muted-foreground">{FOLLOW_UP_MODES.find((mode) => mode.value === followUps)?.detail}</p>
-  <div class="flex flex-wrap items-center gap-2">
-    <span id="between-chats-pass-on-label" class="text-sm font-medium">Passing news on</span>
-    <Select.Root type="single" value={passOn} onValueChange={savePassOn}>
-      <Select.Trigger class="h-8 w-32" aria-labelledby="between-chats-pass-on-label" disabled={saving}>
-        {PASS_ON_MODES.find((mode) => mode.value === passOn)?.label}
-      </Select.Trigger>
-      <Select.Content>
-        {#each PASS_ON_MODES as mode (mode.value)}
-          <Select.Item value={mode.value} label={mode.label} />
-        {/each}
-      </Select.Content>
-    </Select.Root>
-  </div>
-  <p class="text-sm text-muted-foreground">{PASS_ON_MODES.find((mode) => mode.value === passOn)?.detail}</p>
+  <p class="text-sm text-muted-foreground">{modes.find((mode) => mode.value === value)?.detail}</p>
+{/snippet}
+
+<SettingCard
+  id="between-chats-card"
+  title="When someone asks for you"
+  description="When someone in a group or a friend's DM asks for you, Dom tells you in your DM and, in that chat, knows he did. With follow-ups, he checks back on something someone told him, in the chat where they said it. Passing news on: news from a group, for someone who missed it, never from a DM. Your rules and each chat's switch are on Today → Between chats."
+>
+  {@render modeRow("between-chats-pings-label", "Pings", pings, MODES,
+    (value) => saveMode("/api/permissions/between-chats", "pings", pings, value, MODES, "Pings between chats"), saving)}
+  {@render modeRow("between-chats-follow-ups-label", "Follow-ups", followUps, FOLLOW_UP_MODES,
+    (value) => saveMode("/api/permissions/between-chats/follow-ups", "follow_ups", followUps, value, FOLLOW_UP_MODES, "Follow-ups"))}
+  {@render modeRow("between-chats-pass-on-label", "Passing news on", passOn, PASS_ON_MODES,
+    (value) => saveMode("/api/permissions/between-chats/pass-on", "pass_on", passOn, value, PASS_ON_MODES, "Passing news on"))}
 </SettingCard>

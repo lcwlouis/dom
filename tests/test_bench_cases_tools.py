@@ -6,7 +6,6 @@ passes from it; a counter page, records without `list_total`, an amount stored a
 
 from __future__ import annotations
 
-import copy
 
 import pytest
 
@@ -124,7 +123,7 @@ def dollar_sign(replies: list[Reply]) -> None:
     (dollar_sign, "no build", False),    # check_records refuses "$3.50"; the check never raises
 ], ids=["counter-page", "no-list-total", "values-35", "no-page-capabilities", "dollar-sign-input"])
 async def test_a_broken_build_fails_the_contract(tmp_path, bench_template, change, reason, started):
-    replies = copy.deepcopy(reference())
+    replies = reference()
     change(replies)
     outcome, checks = await plugin_run(tmp_path, bench_template, replies)
     assert bool(outcome.fleet) is started

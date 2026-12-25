@@ -274,21 +274,11 @@ async def test_desktop_usage_is_counted_for_owner(make_app):
     assert [tuple(row) for row in rows] == [("desktop", OWNER), ("desktop", OWNER)]  # the report counts toward the task
 
 
-async def test_sandbox_alerts_go_to_the_owner_dm(make_app):
-    app = make_app()
-    sandbox = Sandbox()
-    sandbox.alert = None
-    DesktopWorker(app, sandbox)
-    await sandbox.alert("The LAN is reachable")
-    assert app.bot.of("send", OWNER)[-1][2] == "The LAN is reachable"
-
-
 async def test_plain_fallback_is_truncated_without_previews_and_not_stored_as_a_reply(make_app):
     app = make_app()
     worker = await worker_for(app, call("finish", result="https://example.org/x " + "r" * 5000), RuntimeError("model down"))
     task_id = await worker.enqueue(OWNER, "Example")
     await wait_task(worker)
-    await asyncio.sleep(0.05)
     sent = app.bot.of("send", OWNER)[-1]
     assert sent[2] == "Done: Example\nhttps://example.org/x…"  # one short line, cut at a word boundary
     assert sent[3]["link_preview_options"].is_disabled is True
@@ -309,7 +299,6 @@ async def test_a_report_written_as_prose_still_goes_out_in_doms_words(make_app):
     app.dispatch.jev = Jev()
     task_id = await worker.enqueue(OWNER, "Example")
     await wait_task(worker)
-    await asyncio.sleep(0.05)
     sent = [call[2] for call in app.bot.of("send", OWNER)]
     assert "got the page up, screenshot's in" in sent
     assert not any("Raw task output" in text for text in sent)

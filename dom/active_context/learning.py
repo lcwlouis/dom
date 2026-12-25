@@ -13,6 +13,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom.active_context import control, db, picker, reading
 from dom.active_context import words as W
+from dom.active_context.plan import Applied
 from dom.active_context.seeds import SYNONYMS
 from dom.public_id import OUT_OF_DATE
 
@@ -155,8 +156,6 @@ class Learning:
         message, change = await self.app.store.pac_tx(apply)
         await self.app.proposals.settle_cards()
         if change:
-            from dom.active_context.plan import Applied
-
             await self.ac.after_commit(Applied(events=[change[0]], lines=["Allowed from a card"], ctx=change[1]))
         return message
 
@@ -257,11 +256,11 @@ def _record_evidence(conn: sqlite3.Connection, entry_id: int, chat_id: int, day:
     if state and (state["retired"] or (db.parse(state["snoozed_until"]) or now) > now):
         return False
     open_cards = conn.execute(
-        "SELECT created_at FROM proposals WHERE kind = 'activity_level' AND status = 'pending'",
-    ).fetchall()
-    today = now.date().isoformat()
-    if len(open_cards) >= MAX_OPEN or any((r["created_at"] or "")[:10] == today for r in open_cards):
+        "SELECT COUNT(*) FROM proposals WHERE kind = 'activity_level' AND status = 'pending'",
+    ).fetchone()[0]
+    if open_cards >= MAX_OPEN:
         return False
+    today = now.date().isoformat()
     made_today = conn.execute(
         "SELECT 1 FROM proposals WHERE kind = 'activity_level' AND created_at >= ? LIMIT 1", (today,),
     ).fetchone()

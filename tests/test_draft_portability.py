@@ -14,31 +14,17 @@ from dom.config import ModelEndpoint, load_config, validate_config
 from dom.llm import ChatClient, FallbackClient
 from dom.plugins import draft_stream
 from dom.plugins.tools import DRAFT_PLUGIN_TOOL, draft_page_spec
+from test_llm_streaming import _nosleep, chunk as _chunk, sse as _sse, streaming as _streaming
 
 
-def _chunk(delta=None, finish=None):
-    return {"choices": [{"index": 0, "delta": delta or {}, "finish_reason": finish}]}
-
-
-def _sse(*events):
-    return [*(f"data: {json.dumps(event)}\n\n" for event in events), "data: [DONE]\n\n"]
-
-
-class _Stream(httpx.AsyncByteStream):
-    def __init__(self, pieces):
-        self.pieces = pieces
-
-    async def __aiter__(self):
-        for piece in self.pieces:
-            yield piece.encode()
-
-
-def _streaming(pieces, status=200):
-    return httpx.Response(status, headers={"content-type": "text/event-stream"}, stream=_Stream(pieces))
-
-
-async def _nosleep(_):
-    return None
+def _draft_call(args, call_id="c1", reasoning=None):
+    """A streamed reply that calls draft_plugin with `args`."""
+    call = {"index": 0, "id": call_id, "type": "function", "function": {"name": "draft_plugin", "arguments": args}}
+    return _streaming(_sse(
+        *([_chunk({"reasoning": reasoning})] if reasoning else []),
+        _chunk({"tool_calls": [call]}),
+        _chunk(finish="tool_calls"),
+    ))
 
 
 def _client(
@@ -93,10 +79,7 @@ async def test_non_qwen_local_models_default_to_standard_object_schema(model, ba
     def handler(request):
         seen.append(json.loads(request.content))
         args = json.dumps({"name": "ledger", "brief": "Track items", "page": SAMPLE_PAGE})
-        return _streaming(_sse(
-            _chunk({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "draft_plugin", "arguments": args}}]}),
-            _chunk(finish="tool_calls"),
-        ))
+        return _draft_call(args)
 
     chat = _client(handler, base_url=base_url, model=model)
     assert chat.streams is True
@@ -127,10 +110,7 @@ async def test_qwen_local_models_stream_string_page_and_restore(model):
     def handler(request):
         seen.append(json.loads(request.content))
         args = json.dumps({"name": "ledger", "brief": "Track items", "page": json.dumps(SAMPLE_PAGE)})
-        return _streaming(_sse(
-            _chunk({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "draft_plugin", "arguments": args}}]}),
-            _chunk(finish="tool_calls"),
-        ))
+        return _draft_call(args)
 
     chat = _client(handler, base_url="http://home:8000/v1", model=model)
     assert chat.streams_draft_page is True
@@ -169,10 +149,7 @@ async def test_aliased_local_model_supports_explicit_client_endpoint_and_listed_
     def handler(request):
         seen.append(json.loads(request.content))
         args = json.dumps({"name": "ledger", "brief": "Track items", "page": json.dumps({"none": True})})
-        return _streaming(_sse(
-            _chunk({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "draft_plugin", "arguments": args}}]}),
-            _chunk(finish="tool_calls"),
-        ))
+        return _draft_call(args)
 
     # 1. Opaque alias without opt-in or Qwen listing stays standard object schema.
     default_chat = _client(handler, model="default")
@@ -251,19 +228,9 @@ async def test_qwen_followup_rewrites_previous_draft_tool_calls_on_wire_without_
         seen.append(body)
         if len(seen) == 1:
             args = json.dumps({"name": "ledger", "brief": "Track items", "page": json.dumps(rejected_page)})
-            return _streaming(_sse(
-                _chunk({"reasoning": "First attempt."}),
-                _chunk({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
-                                        "function": {"name": "draft_plugin", "arguments": args}}]}),
-                _chunk(finish="tool_calls"),
-            ))
+            return _draft_call(args, reasoning="First attempt.")
         args = json.dumps({"name": "ledger", "brief": "Track items", "page": json.dumps(SAMPLE_PAGE)})
-        return _streaming(_sse(
-            _chunk({"reasoning": "Fixed attempt."}),
-            _chunk({"tool_calls": [{"index": 0, "id": "c2", "type": "function",
-                                    "function": {"name": "draft_plugin", "arguments": args}}]}),
-            _chunk(finish="tool_calls"),
-        ))
+        return _draft_call(args, "c2", reasoning="Fixed attempt.")
 
     qwen = _client(handler, model="Qwen/Qwen3-32B")
     messages = [{"role": "user", "content": "Make a shared expense list."}]
@@ -418,22 +385,14 @@ async def test_mixed_multi_step_non_qwen_then_qwen_then_non_qwen():
         non_qwen_seen.append(body)
         if len(non_qwen_seen) == 1:
             args = json.dumps({"name": "ledger", "brief": "Step 1", "page": SAMPLE_PAGE})
-            return _streaming(_sse(
-                _chunk({"tool_calls": [{"index": 0, "id": "nq1", "type": "function",
-                                        "function": {"name": "draft_plugin", "arguments": args}}]}),
-                _chunk(finish="tool_calls"),
-            ))
+            return _draft_call(args, "nq1")
         return _streaming(_sse(_chunk({"content": "All done."}), _chunk(finish="stop")))
 
     def qwen_handler(request):
         body = json.loads(request.content)
         qwen_seen.append(body)
         args = json.dumps({"name": "ledger", "brief": "Step 2", "page": json.dumps(step2_page)})
-        return _streaming(_sse(
-            _chunk({"tool_calls": [{"index": 0, "id": "q2", "type": "function",
-                                    "function": {"name": "draft_plugin", "arguments": args}}]}),
-            _chunk(finish="tool_calls"),
-        ))
+        return _draft_call(args, "q2")
 
     non_qwen = _client(non_qwen_handler, base_url="http://vllm:8000/v1", model="muse-glimmer-1.5")
     qwen = _client(qwen_handler, base_url="http://vllm:8000/v1", model="Qwen/Qwen4-35B-A3B-FP8")

@@ -284,11 +284,13 @@ class NativeMedia:
         """An edit can put another file in the same message. Jobs and caches follow the file."""
         return chat_id, msg_id, media.get("file_id")
 
-    def _remember(self, key: MediaKey, mime: str, data: bytes) -> None:
-        self._bytes[key] = (mime, data)
-        self._bytes.move_to_end(key)
-        while len(self._bytes) > KEPT_BYTES:
-            self._bytes.popitem(last=False)
+    @staticmethod
+    def _remember(cache: OrderedDict, key: MediaKey, value: object, size: int) -> None:
+        """Keep `value` in a cache of the `size` latest."""
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > size:
+            cache.popitem(last=False)
 
     async def prefetch(self, chat_id: int, msg_id: int, media: dict) -> None:
         """Download an arriving attachment now, so the turn doesn't wait for it. No model is called."""
@@ -299,7 +301,7 @@ class NativeMedia:
         except Exception as exc:
             log.warning("could not fetch an attachment in chat %s (%s)", chat_id, type(exc).__name__)
             return
-        self._remember(self._key(chat_id, msg_id, media), mime, data)
+        self._remember(self._bytes, self._key(chat_id, msg_id, media), (mime, data), KEPT_BYTES)
 
     def forget(self, chat_id: int, msg_id: int) -> None:
         for cache in (self._bytes, self._strips):
@@ -328,7 +330,7 @@ class NativeMedia:
         except Exception as exc:
             log.warning("could not fetch an attachment in chat %s (%s)", chat_id, type(exc).__name__)
             return None
-        self._remember(key, mime, data)
+        self._remember(self._bytes, key, (mime, data), KEPT_BYTES)
         return mime, data
 
     async def _describe_now(self, chat_id: int, msg_id: int, media: dict) -> str | None:
@@ -596,10 +598,7 @@ class NativeMedia:
         if kept:
             await files.evict()
         key = self._key(chat_id, msg_id, media)
-        self._strips[key] = [strip.image for strip in seen.strips]
-        self._strips.move_to_end(key)
-        while len(self._strips) > KEPT_STRIPS:
-            self._strips.popitem(last=False)
+        self._remember(self._strips, key, [strip.image for strip in seen.strips], KEPT_STRIPS)
         row = await store.get_message(chat_id, msg_id)
         return _same_attachment(row, media) or None
 

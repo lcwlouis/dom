@@ -14,14 +14,14 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom.active_context import control, db, history, learning, render
 from dom.active_context.checks import REASONS
 from dom.active_context.seeds import COVERS, MAX_FAMILIES, MAX_SPECIFICS
 from dom.web.api_memory import PREFIX
 from dom.web.model_settings import _input, _snapshot, save_values
-from dom.web.shared import owner_app
+from dom.web.shared import Strict, owner_app
 
 router = APIRouter()
 ACT = f"{PREFIX}/activities"
@@ -55,10 +55,6 @@ EVENT_WORDS = {
     "pause_pick": "the activity was cleared by Pause", "pause_slot": "a line was cleared by Pause",
     "draft_skipped": "a draft was skipped (limits)",
 }
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class EntryOp(Strict):
@@ -475,8 +471,7 @@ async def undo(request: Request) -> dict:
     app = owner_app(request)
     edit = await _input(request, UndoEvent)
     result = await _commit(app, control.undo, edit.event_id, "dashboard", _now(app), _env(app))
-    if not result.ok:
-        raise HTTPException(409, result.message)
+    _result(result.ok, result.message)
     return {"ok": True, "message": result.message, **await _view(app)}
 
 

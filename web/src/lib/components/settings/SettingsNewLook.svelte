@@ -100,8 +100,8 @@
   // One revision for the whole page: both GETs hash the same config.toml, and every save moves it.
   let revision = $state("");
   let failed = $state("");
-  // Google sends the owner back here with ?google=connected or ?google=failed: open the tab that shows it.
-  // ?section= opens one section (the Memory page links to What Dom may do); ?google, from Google's sign-in, Services.
+  // ?section= opens one section (the Memory page links to What Dom may do); ?google=connected or ?google=failed, which
+  // Google's sign-in sends the owner back with, opens Services.
   const PAGE_SECTIONS = ["models", "providers", "permissions", "services"];
   const section = $derived.by(() => {
     const params = new URLSearchParams(page.search);
@@ -276,26 +276,19 @@
   const isEditingProvider = (name: string | null) =>
     editing !== null && "provider" in editing && (editing.provider?.name ?? null) === name;
 
-  /** Test a saved slot (index), or the whole saved search chain (null). */
-  async function test(role: SettingsRole, index: number | null) {
-    const key = `${role}:${index}`;
+  /** Run one test, showing it as running under `key`; a failed request (the toast says why) leaves no result. */
+  async function runTest(key: string, url: string, body: object) {
     tests[key] = "running";
     try {
-      tests[key] = await send<TestResult>("/api/models/test", { revision, role, index });
+      tests[key] = await send<TestResult>(url, { revision, ...body });
     } catch {
       delete tests[key];
     }
   }
 
-  async function testProvider(provider: ProviderSetup) {
-    const key = `provider:${provider.name}`;
-    tests[key] = "running";
-    try {
-      tests[key] = await send<TestResult>("/api/providers/test", { revision, name: provider.name });
-    } catch {
-      delete tests[key];
-    }
-  }
+  /** Test a saved slot (index), or the whole saved search chain (null). */
+  const test = (role: SettingsRole, index: number | null) => runTest(`${role}:${index}`, "/api/models/test", { role, index });
+  const testProvider = (provider: ProviderSetup) => runTest(`provider:${provider.name}`, "/api/providers/test", { name: provider.name });
 
   /** A saved slot as the save route takes it back. */
   function slotBody(settings: ModelSettings, role: SettingsRole, view: ProviderView) {
@@ -323,39 +316,26 @@
     }
   }
 
+  async function studioAction(chain: StudioChain, url: string, index: number, done: string) {
+    reordering = `studio-${chain}`;
+    try {
+      saved(await send<ModelSettings>(url, { revision, chain, index }), `${CHAIN_INFO[chain].label}: ${done}`);
+    } catch {
+      // the toast says why
+    } finally {
+      reordering = "";
+    }
+  }
+
   /** Move a studio backup one place up. It applies at once and tests nothing: no new provider is reached. */
-  async function moveStudio(chain: StudioChain, index: number) {
-    reordering = `studio-${chain}`;
-    try {
-      saved(await send<ModelSettings>("/api/studio/move", { revision, chain, index }), `${CHAIN_INFO[chain].label}: order saved.`);
-    } catch {
-      // the toast says why
-    } finally {
-      reordering = "";
-    }
-  }
+  const moveStudio = (chain: StudioChain, index: number) => studioAction(chain, "/api/studio/move", index, "order saved.");
 
-  async function removeStudio(chain: StudioChain, index: number) {
+  function removeStudio(chain: StudioChain, index: number) {
     removingBackup = null;
-    reordering = `studio-${chain}`;
-    try {
-      saved(await send<ModelSettings>("/api/studio/remove", { revision, chain, index }), `${CHAIN_INFO[chain].label}: backup removed.`);
-    } catch {
-      // the toast says why
-    } finally {
-      reordering = "";
-    }
+    return studioAction(chain, "/api/studio/remove", index, "backup removed.");
   }
 
-  async function testStudio(chain: StudioChain, index: number) {
-    const key = `studio:${chain}:${index}`;
-    tests[key] = "running";
-    try {
-      tests[key] = await send<TestResult>("/api/studio/test", { revision, chain, index });
-    } catch {
-      delete tests[key];
-    }
-  }
+  const testStudio = (chain: StudioChain, index: number) => runTest(`studio:${chain}:${index}`, "/api/studio/test", { chain, index });
 
   const INTERVALS: { days: ProfileInterval; label: string }[] = [
     { days: 1, label: "Day" }, { days: 7, label: "Week" }, { days: 14, label: "2 weeks" }, { days: 30, label: "Month" },

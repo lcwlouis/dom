@@ -69,10 +69,7 @@ _MONTHS = {
 # Month names that are a month on their own, wherever they stand. "may" (the modal) and the short forms ("mar",
 # "dec") are a month only next to a day or a year, where the date patterns below read them.
 _MONTH_WORDS = {name: number for name, number in _MONTHS.items() if len(name) > 4 or name == "june" or name == "july"}
-_ABBREV_MONTHS = frozenset(_MONTHS) - {
-    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
-    "december",
-}
+_ABBREV_MONTHS = frozenset(_MONTHS) - {"may", *_MONTH_WORDS}
 _MONTH = "(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + ")"
 _SCAN = re.compile(
     rf"(?P<iso>\b(?P<iy>\d{{4}})-(?P<im>\d{{1,2}})-(?P<id>\d{{1,2}})(?:[T ](?P<ih>\d{{1,2}}):(?P<imin>\d{{2}}))?)"
@@ -89,12 +86,12 @@ _SCAN = re.compile(
 )
 _APOSTROPHES = re.compile(r"['’]")
 
+# Frequency words that mostly deny: "Rarely eats breakfast" is not "Eats breakfast".
+_FREQUENCY = frozenset({"rarely", "barely", "hardly", "seldom", "scarcely"})
 _NEGATIONS = frozenset({
     "not", "no", "never", "nor", "neither", "without", "cannot", "dont", "doesnt", "didnt", "isnt", "arent", "wasnt",
     "werent", "cant", "couldnt", "wont", "wouldnt", "shouldnt", "havent", "hasnt", "hadnt",
-    # Frequency words that mostly deny: "Rarely eats breakfast" is not "Eats breakfast".
-    "rarely", "barely", "hardly", "seldom", "scarcely",
-})
+}) | _FREQUENCY
 # A change marker says the fact was true and no longer is (or is true only until a time). Two-word ones are given by
 # their first word and the word that must follow it.
 _CHANGES = frozenset({
@@ -108,7 +105,7 @@ _CHANGES = frozenset({
 # A wish is not the fact itself ("Wants to be a nurse" is not "Is a nurse"; "Wants to visit Japan" is not "Visited
 # Japan"): its own flag, so it differs from both a plain fact and a change. "want to" and "would love/like to" too.
 _WISHES = frozenset({"wish", "wishes", "wished", "hope", "hopes", "hoped", "hoping", "aspire", "aspires", "dreams"})
-_WISH_PAIRS = {"want": "to", "wants": "to", "wanted": "to", "would": ("love", "like")}
+_WISH_PAIRS = {"want": ("to",), "wants": ("to",), "wanted": ("to",), "would": ("love", "like")}
 # A predicate's simple past ("Lived in Berlin") is a change against its present ("Lives in Berlin"), unless it follows
 # "has" or "have" ("Has lived in Berlin since 2019" is still true).
 _PAST = frozenset({
@@ -233,8 +230,7 @@ class ClauseOrder:
 @dataclass(frozen=True)
 class Tokens:
     """A text's tokens (see the module doc). Each of `content`, `fixed` and `predicates` holds (token, flags) pairs,
-    where flags is "" or some of "n" (negated), "c" (changed, or a simple past), "x" (contrasted) and "w" (a wish).
-    `clauses` holds each clause's predicates."""
+    where flags is "" or some of "n" (negated), "c" (changed, or a simple past), "x" (contrasted) and "w" (a wish)."""
     content: frozenset[tuple[str, str]] = frozenset()
     fixed: frozenset[tuple[str, str]] = frozenset()
     predicates: frozenset[tuple[str, str]] = frozenset()
@@ -376,7 +372,6 @@ def _clauses(items: list[tuple[str, object]]) -> list[tuple[bool, list[tuple[str
 
 _PERFECT = frozenset({"has", "have", "ive", "weve", "theyve", "youve", "hes", "shes"})
 _PERFECT_BETWEEN = frozenset({"always", "long", "also", "just", "already", "ever", "recently", "mostly", "only"})
-_FREQUENCY = frozenset({"rarely", "barely", "hardly", "seldom", "scarcely"})
 
 
 def _perfect(lows: list[str], i: int, possessive: Sequence[bool] = ()) -> bool:
@@ -428,18 +423,15 @@ def tokens(text: str, *, wish: bool = False) -> Tokens:
                 markers.add(i)
             elif low in _CHANGE_PAIRS and i + 1 < len(lows) and lows[i + 1] == _CHANGE_PAIRS[low]:
                 markers.update((i, i + 1))
-        for i, low in enumerate(lows):
-            if low in _WISHES:
-                markers.add(i)
         wished = any(low in _WISHES for low in lows) or any(
-            low in _WISH_PAIRS and i + 1 < len(lows) and (lows[i + 1] == _WISH_PAIRS[low] if isinstance(
-                _WISH_PAIRS[low], str) else lows[i + 1] in _WISH_PAIRS[low]) for i, low in enumerate(lows))
+            low in _WISH_PAIRS and i + 1 < len(lows) and lows[i + 1] in _WISH_PAIRS[low] for i, low in enumerate(lows))
         # "was born" is a fixed fact, not a past one.
         past = any(low in _PAST and not _perfect(lows, i, [p for _, _, p in words])
                    and not (low in ("was", "were") and i + 1 < len(lows) and lows[i + 1] == "born")
                    for i, low in enumerate(lows))
         wished = wished or wish
-        changed = bool(markers - {i for i, low in enumerate(lows) if low in _WISHES}) or past
+        changed = bool(markers) or past
+        markers.update(i for i, low in enumerate(lows) if low in _WISHES)  # no token, but not a change either
         clause_predicates: set[str] = set()
         clause_sets.append(clause_predicates)
         order: list[str] = []
@@ -563,10 +555,9 @@ def _predicates_agree(fact: Tokens, line: Tokens) -> bool:
         # The line has the fact's predicates, and each of the fact's clauses finds a clause of the line that holds its
         # predicates and adds no negative one: "Hates working from home" isn't "Works from home", while "Loves dogs and
         # hates cats" still carries "Loves dogs", and "Works at Google and has a dog" carries itself.
-        wanted = frozenset(word for word, _ in fact.predicates)
-        return fact.predicates <= line.predicates and (not line.clauses or all(
+        return fact.predicates <= line.predicates and all(
             any(own <= clause and not (clause - own) & _NEGATIVE for clause in line.clauses)
-            for own in (fact.clauses or {wanted})))
+            for own in fact.clauses)
     one = fact.predicates or line.predicates
     return not any(word in _NEGATIVE for word, _ in one)
 
@@ -717,8 +708,6 @@ def _crossed(fact: Tokens, line: Tokens) -> bool:
     """Whether a line splits a fact unit across its own units and mixes a token from it with another unit's token
     or an extra date, time or number of the same kind ("Lives in Berlin and works in Munich" vs "Lives in Munich and
     works in Berlin", "Exams March to May 2027" vs "Exams March 2027, May 2026")."""
-    if not fact.units or not line.units:
-        return False
     exact = fact.names | line.names | fact.people | line.people
     all_fact = frozenset().union(*fact.units)
 

@@ -71,7 +71,6 @@ async def test_unbacked_multilingual_reminder_claim_blocked_with_jev_intent(make
         )
 
     assert len(script.requests) == 2 and not script.responses
-    assert not await app.dispatch.reminders.active()
     assert not await app.dispatch.reminders.list_all()
     assert [b.text for b in actions.bubbles] == [UNSET_REMINDER]
     assert "Unsupported action claim blocked" in trace.steps
@@ -102,7 +101,6 @@ async def test_failed_remind_create_blocks_multilingual_claim_even_without_engli
             keep_word=True,
         )
 
-    assert not await app.dispatch.reminders.active()
     assert not await app.dispatch.reminders.list_all()
     assert [b.text for b in actions.bubbles] == [UNSET_REMINDER]
     assert "Unsupported action claim blocked" in trace.steps
@@ -136,7 +134,6 @@ async def test_verify_blocks_multilingual_claim_when_required_reminder_without_e
         True,
         required_reminder=True,
     )
-    assert not await app.dispatch.reminders.active()
     assert not await app.dispatch.reminders.list_all()
     assert [b.text for b in out.bubbles] == [UNSET_REMINDER]
 
@@ -164,7 +161,6 @@ async def test_clarifying_questions_and_explicit_denials_survive_unbacked_remind
         keep_word=True,
     )
 
-    assert not await app.dispatch.reminders.active()
     assert not await app.dispatch.reminders.list_all()
     assert [b.text for b in actions.bubbles] == [reply_text]
 

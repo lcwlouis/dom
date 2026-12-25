@@ -123,9 +123,7 @@ def _save_switch(ctx: Context, values: Values) -> Changes:
     def mutate(document) -> None:
         for name in ("enabled", "day_usd", "run_usd"):
             if getattr(jobs, name) != getattr(ctx.config.jobs, name):
-                if "jobs" not in document:
-                    document["jobs"] = {}
-                document["jobs"][name] = getattr(jobs, name)
+                document.setdefault("jobs", {})[name] = getattr(jobs, name)
 
     return Changes(edit_config(ctx.home, mutate, expected=ctx.config))
 

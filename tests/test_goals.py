@@ -8,13 +8,10 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from dom.config import OpenersConfig
 from dom.goals import CATEGORIES, RHYTHMS, STATUSES, prompt_block
-from dom.models import StoredMessage
 from dom.owner_time import day_label
-from dom.presence import parse_habits
 from dom.tools import GOALS_TOOL, REMIND_TOOL, TurnCtx, enabled_tools
-from test_openers import Draw, NO_RESPONSE, always_try, record as opener_record
+from test_openers import NO_RESPONSE, always_try, record as opener_record
 from test_usage import deliver, online
 from test_web_api_memory_chats import JSON
 from tghelpers import FINAL, FRIEND, GROUP, OWNER, tg, turn_requests
@@ -321,7 +318,6 @@ async def test_a_move_onto_a_clock_change_keeps_the_reminder_and_says_why(make_a
 
 def test_dates_dom_reads_carry_their_weekday():
     from dom import goals
-    from dom.owner_time import day_label
     assert day_label("2026-12-21") == "Mon 21 Dec 2026"
     assert day_label("2026-12-10T21:30:00+08:00", clock=True, year=False) == "Thu 10 Dec, 21:30"
     goal = {"public_id": "g1", "text": "Market stall", "status": "active", "target_date": "2026-12-21"}
@@ -387,6 +383,10 @@ async def test_goals_privacy_filter_keeps_goals_out_of_groups_and_friends(make_a
     ):
         res = await GOALS_TOOL.handler({"action": "list"}, bad_ctx)
         assert res.startswith("error:") and secret_goal not in res
+
+    # A turn with no sender (Dom's own bubble or an event) in the owner's DM is still his.
+    no_sender = TurnCtx("owner_dm", OWNER, None, app.home, app.store, OWNER, app=app)
+    assert secret_goal in await GOALS_TOOL.handler({"action": "list"}, no_sender)
 
     # 3. prompt_block / turn_note returns empty string outside owner_dm
     active = await app.goals.active()

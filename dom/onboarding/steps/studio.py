@@ -7,22 +7,17 @@ section edits the same values later.
 
 from __future__ import annotations
 
-import getpass
-import sys
-import tomllib
-import warnings
-from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, get_args
 
 import tomlkit
 
-from dom.config import StudioConfig
+from dom.config import StudioConfig, load_config
 from dom.onboarding.engine import (
     Changes, Choice, Context, Field, SetupError, SetupStep, StepState, TestResult, Values,
     edit_config, validate_secret,
 )
-from dom.onboarding.notices import STUDIO_NOTE_TAILSCALE, TAILSCALE, ZDR_NOTICE, ZDR_RECOMMENDATION
+from dom.onboarding.notices import TAILSCALE, ZDR_NOTICE
 from dom.onboarding.steps.dashboard import on_listener
 from dom.web.services_settings import test_studio
 
@@ -52,8 +47,6 @@ def _apply_studio_path(
         raise ValueError("choose local, cloud or apis")
     if path == "cloud" and (not base_url or not (token or keep_token)):
         raise ValueError("a studio on a cloud GPU needs its address and its token")
-    from dom.config import load_config
-
     current = load_config(home)
     todo: list[str] = []
 
@@ -83,84 +76,6 @@ def _apply_studio_path(
         keys[MEDIA_KEY] = media_key
     changed = edit_config(home, mutate, secrets=keys, expected=expected or current)
     return changed, todo
-
-
-def apply_studio_path(home: Path, path: StudioPath, *, base_url: str = "", token: str | None = None) -> list[str]:
-    _, todo = _apply_studio_path(home, path, base_url=base_url, token=token)
-    return todo
-
-
-def _current_studio(home: Path) -> str:
-    """A one-line summary of studio settings already in config.toml, or "" when there are none to replace."""
-    try:
-        studio = tomllib.loads((home / "config.toml").read_text()).get("studio") or {}
-    except (OSError, tomllib.TOMLDecodeError):
-        return ""
-    if not isinstance(studio, dict) or not (studio.get("enabled") or studio.get("base_url")):
-        return ""
-    return f"enabled={bool(studio.get('enabled'))}, address={studio.get('base_url') or 'none'}"
-
-
-def run_setup(
-    home: Path, *, ask: Callable[[str], str] | None = None, ask_secret: Callable[[str], str] | None = None,
-    say: Callable[[str], None] = print, path: StudioPath | None = None, base_url: str = "",
-) -> int:
-    """Ask where the studio runs and write it through the shared STUDIO step."""
-    from dom.config import load_config
-
-    ask = ask or input
-    injected_secret_prompt = ask_secret is not None
-    ask_secret = ask_secret or getpass.getpass
-    say(ZDR_RECOMMENDATION + "\n")
-    if path is None:
-        say(
-            "Where does the media studio (voice notes, round videos, photos) run?\n"
-            "  1) On this machine\n  2) On a rented cloud GPU\n  3) Nowhere: external APIs only\n"
-        )
-        path = {"1": "local", "2": "cloud", "3": "apis"}.get(ask("Choose 1, 2 or 3 [3]: ").strip() or "3")
-        if path is None:
-            say("Choose 1, 2 or 3.")
-            return 1
-    values: Values = {"path": path}
-    if path == "cloud":
-        say(STUDIO_NOTE_TAILSCALE)
-    if path != "apis":
-        values["url"] = base_url or ask(f"Studio address [{LOCAL_URL if path == 'local' else 'required'}]: ").strip()
-        if path == "local" and not values["url"]:
-            values["url"] = LOCAL_URL
-        if injected_secret_prompt or sys.stdin.isatty():
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error", getpass.GetPassWarning)
-                    token = ask_secret("Studio token (hidden; leave empty to add it to .env yourself): ").strip()
-            except (getpass.GetPassWarning, EOFError):
-                say("A hidden terminal prompt is unavailable. Run the studio module from a terminal.")
-                return 1
-            if token:
-                values["token"] = token
-        elif path == "cloud":
-            say("The cloud studio needs its token. Run the studio module from a terminal.")
-            return 1
-    current = _current_studio(home)
-    if current and ask(f"This replaces your current studio settings ({current}). Continue? [y/N]: ").strip().lower() not in ("y", "yes"):
-        say("Left the studio settings as they were.")
-        return 0
-    try:
-        ctx = Context(home, load_config(home), lambda _p: None)
-        changes = STUDIO.apply(ctx, values)
-    except (OSError, ValueError) as exc:
-        if path == "cloud" and not values.get("token"):
-            detail = "a studio on a cloud GPU needs its address and its token"
-        elif isinstance(exc, SetupError):
-            detail = str(exc)
-        else:
-            detail = "check the studio address, token and home permissions"
-        say(f"Setup stopped: {detail}")
-        return 1
-    say(f"Saved the {path} studio path to {home / 'config.toml'} (the previous file is config.toml.bak).")
-    if changes.detail:
-        say(f"Next: {changes.detail}")
-    return 0
 
 
 def _studio_fields(ctx: Context, values: Values) -> list[Field]:

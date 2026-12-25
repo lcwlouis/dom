@@ -4,7 +4,6 @@
   import type { HTMLFormAttributes } from "svelte/elements";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import * as Card from "$lib/components/ui/card";
-  import { cn } from "$lib/utils.js";
 
   // One settings panel in the shape every card on Settings shares: a header (title, its (i), a line on what it does,
   // and the section's glyph tile), the fields, and an action bar at the bottom for Save and its status. With `form`
@@ -18,7 +17,6 @@
     form,
     children,
     footer,
-    class: className,
   }: {
     id: string;
     title: string;
@@ -28,7 +26,6 @@
     form?: HTMLFormAttributes;
     children: Snippet;
     footer?: Snippet;
-    class?: string;
   } = $props();
 </script>
 
@@ -54,7 +51,7 @@
 {/snippet}
 
 <MobileSetting {title} icon={Icon}>
-<Card.Root role="region" aria-labelledby={`${id}-title`} class={cn("min-w-0", className)}>
+<Card.Root role="region" aria-labelledby={`${id}-title`} class="min-w-0">
   {#if form}
     <form class="contents" {...form}>{@render body()}</form>
   {:else}

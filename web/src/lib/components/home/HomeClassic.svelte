@@ -315,7 +315,7 @@
       </Card.Content>
     </Card.Root>
 
-    {#if home.for_you}<ForYou data={home.for_you} onchange={load} />{/if}
+    {#if home.for_you}<ForYou data={home.for_you} />{/if}
     <Goals />
 
     <Card.Root class="lg:col-span-2" aria-labelledby="recent-title">

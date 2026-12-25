@@ -83,12 +83,11 @@ def _page(text: str, limit: int, part: object, how: str) -> str:
         part = int(part)
     if not isinstance(part, int) or isinstance(part, bool) or not 1 <= part <= len(pieces):
         return f"error: part must be a number from 1 to {len(pieces)}"
-    number = part
-    start = sum(len(piece) for piece in pieces[:number - 1])
-    end = start + len(pieces[number - 1])
-    footer = f"[truncated: part {number} of {len(pieces)}, characters {start + 1}-{end} of {len(text)}"
-    footer += f"; {how} with part {number + 1} for the rest]" if number < len(pieces) else "]"
-    piece = pieces[number - 1]  # kept whole, blank lines included, so the character range is exact
+    start = sum(len(piece) for piece in pieces[:part - 1])
+    end = start + len(pieces[part - 1])
+    footer = f"[truncated: part {part} of {len(pieces)}, characters {start + 1}-{end} of {len(text)}"
+    footer += f"; {how} with part {part + 1} for the rest]" if part < len(pieces) else "]"
+    piece = pieces[part - 1]  # kept whole, blank lines included, so the character range is exact
     return f"{piece}{'' if piece.endswith(chr(10)) else chr(10)}{footer}"
 
 

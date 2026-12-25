@@ -78,7 +78,6 @@ ENV: dict[str, dict[str, str]] = {
     "claude": {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"},
     "codex": {"CODEX_CONFIG": json.dumps(CODEX_CONFIG)},
 }
-LABELS = SUBSCRIPTION_LABELS
 
 NOTE = (
     "You are building in the project at {root} (its name is {name}), a git repo. Work only in that folder. Its "
@@ -398,7 +397,7 @@ async def drive(
     group is gone however this ends."""
     result = Result()
     updates: asyncio.Queue[dict] = asyncio.Queue()
-    label = LABELS[settings.agent]
+    label = SUBSCRIPTION_LABELS[settings.agent]
     started = monotonic()
     last: tuple | None = None
     repeats = 0

@@ -558,17 +558,31 @@ OFF = {"type": "choice", "choice": "off", "confidence": 0.9}
     ("group", {"type": "choice", "choice": "deep", "confidence": 0.95}, "low", "group_cap"),
 ])
 async def test_a_dispatched_turn_runs_at_the_level_jev_picked(make_app, chat, answer, sent, floor):
+    from aiogram.types import PhotoSize
+    from tghelpers import GROUP, OWNER
+
+    chat_id = GROUP if chat == "group" else OWNER
+    extra = {"text": None, "photo": [PhotoSize(file_id="f", file_unique_id="u", width=1, height=1)]} if chat == "photo" else {}
+    sender = {} if chat == "group" else {"sender": OWNER}
+    requests, traces = await _dispatch_turn(make_app, chat_id, answer, **sender, **extra)
+    assert requests and {request.get("reasoning_effort") for request in requests} == {sent}
+    events = [event for trace in traces for event in trace.events if event["type"] == "effort"]
+    assert len(events) == 1 and events[0]["floor"] == floor
+    calls = [call for trace in traces for call in trace.model_calls if call.kind == "chat"]
+    assert calls and all(call.effort == sent and call.level == events[0]["level"] for call in calls)
+
+
+async def _dispatch_turn(make_app, chat_id, answer, *, probe=True, **message):
+    """One message through the dispatcher on the auto level: the turn's requests and traces."""
     from dom.dispatch import Dispatcher
     from dom.presence import Presence, parse_habits
     from dom.telegram.handlers import handle_message
-    from tghelpers import GROUP, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg, turn_requests
+    from tghelpers import Clock, FixedRandom, drain_dispatch, no_sleep, tg, turn_requests
 
-    from aiogram.types import PhotoSize
-
-    chat_id = GROUP if chat == "group" else OWNER
     app = make_app()
     app.client.endpoint = app.client.endpoint.model_copy(update={"reasoning_effort": "auto"})
-    await model_lists.remember_probe(app.store, "https://llm.test/v1", "m", ("none", "low", "high"))
+    if probe:
+        await model_lists.remember_probe(app.store, "https://llm.test/v1", "m", ("none", "low", "high"))
     clock = Clock()
     presence = Presence(app.store, app.dispatch.presence.tz, FixedRandom(), clock)
     app.dispatch = Dispatcher(app, presence, EffortJev(answer), no_sleep, clock)
@@ -577,43 +591,18 @@ async def test_a_dispatched_turn_runs_at_the_level_jev_picked(make_app, chat, an
     traces = []
     turn_log.set_sink(traces.append)
     try:
-        extra = {"text": None, "photo": [PhotoSize(file_id="f", file_unique_id="u", width=1, height=1)]} if chat == "photo" else {}
-        await handle_message(app, tg(msg_id=1, chat_id=chat_id, **({} if chat == "group" else {"sender": OWNER}), **extra))
+        await handle_message(app, tg(msg_id=1, chat_id=chat_id, **message))
         await drain_dispatch(app.dispatch)
     finally:
         turn_log.set_sink(None)
-    requests = turn_requests(app)
-    assert requests and {request.get("reasoning_effort") for request in requests} == {sent}
-    events = [event for trace in traces for event in trace.events if event["type"] == "effort"]
-    assert len(events) == 1 and events[0]["floor"] == floor
-    calls = [call for trace in traces for call in trace.model_calls if call.kind == "chat"]
-    assert calls and all(call.effort == sent and call.level == events[0]["level"] for call in calls)
+    return turn_requests(app), traces
 
 
 async def _dispatch_owner_turn(make_app, probe=True):
-    from dom.dispatch import Dispatcher
-    from dom.presence import Presence, parse_habits
-    from dom.telegram.handlers import handle_message
-    from tghelpers import OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg, turn_requests
+    from tghelpers import OWNER
 
-    app = make_app()
-    app.client.endpoint = app.client.endpoint.model_copy(update={"reasoning_effort": "auto"})
-    if probe:
-        await model_lists.remember_probe(app.store, "https://llm.test/v1", "m", ("none", "low", "high"))
-    clock = Clock()
-    presence = Presence(app.store, app.dispatch.presence.tz, FixedRandom(), clock)
-    app.dispatch = Dispatcher(app, presence, EffortJev(OFF), no_sleep, clock)
-    await app.store.set_chat_auth_status(OWNER, "approved")
-    await app.dispatch.presence.go_online(OWNER, parse_habits(""))
-    traces = []
-    turn_log.set_sink(traces.append)
-    try:
-        await handle_message(app, tg(msg_id=1, chat_id=OWNER, sender=OWNER))
-        await drain_dispatch(app.dispatch)
-    finally:
-        turn_log.set_sink(None)
-    events = [event for trace in traces for event in trace.events if event["type"] == "effort"]
-    return turn_requests(app), events
+    requests, traces = await _dispatch_turn(make_app, OWNER, OFF, probe=probe, sender=OWNER)
+    return requests, [event for trace in traces for event in trace.events if event["type"] == "effort"]
 
 
 async def test_a_turn_on_an_unknown_model_logs_unknown_model_and_sends_nothing(make_app):

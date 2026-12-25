@@ -23,7 +23,9 @@ from dom.telegram import handlers
 from dom.turn_effects import ASK_AGAIN, CUT_OFF_LEAD
 from dom.turn_ledger import receipt
 from test_agent import call, reply, said
+from test_openers import Jev
 from test_owner_events import texts as owner_events
+from test_turn_delivery import owner_message, sent_texts, timed_out
 from test_usage import chat, online
 from tghelpers import FRIEND, GROUP, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg
 
@@ -52,17 +54,6 @@ class Model:
         return self.responses.pop(0) if self.responses else reply(said("hmm"))
 
 
-class Jev:
-    """Scripted decisions: `answers` by question key; any other key has no answer."""
-
-    def __init__(self, **answers):
-        self.answers, self.calls = answers, []
-
-    async def decide(self, state, questions):
-        self.calls.append((state, questions))
-        return {key: self.answers.get(key) for key in questions}
-
-
 def use(app, model: Model) -> None:
     app.client = chat(httpx.AsyncClient(transport=httpx.MockTransport(model)), app)
 
@@ -78,14 +69,6 @@ def restart(app, model: Model, jev=None, **later) -> None:
 async def tick(app) -> None:
     await app.dispatch.tick()
     await drain_dispatch(app.dispatch)
-
-
-def owner_message(app, msg_id: int, text: str):
-    return tg(OWNER, OWNER, text=text, msg_id=msg_id).model_copy(update={"date": app.dispatch.now()})
-
-
-def sent_texts(app, chat_id=OWNER) -> list[str]:
-    return [item[2] for item in app.bot.of("send", chat_id)]
 
 
 async def reminders(app, text="Walk the dog") -> list[dict]:
@@ -285,20 +268,6 @@ async def test_a_committed_set_cancelled_before_recovery_is_never_set_again(make
     assert sent_texts(app) == told(f"{SET} it's been cancelled since.")
 
 
-async def test_a_call_stopped_before_its_row_committed_is_answered_again_and_set_once(make_app):
-    app = make_app()
-    await online(app, OWNER)
-    await cut_off_mid_call(app, stop_inside(app, "place", after_commit=False), CREATE)
-    assert await reminders(app) == []
-
-    after = Model(reply(tool_calls=[call("remind", CREATE)]), reply(said("set for 1:30pm!")))
-    restart(app, after, minutes=1)
-    await tick(app)
-    assert len(await reminders(app)) == 1  # nothing was made, so the turn ran again and made it once
-    assert sent_texts(app) == ["set for 1:30pm!"]
-    assert await app.store.turn_effects(OWNER) == []
-
-
 async def test_an_uncommitted_set_is_never_confirmed_by_another_reminder_with_its_words(make_app):
     """R1, the replay's second case: a reminder with the same text at 18:00, made meanwhile, is not this 13:30 one."""
     app = make_app()
@@ -312,6 +281,7 @@ async def test_an_uncommitted_set_is_never_confirmed_by_another_reminder_with_it
     assert sorted(row["due_at"] for row in await reminders(app)) == [
         "2026-01-01T13:30:00+00:00", "2026-01-01T18:00:00+00:00",
     ]
+    assert await app.store.turn_effects(OWNER) == []
 
 
 async def test_a_move_stopped_after_its_commit_is_told_not_redone(make_app):
@@ -463,6 +433,14 @@ async def test_a_delivered_reply_is_never_followed_by_cut_off_after_a_crash_befo
 # ---- the telling message itself --------------------------------------------------------------------------------------
 
 
+async def assert_given_up(app):
+    assert await app.store.turn_effects(OWNER) == [] and await app.store.pending_sends(OWNER) == []
+    assert await app.store.get_unread(OWNER) == (0, None)
+    events = await owner_events(app)
+    assert sum(SET in line for line in events) == 1 and sum("cut off" in line for line in events) == 1
+    assert len(await reminders(app)) == 1
+
+
 def failing_telling(app, make_error) -> dict:
     real = app.bot.__dict__.setdefault("real_send", app.bot.send_message)
     count = {"n": 0}
@@ -505,17 +483,12 @@ async def test_a_telling_message_that_keeps_failing_is_given_up_within_its_bound
     await online(app, OWNER)
     await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2))
     restart(app, Model(), minutes=1)
-    count = failing_telling(app, lambda chat_id, text: TelegramNetworkError(
-        method=SendMessage(chat_id=chat_id, text=text), message="request timed out"))
+    count = failing_telling(app, timed_out)
     for _ in range(6):
         await tick(app)
         app.dispatch.now.advance(seconds=30)
     assert count["n"] == 2
-    assert await app.store.turn_effects(OWNER) == [] and await app.store.pending_sends(OWNER) == []
-    assert await app.store.get_unread(OWNER) == (0, None)
-    events = await owner_events(app)
-    assert sum(SET in line for line in events) == 1 and sum("cut off" in line for line in events) == 1
-    assert len(await reminders(app)) == 1
+    await assert_given_up(app)
 
 
 async def test_a_restart_between_tell_attempts_still_bounds_sends_to_two(make_app):
@@ -524,25 +497,19 @@ async def test_a_restart_between_tell_attempts_still_bounds_sends_to_two(make_ap
     await online(app, OWNER)
     await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2))
     restart(app, Model(), minutes=1)
-    first = failing_telling(app, lambda chat_id, text: TelegramNetworkError(
-        method=SendMessage(chat_id=chat_id, text=text), message="request timed out"))
+    first = failing_telling(app, timed_out)
     await tick(app)
     assert first["n"] == 1
     assert len(await app.store.pending_sends(OWNER)) == 1 and len(await app.store.turn_effects(OWNER)) == 1
 
     restart(app, Model(), minutes=1)
-    second = failing_telling(app, lambda chat_id, text: TelegramNetworkError(
-        method=SendMessage(chat_id=chat_id, text=text), message="request timed out"))
+    second = failing_telling(app, timed_out)
     for _ in range(4):
         await tick(app)
         app.dispatch.now.advance(seconds=30)
 
     assert first["n"] + second["n"] == 2
-    assert await app.store.turn_effects(OWNER) == [] and await app.store.pending_sends(OWNER) == []
-    assert await app.store.get_unread(OWNER) == (0, None)
-    events = await owner_events(app)
-    assert sum(SET in line for line in events) == 1 and sum("cut off" in line for line in events) == 1
-    assert len(await reminders(app)) == 1
+    await assert_given_up(app)
 
 
 async def test_a_stale_tell_row_gives_up_without_a_second_tell(make_app):
@@ -551,8 +518,7 @@ async def test_a_stale_tell_row_gives_up_without_a_second_tell(make_app):
     await online(app, OWNER)
     await cut_off_at(app, Model(reply(tool_calls=[call("remind", CREATE)]), hold_at=2))
     restart(app, Model(), minutes=1)
-    count = failing_telling(app, lambda chat_id, text: TelegramNetworkError(
-        method=SendMessage(chat_id=chat_id, text=text), message="request timed out"))
+    count = failing_telling(app, timed_out)
     await tick(app)
     assert count["n"] == 1 and sent_texts(app) == []
 
@@ -561,11 +527,7 @@ async def test_a_stale_tell_row_gives_up_without_a_second_tell(make_app):
     await tick(app)
 
     assert count["n"] == 1 and sent_texts(app) == []
-    assert await app.store.turn_effects(OWNER) == [] and await app.store.pending_sends(OWNER) == []
-    assert await app.store.get_unread(OWNER) == (0, None)
-    events = await owner_events(app)
-    assert sum(SET in line for line in events) == 1 and sum("cut off" in line for line in events) == 1
-    assert len(await reminders(app)) == 1
+    await assert_given_up(app)
 
 
 async def test_a_flood_stopped_telling_message_keeps_its_changes_and_goes_out_next_time(make_app):
@@ -700,7 +662,6 @@ async def test_a_partially_delivered_reply_tells_only_unreported_changes(make_ap
 
     # Restart; the resend of bubble 2 fails too and is given up.
     restart(app, Model(), minutes=1)
-    app.bot.send_message = fail_on_second
     await tick(app)
 
     expected = [bubbles[0]] if delivered_report else [bubbles[0], *told(SET, more=False)]

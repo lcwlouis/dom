@@ -39,8 +39,7 @@
   const matchedPreset = $derived(settings.provider_presets.find((item) =>
     item.kind === kind && item.type === type && (item.base_url ? item.base_url === baseUrl.trim().replace(/\/+$/, "") : true)));
   const presetLabel = $derived(matchedPreset?.name ?? (baseUrl.trim() ? "Custom" : "Choose a provider"));
-  const suggestedModel = $derived(settings.provider_presets.find((item) =>
-    item.base_url === baseUrl.trim().replace(/\/+$/, "") && item.kind === kind && item.type === type)?.model);
+  const suggestedModel = $derived(matchedPreset?.model);
   // A media provider's address is fixed by its service: the studio backups call it.
   const fixedUrl = $derived(type === "media" ? (KIND_INFO[kind].url.media ?? "") : "");
   let saving = $state(false);

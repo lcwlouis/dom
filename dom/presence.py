@@ -133,25 +133,19 @@ class Presence:
     async def state(self, chat_id, habits: Habits) -> tuple[State, datetime | None]:
         now = self.now()
         row = await self.store.get_presence(chat_id)
-        online = _deadline(row["online_until"])
-        sleep = _deadline(row["sleep_until"])
-        offline = _deadline(row["offline_until"])
-
-        # A matching sleep deadline on a non-sleeping row marks an owner wake.
-        if online and online > now and sleep == online and not row["is_sleeping"]:
-            return "online", online
-        sleep_end = sleep if row["is_sleeping"] and sleep and sleep > now else self._sleep_end(now, habits)
-        if sleep_end:
-            if not row["is_sleeping"] or sleep != sleep_end:
+        state, until = self._classify(row, habits, now)
+        if state == "online":
+            return state, until
+        online, offline = _deadline(row["online_until"]), _deadline(row["offline_until"])
+        if state == "asleep":
+            if not row["is_sleeping"] or _deadline(row["sleep_until"]) != until:
                 await self.store.set_presence(
-                    chat_id, observed_at=now, is_sleeping=True, sleep_until=sleep_end.isoformat(),
+                    chat_id, observed_at=now, is_sleeping=True, sleep_until=until.isoformat(),
                     is_offline=False, offline_until=None, online_until=None,
                 )
                 if online:
                     self._session_ended(chat_id)
-            return "asleep", sleep_end
-        if online and online > now:
-            return "online", online
+            return state, until
         if online:
             offline = await self._go_offline(chat_id, habits, online)
         elif not row["is_offline"] or row["is_sleeping"]:
@@ -162,16 +156,24 @@ class Presence:
         """What `state` would report for this presence row, without writing anything. The deadline is
         None when no future one is stored."""
         now = self.now()
-        online, sleep, offline = _deadline(row["online_until"]), _deadline(row["sleep_until"]), _deadline(row["offline_until"])
+        state, until = self._classify(row, habits, now)
+        if state != "offline":
+            return state, until
+        offline = _deadline(row["offline_until"])
+        return state, offline if offline and offline > now else None
+
+    def _classify(self, row: dict, habits: Habits, now: datetime) -> tuple[State, datetime | None]:
+        """What a presence row says at `now`, for `state` and `peek`: online or asleep with the deadline, else offline
+        (with none: each caller reads the stored offline deadline its own way)."""
+        online, sleep = _deadline(row["online_until"]), _deadline(row["sleep_until"])
         online = online if online and online > now else None
-        if online and sleep == online and not row["is_sleeping"]:  # an owner wake
+        # A matching sleep deadline on a non-sleeping row marks an owner wake.
+        if online and sleep == online and not row["is_sleeping"]:
             return "online", online
         sleep_end = sleep if row["is_sleeping"] and sleep and sleep > now else self._sleep_end(now, habits)
         if sleep_end:
             return "asleep", sleep_end
-        if online:
-            return "online", online
-        return "offline", offline if offline and offline > now else None
+        return ("online", online) if online else ("offline", None)
 
     async def is_online(self, chat_id, habits: Habits) -> bool:
         """Whether `state` would say online, without writing anything (safe outside the turn lock)."""

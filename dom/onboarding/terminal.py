@@ -22,7 +22,7 @@ import httpx
 from dom import doctor, service
 from dom.config import _read_dotenv, load_config
 from dom.onboarding.engine import (
-    Context, Field, Notice, SetupError, Step, Values, answered_steps, mark_answered, safe_text, validate_secret,
+    Context, Field, Notice, SetupError, SetupStep, Values, answered_steps, mark_answered, safe_text, validate_secret,
 )
 from dom.onboarding.modules import FIRST_RUN_STEPS, REGISTRY, module_status
 from dom.onboarding.notices import TAILSCALE, ZDR_NOTICE
@@ -132,7 +132,7 @@ class Terminal:
                 return None
         return answer or item.default or ""
 
-    def step(self, ctx: Context, step: Step, presets: Values | None = None, *, targeted: bool = False) -> None:
+    def step(self, ctx: Context, step: SetupStep, presets: Values | None = None, *, targeted: bool = False) -> None:
         """Ask a step's questions and save it, asking again after an answer that doesn't pass."""
         self.say(f"\n{step.title}")
         if step.id == "google.client":
@@ -166,7 +166,7 @@ class Terminal:
             ctx = ctx.refresh()
 
     def attempt(
-        self, ctx: Context, step: Step, presets: Values | None, *, targeted: bool, again: bool, retried: bool = False,
+        self, ctx: Context, step: SetupStep, presets: Values | None, *, targeted: bool, again: bool, retried: bool = False,
     ) -> None:
         self.exported = []
         values = self.values = dict(presets or {})
@@ -222,11 +222,11 @@ class Terminal:
         if changes.detail:
             self.say(changes.detail)
 
-    def settled(self, ctx: Context, step: Step) -> bool:
+    def settled(self, ctx: Context, step: SetupStep) -> bool:
         """Show a step that is already set (its status, from a check where one can run) instead of asking it again.
         False when it isn't set, or its check now fails: it is asked as usual."""
         state = step.current(ctx)
-        if not (step.id in answered_steps(ctx.home) or state.configured and not getattr(step, "defaulted", False)):
+        if not (step.id in answered_steps(ctx.home) or state.configured and not step.defaulted):
             return False
         result = asyncio.run(step.test(ctx, {}, offline=self.offline))
         if result.status == "fail":
@@ -239,7 +239,7 @@ class Terminal:
         self.say(f"{step.title}: already set{f'. {detail}' if detail else ''}")
         return True
 
-    def change(self, ctx: Context, steps: tuple[Step, ...]) -> Context:
+    def change(self, ctx: Context, steps: tuple[SetupStep, ...]) -> Context:
         """One question after a re-run showed what is set: change anything? Then which part, until the answer is no."""
         askable = [step for step in steps if step.fields(ctx)]
         while self.prompt("Change anything? [y/N] ").lower() in YES:
@@ -260,12 +260,10 @@ class Terminal:
         return ctx
 
     def summary(self, ctx: Context) -> str:
-        modules = {m.id for m in REGISTRY.values() if not m.platforms or ctx.platform in m.platforms}
-        checks = doctor.collect(ctx.home, modules=modules)
-        labels = {"unavailable": "Unavailable here", "attention": "Needs attention", "done": "Set up", "not_set_up": "Not set up"}
+        checks = doctor.collect(ctx.home, modules=set(REGISTRY))
+        labels = {"attention": "Needs attention", "done": "Set up", "not_set_up": "Not set up"}
         for module in REGISTRY.values():
-            if (status := module_status(module, ctx, checks)) != "hidden":
-                self.say(f"  {module.title}: {labels[status]}")
+            self.say(f"  {module.title}: {labels[module_status(module, ctx, checks)]}")
         if not self.tty:
             return ""
         choices = ", ".join(module.id for module in REGISTRY.values() if module.steps)

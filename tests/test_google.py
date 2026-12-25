@@ -21,7 +21,7 @@ from aiogram.types import CallbackQuery, User
 
 from dom.config import WebConfig, set_dotenv
 from dom.google import (
-    BASE_SCOPES, CALENDAR_API, CALLBACK_PATH, GMAIL_API, GRANT_LOG_PATHS, REVOKE_URL, SCOPE_APP_CALENDAR, SCOPE_CALENDAR, SCOPE_GMAIL_COMPOSE, SCOPE_GMAIL_READ, SCOPE_OPENID, SCOPES,
+    BASE_SCOPES, CALENDAR_API, CALLBACK_PATH, GRANT_LOG_PATHS, REVOKE_URL, SCOPE_APP_CALENDAR, SCOPE_CALENDAR, SCOPE_GMAIL_COMPOSE, SCOPE_GMAIL_READ, SCOPE_OPENID, SCOPES,
     SWITCHES, TOKEN_URL, GoogleError, GoogleIntegration, GoogleSlow,
 )
 from dom.google_tools import CALENDAR_COLORS, NAME_CHECK_SECONDS, _calendar, _gmail, offered
@@ -248,21 +248,25 @@ def setup(make_app):
         app.google = GoogleIntegration(app, client=httpx.AsyncClient(transport=httpx.MockTransport(fake.handle)))
         web = create_app(app, Auth(app.config))
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url="http://127.0.0.1:8080")
-        built.append(client)
         return app, fake, client
 
-    built: list[httpx.AsyncClient] = []
-    yield build
+    return build
 
 
-async def connect(app, fake, client) -> None:
+async def start_connect(fake, client) -> tuple[str, str]:
+    """Press Connect: the state and browser binding to call back with. `fake` (if any) learns the PKCE challenge."""
     started = await client.post("/api/integrations/google/connect", headers=HEADERS, json={})
     assert started.status_code == 200
     query = parse_qs(urlsplit(started.json()["url"]).query)
-    fake.challenge = query["code_challenge"][0]
-    binding = started.headers["set-cookie"].split("dom_google_binding=")[1].split(";")[0]
+    if fake is not None:
+        fake.challenge = query["code_challenge"][0]
+    return query["state"][0], started.headers["set-cookie"].split("dom_google_binding=")[1].split(";")[0]
+
+
+async def connect(app, fake, client) -> None:
+    state, binding = await start_connect(fake, client)
     done = await client.get(  # Google's redirect: a browser navigation, so no token header, only the cookie
-        CALLBACK_PATH, params={"state": query["state"][0], "code": CODE}, headers={"Cookie": f"dom_google_binding={binding}"},
+        CALLBACK_PATH, params={"state": state, "code": CODE}, headers={"Cookie": f"dom_google_binding={binding}"},
     )
     assert done.status_code == 303 and done.headers["location"] == "/app/system?google=connected", done.headers
 
@@ -303,11 +307,16 @@ def callback(data: str) -> CallbackQuery:
     return CallbackQuery(id="cb", chat_instance="i", data=data, from_user=User(id=OWNER, is_bot=False, first_name="O"), message=tg(OWNER, OWNER))
 
 
-async def pending(app) -> dict:
+async def pending_rows(app, count: int = 1) -> list[dict]:
+    """The waiting cards, once there are at least `count`."""
     async with asyncio.timeout(2):
-        while not (rows := await app.desktop_permissions.pending_requests()):
+        while len(rows := await app.desktop_permissions.pending_requests()) < count:
             await asyncio.sleep(0.005)
-    return rows[0]
+    return rows
+
+
+async def pending(app) -> dict:
+    return (await pending_rows(app))[0]
 
 
 async def settle(app) -> None:
@@ -357,26 +366,21 @@ async def test_callback_refuses_wrong_replayed_expired_unbound_and_unauthenticat
     app, fake, client = setup()
     auth: dict[str, str] = {}  # a real navigation carries no token header
 
-    async def start():
-        started = await client.post("/api/integrations/google/connect", headers=HEADERS, json={})
-        state = parse_qs(urlsplit(started.json()["url"]).query)["state"][0]
-        return state, started.headers["set-cookie"].split("dom_google_binding=")[1].split(";")[0]
-
     async def call(state, binding, **extra):
         cookie = {"Cookie": f"dom_google_binding={binding}"} if binding else {}
         return await client.get(CALLBACK_PATH, params={"state": state, "code": CODE}, headers={**auth, **cookie, **extra})
 
-    state, binding = await start()
+    state, binding = await start_connect(None, client)
     assert (await call("not-the-state", binding)).headers["location"].endswith("google=invalid")
     assert (await call(state, "someone-elses-binding")).headers["location"].endswith("google=invalid")  # changes nothing
-    state, binding = await start()
+    state, binding = await start_connect(None, client)
     assert (await call(state, None)).headers["location"].endswith("google=invalid")  # no cookie
-    state, binding = await start()
+    state, binding = await start_connect(None, client)
     now = app.google.clock()
     app.google.clock = lambda: now + 601  # past the ten minutes
     assert (await call(state, binding)).headers["location"].endswith("google=invalid")
     app.google.clock = lambda: now
-    state, binding = await start()
+    state, binding = await start_connect(None, client)
     assert (await call(state, binding, **{"Sec-Fetch-Mode": "no-cors"})).status_code == 403  # an image or fetch, not a navigation
     # Only this one GET path skips the token check: nothing else on the dashboard, and no other method, does.
     assert (await client.post(CALLBACK_PATH, params={"state": state}, headers={"Cookie": f"dom_google_binding={binding}"})).status_code == 403
@@ -400,9 +404,7 @@ async def test_connect_needs_credentials_and_public_url(setup, make_app):
 
 async def test_denied_consent_records_a_safe_reason(setup):
     app, fake, client = setup()
-    started = await client.post("/api/integrations/google/connect", headers=HEADERS, json={})
-    state = parse_qs(urlsplit(started.json()["url"]).query)["state"][0]
-    binding = started.headers["set-cookie"].split("dom_google_binding=")[1].split(";")[0]
+    state, binding = await start_connect(None, client)
     done = await client.get(CALLBACK_PATH, params={"state": state, "error": "access_denied"}, headers={
         "Authorization": HEADERS["Authorization"], "Cookie": f"dom_google_binding={binding}"})
     assert done.headers["location"].endswith("google=failed")
@@ -1013,9 +1015,7 @@ async def test_b1_a_switch_turned_off_cancels_what_is_waiting_and_a_late_tap_doe
     old_card = app.bot.of("send", OWNER)[-1]
     old_tap = next(b.callback_data for r in old_card[3]["reply_markup"].inline_keyboard for b in r if b.callback_data and ":once:" in b.callback_data)
     await _gmail({"action": "draft", "to": ["pat@example.org"], "subject": "Hi", "body": "hello"}, owner_ctx(app))
-    async with asyncio.timeout(2):
-        while len(await app.desktop_permissions.pending_requests()) < 2:
-            await asyncio.sleep(0.005)
+    await pending_rows(app, 2)
     await app.google.set_switch("calendar_write", False)  # only the calendar's card is cancelled
     left = await app.desktop_permissions.pending_requests()
     assert [row["action"] for row in left] == ["gmail_draft"]
@@ -1150,18 +1150,15 @@ async def test_s1_a_calendar_insert_carries_its_own_id_so_a_repeat_makes_no_seco
     assert next(iter(made)) in out
 
 
-async def test_s2_a_refresh_in_flight_cannot_overwrite_or_delete_another_connection(setup):
-    app, fake, client = await ready(setup, "calendar_read")
+async def test_s2_a_refresh_in_flight_cannot_undo_a_disconnect(setup):
+    app, fake, _ = await ready(setup, "calendar_read")
     gate, entered = asyncio.Event(), asyncio.Event()
-    mode = {"answer": "ok"}
 
     async def slow_refresh(request):
         body = {key: values[0] for key, values in parse_qs(request.content.decode()).items()} if str(request.url) == TOKEN_URL else {}
         if body.get("grant_type") == "refresh_token":
             entered.set()
             await gate.wait()
-            if mode["answer"] == "revoked":
-                return httpx.Response(400, json={"error": "invalid_grant"})
             return httpx.Response(200, json={"access_token": "ya29.staleaccount", "expires_in": 3599})
         return fake(request)
 
@@ -1170,7 +1167,6 @@ async def test_s2_a_refresh_in_flight_cannot_overwrite_or_delete_another_connect
     app.google.wall = lambda: now + 7200
     first = asyncio.create_task(app.google.call("GET", f"{CALENDAR_API}/calendars/primary/events"))
     await entered.wait()
-    old = await app.google.connection_id()
     await app.google.disconnect()
     gate.set()
     with pytest.raises(GoogleError):
@@ -1178,15 +1174,12 @@ async def test_s2_a_refresh_in_flight_cannot_overwrite_or_delete_another_connect
     assert await app.store.get_encrypted_secret("google", "oauth") is None  # the late result was not stored
     assert (await app.google.state())["status"] == "disconnected"
 
-    # Another account connects while an older refresh is away; it comes back revoked: the new account stays.
-    entered.clear(); gate.clear()
-    app.google.wall = lambda: now + 7200
-    await connect(app, fake, client)  # (uses the fake for the code exchange through the shared client below)
-    new = await app.google.connection_id()
-    assert new and new != old
 
-
-async def test_s2_an_old_refresh_that_comes_back_revoked_leaves_the_new_account_alone(setup):
+@pytest.mark.parametrize("answer", [
+    httpx.Response(400, json={"error": "invalid_grant"}),
+    httpx.Response(200, json={"access_token": "ya29.staleaccount", "refresh_token": "1//stale", "expires_in": 3599}),
+], ids=["revoked", "succeeded"])
+async def test_s2_an_old_refresh_that_comes_back_late_leaves_the_new_account_alone(setup, answer):
     app, fake, client = await ready(setup, "calendar_read")
     gate, entered = asyncio.Event(), asyncio.Event()
 
@@ -1194,7 +1187,7 @@ async def test_s2_an_old_refresh_that_comes_back_revoked_leaves_the_new_account_
         if str(request.url) == TOKEN_URL and "grant_type=refresh_token" in request.content.decode():
             entered.set()
             await gate.wait()
-            return httpx.Response(400, json={"error": "invalid_grant"})
+            return answer
         return fake(request)
 
     app.google._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -1203,35 +1196,30 @@ async def test_s2_an_old_refresh_that_comes_back_revoked_leaves_the_new_account_
     first = asyncio.create_task(app.google.call("GET", f"{CALENDAR_API}/calendars/primary/events"))
     await entered.wait()
     tokens = await app.secrets.get("google", "oauth")
-    await app.secrets.put("google", "oauth", {**tokens, "connection": "the-new-account"})  # another account is now connected
+    newer = {**tokens, "connection": "the-new-account"}  # another account is now connected
+    await app.secrets.put("google", "oauth", newer)
     gate.set()
     with pytest.raises(GoogleError):
         await first
-    assert (await app.secrets.get("google", "oauth"))["connection"] == "the-new-account"  # not deleted
+    assert await app.secrets.get("google", "oauth") == newer  # neither deleted nor overwritten
     assert (await app.google.state())["status"] == "connected"
     assert not [c for c in app.bot.of("send", OWNER) if "reconnect" in c[2]]  # and nobody was told to reconnect
 
 
 async def test_s3_the_callback_works_as_a_navigation_with_the_cookie_and_fails_without_one(setup):
     app, fake, client = setup()
-    started = await client.post("/api/integrations/google/connect", headers=HEADERS, json={})
-    query = parse_qs(urlsplit(started.json()["url"]).query)
-    fake.challenge = query["code_challenge"][0]
-    binding = started.headers["set-cookie"].split("dom_google_binding=")[1].split(";")[0]
+    state, binding = await start_connect(fake, client)
     navigation = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document"}
-    params = {"state": query["state"][0], "code": CODE}
+    params = {"state": state, "code": CODE}
     no_cookie = await client.get(CALLBACK_PATH, params=params, headers=navigation)
     assert no_cookie.headers["location"].endswith("google=invalid") and (await app.google.state())["status"] == "disconnected"
-    started = await client.post("/api/integrations/google/connect", headers=HEADERS, json={})
-    query = parse_qs(urlsplit(started.json()["url"]).query)
-    fake.challenge = query["code_challenge"][0]
-    binding = started.headers["set-cookie"].split("dom_google_binding=")[1].split(";")[0]
+    state, binding = await start_connect(fake, client)
     wrong = await client.get(CALLBACK_PATH, params={"state": "wrong", "code": CODE}, headers={**navigation, "Cookie": f"dom_google_binding={binding}"})
     assert wrong.headers["location"].endswith("google=invalid")
-    right = await client.get(CALLBACK_PATH, params={"state": query["state"][0], "code": CODE}, headers={**navigation, "Cookie": f"dom_google_binding={binding}"})
+    right = await client.get(CALLBACK_PATH, params={"state": state, "code": CODE}, headers={**navigation, "Cookie": f"dom_google_binding={binding}"})
     assert right.status_code == 303 and right.headers["location"] == "/app/system?google=connected"
     assert (await app.google.state())["status"] == "connected"
-    replay = await client.get(CALLBACK_PATH, params={"state": query["state"][0], "code": CODE}, headers={**navigation, "Cookie": f"dom_google_binding={binding}"})
+    replay = await client.get(CALLBACK_PATH, params={"state": state, "code": CODE}, headers={**navigation, "Cookie": f"dom_google_binding={binding}"})
     assert replay.headers["location"].endswith("google=invalid")
     # an unauthenticated visitor cannot start a flow, so cannot have a cookie that matches one
     assert (await client.post("/api/integrations/google/connect", headers={"Origin": HEADERS["Origin"]}, json={})).status_code == 403
@@ -1310,7 +1298,6 @@ async def test_s5_the_background_keeps_its_retries(setup):
 async def test_s6_a_decision_committed_just_before_the_timeout_still_runs(setup):
     app, fake, client = await ready(setup, "gmail_drafts")
     perms = app.desktop_permissions
-    started = asyncio.Event()
 
     async def slow_settle(message_id, label):
         await asyncio.sleep(0.15)  # the card edit takes longer than the wait that is about to run out
@@ -1393,28 +1380,30 @@ async def test_the_tracer_never_holds_a_google_token_a_code_or_the_client_secret
 # ---- final review round ---------------------------------------------------------------------------------------------
 
 
-async def test_r1_a_request_scheduled_before_it_was_registered_cannot_survive_the_switch_going_off_and_on(setup, monkeypatch):
+async def test_r1_switching_off_and_on_cancels_a_registered_request_before_its_card_is_sent(setup, monkeypatch):
     app, fake, client = await ready(setup, "calendar_write")
-    create = app.store.create_desktop_permission_request
+    run = app.desktop_permissions._ask_then_perform
+    entered, release, scheduled = asyncio.Event(), asyncio.Event(), []
 
-    async def slow_create(**kwargs):  # registering takes a moment, as a busy database can
-        await asyncio.sleep(0.1)
-        return await create(**kwargs)
+    async def held(*args):  # the scheduled task does nothing until the switch has gone off and on again
+        scheduled.append((args[0].id, asyncio.current_task()))
+        entered.set()
+        await release.wait()
+        await run(*args)
 
-    monkeypatch.setattr(app.store, "create_desktop_permission_request", slow_create)
-    # The tool returns as soon as the card is scheduled; the switch goes off and on again before that task has run.
+    monkeypatch.setattr(app.desktop_permissions, "_ask_then_perform", held)
     out = await _calendar({"action": "add", "title": "Dentist", "start": "2099-03-02T15:00"}, owner_ctx(app))
     assert "Asked the owner" in out
     await app.google.set_switch("calendar_write", False)
     await app.google.set_switch("calendar_write", True)
-    await settle_some(app, 40)
+    await asyncio.wait_for(entered.wait(), 2)
+    [(request_id, task)] = scheduled
+    release.set()
+    await asyncio.wait_for(task, 2)  # a card left waiting for a tap would time out here
+    assert (await app.store.get_desktop_permission_request(request_id))["status"] == "cancelled"
     assert not await app.desktop_permissions.pending_requests()  # it was cancelled, not asked about afterwards
+    assert not app.bot.of("send", OWNER)  # and no card went out
     assert not fake.sent("POST", "/events")
-
-
-async def settle_some(app, steps: int = 20) -> None:
-    for _ in range(steps):
-        await asyncio.sleep(0.005)
 
 
 async def test_r1_a_switch_turned_off_and_on_again_still_stops_an_older_card(setup, monkeypatch):
@@ -1510,10 +1499,7 @@ async def test_r3_a_reconnect_finished_while_a_disconnect_awaits_google_is_not_e
 
 async def test_r4_an_invalid_callback_changes_nothing(setup):
     app, fake, client = setup()
-    started = await client.post("/api/integrations/google/connect", headers=HEADERS, json={})
-    query = parse_qs(urlsplit(started.json()["url"]).query)
-    fake.challenge = query["code_challenge"][0]
-    binding = started.headers["set-cookie"].split("dom_google_binding=")[1].split(";")[0]
+    state, binding = await start_connect(fake, client)
     cookie = {"Cookie": f"dom_google_binding={binding}"}
     before = await app.google.state()
     # Someone links the owner to the callback with a junk state: the owner's browser sends the cookie along.
@@ -1522,12 +1508,12 @@ async def test_r4_an_invalid_callback_changes_nothing(setup):
     assert "set-cookie" not in junk.headers  # the owner's cookie is not cleared
     assert (await app.google.state()) == before  # nor last_error or anything else written
     # A cookie that is not the flow's, with the real state: also nothing, and the real flow still works.
-    wrong = await client.get(CALLBACK_PATH, params={"state": query["state"][0], "code": CODE}, headers={"Cookie": "dom_google_binding=other"})
+    wrong = await client.get(CALLBACK_PATH, params={"state": state, "code": CODE}, headers={"Cookie": "dom_google_binding=other"})
     assert "set-cookie" not in wrong.headers and (await app.google.state()) == before
     # No cookie at all: the same.
     bare = await client.get(CALLBACK_PATH, params={"state": "junk"})
     assert "set-cookie" not in bare.headers and (await app.google.state()) == before
-    right = await client.get(CALLBACK_PATH, params={"state": query["state"][0], "code": CODE}, headers=cookie)
+    right = await client.get(CALLBACK_PATH, params={"state": state, "code": CODE}, headers=cookie)
     assert right.headers["location"] == "/app/system?google=connected"
 
 
@@ -1558,10 +1544,6 @@ async def test_r5_a_refresh_in_flight_counts_against_the_foreground_deadline_onc
 # ---- v0.8.6 W1: Dom's own calendars ---------------------------------------------------------------------------------
 
 
-async def card_labels(app) -> list[str]:
-    return [b.text for r in app.bot.of("send", OWNER)[-1][3]["reply_markup"].inline_keyboard for b in r]
-
-
 async def reminders_of(app) -> list[dict]:
     return await app.dispatch.reminders.active()
 
@@ -1576,7 +1558,7 @@ async def test_w1_creating_a_calendar_asks_first_every_time_and_has_no_allow_alw
     row = await pending(app)
     assert row["action"] == "calendar_create" and row["can_allow_always"] is False
     assert "Create calendar: Dom - Louis" in app.bot.of("send", OWNER)[-1][2]
-    labels = set(await card_labels(app))
+    labels = set(await card_buttons(app))
     assert {"Allow once", "Reject"} <= labels and "Allow always" not in labels
     refused = await app.desktop_permissions.decide(row["id"], "always", via="dashboard")
     assert refused == (False, "this one is always asked")
@@ -1727,6 +1709,25 @@ async def test_w1_a_nudge_that_cannot_be_made_does_not_undo_the_event(setup, mon
     assert not (await app.google._book())["nudges"]
 
 
+async def test_w1_a_calendar_google_cannot_count_still_shows_and_a_missing_one_is_forgotten_on_removal(setup):
+    app, fake, client = await ready(setup, "calendar_write")
+    refused: list[tuple[str, int]] = []
+
+    def handler(request):
+        counting = request.method == "GET" and request.url.path.endswith("/events")
+        if counting or request.method == "DELETE":
+            refused.append((request.method, 403 if counting else 404))
+            return httpx.Response(refused[-1][1], json={"error": {"message": "no"}})
+        return fake(request)
+
+    app.google._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    [row] = (await client.get("/api/integrations/google/calendars", headers=HEADERS)).json()["calendars"]
+    assert (row["name"], row["upcoming"], row["more"]) == ("Dom - Test", None, False)
+    removed = await client.post("/api/integrations/google/calendars/remove", headers=HEADERS, json={"id": DOM_CAL})
+    assert removed.status_code == 200 and await app.google.own_calendars() == []
+    assert refused == [("GET", 403), ("DELETE", 404)]
+
+
 async def test_w1_a_connection_without_the_new_scope_degrades_gracefully(setup):
     old = " ".join(scope for scope in SCOPES if scope != SCOPE_APP_CALENDAR)
     app, fake, client = await ready(setup, scope=old)
@@ -1786,16 +1787,6 @@ async def test_w1_the_dashboard_lists_dom_s_calendars_and_removes_one_after_a_co
     assert not await reminders_of(app) and not (await app.google._book())["nudges"]
     # Without the owner's dashboard auth nothing happens.
     assert (await client.post("/api/integrations/google/calendars/remove", json={"id": DOM_CAL})).status_code in (401, 403)
-
-
-async def test_w1_a_calendar_google_cannot_count_still_shows_and_a_missing_one_is_forgotten_on_removal(setup):
-    app, fake, client = await ready(setup, "calendar_write")
-    fake.statuses = []
-    rows = (await client.get("/api/integrations/google/calendars", headers=HEADERS)).json()["calendars"]
-    assert rows[0]["name"] == "Dom - Test"
-    fake.calendars.pop(DOM_CAL)  # gone at Google already: its delete answers 204 in the fake, and a 404 is allowed too
-    assert (await client.post("/api/integrations/google/calendars/remove", headers=HEADERS, json={"id": DOM_CAL})).status_code == 200
-    assert await app.google.own_calendars() == []
 
 
 # ---- v0.9.2 W5: the dashboard never reads the calendar list ---------------------------------------------------------------
@@ -1887,17 +1878,11 @@ async def test_w5_the_table_of_refused_paths_is_bounded(setup):
 
 async def pending_by_action(app, count: int) -> dict[str, int]:
     """The waiting cards by their action (calendar_move, calendar_delete ...), not by the order they were asked."""
-    async with asyncio.timeout(2):
-        while len(rows := await app.desktop_permissions.pending_requests()) < count:
-            await asyncio.sleep(0.005)
-    return {row["action"]: row["id"] for row in rows}
+    return {row["action"]: row["id"] for row in await pending_rows(app, count)}
 
 
 async def pending_ids(app, count: int) -> list[int]:
-    async with asyncio.timeout(2):
-        while len(rows := await app.desktop_permissions.pending_requests()) < count:
-            await asyncio.sleep(0.005)
-    return [row["id"] for row in rows]
+    return [row["id"] for row in await pending_rows(app, count)]
 
 
 async def test_f1_two_cards_cannot_make_a_sixth_calendar_or_the_same_name_twice(setup):
@@ -2065,7 +2050,7 @@ async def test_f6_primary_and_an_email_cannot_name_a_calendar_and_ids_resolve_fi
 def test_the_agenda_says_tomorrow_as_the_turn_note_does():
     """Final review of 0.10.1: before 06:00 the agenda called the next calendar day "tomorrow", while the turn note
     (`owner_time.tomorrow`) says "tomorrow" is today's date then."""
-    from datetime import datetime, timedelta
+    from datetime import datetime
     from zoneinfo import ZoneInfo
 
     from dom.google_tools import _span

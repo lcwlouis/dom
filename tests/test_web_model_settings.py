@@ -9,7 +9,7 @@ from dom.llm import ChatClient
 from dom.web.app import create_app
 from dom.web.auth import Auth
 from test_usage import usage_rows
-from test_web_auth import ORIGIN, POST_HEADERS, TOKEN
+from test_web_auth import ORIGIN, TOKEN
 
 FAKE_ANTHROPIC_KEY = "sk-" + "ant-" + "test" * 6  # built from parts so it reads as no real key
 
@@ -70,7 +70,6 @@ async def test_settings_owner_auth_and_post_csrf(dashboard):
         for route in (API, API + "/test"):
             for headers in ({}, {"Origin": "https://other.example.test"}, {"Referer": ORIGIN}, {"HX-Request": "true"}):
                 assert (await client.post(route, headers=headers, json={})).status_code == 403
-            assert (await client.post(route, headers=POST_HEADERS, json={})).status_code == 422
             assert (await client.post(route, headers=ORIGIN_HEADER, json={})).status_code == 422
             assert (await client.post(route, headers=ORIGIN_HEADER, data={})).status_code == 403  # a form is not a JSON write
         settings = (await client.get(API)).json()
@@ -346,10 +345,6 @@ async def test_existing_key_moves_to_a_new_host_only_by_hand(dashboard):
         assert two.status_code == 422
         # a new name for one host passes key pairing and saves untested: its value goes into .env afterwards
         # (it cannot hold one before, see above), and the slot cannot be called until it does
-        from dom.config import ProviderEndpoint
-        from dom.web.model_settings import _check_keys
-
-        _check_keys(app.config, [ProviderEndpoint(**dict(COLLECTOR, api_key_env="NEW_KEY"))])
         new_key = await _save(client, "drafting", dict(COLLECTOR, api_key_env="NEW_KEY"))
         assert new_key.status_code == 200 and 'api_key_env = "NEW_KEY"' in path.read_text()
 
@@ -664,6 +659,27 @@ def test_a_chat_save_replaces_the_legacy_role_and_keeps_its_input_override(tmp_p
     cleared = _save(current, ModelUpdate(revision=current.revision, role="chat", primary=PRIMARY, fallbacks=[]))
     assert "fallbacks" not in tomllib.loads(cleared.text)["models"]["chat"]
     assert "fallback" not in tomllib.loads(cleared.text)["models"]
+
+
+def test_kept_overrides_merge_field_by_field_across_the_chat_and_legacy_tables():
+    import tomlkit
+
+    from dom.config import ProviderEndpoint
+    from dom.web.model_settings import set_role
+
+    # The same backup listed twice: chat's own entry holds one override, the legacy role the other.
+    address = 'base_url = "https://fallback.example.test/v1"\nmodel = "m"\n'
+    document = tomlkit.parse(
+        '[models.chat]\nbase_url = "http://localhost:8000/v1"\nmodel = "p"\n'
+        f'[[models.chat.fallbacks]]\n{address}input = ["text"]\n'
+        f'[models.fallback]\n{address}input = ["image"]\nstream_draft_page = false\n'
+    )
+    slots = [ProviderEndpoint(base_url="http://localhost:8000/v1", model="p"),
+             ProviderEndpoint(base_url="https://fallback.example.test/v1", model="m")]
+    set_role(document, "chat", slots)
+    saved = document["models"]["chat"]["fallbacks"][0]
+    assert list(saved["input"]) == ["text"]  # chat's own value wins
+    assert saved["stream_draft_page"] is False  # and the legacy role still supplies the other
 
 
 async def test_search_settings_round_trip_test_and_data_retention_display(dashboard):

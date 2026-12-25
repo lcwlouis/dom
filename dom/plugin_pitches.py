@@ -269,11 +269,7 @@ async def _refusal(app: App, gap: Gap, now: datetime) -> str | None:
     if project is not None:
         return "already_have"
     for row in await app.store.plugin_pitches_since((now - DECLINED).isoformat()):
-        try:
-            name = json.loads(row["action_payload_json"]).get("name")
-        except (ValueError, AttributeError):
-            name = None
-        if name != gap.name:
+        if payload(row).get("name") != gap.name:
             continue
         if row["status"] == "declined":
             return "declined_before"

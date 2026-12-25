@@ -76,8 +76,7 @@ async def test_a_send_whose_preview_has_not_reached_the_dm_is_not_imminent(make_
         assert [item['seconds_left'] for item in (await web.get('/api/waiting')).json()['sending']] == [None]
         await process_ready(app)
         assert (await web.get('/api/home')).json()['waiting']['imminent_send'] is True
-        app.dispatch.now.advance(seconds=1)
-        # The shell's answer to the dashboard carries no send rows beyond the counts.
+        # /api/home carries no send rows beyond the counts.
         assert 'sending' not in (await web.get('/api/home')).json()['waiting']
 
 

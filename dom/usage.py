@@ -24,8 +24,6 @@ from dom.config import SPEND_AREAS, SpendArea
 from dom.secrets import active_redactions, redact_secrets
 
 if TYPE_CHECKING:
-    import httpx
-
     from dom.config import Config
     from dom.store import Store
 
@@ -221,10 +219,8 @@ def token_counts(data: dict) -> tuple[int | None, int | None, int | None]:
     return (prompt, _tokens(data.get("completion_tokens", data.get("output_tokens"))), _tokens(cached))
 
 
-def _cost(value: object) -> float:
-    if type(value) not in (int, float) or not 0 <= value <= float_info.max:
-        return 0.0
-    return float(value)
+def known_cost(value: object) -> float | None:
+    return float(value) if type(value) in (int, float) and 0 <= value <= float_info.max else None
 
 
 # Off-peak USD per million tokens (cache hits, cache misses, outputs).
@@ -385,7 +381,7 @@ class UsageRecorder:
             row = await self.store.record_usage(
                 self.now().astimezone(timezone.utc).isoformat(), kind, model, host, chat_id,
                 input_tokens or 0, output_tokens or 0,
-                _cost(data.get("cost")), int(fallback), estimated, job_run_id=job_run_id,
+                known_cost(data.get("cost")) or 0.0, int(fallback), estimated, job_run_id=job_run_id,
             )
             if kind.startswith("studio_"):  # a media job in progress links the row, so its cost can be read back
                 provenance.note(kind, model, host, row)
@@ -426,8 +422,6 @@ class UsageRecorder:
             usage,
             chat_id=request.chat_id if request else None, fallback=fallback, estimated=estimated,
         )
-        from dom.turn_log import known_cost
-
         if response is None or estimated:
             return None
         reported = response_usage(payload)

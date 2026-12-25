@@ -219,9 +219,10 @@
     }, true);
   }
 
-  /** Dom finished a turn or a command: what the list, the info and Dom right now show may have changed. */
-  function settled() {
-    loadList();
+  function noteState(state: { traced: boolean; typing: boolean; failed: string }) {
+    opened = opened || !state.failed;
+    traced = state.traced;
+    typing = state.typing;
   }
 
   const word = { online: "online", asleep: "asleep", offline: "away" } as const;
@@ -265,12 +266,8 @@
     onstartthread={(msgId) => openThread({ side: msgId })}
     onthread={threadMade}
     onclosethread={closeThread}
-    onsettled={settled}
-    onstate={(state) => {
-      opened = opened || !state.failed;
-      traced = state.traced;
-      typing = state.typing;
-    }}
+    onsettled={loadList}
+    onstate={noteState}
     onchatschange={(fresh) => ((chats = fresh), loadList())}
     onretrylist={loadList}
   />
@@ -345,12 +342,8 @@
           {title}
           first={!opened}
           header={bar}
-          onstate={(state) => {
-            opened = opened || !state.failed;
-            traced = state.traced;
-            typing = state.typing;
-          }}
-          onsettled={settled}
+          onstate={noteState}
+          onsettled={loadList}
           onopenthread={(id) => openThread({ thread: id })}
           onstartthread={(msgId) => openThread({ side: msgId })}
         />
@@ -366,7 +359,7 @@
           {thread}
           {sideFrom}
           onthread={threadMade}
-          onsettled={settled}
+          onsettled={loadList}
         />
       {/key}
     {:else if wide.current && !reading}

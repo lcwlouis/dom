@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+from contextlib import nullcontext
 import re
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from aiogram.types import Video
+from aiogram.types import Video, PhotoSize
 from PIL import Image
 
 from dom import video
@@ -218,17 +219,13 @@ async def test_the_dashboard_reads_and_saves_proactive_and_local_exempt(dashboar
 # --- E116: frame timing maths ----------------------------------------------------------------------------------------
 
 def test_a_short_clip_is_one_strip_with_a_frame_every_two_seconds():
-    [span], cut = plan_of(6)
+    [span], cut = video.plan(6)
     assert not cut and span.times == (1.0, 3.0, 5.0) and (span.start, span.end) == (0.0, 6.0)
-
-
-def plan_of(seconds):
-    return video.plan(seconds)
 
 
 @pytest.mark.parametrize("seconds, frames, step", [(30, 15, 2.0), (40, 16, 2.5), (80, 16, 5.0)])
 def test_one_strip_spaces_up_to_sixteen_frames_between_two_and_five_seconds(seconds, frames, step):
-    [span], cut = plan_of(seconds)
+    [span], cut = video.plan(seconds)
     assert not cut and len(span.times) == frames
     gaps = {round(b - a, 6) for a, b in zip(span.times, span.times[1:])}
     assert gaps == {step}
@@ -237,25 +234,25 @@ def test_one_strip_spaces_up_to_sixteen_frames_between_two_and_five_seconds(seco
 
 def test_a_very_short_clip_still_gets_a_frame():
     for seconds in (0, 0.4, 1):
-        [span], cut = plan_of(seconds)
+        [span], cut = video.plan(seconds)
         assert not cut and len(span.times) >= 1 and all(0 <= t <= max(seconds, 0.001) for t in span.times)
 
 
 def test_a_long_clip_is_split_into_equal_parts_of_one_strip_each():
-    spans, cut = plan_of(100)
+    spans, cut = video.plan(100)
     assert not cut and len(spans) == 2
     assert [(s.start, s.end) for s in spans] == [(0.0, 50.0), (50.0, 100.0)]
     assert all(len(s.times) == 16 for s in spans)
     flat = [t for s in spans for t in s.times]
     assert flat == sorted(flat) and len(set(flat)) == 32
     assert all(s.start < t < s.end for s in spans for t in s.times)
-    assert len(plan_of(81)[0]) == 2 and len(plan_of(80)[0]) == 1
+    assert len(video.plan(81)[0]) == 2 and len(video.plan(80)[0]) == 1
 
 
 def test_the_total_of_strips_and_seconds_is_capped_and_the_cut_is_reported():
-    spans, cut = plan_of(video.MAX_SECONDS)
+    spans, cut = video.plan(video.MAX_SECONDS)
     assert len(spans) == video.MAX_STRIPS and not cut and spans[-1].end == video.MAX_SECONDS
-    spans, cut = plan_of(3600)
+    spans, cut = video.plan(3600)
     assert len(spans) == video.MAX_STRIPS and cut and spans[-1].end == video.MAX_SECONDS
     assert all(len(s.times) <= video.FRAMES_PER_STRIP for s in spans)
     assert video.MAX_SECONDS == 320 and video.DOWNLOAD_BYTES == 20_000_000
@@ -493,18 +490,22 @@ def fake_watch(monkeypatch, strips=1, audio=b"sound", total=6.0, cut=False, miss
     return calls
 
 
+def wire_clip_models(app, scribe, takes=("text", "image")):
+    app.client = ChatClient(ModelEndpoint(
+        base_url="https://llm.test/v1", model="m", api_key_env=None, input=takes), None, app.client.http, sleep=no_sleep)
+    app.media_describer = MediaDescriber(scribe, SimpleNamespace(download=FakeDownload().download))
+    app.bot.download = FakeDownload().download  # the one Telegram both the strips and the whole-clip path download through
+
+
 async def arrive(make_app, monkeypatch, *, chat_takes=("text", "image"), hears=True, strips=1, audio=b"sound",
                  contents=(), replies=("hello there",), size=15_000_000, total=6.0, cut=False, images=None, missing=(),
                  tmp_path=None):
     app = make_app(contents=contents)
     if images is not None:
         app.config = app.config.model_copy(update={"media_input_images": images})
-    app.client = ChatClient(ModelEndpoint(
-        base_url="https://llm.test/v1", model="m", api_key_env=None, input=chat_takes), None, app.client.http, sleep=no_sleep)
-    await online(app, OWNER)
     scribe = Scribe(*replies)
-    app.media_describer = MediaDescriber(scribe, SimpleNamespace(download=FakeDownload().download))
-    app.bot.download = FakeDownload().download  # the one Telegram both the strips and the whole-clip path download through
+    wire_clip_models(app, scribe, takes=chat_takes)
+    await online(app, OWNER)
 
     async def media_hears(client):
         return hears
@@ -591,12 +592,8 @@ async def test_no_image_model_has_the_media_model_describe_the_strips_and_the_tu
 async def test_no_ffmpeg_falls_back_to_the_media_models_whole_clip(make_app, monkeypatch):
     app = make_app()
     await online(app, OWNER)
-    app.client = ChatClient(ModelEndpoint(
-        base_url="https://llm.test/v1", model="m", api_key_env=None, input=("text", "image")), None,
-        app.client.http, sleep=no_sleep)
     scribe = Scribe("A cat.")
-    app.media_describer = MediaDescriber(scribe, SimpleNamespace(download=FakeDownload().download))
-    app.bot.download = FakeDownload().download
+    wire_clip_models(app, scribe)
     monkeypatch.setattr(video, "ffmpeg", lambda: None)
     await handle_message(app, clip_message(size=3_000_000))
     await drain_dispatch(app.dispatch)
@@ -668,16 +665,10 @@ async def test_image_input_switched_off_leaves_the_strips_to_the_media_model(mak
 
 async def clip_losing_its_slot(make_app, monkeypatch, scribe):
     """A clip and then a newer photo arrive together; one image slot, and the photo takes it."""
-    from aiogram.types import PhotoSize
-
     app = make_app()
     await online(app, OWNER)
     app.config = app.config.model_copy(update={"media_input_images": 1})
-    app.client = ChatClient(ModelEndpoint(
-        base_url="https://llm.test/v1", model="m", api_key_env=None, input=("text", "image")), None,
-        app.client.http, sleep=no_sleep)
-    app.media_describer = MediaDescriber(scribe, SimpleNamespace(download=FakeDownload().download))
-    app.bot.download = FakeDownload().download
+    wire_clip_models(app, scribe)
 
     async def hears(client):
         return True
@@ -738,8 +729,6 @@ async def test_a_clip_with_no_slot_keeps_its_note_when_the_description_is_late_a
 
 
 async def test_callers_that_want_the_same_clip_summarised_share_one_set_of_media_model_calls(make_app, monkeypatch):
-    from contextlib import nullcontext
-
     app, scribe, _ = await arrive(make_app, monkeypatch, strips=2, total=100.0, replies=("hi",))
     await drain_dispatch(app.dispatch)
     native = app.dispatch.native
@@ -770,12 +759,8 @@ async def test_a_clip_telegram_will_not_hand_over_is_left_to_the_media_model(mak
 async def test_a_clip_that_cannot_be_read_falls_back_to_the_whole_clip(make_app, monkeypatch):
     app = make_app()
     await online(app, OWNER)
-    app.client = ChatClient(ModelEndpoint(
-        base_url="https://llm.test/v1", model="m", api_key_env=None, input=("text", "image")), None,
-        app.client.http, sleep=no_sleep)
     scribe = Scribe("A shaky clip.")
-    app.media_describer = MediaDescriber(scribe, SimpleNamespace(download=FakeDownload().download))
-    app.bot.download = FakeDownload().download
+    wire_clip_models(app, scribe)
     monkeypatch.setattr(video, "ffmpeg", lambda: "/usr/bin/ffmpeg")
 
     async def broken(clip, known=None):
@@ -790,10 +775,7 @@ async def test_a_clip_that_cannot_be_read_falls_back_to_the_whole_clip(make_app,
 async def test_strips_gone_from_disk_leave_the_description_and_the_sound(make_app, monkeypatch):
     app, _, _ = await arrive(make_app, monkeypatch, replies=("hello there", "A man waves."))
     await drain_dispatch(app.dispatch)
-    native = app.dispatch.native
-    row = json.loads((await app.store.get_message(OWNER, 5)).media_json)
-    native._strips.clear()
-    (app.home.root / row["strips"][0]).unlink()
+    native, row = await lose_the_strips(app)
     assert await native._strip_images(OWNER, 5, row) == []
     assert await native.takes(row) and row["description"] == 'A man waves. Heard: "hello there"'
 
@@ -869,26 +851,6 @@ async def test_a_partial_decode_is_said_in_the_note_and_kept_on_the_message(make
     assert json.loads((await app.store.get_message(OWNER, 5)).media_json)["watched"]["missing"] == [[80.0, 100.0]]
 
 
-async def test_a_clip_whose_frames_cannot_be_read_falls_back_to_the_whole_clip(make_app, monkeypatch):
-    app = make_app()
-    await online(app, OWNER)
-    app.client = ChatClient(ModelEndpoint(
-        base_url="https://llm.test/v1", model="m", api_key_env=None, input=("text", "image")), None,
-        app.client.http, sleep=no_sleep)
-    scribe = Scribe("A shaky clip.")
-    app.media_describer = MediaDescriber(scribe, SimpleNamespace(download=FakeDownload().download))
-    app.bot.download = FakeDownload().download
-    monkeypatch.setattr(video, "ffmpeg", lambda: "/usr/bin/ffmpeg")
-
-    async def too_few(clip, known=None):
-        raise video.Unwatchable("only 1 of 3 frames could be read")
-
-    monkeypatch.setattr(video, "watch", too_few)
-    await handle_message(app, clip_message(size=3_000_000))
-    await drain_dispatch(app.dispatch)
-    assert [part["type"] for part in scribe.sent[0][0]["content"]] == ["text", "video_url"]
-
-
 async def lose_the_strips(app):
     native = app.dispatch.native
     row = json.loads((await app.store.get_message(OWNER, 5)).media_json)
@@ -899,8 +861,6 @@ async def lose_the_strips(app):
 
 
 async def test_lost_strips_use_the_whole_clip_when_it_can_still_be_fetched(make_app, monkeypatch):
-    from contextlib import nullcontext
-
     app, scribe, _ = await arrive(make_app, monkeypatch, size=3_000_000, replies=("hello there",))
     await drain_dispatch(app.dispatch)
     native, row = await lose_the_strips(app)
@@ -911,8 +871,6 @@ async def test_lost_strips_use_the_whole_clip_when_it_can_still_be_fetched(make_
 
 
 async def test_lost_strips_with_no_whole_clip_say_the_picture_is_gone_not_that_it_was_silent(make_app, monkeypatch):
-    from contextlib import nullcontext
-
     app, scribe, _ = await arrive(make_app, monkeypatch, size=3_000_000, replies=("hello there",))
     await drain_dispatch(app.dispatch)
     native, row = await lose_the_strips(app)
@@ -939,11 +897,8 @@ class Counting:
 
 async def bare_clip_app(make_app, monkeypatch, *, count=1):
     app = make_app()
-    app.client = ChatClient(ModelEndpoint(
-        base_url="https://llm.test/v1", model="m", api_key_env=None, input=("text", "image")), None,
-        app.client.http, sleep=no_sleep)
     scribe = Scribe()
-    app.media_describer = MediaDescriber(scribe, SimpleNamespace(download=FakeDownload().download))
+    wire_clip_models(app, scribe)
     bot = Counting()
     app.bot.download = bot.download
 
@@ -968,8 +923,6 @@ async def wait_until(check):
 
 
 async def test_a_second_need_for_a_clip_joins_the_running_job_instead_of_starting_another(make_app, monkeypatch):
-    from contextlib import nullcontext
-
     app, scribe, bot, [media] = await bare_clip_app(make_app, monkeypatch)
     gate, started = asyncio.Event(), []
 
@@ -994,8 +947,6 @@ async def test_a_second_need_for_a_clip_joins_the_running_job_instead_of_startin
 
 
 async def test_the_reply_path_never_waits_on_a_running_clip_job_longer_than_the_catch_up_wait(make_app, monkeypatch):
-    from contextlib import nullcontext
-
     monkeypatch.setattr("dom.dispatch.MEDIA_WAIT_SECONDS", 0.05)
     app, scribe, bot, [media] = await bare_clip_app(make_app, monkeypatch)
     gate, started = asyncio.Event(), []

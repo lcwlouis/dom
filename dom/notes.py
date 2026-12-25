@@ -67,7 +67,7 @@ RELATIVE_TIME_PATTERN = (
     r"(?:in[ \t]+(?:(?:[\w-]+[ \t]+){1,4}(?:seconds?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?)|a[ \t]+bit)"
     r"|(?:this|next)[ \t]+(?:morning|afternoon|evening|weekend|week|month|year))"
 )
-_BULLET = re.compile(r"^[ \t]*[-*][ \t]+")
+BULLET = re.compile(r"^[ \t]*[-*][ \t]+")  # a note line's bullet mark
 _BULLET_MARK = re.compile(r"^[ \t]*[-*](?:[ \t]+|$)")
 _BULLETS = re.compile(r"^[ \t]*(?:[-*][ \t]+)+")
 _FORMER_MARK = re.compile(r"[ \t]*\[former (\d{4}-\d{2}-\d{2}): ([^\]\n]*)\][ \t]*$")
@@ -153,7 +153,7 @@ def _clean_why(why: str) -> str:
 
 
 def is_bullet(line: str) -> bool:
-    return bool(_BULLET.match(line))
+    return bool(BULLET.match(line))
 
 
 def strip_tags(text: str) -> str:

@@ -22,6 +22,14 @@ def register_driver(name: str) -> Callable[[Callable[..., Any]], Callable[..., A
     return register
 
 
+def seed_entry(world: Any, entries: dict) -> Callable[..., Any]:
+    """The entry the case's `seed.entry` names."""
+    entry = entries.get(world.case.seed.get("entry"))
+    if entry is None:
+        raise ValueError(f"{world.case.id}: seed.entry is one of {', '.join(entries)}")
+    return entry
+
+
 MODULES = ("turns", "composed", "background", "recovery", "social", "probes", "tool_fit", "nav")
 
 from dom.bench.drivers import background, composed, nav, probes, recovery, social, tool_fit, turns  # noqa: E402,F401

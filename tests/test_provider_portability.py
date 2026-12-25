@@ -56,6 +56,15 @@ def _ctx(tmp_path) -> tuple[TurnCtx, Store]:
 # --- 1. Provider-neutral rejection of truncated responses with tool_calls ------------------------------------
 
 
+def _tool_call_reply(finish_reason: str, call_id: str, name: str, arguments: str) -> httpx.Response:
+    return httpx.Response(200, json={"choices": [{
+        "index": 0, "finish_reason": finish_reason,
+        "message": {"role": "assistant", "content": None, "tool_calls": [
+            {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}},
+        ]},
+    }]})
+
+
 @pytest.mark.parametrize("base_url, model", [
     ("https://api.openai.com/v1", "gpt-5.5"),
     ("https://openrouter.ai/api/v1", "vendor/model"),
@@ -72,21 +81,7 @@ async def test_truncated_openai_compat_tool_calls_rejected_before_execution_with
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal requests
         requests += 1
-        return httpx.Response(200, json={
-            "choices": [{
-                "index": 0,
-                "finish_reason": finish_reason,
-                "message": {
-                    "role": "assistant",
-                    "content": None,
-                    "tool_calls": [{
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {"name": "record_note", "arguments": '{"text": "complete looking"}'},
-                    }],
-                },
-            }],
-        })
+        return _tool_call_reply(finish_reason, "call_1", "record_note", '{"text": "complete looking"}')
 
     ctx, store = _ctx(tmp_path)
     try:
@@ -194,21 +189,7 @@ async def test_truncated_tool_calls_fail_over_cleanly_on_fallback_client_without
     def handler(request: httpx.Request) -> httpx.Response:
         seen_hosts.append(request.url.host)
         if request.url.host == "api.openai.com":
-            return httpx.Response(200, json={
-                "choices": [{
-                    "index": 0,
-                    "finish_reason": "length",
-                    "message": {
-                        "role": "assistant",
-                        "content": None,
-                        "tool_calls": [{
-                            "id": "call_trunc",
-                            "type": "function",
-                            "function": {"name": "record_note", "arguments": '{"text": "truncated"}'},
-                        }],
-                    },
-                }],
-            })
+            return _tool_call_reply("length", "call_trunc", "record_note", '{"text": "truncated"}')
         return httpx.Response(200, json={
             "type": "message",
             "role": "assistant",
@@ -248,17 +229,7 @@ async def test_escalation_does_not_retry_local_model_on_truncated_tool_calls():
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
-        return httpx.Response(200, json={
-            "choices": [{
-                "index": 0,
-                "finish_reason": "length",
-                "message": {
-                    "role": "assistant",
-                    "content": None,
-                    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "x", "arguments": "{}"}}],
-                },
-            }],
-        })
+        return _tool_call_reply("length", "c1", "x", "{}")
 
     manager = Escalation.__new__(Escalation)
     manager.clock = lambda: 0.0

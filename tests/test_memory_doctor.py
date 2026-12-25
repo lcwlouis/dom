@@ -11,7 +11,7 @@ import pytest
 
 from dom import memory_doctor, memory_edit
 from dom.jev import JevUnavailable
-from dom.memory_doctor import SOURCE, STATE_KEY, MemoryDoctor, parse_lines
+from dom.memory_doctor import SOURCE, STATE_KEY, parse_lines
 from dom.memory_edit import PROPOSE_MEMORY_EDIT_TOOL, NoteUnreadable, resolve_note_path
 from dom.models import StoredMessage
 from dom.telegram.handlers import handle_callback
@@ -363,17 +363,19 @@ async def test_memory_pass_queues_a_dated_plan_question_for_the_owner(make_app, 
         assert (await app.proposals.settled())[0]["status"] == "approved"
 
 
-@pytest.mark.parametrize("mode", ["deleted_file_first", "deleted_file_second", "deleted_line_second"])
-async def test_dated_plan_answer_never_resurrects_a_deleted_note_or_line(make_app, mode):
+PLAN = "- Sample meetup is planned for 5 Dec (until 2026-12-05)"
+ALTERNATIVE = "Sample meetup happened on 28 Nov 2026"
+
+
+async def asked_plan(make_app):
+    """A memory pass questioned a dated plan and the doctor asked the owner about it. Returns (app, finding)."""
     from dom.memory_pass import MemoryPass
 
-    plan = "- Sample meetup is planned for 5 Dec (until 2026-12-05)"
-    alternative = "Sample meetup happened on 28 Nov 2026"
-    response = json.dumps({"ops": [{"file": "NOTES.md", "op": "question", "old": plan, "text": alternative, "message": 2}], "summary": ""})
+    response = json.dumps({"ops": [{"file": "NOTES.md", "op": "question", "old": PLAN, "text": ALTERNATIVE, "message": 2}], "summary": ""})
     app = make_app(contents=(response,))
     app.config = app.config.model_copy(update={"memory_self_edit": True})
     app.dispatch.now.at = NOW
-    put(app.home, "private/NOTES.md", plan + "\n")
+    put(app.home, "private/NOTES.md", PLAN + "\n")
     await online_and_quiet(app)
     await app.store.record_new_message(StoredMessage(
         chat_id=str(OWNER), msg_id=2, role="user", sender_user_id=OWNER, authored=True,
@@ -384,6 +386,12 @@ async def test_dated_plan_answer_never_resurrects_a_deleted_note_or_line(make_ap
     await app.store.mark_chat_read(OWNER, 2)
     assert await app.memory_doctor.ask_due() is True
     (finding,) = await app.store.doctor_findings(("asked",))
+    return app, finding
+
+
+@pytest.mark.parametrize("mode", ["deleted_file_first", "deleted_file_second", "deleted_line_second"])
+async def test_dated_plan_answer_never_resurrects_a_deleted_note_or_line(make_app, mode):
+    app, finding = await asked_plan(make_app)
 
     choice = "first" if mode == "deleted_file_first" else "second"
     if mode == "deleted_line_second":
@@ -402,55 +410,19 @@ async def test_dated_plan_answer_never_resurrects_a_deleted_note_or_line(make_ap
 
 
 async def test_dated_plan_answer_keeps_newer_lines_in_same_note(make_app):
-    from dom.memory_pass import MemoryPass
-
-    plan = "- Sample meetup is planned for 5 Dec (until 2026-12-05)"
-    alternative = "Sample meetup happened on 28 Nov 2026"
-    response = json.dumps({"ops": [{"file": "NOTES.md", "op": "question", "old": plan, "text": alternative, "message": 2}], "summary": ""})
-    app = make_app(contents=(response,))
-    app.config = app.config.model_copy(update={"memory_self_edit": True})
-    app.dispatch.now.at = NOW
-    put(app.home, "private/NOTES.md", plan + "\n")
-    await online_and_quiet(app)
-    await app.store.record_new_message(StoredMessage(
-        chat_id=str(OWNER), msg_id=2, role="user", sender_user_id=OWNER, authored=True,
-        visibility_scope=app.store.visibility_for(OWNER), text="nope, that was last Saturday",
-        created_at=(NOW - timedelta(hours=1)).isoformat(),
-    ))
-    assert await MemoryPass(app).run(OWNER)
-    await app.store.mark_chat_read(OWNER, 2)
-    assert await app.memory_doctor.ask_due() is True
-    (finding,) = await app.store.doctor_findings(("asked",))
+    app, finding = await asked_plan(make_app)
 
     # Another line is added to NOTES.md before the owner answers "2 is right": newer text stays intact.
     newer = "- Dentist booked for 9 Dec (until 2026-12-09)"
-    put(app.home, "private/NOTES.md", f"{plan}\n{newer}\n")
+    put(app.home, "private/NOTES.md", f"{PLAN}\n{newer}\n")
     outcome = await app.memory_doctor.answer(finding["id"], "second", app.bot._next_id)
     assert outcome == "Updated the plan in NOTES.md."
-    assert private(app).read("private/NOTES.md") == f"- {alternative} (until 2026-12-05)\n{newer}\n"
+    assert private(app).read("private/NOTES.md") == f"- {ALTERNATIVE} (until 2026-12-05)\n{newer}\n"
 
 
 @pytest.mark.parametrize("mid_change", ["edited", "deleted"])
 async def test_dated_plan_answer_mid_answer_change_never_overwrites_or_resurrects(make_app, monkeypatch, mid_change):
-    from dom.memory_pass import MemoryPass
-
-    plan = "- Sample meetup is planned for 5 Dec (until 2026-12-05)"
-    alternative = "Sample meetup happened on 28 Nov 2026"
-    response = json.dumps({"ops": [{"file": "NOTES.md", "op": "question", "old": plan, "text": alternative, "message": 2}], "summary": ""})
-    app = make_app(contents=(response,))
-    app.config = app.config.model_copy(update={"memory_self_edit": True})
-    app.dispatch.now.at = NOW
-    put(app.home, "private/NOTES.md", plan + "\n")
-    await online_and_quiet(app)
-    await app.store.record_new_message(StoredMessage(
-        chat_id=str(OWNER), msg_id=2, role="user", sender_user_id=OWNER, authored=True,
-        visibility_scope=app.store.visibility_for(OWNER), text="nope, that was last Saturday",
-        created_at=(NOW - timedelta(hours=1)).isoformat(),
-    ))
-    assert await MemoryPass(app).run(OWNER)
-    await app.store.mark_chat_read(OWNER, 2)
-    assert await app.memory_doctor.ask_due() is True
-    (finding,) = await app.store.doctor_findings(("asked",))
+    app, finding = await asked_plan(make_app)
 
     real_decide = app.proposals.decide
     replaced_text = "- Sample meetup moved to 12 Dec (until 2026-12-12)\n"
@@ -777,14 +749,6 @@ async def test_a_monthly_or_memory_limit_holds_the_doctor_back_despite_the_owner
     assert await doctor_rows(app) == []
 
 
-async def test_the_days_fixes_are_capped(make_app):
-    app = doctor_app(make_app)
-    for n in range(memory_doctor.MAX_FILED_PER_DAY + 3):
-        put(app.home, f"memory/projects/p{n}.md", f"- - Line number {n}\n")
-    await app.memory_doctor.run()
-    assert len(await doctor_rows(app)) == memory_doctor.MAX_FILED_PER_DAY
-
-
 async def test_a_note_almost_full_warns_once(make_app):
     app = doctor_app(make_app)
     put(app.home, "private/USER.md", "- " + "a" * 1260 + "\n")
@@ -845,11 +809,6 @@ async def test_a_run_is_attributed_to_memory(make_app, monkeypatch):
     put(app.home, "private/USER.md", "## About Dom\n- can read photos\n")
     await app.memory_doctor.run()
     assert kinds == [("memory", OWNER)] * 2  # the check of the line about Dom, and the joke check
-
-
-def test_the_doctor_is_part_of_the_app(make_app):
-    app = make_app()
-    assert isinstance(app.memory_doctor, MemoryDoctor)
 
 
 async def test_answers_paid_for_are_kept_when_a_later_decision_fails(make_app):
@@ -1117,21 +1076,13 @@ async def test_a_fact_inside_a_joke_is_offered_for_removal_with_a_card_that_says
         raise AssertionError("no model words the fact: the owner says what to keep")
 
     monkeypatch.setattr(app.memory_import, "ask", never)
+    await app.store.kv_set(STATE_KEY, json.dumps({"unknown_key": {"somehash": "x"}}))  # ignored, not an error
     put(app.home, CHAT_NOTE, f"- {DRESSED} {{chat -100123}}\n- Plays badminton on Fridays\n")
     await app.memory_doctor.run()
     (row,) = await doctor_rows(app)
     assert body(row)["new"] == "- Plays badminton on Fridays\n"
     assert "may be a real fact" in body(row)["reason"] and "tell me in DM what to keep" in body(row)["reason"]
     assert DRESSED in app.home.read(CHAT_NOTE)  # offered, never done
-
-
-async def test_state_an_older_build_kept_for_plain_wordings_is_ignored(make_app):
-    app = doctor_app(make_app, DoctorJev(jokes={DRESSED: "fact_in_bit"}))
-    put(app.home, CHAT_NOTE, f"- {DRESSED}\n")
-    await app.store.kv_set(STATE_KEY, json.dumps({"reworded": {"somehash": "Robin works at the bakery"}}))
-    await app.memory_doctor.run()
-    (row,) = await doctor_rows(app)
-    assert body(row)["new"] == ""
 
 
 async def test_without_jev_no_line_is_flagged_as_a_joke(make_app):

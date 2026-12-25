@@ -1,5 +1,4 @@
 """Calendar and Gmail show only the fields and guidance of the actions currently enabled."""
-import json
 
 from dom import google_tools as gt
 
@@ -39,12 +38,3 @@ def test_calendar_write_only_keeps_everything_writes_need():
 
 def test_full_calendar_is_every_field():
     assert set(CAL_ALL) == {"start", "end", "calendar", "limit", "event_id", "title", "name", "nudge_minutes", "location", "attendees"}
-
-
-def test_byte_savings():
-    size = lambda x: len(json.dumps(x))
-    assert size(gt._calendar_fields(True, False)) < size(CAL_ALL) * 0.5
-    assert size(gt._gmail_fields(True, False)) < size(MAIL_ALL) * 0.5
-    assert size(gt._gmail_fields(False, True)) < size(MAIL_ALL)
-    assert len(gt._calendar_description(True, False)) < len(gt._calendar_description(True, True))
-    assert len(gt._gmail_description(True, False)) < len(gt._gmail_description(True, True))

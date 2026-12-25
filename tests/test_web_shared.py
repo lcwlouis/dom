@@ -154,7 +154,6 @@ def test_proposal_labels_are_sentences(kind, source, label):
     from dom.web.shared import _proposal_label
 
     assert _proposal_label(kind, source) == label
-    assert "·" not in label
 
 
 async def test_the_days_figures_read_usage_turns_and_reminders(make_app, browser):
@@ -252,7 +251,6 @@ async def test_pending_chat_approvals_share_the_owner_decision_function(make_app
 
 
 async def test_an_oversized_upload_stops_being_read_at_the_limit():
-    import pytest
     from fastapi import HTTPException
 
     from dom.web.shared import _bounded_stream

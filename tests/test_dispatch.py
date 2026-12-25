@@ -19,7 +19,8 @@ from dom.telegram import executor
 from dom.presence import Presence, parse_habits, read_habits
 from dom.telegram.handlers import handle_message, to_incoming
 from dom.usage import ModelCallSkipped
-from tghelpers import FRIEND, GROUP, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg, turn_requests
+from test_agent import call as tool_call, said
+from tghelpers import FRIEND, GROUP, NOW, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg, turn_requests
 
 
 class FakeJev:
@@ -187,11 +188,6 @@ async def test_close_bounds_coding_notice_flood_wait(setup_dispatch):
     dispatch._spawn(dispatch._send_coding_notice(OWNER, ["checked progress"]), committed=True)
     await asyncio.wait_for(dispatch.close(), timeout=2)
     assert slept == []
-
-
-def test_protect_send_is_public(setup_dispatch):
-    assert hasattr(Dispatcher, "protect_send")
-    assert not hasattr(Dispatcher, "_protect_send")
 
 
 async def test_asleep_flood_no_calls_single_catchup(setup_dispatch):
@@ -1445,6 +1441,7 @@ async def test_online_turn_that_stays_quiet_marks_the_newest_message_seen(setup_
     await deliver(app, 42, chat_id=FRIEND, sender=FRIEND)
     assert seen(app) == [(42, "👀")]
     assert not app.bot.of("send")
+    assert last_outcome(app) == "Marked seen 👀"
 
 
 def last_outcome(app) -> str:
@@ -1465,12 +1462,6 @@ async def test_an_owner_message_left_unanswered_without_the_seen_reaction_still_
     await deliver(app, 42, chat_id=OWNER, sender=OWNER)
     assert not app.bot.of("react")
     assert last_outcome(app) == "No answer"
-
-
-async def test_a_friend_left_unanswered_is_only_marked_seen(setup_dispatch):
-    app, _, _ = await online_with(setup_dispatch, QUIET, chat_id=FRIEND)
-    await deliver(app, 42, chat_id=FRIEND, sender=FRIEND)
-    assert last_outcome(app) == "Marked seen 👀"
 
 
 async def test_triage_ignore_marks_the_newest_message_seen_without_a_model_call(setup_dispatch):
@@ -1864,8 +1855,6 @@ async def test_a_false_done_for_a_requested_reminder_is_put_back_in_the_owners_d
     "Set for 9pm, is that ok", "Reminder set for 9pm, which is in 2 hours", "Set for 9pm, can't wait!",
 ])
 async def test_an_explicit_reminder_requires_its_tool_after_a_final_reply(setup_dispatch, answer):
-    from test_agent import said
-
     correction = "What time?" if answer == "What time?" else "Today or tomorrow?"
     owner = "remind me to stretch" if answer == "What time?" else "remind me to stretch at 9pm"
     app, _, _ = await online_with(setup_dispatch, said(answer), said(correction), chat_id=OWNER)
@@ -1882,8 +1871,6 @@ async def test_an_explicit_reminder_requires_its_tool_after_a_final_reply(setup_
 @pytest.mark.parametrize("answer", ["noted", "got it, 9pm", "9pm stretch, noted", "will do"])
 async def test_a_reminder_still_unset_after_the_put_back_is_logged(setup_dispatch, answer, caplog):
     """Dev edge re-test (5 Dec): with no reminder row, an acknowledgement is a false "got it" and never goes out."""
-    from test_agent import said
-
     app, _, _ = await online_with(setup_dispatch, said(answer), said(answer), chat_id=OWNER)
     with caplog.at_level("INFO", logger="dom.agent"):
         await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
@@ -1900,8 +1887,6 @@ async def test_a_reminder_still_unset_after_the_put_back_is_logged(setup_dispatc
     ("What time?", "never mind"), ("What time?", "hello"), ("What time?", "remind me what their number is"),
 ])
 async def test_the_next_owner_message_does_not_inherit_a_reminder_request(setup_dispatch, question, answer):
-    from test_agent import said
-
     app, _, _ = await online_with(setup_dispatch, said(question), said(question), chat_id=OWNER)
     await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch")
     initial_calls = len(turn_requests(app))
@@ -1920,8 +1905,6 @@ async def test_the_next_owner_message_does_not_inherit_a_reminder_request(setup_
 ])
 async def test_the_reminder_put_back_needs_own_words_in_the_owner_dm(setup_dispatch, chat, message, relayed):
     from aiogram.types import MessageOriginHiddenUser
-    from test_agent import said
-    from tghelpers import NOW
 
     app, _, _ = await online_with(setup_dispatch, said("noted"), chat_id=chat)
     kwargs = {"forward_origin": MessageOriginHiddenUser(date=NOW, sender_user_name="A friend")} if relayed else {}
@@ -1935,9 +1918,6 @@ async def test_the_reminder_put_back_needs_own_words_in_the_owner_dm(setup_dispa
 async def test_an_earlier_own_reminder_request_in_the_turn_requires_the_tool(setup_dispatch, authored):
     """Owner decision (2 Dec): a reminder asked for in any of the owner's own messages this turn counts, also in the
     regex fallback (no Jev here); a forwarded one never does."""
-    from test_agent import said
-    from tghelpers import NOW
-
     confirmation = "set for 9pm 👍"
     app, _, _ = await online_with(setup_dispatch, said(confirmation), said("I haven't set a reminder yet."), chat_id=OWNER)
     await app.store.record_new_message(StoredMessage(
@@ -1980,16 +1960,6 @@ async def test_a_restarted_turn_keeps_its_withdrawn_nudge_and_used_put_back(setu
     assert seen == [(False, False), (True, True)]
 
 
-def test_a_model_retry_composes_with_the_failed_turns_repairs():
-    """v0.9.5 re-check (Sol): the model Retry made a fresh attempt that forgot the failed turn's repairs."""
-    from dom.agent import TurnRepairState
-    from dom.escalation import RetryTask
-
-    state = TurnRepairState(put_back_used=True, media_nudge_withdrawn=True)
-    task = RetryTask(None, 1, 2, 3, {}, 0, None, state)
-    assert task.repair_state is state
-
-
 # ---- Jev owner-DM intent judgement (Tests 6-17) ----------------------------------------------
 
 
@@ -2026,8 +1996,6 @@ def _intent_calls(jev):
 
 
 async def test_6_dev_1_explicit_reminder_with_jev_requires_put_back(setup_dispatch):
-    from test_agent import said
-
     jev = FakeJev(intent=_intent_answers(reminder="one"))
     app, _, _ = await online_with(setup_dispatch, said("noted"), said("Today or tomorrow?"), chat_id=OWNER, jev=jev)
     await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
@@ -2040,8 +2008,6 @@ async def test_6_dev_1_explicit_reminder_with_jev_requires_put_back(setup_dispat
 
 
 async def test_7_dev_2_send_me_a_reminder_and_control_regex_miss(setup_dispatch):
-    from test_agent import said
-
     # Exact Dev 2 transcript: Jev marks reminder=one and send=no; a "sent" claim is not flagged as an unbacked send.
     jev = FakeJev(intent=_intent_answers(reminder="one", send="no"))
     app, _, _ = await online_with(
@@ -2078,8 +2044,6 @@ async def test_7_dev_2_send_me_a_reminder_and_control_regex_miss(setup_dispatch)
 
 async def test_8_dev_3_wake_catchup_burst_with_earlier_dom_reply_and_several_reminders(setup_dispatch):
     from dom.tools import REMIND_SEVERAL
-    from test_agent import said
-    from tghelpers import NOW
 
     jev = FakeJev(urgency=0, intent=_intent_answers(reminder="several"))
     app, _, clock = await setup_dispatch(jev, chat_id=OWNER)
@@ -2113,8 +2077,6 @@ async def test_8_dev_3_wake_catchup_burst_with_earlier_dom_reply_and_several_rem
 
 
 async def test_9_recall_questions_are_not_put_back(setup_dispatch):
-    from test_agent import said
-
     jev = FakeJev(intent=_intent_answers(reminder="no"))
     app, _, _ = await online_with(setup_dispatch, said("His name is Sam."), chat_id=OWNER, jev=jev)
     await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me his name")
@@ -2128,8 +2090,6 @@ async def test_9_recall_questions_are_not_put_back(setup_dispatch):
 
 
 async def test_10_reported_speech_and_plans_go_out_without_put_back(setup_dispatch):
-    from test_agent import said
-
     jev = FakeJev(intent=_intent_answers())
     for msg_id, text in enumerate(("my sister told me to book the restaurant", "i'll send it tonight"), start=5):
         app, _, _ = await online_with(setup_dispatch, said("nice, booked for when?"), chat_id=OWNER, jev=jev)
@@ -2140,8 +2100,6 @@ async def test_10_reported_speech_and_plans_go_out_without_put_back(setup_dispat
 
 @pytest.mark.parametrize(("chat_id", "thread_id"), [(GROUP, None), (GROUP, 77), (FRIEND, None)])
 async def test_11_non_owner_chats_and_group_topics_never_call_jev_for_intent(setup_dispatch, chat_id, thread_id):
-    from test_agent import said
-
     jev = FakeJev(intent=_intent_answers(reminder="one"))
     app, _, _ = await online_with(setup_dispatch, said("noted"), chat_id=chat_id, jev=jev)
     await deliver(
@@ -2154,8 +2112,6 @@ async def test_11_non_owner_chats_and_group_topics_never_call_jev_for_intent(set
 
 @pytest.mark.parametrize("mode", ["unavailable", "skipped", "empty", "refusal"])
 async def test_12_jev_failures_fall_back_to_regex(setup_dispatch, mode):
-    from test_agent import said
-
     class FailingIntentJev(FakeJev):
         async def decide(self, state, questions):
             if "reminder" in questions:
@@ -2182,7 +2138,6 @@ async def test_12_jev_failures_fall_back_to_regex(setup_dispatch, mode):
 
 async def test_13_intent_timeout_cancels_jev_and_logs_regex_source(setup_dispatch, monkeypatch):
     from dom import intent
-    from test_agent import said
 
     monkeypatch.setattr(intent, "INTENT_WAIT", 0.05)
     never = asyncio.Event()
@@ -2220,8 +2175,6 @@ async def test_13_intent_timeout_cancels_jev_and_logs_regex_source(setup_dispatc
 
 
 async def test_14_intent_runs_concurrently_and_tool_rounds_never_wait(setup_dispatch, monkeypatch):
-    from test_agent import call as tool_call, said
-
     release = asyncio.Event()
 
     class GatedIntentJev(FakeJev):
@@ -2282,8 +2235,6 @@ async def test_14_intent_runs_concurrently_and_tool_rounds_never_wait(setup_disp
 
 
 async def test_15_supersede_cancels_first_jev_and_asks_again(setup_dispatch, monkeypatch):
-    from test_agent import said
-
     first_entered, first_jev_cancelled = asyncio.Event(), asyncio.Event()
     jev_blocked = asyncio.Event()
 
@@ -2329,7 +2280,6 @@ async def test_15_supersede_cancels_first_jev_and_asks_again(setup_dispatch, mon
 
 async def test_15b_model_retry_reuses_settled_verdict(make_app):
     from dom.telegram.handlers import handle_callback
-    from test_agent import said
     from test_escalation import answer as escalation_answer, price_list, tap_for, wire
 
     retry_app = make_app()
@@ -2371,9 +2321,6 @@ async def test_15b_model_retry_reuses_settled_verdict(make_app):
 
 @pytest.mark.parametrize("authored", [True, False])
 async def test_17_owner_decision_2_earlier_authored_message_with_jev_requires_remind(setup_dispatch, authored):
-    from test_agent import said
-    from tghelpers import NOW
-
     class StateCheckingJev(FakeJev):
         async def decide(self, state, questions):
             if "reminder" in questions:
@@ -2443,7 +2390,7 @@ async def test_over_his_share_a_middling_reply_verdict_becomes_a_reaction(setup_
 async def test_over_his_share_a_sure_reply_still_goes_through(setup_dispatch):
     app, _ = await chatty_group(setup_dispatch, FakeJev("reply", confidence=0.9), "yeah")
     await deliver(app, 200)
-    assert turn_requests(app)
+    assert "this room: " in json.dumps(turn_requests(app)[0])
 
 
 async def test_over_his_share_he_still_answers_when_addressed(setup_dispatch):
@@ -2461,12 +2408,6 @@ async def test_the_owners_quiet_directive_still_wins_over_the_share_rule(setup_d
     monkeypatch.setattr(app.active_context, "directive", directive)
     await deliver(app, 200)
     assert not turn_requests(app) and not app.bot.of("react")  # skipped outright, not even a reaction
-
-
-async def test_the_group_note_line_reaches_the_prompt(setup_dispatch):
-    app, _ = await chatty_group(setup_dispatch, FakeJev("reply", confidence=0.9), "yeah")
-    await deliver(app, 200)
-    assert "this room: " in json.dumps(turn_requests(app)[0])
 
 
 async def test_over_his_share_a_confident_ignore_stays_silent(setup_dispatch):

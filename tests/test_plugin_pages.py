@@ -217,8 +217,6 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 16
 
 
 def look(width, **extra):
-    import base64
-
     return {"look": {"width": width, "loaded": True, "errors": 0, "csp": 0, "requests": 0, "axe": [],
                      "png": base64.b64encode(PNG).decode(), **extra}}
 
@@ -382,8 +380,6 @@ def test_the_receipt_says_where_the_page_shows_and_what_its_check_found():
 
 
 async def test_the_review_page_shows_the_page_and_its_screenshots_and_delete_drops_them(make_app, browser):
-    import base64
-
     from test_plugin_tools import review_api, status
 
     app = make_app()

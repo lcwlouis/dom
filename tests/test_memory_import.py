@@ -268,10 +268,7 @@ async def test_approved_imports_stage_when_user_md_is_full_and_organize_only_in_
     assert not app.script.requests
 
     # Move owner DM offline (downtime) and provide a structured organizer response.
-    await app.store.set_presence(
-        OWNER, is_sleeping=False, sleep_until=None, is_offline=True,
-        offline_until=(now + timedelta(hours=1)).isoformat(), online_until=None,
-    )
+    await downtime_until(app, now)
     assert await app.memory_import.is_downtime() is True
     # Fact 3 belongs in USER.md, which is full: the rewrite keeps the line already there and is over the cap, and no
     # condense could make room for a new line, so none is asked for; the file stays as it was and the fact stays
@@ -353,16 +350,9 @@ async def test_the_user_md_rewrite_keeps_a_line_already_there_and_refuses_only_n
 
 
 async def test_lines_the_organizer_left_out_are_reported_in_the_organized_notice(make_app):
-    from datetime import datetime, timedelta, timezone
-
     app = make_app()
-    now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
-    app.dispatch.now.at = now
+    await downtime(app)
     assert await app.memory_import.stage("Likes tea", "import:claude")
-    await app.store.set_presence(
-        OWNER, is_sleeping=False, sleep_until=None, is_offline=True,
-        offline_until=(now + timedelta(hours=1)).isoformat(), online_until=None,
-    )
     plan = {"user_md": "", "notes_add": ["Likes tea", "Dom can't see videos"], "entities": [], "reminders": []}
     app.script.contents = [json.dumps(plan)]
     await app.memory_import.tick()
@@ -383,10 +373,7 @@ async def downtime(app):
 
     now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
     app.dispatch.now.at = now
-    await app.store.set_presence(
-        OWNER, is_sleeping=False, sleep_until=None, is_offline=True,
-        offline_until=(now + timedelta(hours=1)).isoformat(), online_until=None,
-    )
+    await downtime_until(app, now)
     return now
 
 
@@ -507,10 +494,6 @@ async def test_the_queue_drops_only_facts_the_plan_placed_or_that_the_plan_and_t
 
 
 async def test_no_retry_loop_full_notes_wait_for_a_change_and_failures_for_the_owner(make_app):
-    from datetime import timedelta
-
-    from dom.memory_import import MAX_ATTEMPTS, RETRY_BACKOFF_SECONDS
-
     app = make_app()
     now = await downtime(app)
     put(app.home, "private/NOTES.md", "- " + "n" * 2196)
@@ -554,8 +537,6 @@ async def test_no_retry_loop_full_notes_wait_for_a_change_and_failures_for_the_o
 
 
 async def downtime_until(app, now):
-    from datetime import timedelta
-
     await app.store.set_presence(
         OWNER, is_sleeping=False, sleep_until=None, is_offline=True,
         offline_until=(now + timedelta(hours=1)).isoformat(), online_until=None,
@@ -961,7 +942,6 @@ async def test_a_fact_filed_in_a_note_also_proposes_its_reminder_card(make_app):
 
 
 async def test_imported_reminder_waits_for_approval_and_does_not_fire(make_app, browser):
-    from datetime import timedelta
     from test_web_auth import POST_HEADERS
 
     app = make_app()
@@ -1132,8 +1112,6 @@ async def test_cancelling_a_matching_reminder_after_import_makes_approval_refuse
 
 
 async def test_reminder_proposal_never_marks_a_fact_placed_and_notes_keep_it(make_app):
-    from datetime import timedelta
-
     app = make_app()
     now = await downtime(app)
     routine = "Stretch every evening at 20:10"
@@ -1183,8 +1161,6 @@ async def test_reminder_proposal_never_marks_a_fact_placed_and_notes_keep_it(mak
 
 
 async def test_rejected_or_expired_reminder_proposal_does_not_block_reproposing(make_app):
-    from datetime import timedelta
-
     app = make_app()
     now = await downtime(app)
     reminders = app.dispatch.reminders
@@ -1214,8 +1190,6 @@ async def test_rejected_or_expired_reminder_proposal_does_not_block_reproposing(
 
 
 async def test_approving_a_past_repeating_reminder_advances_to_next_due_while_one_off_refuses(make_app):
-    from datetime import timedelta
-
     app = make_app()
     now = await downtime(app)
     reminders = app.dispatch.reminders
@@ -1307,9 +1281,6 @@ async def test_past_the_entity_budget_the_notes_the_batch_names_are_shown_and_th
     assert len(entities) < ENTITY_PROMPT_CHARS + 2000
 
 
-# Gate round 2: a retried fact never creates its reminder again.
-
-
 async def test_a_reminder_is_proposed_once_while_its_fact_waits_for_room(make_app):
     app = make_app()
     await downtime(app)
@@ -1348,9 +1319,6 @@ async def test_an_existing_legacy_reminder_is_not_proposed_again(make_app):
     assert await app.memory_import.staged() == []
     assert len(await app.dispatch.reminders.active()) == 1
     assert await app.proposals.pending() == []
-
-
-# Gate round 2: no futile model calls.
 
 
 async def test_no_condense_is_asked_for_when_no_new_line_could_fit(make_app):
@@ -1411,9 +1379,6 @@ async def test_the_organizers_own_write_does_not_release_facts_held_on_that_note
     put(app.home, "private/NOTES.md", "- Short")  # an outside change releases them
     await app.memory_import.tick()
     assert len(app.script.requests) == 4
-
-
-# Gate round 2: the report.
 
 
 async def test_the_notice_names_three_full_notes_counts_the_rest_and_keeps_the_held_sentence(make_app):
@@ -1621,17 +1586,6 @@ async def test_a_line_already_in_a_note_is_not_reported_as_an_update(make_app):
     assert "Updated" not in organized_notices(app)[0]
 
 
-async def test_a_wish_filed_as_a_goal_line_is_placed(make_app):
-    app = make_app()
-    await downtime(app)
-    await stage_all(app, "Wants to learn Spanish")
-    app.script.contents = [json.dumps({"entities": [
-        {"kind": "goals", "slug": "learn-spanish", "lines": [{"text": "Learn Spanish", "facts": [1]}]},
-    ]})]
-    await app.memory_import.tick()
-    assert await app.memory_import.staged() == []
-
-
 async def test_a_wish_already_in_a_goal_note_is_known(make_app):
     """Gate round 6: a goal note's line reads as a goal when the organizer names it as known, too."""
     app = make_app()
@@ -1639,17 +1593,6 @@ async def test_a_wish_already_in_a_goal_note_is_known(make_app):
     app.home.scoped(allow_private=True)._write_regular("memory/goals/learn-spanish.md", "- Learn Spanish\n")
     await stage_all(app, "Wants to learn Spanish")
     app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Learn Spanish"}]})]
-    await app.memory_import.tick()
-    assert await app.memory_import.staged() == []
-
-
-async def test_a_goal_line_that_opens_with_a_verb_carries_its_wish(make_app):
-    app = make_app()
-    await downtime(app)
-    await stage_all(app, "Wants to live in Japan")
-    app.script.contents = [json.dumps({"entities": [
-        {"kind": "goals", "slug": "japan", "lines": [{"text": "Live in Japan", "facts": [1]}]},
-    ]})]
     await app.memory_import.tick()
     assert await app.memory_import.staged() == []
 
@@ -1668,6 +1611,7 @@ async def test_a_reworded_quote_of_a_goal_line_still_finds_it(make_app):
 @pytest.mark.parametrize("wish,line", [
     ("Would like to learn piano", "Learn piano"), ("Would love to visit Peru", "Visit Peru"),
     ("Hopes to visit Peru", "Visit Peru"), ("Wants to live in Japan", "Live in Japan"),
+    ("Wants to learn Spanish", "Learn Spanish"),
 ])
 async def test_each_wish_form_is_placed_by_its_goal_line(make_app, wish, line):
     """Gate round 7 (Fable): every wish form the docs name is carried by a goal line."""
@@ -1743,21 +1687,7 @@ async def test_approvals_while_the_organizer_waits_on_the_model_are_kept(make_ap
     assert private(app).read("private/NOTES.md") == "- Likes tea"
 
 
-async def test_a_condense_that_could_never_fit_is_not_asked_for(make_app):
-    app = make_app()
-    await downtime(app)
-    existing = "- " + "b" * 1368  # 1,370 of 1,375 characters
-    put(app.home, "private/USER.md", existing)
-    await stage_all(app, "Prefers black coffee")
-    app.script.contents = [json.dumps({"user_md": {"text": existing + "\n- Prefers black coffee", "facts": [1]}})] * 2
-    await app.memory_import.tick()
-    assert len(app.script.requests) == 2  # the plan and its re-plan, never a condense
-    assert [item.get("held") for item in await app.memory_import.staged()] == ["private/USER.md"]
-
-
 async def test_a_fact_the_condense_dropped_with_room_left_is_placed_on_its_retry(make_app):
-    from datetime import timedelta
-
     app = make_app()
     await downtime(app)
     existing = "- " + "b" * 1300

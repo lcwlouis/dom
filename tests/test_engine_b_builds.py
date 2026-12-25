@@ -4,13 +4,12 @@ subscription is used."""
 
 import asyncio
 import json
-import sys
 import threading
 from types import SimpleNamespace
 
 import pytest
 
-from dom import acp, projects
+from dom import projects
 from dom.desktop import build as building, subscription, worker as worker_module
 from dom.desktop.client import SandboxError
 from dom.desktop.worker import DesktopWorker
@@ -18,7 +17,8 @@ from dom.tools import TurnCtx, core_tools
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, TurnLedger
 from test_build_fixtures import LocalBox
 from test_desktop_worker import adopt, call, task_row, worker_for
-from test_engine_b import FIXTURES, AGENT, calls, lines
+from test_acp import quick_stops  # noqa: F401
+from test_engine_b import calls, fake_sbx, lines
 from tghelpers import OWNER
 
 INVALID = {"content": "invalid"}
@@ -27,21 +27,20 @@ TEST = ("import pathlib, unittest\n\n\nclass App(unittest.TestCase):\n    def te
         "        self.assertEqual(pathlib.Path('app.py').read_text(), \"print('hi')\\n\")\n")
 
 
-@pytest.fixture(autouse=True)
-def quick_stops(monkeypatch):
-    monkeypatch.setattr(acp, "CANCEL_GRACE", 0.3)
-    monkeypatch.setattr(acp, "STOP_GRACE", 0.5)
+def local_worker(app):
+    """A desktop worker over a local box for the default stage, with model usage counted."""
+    box = LocalBox(projects.stage(app.home.root, "default"))
+    app.sandbox = box
+    worker = adopt(app, DesktopWorker(app, box))
+    app.client.usage = Usage()
+    return worker
 
 
 def switch(app, tmp_path, mode="ok", agent_mode="build", **settings):
     """Turn engine B on, with the fake sbx and agent; returns the sbx and agent logs."""
-    sbx_log, agent_log = tmp_path / "sbx.jsonl", tmp_path / "agent.jsonl"
-    script = tmp_path / "sbx"
-    script.write_text(f"#!/bin/sh\nexec {sys.executable} {FIXTURES / 'fake_sbx.py'} {mode} {sbx_log} \"$@\"\n")
-    script.chmod(0o755)
+    fake, sbx_log, agent_log = fake_sbx(tmp_path, mode, agent_mode)
     builds = app.config.desktop.builds
-    sub = builds.subscription.model_copy(update={
-        "enabled": True, "sbx": str(script), "command": [sys.executable, AGENT, agent_mode, str(agent_log)], **settings})
+    sub = builds.subscription.model_copy(update={"enabled": True, "sbx": fake.sbx, "command": fake.command, **settings})
     app.config = app.config.model_copy(update={"desktop_mode": "local", "desktop": app.config.desktop.model_copy(
         update={"builds": builds.model_copy(update={"subscription": sub, "test_seconds": 30})})})
     return sbx_log, agent_log
@@ -179,10 +178,7 @@ async def engine_b_build(make_app, tmp_path, agent_mode="build", mode="ok", poli
         spec["policy"] = policy
     projects.prepare(app.home.root, spec)
     (projects.projects_dir(app.home.root) / "owner" / "hello" / "test_app.py").write_text(TEST)
-    box = LocalBox(projects.stage(app.home.root, "default"))
-    app.sandbox = box
-    worker = adopt(app, DesktopWorker(app, box))
-    app.client.usage = Usage()
+    worker = local_worker(app)
     taps = []
 
     async def claim():
@@ -239,15 +235,10 @@ async def test_a_sandbox_whose_network_is_too_open_never_runs_the_agent(make_app
 
 
 async def test_a_build_switched_off_after_its_tap_never_starts_a_sandbox(make_app, tmp_path, monkeypatch):
-    app_holder = {}
     original = DesktopWorker._engine_b
 
     async def switched_off(self, client, row, build, progress):
-        builds = self.app.config.desktop.builds
-        off = builds.subscription.model_copy(update={"enabled": False})
-        self.app.config = self.app.config.model_copy(update={"desktop": self.app.config.desktop.model_copy(
-            update={"builds": builds.model_copy(update={"subscription": off})})})
-        app_holder["app"] = self.app
+        reconfigure(self.app, enabled=False)
         return await original(self, client, row, build, progress)
 
     monkeypatch.setattr(DesktopWorker, "_engine_b", switched_off)
@@ -271,14 +262,22 @@ def to_codex(app):
     reconfigure(app, agent="codex")
 
 
+def change_agent_before_run(monkeypatch):
+    """A reload or a restart between the tap and the run switches the agent; stays patched."""
+    original = DesktopWorker._engine_b
+
+    async def changed_meanwhile(self, client, row, build, progress):
+        to_codex(self.app)
+        return await original(self, client, row, build, progress)
+
+    monkeypatch.setattr(DesktopWorker, "_engine_b", changed_meanwhile)
+
+
 async def card_app(make_app, tmp_path, *, tainted=False):
     """Engine B on, a desktop that can run it, and a card waiting for the owner's tap."""
     app = make_app()
     sbx_log, _ = switch(app, tmp_path)
-    box = LocalBox(projects.stage(app.home.root, "default"))
-    app.sandbox = box
-    worker = adopt(app, DesktopWorker(app, box))
-    app.client.usage = Usage()
+    worker = local_worker(app)
     assert await start_tool(app).handler(dict(ARGS), owner_ctx(app, tainted=tainted)) == HELD_SUBSCRIPTION_RESULT
     [card] = await app.proposals.pending()
     return app, worker, card, sbx_log
@@ -351,13 +350,7 @@ async def test_an_unchanged_agent_runs_from_the_tap_as_before(make_app, tmp_path
 
 
 async def test_an_agent_changed_between_tap_and_run_never_runs_and_asks_again(make_app, tmp_path, monkeypatch):
-    original = DesktopWorker._engine_b
-
-    async def changed_meanwhile(self, client, row, build, progress):
-        to_codex(self.app)  # a reload or a restart between the tap and the run
-        return await original(self, client, row, build, progress)
-
-    monkeypatch.setattr(DesktopWorker, "_engine_b", changed_meanwhile)
+    change_agent_before_run(monkeypatch)
     row, receipt, app, sbx_log, agent_log = await engine_b_build(make_app, tmp_path)
     assert row["status"] == "failed"
     assert "The coding agent changed since you approved this (Claude Code → Codex)" in row["error"]
@@ -373,13 +366,7 @@ async def test_an_agent_changed_between_tap_and_run_never_runs_and_asks_again(ma
 
 async def asked_again_after_the_tap(make_app, tmp_path, monkeypatch, *, tainted):
     """The owner taps a card, then the agent changes before the run starts: the fresh card's body, and the snapshot."""
-    original = DesktopWorker._engine_b
-
-    async def changed_meanwhile(self, client, row, build, progress):
-        to_codex(self.app)
-        return await original(self, client, row, build, progress)
-
-    monkeypatch.setattr(DesktopWorker, "_engine_b", changed_meanwhile)
+    change_agent_before_run(monkeypatch)
     app, worker, card, _ = await card_app(make_app, tmp_path, tainted=tainted)
     assert json.loads(card["body_json"]).get("outside_content") is (True if tainted else None)
     (projects.projects_dir(app.home.root) / "owner").mkdir(parents=True, exist_ok=True)
@@ -412,10 +399,7 @@ async def test_a_re_ask_at_run_time_keeps_page_spec_and_samples_across_reapprova
     sample_urls = ["https://example.com/sample.json"]
     app = make_app()
     switch(app, tmp_path)
-    box = LocalBox(projects.stage(app.home.root, "default"))
-    app.sandbox = box
-    worker = adopt(app, DesktopWorker(app, box))
-    app.client.usage = Usage()
+    worker = local_worker(app)
 
     project_name = projects.plugin_project("group_tally")
     project_dir = projects.projects_dir(app.home.root) / "owner" / project_name
@@ -472,7 +456,6 @@ async def test_a_re_ask_at_run_time_keeps_page_spec_and_samples_across_reapprova
     assert reloaded.page_spec == original_build.page_spec
     assert reloaded.samples == original_build.samples
     plugin = plugin_of("tally")
-    assert acceptance.requirement(plugin, reloaded.page_spec) == acceptance.requirement(plugin, original_build.page_spec)
     assert acceptance.requirement(plugin, reloaded.page_spec) is None
 
 
@@ -694,10 +677,7 @@ async def test_a_cancel_while_the_sandbox_is_being_removed_never_sends_the_proje
     switch(app, tmp_path)
     spec = projects.build_spec({**ARGS, "limits": LIMITS, "policy": app.config.desktop.builds.subscription.policy()})
     projects.prepare(app.home.root, spec)
-    box = LocalBox(projects.stage(app.home.root, "default"))
-    app.sandbox = box
-    worker = adopt(app, DesktopWorker(app, box))
-    app.client.usage = Usage()
+    worker = local_worker(app)
     await app.desktop_worker.enqueue(OWNER, ARGS["brief"], build={**spec, "create": None}, claim=lambda: asyncio.sleep(0))
     await asyncio.wait_for(removing.wait(), 60)
     await worker.close()  # cancels the build while its sandbox is still being removed
@@ -851,14 +831,7 @@ async def test_startup_does_not_wait_for_the_sweep_and_nothing_goes_home_before_
     worker = await worker_for(app, call("finish", result="Done."), INVALID)
     switch(app, tmp_path, enabled=False)
     await crashed(app)
-    gate = asyncio.Event()
-    original = subscription.listed
-
-    async def slow(settings):
-        await gate.wait()
-        return await original(settings)
-
-    monkeypatch.setattr(subscription, "listed", slow)
+    gate = gate_listing(monkeypatch)
     await asyncio.wait_for(app.desktop_worker.recover(), 5)  # returns with the sweep still running
     assert not home_of(app).exists()
     with pytest.raises(ValueError, match="still checking"):
@@ -877,14 +850,7 @@ async def test_a_task_restarted_while_the_sweep_runs_waits_for_it_instead_of_fai
     crash = await crashed(app, engine="dom")
     await app.store.update_desktop_task(crash, OWNER, ("running",), "failed", error="crashed")
     queued = await app.store.enqueue_desktop_task(OWNER, "Look something up", "default")
-    gate = asyncio.Event()
-    original = subscription.listed
-
-    async def slow(settings):
-        await gate.wait()
-        return await original(settings)
-
-    monkeypatch.setattr(subscription, "listed", slow)
+    gate = gate_listing(monkeypatch)
     await asyncio.wait_for(app.desktop_worker.recover(), 5)
     await asyncio.sleep(0.2)
     assert not home_of(app).exists() and not worker._job.done()  # the restarted task waits on the sweep
@@ -954,11 +920,8 @@ async def test_a_hold_in_memory_outlives_its_idle_container(make_app, monkeypatc
     assert fleet.lane("work").worker._held() is not None
 
 
-async def gated_sweep(app, tmp_path, monkeypatch):
-    """A restart whose sandbox sweep waits on the returned gate."""
-    await worker_for(app, INVALID)
-    switch(app, tmp_path, enabled=False)
-    await crashed(app)
+def gate_listing(monkeypatch):
+    """The sandbox listing waits on the returned gate."""
     gate = asyncio.Event()
     original = subscription.listed
 
@@ -968,6 +931,14 @@ async def gated_sweep(app, tmp_path, monkeypatch):
 
     monkeypatch.setattr(subscription, "listed", slow)
     return gate
+
+
+async def gated_sweep(app, tmp_path, monkeypatch):
+    """A restart whose sandbox sweep waits on the returned gate."""
+    await worker_for(app, INVALID)
+    switch(app, tmp_path, enabled=False)
+    await crashed(app)
+    return gate_listing(monkeypatch)
 
 
 async def test_a_cancelled_sweep_holds_every_desktop_and_tells_the_owner_once(make_app, tmp_path, monkeypatch, caplog):

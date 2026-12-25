@@ -8,6 +8,7 @@
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
+  import { size, when } from "$lib/components/files/files";
   import Confirm from "$lib/components/work/Confirm.svelte";
   import { toast } from "$lib/toast.svelte";
 
@@ -24,8 +25,6 @@
   // A download link ends in the file's own name: a phone's browser asks about the file by the link's last part.
   const raw = (token: string, name: string, download = false) =>
     `/api/guest-files/raw${download ? `/${encodeURIComponent(name)}` : ""}?token=${token}&name=${encodeURIComponent(name)}${download ? "&download=true" : ""}`;
-  const size = (bytes: number) => (bytes < 1000 ? `${bytes} B` : bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
-  const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const count = (tasks: Task[]) => tasks.reduce((sum, item) => sum + item.files.length, 0);
   // "1-front_page.png" is shown as "front page": the number only keeps names apart.
   const shown = (name: string) => name.replace(/^\d+-/, "").replace(/\.png$/, "").replace(/[_-]+/g, " ");

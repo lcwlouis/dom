@@ -14,15 +14,10 @@ from dom import acp
 from dom.config import BuildsConfig, SubscriptionBuildsConfig
 from dom.desktop import subscription
 from dom.desktop.subscription import EngineError
+from test_acp import quick_stops  # noqa: F401
 
 FIXTURES = Path(__file__).parent / "fixtures"
 AGENT = str(FIXTURES / "fake_build_agent.py")
-
-
-@pytest.fixture(autouse=True)
-def quick_stops(monkeypatch):
-    monkeypatch.setattr(acp, "CANCEL_GRACE", 0.3)
-    monkeypatch.setattr(acp, "STOP_GRACE", 0.5)
 
 
 def fake_sbx(tmp_path, mode="ok", agent_mode="build", **settings):
@@ -114,7 +109,8 @@ async def test_a_sweep_removes_only_this_doms_sandboxes(tmp_path):
     settings, sbx_log, _ = fake_sbx(tmp_path)
     mine, other = subscription.prefix(tmp_path / "dom"), subscription.prefix(tmp_path / "dom-dev")
     (tmp_path / "sbx.jsonl.state").write_text(json.dumps([mine + "d9", other + "d9", "dom-build-d9", "someone-else"]))
-    assert (await subscription.sweep(settings, tmp_path / "dom")).problem is None
+    swept = await subscription.sweep(settings, tmp_path / "dom")
+    assert swept.problem is None and swept.names == [other + "d9", "dom-build-d9", "someone-else"]  # the removed one is gone
     assert [args[2] for args in calls(sbx_log) if args[0] == "rm"] == [mine + "d9"]
 
 
@@ -484,14 +480,6 @@ async def test_a_cancelled_run_leaves_no_agent_behind(tmp_path):
 
 
 # ---- hold hardening (9 Dec, second re-check of #346) -------------------------------------------------------------------
-
-
-def test_a_sweep_reports_the_sandboxes_still_listed_after_it(tmp_path):
-    settings, _, _ = fake_sbx(tmp_path)
-    mine, other = subscription.prefix(tmp_path / "dom"), subscription.prefix(tmp_path / "moved")
-    (tmp_path / "sbx.jsonl.state").write_text(json.dumps([mine + "d9", other + "d9", "someone-else"]))
-    swept = asyncio.run(subscription.sweep(settings, tmp_path / "dom"))
-    assert swept.problem is None and swept.names == [other + "d9", "someone-else"]  # the removed one is gone
 
 
 def test_an_unreadable_listing_is_no_listing(tmp_path):

@@ -12,11 +12,12 @@ import json
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Literal
 
 from dom.artifacts import _owner
 from dom.models import StoredMessage
+from dom.owner_time import aware_or_none
 from dom.store import Store
 from dom.turn_ledger import _receipt_line, receipt
 
@@ -130,22 +131,14 @@ def _own(store: Store, owner: int, row: StoredMessage) -> bool:
                 and row.sender_user_id == owner and row.chat_id == str(owner) and _owner(store, owner))
 
 
-def _at(stamp: str | None) -> datetime | None:
-    try:
-        at = datetime.fromisoformat(stamp or "")
-    except ValueError:
-        return None
-    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
-
-
 def sent_before(row: StoredMessage, started: datetime) -> bool:
     """Whether an earlier process may have worked on this message. An unreadable time may be any time."""
-    at = _at(row.created_at)
+    at = aware_or_none(row.created_at)
     return at is None or at <= started + CLOCK_SKEW
 
 
 def _edited(row: StoredMessage, saved_at: str) -> bool:
-    edited, saved = _at(row.updated_at), _at(saved_at)
+    edited, saved = aware_or_none(row.updated_at), aware_or_none(saved_at)
     return row.is_edited and (edited is None or saved is None or edited > saved - COMPOSING)
 
 

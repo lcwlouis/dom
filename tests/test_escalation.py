@@ -55,6 +55,40 @@ def tap_for(button, *, chat_id=OWNER, sender=OWNER, msg_id=5001):
     )
 
 
+def card_sent(app, monkeypatch) -> asyncio.Event:
+    """Set once the bot has sent a card."""
+    sent, original = asyncio.Event(), app.bot.send_message
+
+    async def send(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if cards(app):
+            sent.set()
+        return result
+
+    monkeypatch.setattr(app.bot, "send_message", send)
+    return sent
+
+
+def local_refuses(attempts):
+    """A responder whose local model is not found; `attempts` collects the models asked."""
+    async def respond(request):
+        if request.method == "GET":
+            return price_list(request)
+        model = json.loads(request.content)["model"]
+        attempts.append(model)
+        if model == "local":
+            return httpx.Response(400, json={"error": {"message": "model not found"}})
+        return answer()
+
+    return respond
+
+
+def retry_button(app):
+    [(_, _, _, options)] = [call for call in app.bot.of("send", OWNER) if "Retry on cloud?" in call[2]]
+    [buttons] = options["reply_markup"].inline_keyboard
+    return buttons[0]
+
+
 async def start(app, chat_id=OWNER, msg_id=1, text="hello"):
     await app.store.set_chat_auth_status(chat_id, "approved")
     await app.dispatch.presence.go_online(chat_id, parse_habits(""))
@@ -66,23 +100,15 @@ async def test_owner_consent_changes_only_later_rounds_and_expires(make_app, mon
     app = make_app()
     now = 0.0
     app.dispatch.escalation.clock = lambda: now
-    sent = asyncio.Event()
+    sent = card_sent(app, monkeypatch)
     third_started, finish_third = asyncio.Event(), asyncio.Event()
     requests, pricing, approval_checks = [], [], []
-    original_send = app.bot.send_message
     original_allowed = app.dispatch.model_allowed
-
-    async def send(*args, **kwargs):
-        result = await original_send(*args, **kwargs)
-        if cards(app):
-            sent.set()
-        return result
 
     async def allowed(chat_id):
         approval_checks.append(chat_id)
         return await original_allowed(chat_id)
 
-    monkeypatch.setattr(app.bot, "send_message", send)
     monkeypatch.setattr(app.dispatch, "model_allowed", allowed)
 
     async def respond(request):
@@ -343,17 +369,8 @@ async def test_failed_price_refresh_keeps_last_price(make_app):
 async def test_timer_offers_during_a_round_already_in_progress(make_app, monkeypatch):
     app = make_app()
     monkeypatch.setattr(escalation, "OFFER_AFTER_SECONDS", 0.05)
-    sent = asyncio.Event()
-    original_send = app.bot.send_message
+    sent = card_sent(app, monkeypatch)
     rounds = 0
-
-    async def send(*args, **kwargs):
-        result = await original_send(*args, **kwargs)
-        if cards(app):
-            sent.set()
-        return result
-
-    monkeypatch.setattr(app.bot, "send_message", send)
 
     async def respond(request):
         nonlocal rounds
@@ -416,23 +433,12 @@ async def test_a_failure_another_try_cannot_fix_offers_the_retry_after_one_round
     app.dispatch.escalation.clock = lambda: 0
     attempts = []
 
-    async def respond(request):
-        if request.method == "GET":
-            return price_list(request)
-        model = json.loads(request.content)["model"]
-        attempts.append(model)
-        if model == "local":
-            return httpx.Response(400, json={"error": {"message": "model not found"}})
-        return answer()
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(local_refuses(attempts))) as http:
         wire(app, http, explicit=True)
         await start(app, text="original task")
         await drain_dispatch(app.dispatch)
         assert attempts == ["local"]
-        [(_, _, text, options)] = [call for call in app.bot.of("send", OWNER) if "Retry on cloud?" in call[2]]
-        [buttons] = options["reply_markup"].inline_keyboard
-        await handle_callback(app, tap_for(buttons[0], msg_id=app.bot._next_id))
+        await handle_callback(app, tap_for(retry_button(app), msg_id=app.bot._next_id))
         await asyncio.sleep(0)
         await drain_dispatch(app.dispatch)
     assert attempts == ["local", "cloud"]
@@ -442,12 +448,7 @@ async def test_a_retry_the_cap_blocks_says_so(make_app, monkeypatch):
     app = make_app()
     app.dispatch.escalation.clock = lambda: 0
 
-    async def respond(request):
-        if request.method == "GET":
-            return price_list(request)
-        return httpx.Response(400, json={"error": {"message": "model not found"}})
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(local_refuses([]))) as http:
         wire(app, http, explicit=True)
         await start(app, text="original task")
         await drain_dispatch(app.dispatch)
@@ -478,19 +479,10 @@ async def test_an_anthropic_escalation_card_shows_a_price_from_the_anthropic_tab
 
 
 @pytest.mark.parametrize("switch", [True, False])
-async def test_modelchoice_offers_again_for_one_new_reply_only(make_app, switch):
+async def test_modelchoice_offers_again_for_one_new_reply_only(make_app, monkeypatch, switch):
     app = make_app()
     requests = []
-    offered = asyncio.Event()
-    send = app.bot.send_message
-
-    async def capture(*args, **kwargs):
-        sent = await send(*args, **kwargs)
-        if cards(app):
-            offered.set()
-        return sent
-
-    app.bot.send_message = capture
+    offered = card_sent(app, monkeypatch)
 
     async def respond(request):
         if request.method == "GET":

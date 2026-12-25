@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import timedelta
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -731,8 +730,7 @@ async def test_lets_do_it_flows_reminder_self_work_cross_chat_and_chat(make_app)
     app.script.contents = [json.dumps({"no_response": False, "bubbles": [{"text": "Here is your packing list!"}]})]
     await handle_callback(app, make_callback(f"notice:do:{ref(app, 'n', chat_item['id'])}", msg_id=5104))
     # Wait for spawned background follow-up task to finish
-    if app.dispatch._tasks:
-        await asyncio.gather(*list(app.dispatch._tasks), return_exceptions=True)
+    await asyncio.gather(*app.dispatch._tasks, return_exceptions=True)
     assert any("Here is your packing list!" in call[2] for call in app.bot.of("send", OWNER))
 
 
@@ -815,3 +813,41 @@ async def test_for_you_counts_and_opens_every_waiting_card(make_app, browser):
         for_you = (await client.get("/api/home")).json()["for_you"]
         assert for_you["count"] == 25 and len(for_you["items"]) == 25
         assert (await client.get("/api/noticings")).json()["pending_count"] == 25
+
+
+UNAPPROVED = -2005
+
+
+def validated(**item):
+    """`validate_noticing_item` with one approved group and no group text or handles to trip over."""
+    raw = {"kind": "followup", "title": "Weekend plans", "body": "Want a hand with them?", "action_kind": "chat", **item}
+    return noticings.validate_noticing_item(
+        raw, owner_id=OWNER, owner_msg_ids={1}, approved_groups={str(GROUP): ("Weekend Crew", {301})},
+        group_texts=[], leaked_handles=set(), max_minutes=30, max_steps=20,
+    )
+
+
+def test_a_group_card_is_stored_as_one_line_within_the_group_limit():
+    card = validated(source_kind="group_paraphrase", source_chat_id=str(GROUP), source_msg_id=301,
+                     title="Weekend\nplans\r\nfor the group", body="a getaway\nis on the cards\r\n" * 40)
+    assert card["title"] == "Weekend plans for the group"
+    assert "\n" not in card["body"] and "\r" not in card["body"]
+    assert len(card["body"]) == noticings.MAX_GROUP_PARAPHRASE == 200
+    for empty in ({"title": " \n "}, {"body": "\r\n"}):
+        assert validated(source_kind="group_paraphrase", source_chat_id=str(GROUP), **empty) is None
+
+
+@pytest.mark.parametrize("source_kind", ["memory", "self_work", "goal"])
+def test_a_card_from_his_own_things_carries_no_foreign_chat_pointer(source_kind):
+    for chat_id in (FRIEND, UNAPPROVED):
+        assert validated(source_kind=source_kind, source_chat_id=str(chat_id), source_msg_id=301) is None
+
+    for chat_id in (str(OWNER), OWNER, None):
+        own = validated(source_kind=source_kind, source_chat_id=chat_id, source_msg_id=301)
+        assert (own["source_kind"], own["source_chat_id"], own["source_msg_id"]) == (source_kind, None, None)
+        assert own["source_label"] == {"memory": "Memory", "self_work": "Own work", "goal": "Goals"}[source_kind]
+
+    group = validated(source_kind=source_kind, source_chat_id=str(GROUP), source_msg_id=301)
+    assert (group["source_kind"], group["source_chat_id"], group["source_msg_id"], group["source_label"]) == (
+        "group_paraphrase", str(GROUP), 301, "Weekend Crew")
+    assert validated(source_kind=source_kind, source_chat_id=str(GROUP), source_msg_id=999)["source_msg_id"] is None

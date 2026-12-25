@@ -27,26 +27,20 @@ from dom import notes
 from dom.home import PrivateAccessError
 from dom.memory import db
 from dom.memory import visibility as vis
+from dom.memory.db import LIVE, USED
+from dom.memory.prompt import shared_fact
 
 if TYPE_CHECKING:
     from dom.store.store import Store
-
-LIVE = ("current", "disputed")
-USED = ("hot", "warm")
-
 
 def _facts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     # Audience and text only. Recency belongs to recall, not the privacy gate.
     return db.facts(conn, layers=USED, statuses=LIVE, include_heard_at=False)
 
 
-def _is_shared(fact: dict[str, Any], owner_chat: str) -> bool:
-    return db.audience(fact, owner_chat) == vis.ANY and fact["entity_kind"] not in ("person", "owner")
-
-
 def shared(conn: sqlite3.Connection, owner_id: int) -> list[str]:
     owner_chat = str(owner_id)
-    return [fact["text"] for fact in _facts(conn) if _is_shared(fact, owner_chat)]
+    return [fact["text"] for fact in _facts(conn) if shared_fact(fact, owner_chat)]
 
 
 def on_owner_page(conn: sqlite3.Connection, owner_id: int) -> list[str]:
@@ -77,7 +71,7 @@ def private(
     owner_chat = str(owner_id)
     facts = sorted(_facts(conn), key=lambda fact: (fact["layer"] == "hot", fact["id"]))
     if chat_id is None:
-        return [fact["text"] for fact in facts if not _is_shared(fact, owner_chat)]
+        return [fact["text"] for fact in facts if not shared_fact(fact, owner_chat)]
     if str(chat_id) == owner_chat:
         return []  # the owner's DM reads everything
     seen = {fact["id"] for fact in db.visible_facts(facts, _where(conn, str(chat_id), participants), owner_chat)}

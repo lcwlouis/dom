@@ -14,18 +14,16 @@ class WorkerError(Exception):
     pass
 
 
-def offline_env():
-    return {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
-            "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1"}
-
-
 async def spawn(*command, **options):
     # Reap even if cancelled between OS process creation and receiving its handle.
     task = asyncio.create_task(asyncio.create_subprocess_exec(
         sys.executable, str(Path(__file__).with_name("_process_guard.py")),
         str(os.getpid()), *command,
         start_new_session=True, stderr=asyncio.subprocess.DEVNULL,
-        env=offline_env(), **options
+        # Workers run offline and never send an implicit Hugging Face token.
+        env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+             "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1"},
+        **options
     ))
     try:
         return await asyncio.shield(task)

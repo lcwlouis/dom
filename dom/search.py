@@ -7,6 +7,7 @@ import copy
 import logging
 import re
 from dataclasses import dataclass, replace
+from typing import Any
 from xml.sax.saxutils import escape
 
 import httpx
@@ -19,7 +20,6 @@ from dom.usage import UsageRecorder, check_model_allowed, provider_address
 CONNECT_TIMEOUT_SECONDS = 3
 SEARCH_TIMEOUT_SECONDS = 8  # fast fail-over on the reply path for JSON search APIs
 OPENROUTER_TIMEOUT_SECONDS = 15  # OpenRouter web runs search plus LLM synthesis
-TIMEOUT_SECONDS = OPENROUTER_TIMEOUT_SECONDS
 CHAIN_DEADLINE_SECONDS = 20  # the whole provider chain, so a dead chain cannot hold a reply for each provider's timeout
 MIN_ATTEMPT_SECONDS = 1
 MAX_RESULT = 2000
@@ -363,24 +363,19 @@ class SearchClient:
             if payload.get("unresponsive_engines"):
                 raise ValueError("SearXNG upstream engines unresponsive")
             raise NoResults("SearXNG returned no results")
-        return SearchOutcome(
-            text=_wrap_results(query, items),
-            provider="searxng",
-            label=self.label,
-            host=self.address,
-            result_count=len(items),
-            items=tuple(items),
-        )
+        return self._listed("searxng", query, items)
 
-    async def _search_deepseek(self, query: str, *, fallback: bool, timeout: float | None) -> SearchOutcome:
-        trimmed = query.strip()[:DEEPSEEK_QUERY_LIMIT]
-        body = {"query": trimmed, "count": MAX_RESULTS, "need_content": False}
+    async def _post(
+        self, path: str, body: dict, *, fallback: bool, timeout: float | None,
+    ) -> tuple[httpx.Response, Any]:
+        """One keyed JSON search request: the response, and its parsed body on a 200 (None otherwise or when it isn't
+        JSON). The caller bills the response and checks its status."""
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         total, request_timeout = self._timeout(timeout)
         with turn_log.model_call(self.usage_model, "search", [], [], fallback=fallback, host=self.address, body=body) as call:
             async with asyncio.timeout(total):
                 response = await self.http.post(
-                    _join_path(self.endpoint.base_url, "/tools/search"),
+                    _join_path(self.endpoint.base_url, path),
                     json=body,
                     headers=headers,
                     follow_redirects=False,
@@ -394,6 +389,22 @@ class SearchClient:
                 payload = response.json()
             except ValueError:
                 payload = None
+        return response, payload
+
+    def _listed(self, provider: str, query: str, items: list) -> SearchOutcome:
+        return SearchOutcome(
+            text=_wrap_results(query, items),
+            provider=provider,
+            label=self.label,
+            host=self.address,
+            result_count=len(items),
+            items=tuple(items),
+        )
+
+    async def _search_deepseek(self, query: str, *, fallback: bool, timeout: float | None) -> SearchOutcome:
+        trimmed = query.strip()[:DEEPSEEK_QUERY_LIMIT]
+        body = {"query": trimmed, "count": MAX_RESULTS, "need_content": False}
+        response, payload = await self._post("/tools/search", body, fallback=fallback, timeout=timeout)
         billed = isinstance(payload, dict) and isinstance(payload.get("results"), list) and bool(payload["results"])
         if self.usage is not None:
             await self.usage.record_response(
@@ -404,14 +415,7 @@ class SearchClient:
         if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
             raise ValueError("DeepSeek search response has no results list")
         items = _extract_results(payload["results"], ("snippet", "summary", "content"))
-        return SearchOutcome(
-            text=_wrap_results(query, items),
-            provider="deepseek",
-            label=self.label,
-            host=self.address,
-            result_count=len(items),
-            items=tuple(items),
-        )
+        return self._listed("deepseek", query, items)
 
     async def _search_tavily(self, query: str, *, fallback: bool, timeout: float | None) -> SearchOutcome:
         body = {
@@ -421,30 +425,12 @@ class SearchClient:
             "include_answer": False,
             "include_usage": True,
         }
-        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
-        total, request_timeout = self._timeout(timeout)
-        with turn_log.model_call(self.usage_model, "search", [], [], fallback=fallback, host=self.address, body=body) as call:
-            async with asyncio.timeout(total):
-                response = await self.http.post(
-                    _join_path(self.endpoint.base_url, "/search"),
-                    json=body,
-                    headers=headers,
-                    follow_redirects=False,
-                    timeout=request_timeout,
-                )
-        if call is not None:
-            call.received(response)
-        payload = None
+        response, payload = await self._post("/search", body, fallback=fallback, timeout=timeout)
         default_cost = 0.0
-        if response.status_code == 200:
-            try:
-                payload = response.json()
-            except ValueError:
-                payload = None
-            if isinstance(payload, dict):
-                usage = payload.get("usage")
-                credits = _positive_number(usage.get("credits")) if isinstance(usage, dict) else None
-                default_cost = TAVILY_CREDIT_COST_USD * (credits if credits is not None else 1.0)
+        if isinstance(payload, dict):
+            usage = payload.get("usage")
+            credits = _positive_number(usage.get("credits")) if isinstance(usage, dict) else None
+            default_cost = TAVILY_CREDIT_COST_USD * (credits if credits is not None else 1.0)
         if self.usage is not None:
             await self.usage.record_response(
                 response, "search", self.usage_model, self.address, fallback=fallback, default_cost=default_cost,
@@ -453,36 +439,11 @@ class SearchClient:
         if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
             raise ValueError("Tavily search response has no results list")
         items = _extract_results(payload["results"], ("content", "snippet"))
-        return SearchOutcome(
-            text=_wrap_results(query, items),
-            provider="tavily",
-            label=self.label,
-            host=self.address,
-            result_count=len(items),
-            items=tuple(items),
-        )
+        return self._listed("tavily", query, items)
 
     async def _search_firecrawl(self, query: str, *, fallback: bool, timeout: float | None) -> SearchOutcome:
         body = {"query": query, "limit": MAX_RESULTS}
-        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
-        total, request_timeout = self._timeout(timeout)
-        with turn_log.model_call(self.usage_model, "search", [], [], fallback=fallback, host=self.address, body=body) as call:
-            async with asyncio.timeout(total):
-                response = await self.http.post(
-                    _join_path(self.endpoint.base_url, "/search"),
-                    json=body,
-                    headers=headers,
-                    follow_redirects=False,
-                    timeout=request_timeout,
-                )
-        if call is not None:
-            call.received(response)
-        payload = None
-        if response.status_code == 200:
-            try:
-                payload = response.json()
-            except ValueError:
-                payload = None
+        response, payload = await self._post("/search", body, fallback=fallback, timeout=timeout)
         if self.usage is not None:
             await self.usage.record_response(
                 response, "search", self.usage_model, self.address, fallback=fallback,
@@ -499,14 +460,7 @@ class SearchClient:
         if raw_list is None:
             raise ValueError("Firecrawl search response has no data list")
         items = _extract_results(raw_list, ("description", "snippet", "markdown"))
-        return SearchOutcome(
-            text=_wrap_results(query, items),
-            provider="firecrawl",
-            label=self.label,
-            host=self.address,
-            result_count=len(items),
-            items=tuple(items),
-        )
+        return self._listed("firecrawl", query, items)
 
 
 class SearchRouter:

@@ -14,15 +14,6 @@ TAIL = 'Do not call tools. When finished, return only the final JSON object. For
 LENGTH_NOTE = "messages here run about 6 words; yours is 40. Say it in about that, one message, unless they asked for the detail."
 
 
-def test_the_request_says_to_keep_what_was_said_and_add_no_promise():
-    for notes in ([LENGTH_NOTE], [REPEAT_REQUEST], [LENGTH_NOTE, REPEAT_REQUEST]):
-        text = style_request(notes)
-        assert text.count(KEEP) == 1
-        assert text.startswith(notes[0][0].upper() + notes[0][1:])  # the faults come first, as before
-        assert "Do not call tools." in text
-        assert text.endswith(TAIL)
-
-
 def test_the_request_is_the_notes_the_sentence_and_the_fixed_tail_and_nothing_else():
     # The worn bit is never named: the request is built from the notes alone.
     assert style_request([REPEAT_REQUEST]) == f"{REPEAT_REQUEST[0].upper() + REPEAT_REQUEST[1:]} {KEEP} {TAIL}"

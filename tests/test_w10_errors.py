@@ -95,17 +95,16 @@ async def test_send_message_waits_retry_after_and_respects_budget_and_max_retrie
     async def big_flood(chat_id, text, **kw):
         raise _retry_after(30)
 
+    async def record(seconds: float) -> None:
+        big_sleeps.append(seconds)
+
     app.bot.send_message = big_flood
     res2 = await executor.perform(
         app.bot, app.store, GROUP, 1, Actions(bubbles=[Bubble(text="hello")]),
-        sleep=lambda s: _record_sleep(big_sleeps, s),
+        sleep=record,
     )
     assert res2 == [] and res2.flood_limited is True
     assert all(s < 30 for s in big_sleeps)
-
-
-async def _record_sleep(log_list: list[float], seconds: float) -> None:
-    log_list.append(seconds)
 
 
 async def test_type_for_skips_flooded_or_failed_send_chat_action(make_app):
@@ -605,7 +604,6 @@ async def test_failed_reaction_is_logged_and_not_treated_as_sent(make_app, caplo
     assert GROUP in app.dispatch._reactions_off
     [turn] = await app.store.recent_turns(str(GROUP))
     assert turn["outcome"] == "Reaction failed"
-    assert not turn["outcome"].startswith("Reacted")
 
 
 async def test_failed_triage_reaction_is_not_logged_as_sent(make_app):

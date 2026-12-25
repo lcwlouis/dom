@@ -17,7 +17,6 @@ def level_of(tmp_path, text):
 
 def test_each_level_has_its_cutoff_and_standard_is_the_default(tmp_path):
     assert LEAK_SCAN_CUTOFFS == {"strict": 0.7, "standard": 1.5, "relaxed": 2.0}
-    assert LEAK_SCAN_CUTOFFS["strict"] < LEAK_SCAN_CUTOFFS["standard"] < LEAK_SCAN_CUTOFFS["relaxed"]
     assert Config(home=tmp_path).leak_threshold == 1.5
     assert level_of(tmp_path, "") == ("standard", 1.5)
     for level, cutoff in LEAK_SCAN_CUTOFFS.items():

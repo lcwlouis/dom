@@ -26,15 +26,14 @@
   let {
     chats,
     current = undefined,
-    label = "Chats",
     onpick,
     class: className,
-  }: { chats: ChatListItem[]; current?: number; label?: string; onpick?: (chat: ChatListItem, event: MouseEvent) => void; class?: string } = $props();
+  }: { chats: ChatListItem[]; current?: number; onpick?: (chat: ChatListItem, event: MouseEvent) => void; class?: string } = $props();
 
   const scopeWord = { owner_dm: "You and Dom", friend_dm: "Friend's DM", group: "Group" } as const;
 </script>
 
-<ul class={cn("grid gap-0.5", className)} aria-label={label}>
+<ul class={cn("grid gap-0.5", className)} aria-label="Chats">
   {#each chats as chat (chat.id)}
     {@const here = chat.id === current}
     <li>

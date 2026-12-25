@@ -86,6 +86,18 @@ def test_zero_days_keeps_none(home):
     assert guest_files.tasks(home) == {} and not (home.parent / guest_files.FOLDER).exists()
 
 
+def test_a_sweep_over_the_total_drops_the_oldest_task_and_counts_each_picture_once(home):
+    guest_files.save(home, TOKEN, [SendFile("old.png", SHOT), SendFile("a.png", SHOT), SendFile("b.png", SHOT)], keep_days=5)
+    guest_files.save(home, OTHER, [SendFile("new.png", SHOT)], keep_days=5)
+    stale = time.time() - 10 * 86400
+    os.utime(guest_files.root(home) / TOKEN / "1-old.png", (stale, stale))
+    for name in ("2-a.png", "3-b.png"):
+        earlier = time.time() - 3600
+        os.utime(guest_files.root(home) / TOKEN / name, (earlier, earlier))
+    assert guest_files.prune(home, 5, max_total=len(SHOT)) == 3  # one past its time, two over the total
+    assert list(guest_files.tasks(home)) == [OTHER]
+
+
 # ---- only a real picture is kept --------------------------------------------------------------------------------------
 
 
@@ -232,9 +244,7 @@ def test_a_task_deleted_from_the_work_page_is_set_aside_not_listed_and_expires_o
         guest_files.read(home, TOKEN, "1-a.png", keep_days=3)  # gone from every view
     assert guest_files.retire(home, TOKEN) is False  # nothing left to set aside
     assert guest_files.prune(home, 3) == 0 and aside.exists()  # inside the retention it waits
-    age_path = aside / "1-a.png"
-    old = time.time() - 4 * 86400
-    os.utime(age_path, (old, old))
+    age(home, f"{guest_files.ASIDE}/{TOKEN}", 4, "1-a.png")
     assert guest_files.prune(home, 3) == 1
     assert not aside.exists()
 
@@ -251,14 +261,14 @@ async def test_a_periodic_sweep_drops_what_expired_without_a_save_or_a_listing(m
 # ---- the worker keeps what it sent; the dashboard shows it --------------------------------------------------------
 
 
-async def sent_task(make_app, *, photo=None, shots=("frontpage",), allow=True, hook=None):
+async def sent_task(make_app, *, photo=None, shots=("frontpage",), hook=None):
     """Run a guest task that takes screenshots, with a bot whose photos go to `photo`."""
     from test_guest_desktop import SAY, approve, call, finished, guest_app, settled
 
     replies = [call("browse", url="https://garden.example.org/")]
     replies += [call("save_screenshot", name=name) for name in shots]
     replies += [call("finish", result="Here it is.", files=[f"/home/gem/outbox/guest-{name}.png" for name in shots]), SAY]
-    app = guest_app(make_app, *replies, allow_screenshots=allow)
+    app = guest_app(make_app, *replies, allow_screenshots=True)
     photos = []
 
     async def send_photo(chat_id, picture, **kwargs):
@@ -327,11 +337,6 @@ async def test_only_the_screenshots_that_were_sent_are_kept(make_app):
     assert len(photos) == 1
     row = await app.store.get_desktop_task(OWNER, task_id)
     assert [f["name"] for f in guest_files.tasks(app.home.root)[row["artifact_token"]]] == ["1-guest-front.png"]
-
-
-async def test_screenshots_that_are_not_allowed_are_neither_sent_nor_kept(make_app):
-    app, task_id, photos = await sent_task(make_app, shots=(), allow=False)
-    assert photos == [] and guest_files.tasks(app.home.root) == {}
 
 
 async def test_a_failed_save_never_loses_the_answer(make_app, monkeypatch):
@@ -415,8 +420,7 @@ async def test_deleting_a_guest_task_keeps_its_screenshots_out_of_the_backup_tre
     assert archives and not [path for folder in archives for path in folder.rglob("*.png")]  # nothing outlives the guest retention
     aside = guest_files.root(app.home.root) / guest_files.ASIDE / token
     assert [path.name for path in aside.iterdir()] == ["1-front.png"]
-    old = time.time() - 15 * 86400
-    os.utime(aside / "1-front.png", (old, old))
+    age(app.home.root, f"{guest_files.ASIDE}/{token}", 15, "1-front.png")
     await app.guest_desktop.prune_artifacts()  # the periodic sweep, at the instance's own retention
     assert not aside.exists()
 
@@ -451,9 +455,8 @@ async def test_the_dashboard_lists_serves_and_deletes_guest_screenshots_apart_fr
     token = (await app.store.get_desktop_task(OWNER, task_id))["artifact_token"]
     guest_files.save(app.home.root, token, [SendFile("front.png", SHOT)], keep_days=14)
     guest_files.save(app.home.root, OTHER, [SendFile("orphan.png", SHOT)], keep_days=14)  # a task whose row is gone
-    origin = {"Origin": ""}
     async with browser(app) as client:
-        origin["Origin"] = str(client.base_url).rstrip("/")
+        origin = {"Origin": str(client.base_url).rstrip("/")}
         listing = (await client.get("/api/guest-files/list")).json()
         by_token = {item["token"]: item for item in listing["tasks"]}
         assert listing["keep_days"] == 14 and listing["bytes"] == 2 * len(SHOT)

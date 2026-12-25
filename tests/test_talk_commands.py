@@ -150,7 +150,6 @@ async def test_talk_reminders_records_readable_card_and_sends_numbered_actions(t
 
 @pytest.mark.parametrize("length", [4001, 4100, 4101, 9000])
 async def test_a_message_over_the_limit_gets_one_plain_refusal(traced, browser, length):
-    from dom import talk
     app, _ = traced()
     async with browser(app) as client:
         res = await _post(client, "x" * length)
@@ -457,6 +456,23 @@ async def test_telegram_dm_command_recorded_before_reply_and_dedupes_redelivery(
     assert await app.store.has_message(OWNER, 43)
 
 
+def old_schema_with_message(conn, text, created_at):
+    """A database from before migration 51, with the owner's chat and one message of theirs."""
+    for version, name in MIGRATIONS:
+        if version < 51:
+            conn.executescript((MIGRATIONS_DIR / name).read_text())
+    conn.execute(
+        "INSERT INTO chats (chat_id, chat_type, authorization_status, visibility_scope, updated_at) "
+        "VALUES ('111', 'private', 'approved', 'owner_private', ?)",
+        (created_at,),
+    )
+    conn.execute(
+        "INSERT INTO messages (chat_id, msg_id, role, visibility_scope, text, created_at) "
+        "VALUES ('111', 1, 'user', 'owner_private', ?, ?)",
+        (text, created_at),
+    )
+
+
 async def test_room_style_and_eval_tone_skip_command_rows_and_handle_old_schemas(traced, tmp_path):
     """Failing on c5471c2b: room_lines/style_lines and eval_tone must ignore is_command rows and handle old schemas."""
     app, _ = traced()
@@ -490,19 +506,7 @@ async def test_room_style_and_eval_tone_skip_command_rows_and_handle_old_schemas
     # Older schema without is_command column still works in style_lines and eval_tone.
     old_db = tmp_path / "old.db"
     with sqlite3.connect(old_db) as old:
-        for version, name in MIGRATIONS:
-            if version < 51:
-                old.executescript((MIGRATIONS_DIR / name).read_text())
-        old.execute(
-            "INSERT INTO chats (chat_id, chat_type, authorization_status, visibility_scope, updated_at) "
-            "VALUES ('111', 'private', 'approved', 'owner_private', ?)",
-            (now.isoformat(),),
-        )
-        old.execute(
-            "INSERT INTO messages (chat_id, msg_id, role, visibility_scope, text, created_at) "
-            "VALUES ('111', 1, 'user', 'owner_private', 'hi from old schema', ?)",
-            (now.isoformat(),),
-        )
+        old_schema_with_message(old, "hi from old schema", now.isoformat())
         assert [line.text for line in style_lines(old, chat_id="111")] == ["hi from old schema"]
         assert eval_tone.media_days(old, 1, now, "111") == [{"asked": 0, "unprompted": 0, "nudges": 0}]
 
@@ -510,17 +514,7 @@ async def test_room_style_and_eval_tone_skip_command_rows_and_handle_old_schemas
 def test_command_message_migration_preserves_existing_rows(tmp_path):
     db = tmp_path / "state.db"
     with sqlite3.connect(db) as conn:
-        for version, name in MIGRATIONS:
-            if version < 51:
-                conn.executescript((MIGRATIONS_DIR / name).read_text())
-        conn.execute(
-            "INSERT INTO chats (chat_id, chat_type, authorization_status, visibility_scope, updated_at) "
-            "VALUES ('111', 'private', 'approved', 'owner_private', '2026-01-01T00:00:00+00:00')"
-        )
-        conn.execute(
-            "INSERT INTO messages (chat_id, msg_id, role, visibility_scope, text, created_at) "
-            "VALUES ('111', 1, 'user', 'owner_private', 'hi', '2026-01-01T00:00:00+00:00')"
-        )
+        old_schema_with_message(conn, "hi", "2026-01-01T00:00:00+00:00")
     assert migrate_database(db) == TARGET_VERSION
     with sqlite3.connect(db) as conn:
         row = conn.execute("SELECT text, is_command FROM messages WHERE chat_id = '111'").fetchone()

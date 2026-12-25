@@ -86,12 +86,11 @@ class PlacePhotos:
 
     def read(self, slug: str) -> bytes | None:
         """The kept photo's bytes, or None. Blocking: run it in a thread."""
+        if not self.has(slug):
+            return None
         try:
-            path = self._path(slug)
-            if path.is_symlink() or not path.is_file():
-                return None
-            return path.read_bytes()
-        except (OSError, PhotoError):
+            return self._path(slug).read_bytes()
+        except OSError:
             return None
 
     def has(self, slug: str) -> bool:

@@ -10,7 +10,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import timezone
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 from aiogram.exceptions import TelegramAPIError
@@ -37,11 +37,7 @@ DesktopAction = Literal[
 PermissionPolicy = Literal["ask", "allow", "never"]
 ApprovalDecision = Literal["once", "always", "session", "invites", "reject"]
 
-ACTIONS: tuple[DesktopAction, ...] = (
-    "visit_site", "fill_login", "download", "upload", "background_work",
-    "calendar_create", "calendar_add", "calendar_move", "calendar_delete", "gmail_draft", "booking_confirm", "guest_desktop",
-    "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update", "build_night", "type_secret",
-)
+ACTIONS: tuple[DesktopAction, ...] = get_args(DesktopAction)
 POLICIES: tuple[PermissionPolicy, ...] = ("ask", "allow", "never")
 SITE_SCOPED_ACTIONS: frozenset[str] = frozenset(("visit_site", "fill_login", "download", "upload"))
 # Actions with one global policy, so Allow always flips that policy. The Google ones (W4) are owner-DM tool calls.
@@ -320,9 +316,19 @@ def _allowable(kind: str, subject: str, target: str) -> bool:
     return True
 
 
-def _allowable_invite(address: str) -> bool:
-    """Whether an invite allowance could be made for this address: a card offers "Always allow invites" only then."""
-    return _allowable("calendar_invite", "", address)
+def _login_meta(row: Any) -> dict[str, Any]:
+    """The non-secret fields of a saved login, listed one by one so no secret or raw username can leak."""
+    return {
+        "id": row["id"],
+        "site": row["site"],
+        "label": row["label"],
+        "username_hint": row["username_masked"],
+        "has_username": bool(row["has_username"]),
+        "has_password": bool(row["has_password"]),
+        "match_subdomains": bool(row["match_subdomains"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
 
 
 class DesktopPermissions:
@@ -358,11 +364,7 @@ class DesktopPermissions:
 
     async def get_policies(self) -> dict[str, str]:
         stored = await self.app.store.desktop_action_policies()
-        policies = {
-            action: stored[action] if stored.get(action) in POLICIES else DEFAULT_POLICIES[action]
-            for action in ACTIONS
-        }
-        return {action: "ask" if action in NO_ALLOW_POLICY and policy == "allow" else policy for action, policy in policies.items()}
+        return {action: effective_policy(action, stored.get(action), None) for action in ACTIONS}
 
     async def set_policy(self, action: str, policy: str) -> dict[str, str]:
         """The Access page's write: unrevisioned, as it always was. It sets a policy and never approves anything."""
@@ -393,7 +395,6 @@ class DesktopPermissions:
         if action not in ACTIONS or level not in action_levels(action):
             raise ValueError("This one can't be set to that.")
         policy = LEVEL_POLICY[level]
-        _check_policy(action, policy)
         await self.app.store.set_reviewed_desktop_action_policy(
             action, policy, self._now(), default=DEFAULT_POLICIES[action], revision=revision,  # type: ignore[index]
         )
@@ -465,36 +466,11 @@ class DesktopPermissions:
         """List non-secret saved-login metadata only. Passwords are never returned; usernames are masked."""
         canonical = normalize_site(site) if site else None
         rows = await self.app.store.list_saved_logins(site=canonical)
-        return [
-            {
-                "id": row["id"],
-                "site": row["site"],
-                "label": row["label"],
-                "username_hint": row["username_masked"],
-                "has_username": bool(row["has_username"]),
-                "has_password": bool(row["has_password"]),
-                "match_subdomains": bool(row["match_subdomains"]),
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-            }
-            for row in rows
-        ]
+        return [_login_meta(row) for row in rows]
 
     async def get_login_meta(self, login_id: int) -> dict[str, Any] | None:
         row = await self.app.store.get_saved_login(login_id)
-        if row is None:
-            return None
-        return {
-            "id": row["id"],
-            "site": row["site"],
-            "label": row["label"],
-            "username_hint": row["username_masked"],
-            "has_username": bool(row["has_username"]),
-            "has_password": bool(row["has_password"]),
-            "match_subdomains": bool(row["match_subdomains"]),
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-        }
+        return None if row is None else _login_meta(row)
 
     async def save_login(
         self,
@@ -641,7 +617,7 @@ class DesktopPermissions:
             self._no_session.add(request_id)
         if allowance is not None and action in ALLOWANCE_ACTIONS and _allowable(ALLOWANCE_ACTIONS[action], *allowance):
             self._allowances[request_id] = allowance  # a malformed one is not kept: the card offers Allow once and Reject
-        if invitees and action in INVITE_ACTIONS and all(map(_allowable_invite, invitees)):
+        if invitees and action in INVITE_ACTIONS and all(_allowable("calendar_invite", "", address) for address in invitees):
             self._invitees[request_id] = tuple(invitees)
         return _Request(request_id, token, future)
 
@@ -703,9 +679,7 @@ class DesktopPermissions:
         except TimeoutError:
             return await self._expire_or_committed(request_id)
         except asyncio.CancelledError:
-            row = await app.store.decide_desktop_permission_request(request_id, "expired", "timeout", self._now())
-            if row:
-                await self._settle_card(row.get("card_message_id"), "Expired")
+            await self._expire(request_id)
             raise
         finally:
             self._waiters.pop(request_id, None)
@@ -714,12 +688,17 @@ class DesktopPermissions:
             self._allowances.pop(request_id, None)
             self._always_ask.discard(request_id)
 
+    async def _expire(self, request_id: int) -> dict[str, Any] | None:
+        """Expire a pending request and settle its card. None, and the card untouched, when a decision got there first."""
+        row = await self.app.store.decide_desktop_permission_request(request_id, "expired", "timeout", self._now())
+        if row:
+            await self._settle_card(row.get("card_message_id"), "Expired")
+        return row
+
     async def _expire_or_committed(self, request_id: int) -> str:
         """The wait ran out: expire the request, unless a decision committed first, which then stands and runs."""
         app = self.app
-        row = await app.store.decide_desktop_permission_request(request_id, "expired", "timeout", self._now())
-        if row:
-            await self._settle_card(row.get("card_message_id"), "Expired")
+        if await self._expire(request_id):
             return "expired"
         committed = await app.store.get_desktop_permission_request(request_id)
         status = committed["status"] if committed else "expired"
@@ -757,10 +736,8 @@ class DesktopPermissions:
                     hours = app.config.desktop.guest.session_hours
                     label = f"Today + {hours:g}h screenshots"
                     buttons.append(InlineKeyboardButton(text=label, callback_data=f"dperm:session:{request_id}:{token}"))
-            elif action in ALLOWANCE_ACTIONS:
-                if request_id in self._allowances:
-                    buttons.append(InlineKeyboardButton(text="Allow always", callback_data=f"dperm:always:{request_id}:{token}"))
-            elif self._offers_always(request_id, action, site):
+            elif (request_id in self._allowances if action in ALLOWANCE_ACTIONS  # never _offers_always for these
+                  else self._offers_always(request_id, action, site)):
                 buttons.append(InlineKeyboardButton(text="Allow always", callback_data=f"dperm:always:{request_id}:{token}"))
         buttons.append(InlineKeyboardButton(text="Reject", callback_data=f"dperm:reject:{request_id}:{token}"))
         rows = []
@@ -843,9 +820,7 @@ class DesktopPermissions:
             if action in GOOGLE_ACTIONS and (waiter is None or waiter[1].done()):
                 # Nothing is waiting to run it (Dom restarted, or the wait ran out): an approval that cannot run is
                 # never recorded, and no Allow always is saved for it.
-                expired = await self.app.store.decide_desktop_permission_request(request_id, "expired", "timeout", self._now())
-                if expired:
-                    await self._settle_card(expired.get("card_message_id"), "Expired")
+                await self._expire(request_id)
                 return False, "expired"
         canonical = normalize_site(site) if action in SITE_SCOPED_ACTIONS else None
         allowance = self._allowances.get(request_id) if waiter is not None and not waiter[1].done() else None

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from dom.active_context import db
 
@@ -57,31 +57,21 @@ def undo(conn: sqlite3.Connection, event_id: int, via: str, now: datetime, env: 
     prior = json.loads(row["prior_json"]) if row["prior_json"] else None
     ctx = db.Ctx(now, withdraw=None if revert else ("undo", via))
     seq = db.latest_owner_seq(conn, env["owner_id"])
-    current_event: int | None
-    if target == "pick":
-        current = db.pick(conn)
-        current_event = current["event_id"] if current else None
-    elif target.startswith("slot|"):
-        _, name, aud = target.split("|", 2)
-        current = db.slot(conn, name, aud)
-        current_event = current["event_id"] if current else None
-    elif target.startswith("level|"):
-        _, subject, aud = target.split("|", 2)
-        current = db.level_row(conn, subject, aud)
-        current_event = current["event_id"] if current else None
+    current_event: int | str | None
+    if target == "pick" or target.startswith(("slot|", "level|")):
+        current_event = target_event(conn, target)
     elif target.startswith("chat|"):
         chat = target.partition("|")[2]
         current = conn.execute("SELECT pac_on, pac_on_at FROM chats WHERE chat_id = ?", (chat,)).fetchone()
         current_event = event_id if current and current["pac_on"] and current["pac_on_at"] == row["at"] else None
     else:
         return Result(False, "That can't be undone here; see the dashboard")
+    ended, live = _ended_offer(conn, event_id, now)
     if current_event != event_id:
-        ended, live = _ended_offer(conn, event_id, now)
         if ended and not live:
             return Result(False, "That's changed since; nothing undone. Withdraw what chats heard before?",
                           withdraw_offer=ended)
         return Result(False, "That's changed since; nothing undone")
-    ended, live = _ended_offer(conn, event_id, now)
     if ended and not live and target in ("pick",) and not revert:
         return Result(False, "That has ended. Withdraw what chats heard?", withdraw_offer=ended)
     undo_event = db.event(conn, "undo", now, stage=via, target=target, prior={"undid": event_id})
@@ -288,11 +278,16 @@ def chat_on(conn: sqlite3.Connection, chat_id: int, members: int | None, via: st
 def _chat_off_rows(conn: sqlite3.Connection, chat_id: int, now: datetime) -> None:
     conn.execute("UPDATE chats SET pac_on = 0 WHERE chat_id = ?", (str(chat_id),))
     # Its learning dates go and its open cards are dismissed; snooze and retirement survive (N-4).
+    dismiss_learning_cards(conn, chat_id, db.iso(now))
+    conn.execute("DELETE FROM pac_evidence WHERE chat_id = ?", (chat_id,))
+
+
+def dismiss_learning_cards(conn: sqlite3.Connection, chat_id: int, at: str) -> None:
+    """Reject the chat's still-pending learning cards, in the caller's transaction."""
     for row in conn.execute("SELECT proposal_id FROM pac_evidence WHERE chat_id = ? AND proposal_id IS NOT NULL",
                             (chat_id,)).fetchall():
         conn.execute("UPDATE proposals SET status = 'rejected', decided_at = ? WHERE id = ? AND status = 'pending'",
-                     (db.iso(now), row[0]))
-    conn.execute("DELETE FROM pac_evidence WHERE chat_id = ?", (chat_id,))
+                     (at, row[0]))
 
 
 def chat_off(conn: sqlite3.Connection, chat_id: int, via: str, now: datetime, env: dict | None) -> Result:
@@ -378,8 +373,6 @@ def _looser(subject: str, before: str | None, after: str | None) -> bool:
 
 def snooze(conn: sqlite3.Connection, entry_id: int, chat_id: int, now: datetime) -> str:
     """Not now: 60 days, and a second Not now retires the pair for good (§4.3)."""
-    from datetime import timedelta
-
     row = conn.execute("SELECT * FROM pac_card_state WHERE entry_id = ? AND chat_id = ?", (entry_id, chat_id)).fetchone()
     not_nows = (row["not_nows"] if row else 0) + 1
     retired = 1 if not_nows >= 2 else 0

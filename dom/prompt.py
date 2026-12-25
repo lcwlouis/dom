@@ -23,8 +23,9 @@ from dom.traits import Preset, normalise
 
 MEMORY_REFRESH_INTERVAL = timedelta(hours=1)
 NOTES_REFRESH_INTERVAL = timedelta(hours=1)
-# Longest changed-lines block a turn note carries; past it the chat's notes are loaded into the prompt instead.
-CHANGED_LINES_LIMIT = 1500  # changed lines one turn note may carry for the chat's notes, and again for MEMORY.md
+# Changed-line characters one turn note may carry for the chat's notes (past it they are loaded into the prompt
+# instead), and the same again, separately, for MEMORY.md.
+CHANGED_LINES_LIMIT = 1500
 JOINED_LINES_LIMIT = 3000  # the notes of people new to the chat since its notes were loaded, carried in the turn note
 
 MACHINERY_RULE = (
@@ -244,13 +245,7 @@ class PromptCache:
     """Hold MEMORY.md and per-chat notes steady between trims / hourly refreshes so vLLM's
     prefix cache stays warm, and report which held lines changed on disk since, for the turn note."""
 
-    def __init__(
-        self,
-        memory_interval: timedelta = MEMORY_REFRESH_INTERVAL,
-        notes_interval: timedelta = NOTES_REFRESH_INTERVAL,
-    ):
-        self.memory_interval = memory_interval
-        self.notes_interval = notes_interval
+    def __init__(self):
         self._memory: _MemorySnap | None = None
         self._notes: dict[tuple[int, Scope], _NotesSnap] = {}
         self._clear_seq = 0
@@ -271,21 +266,14 @@ class PromptCache:
             snap.captured_at if snap is not None else None,
         )
 
-    def _memory_view(self, live: str, now: datetime) -> _MemorySnap:
-        """The held shared MEMORY.md snapshot, refreshed when due."""
-        if (self._memory is None or now - self._memory.captured_at >= self.memory_interval
-                or layered_prompt.is_layered_prefix(self._memory.content)):
+    def _memory_view(self, live: str, now: datetime, *, layered: bool = False) -> _MemorySnap:
+        """The held shared MEMORY.md snapshot (`layered`: the Always in mind block), refreshed when due. Switching
+        between the notes and layered memory (either way) reloads it at once."""
+        held = self._memory
+        if (held is None or now - held.captured_at >= MEMORY_REFRESH_INTERVAL
+                or layered_prompt.is_layered_prefix(held.content) != layered):
             self._memory = _MemorySnap(live, now)
         return self._memory
-
-    def _layered_memory_view(self, live: str, now: datetime) -> tuple[_MemorySnap, str]:
-        """As `_memory_view`, for the shared Always in mind block. Switching between the notes and layered memory
-        (either way) reloads it at once."""
-        held = self._memory
-        if (held is None or now - held.captured_at >= self.memory_interval
-                or not layered_prompt.is_layered_prefix(held.content)):
-            self._memory = _MemorySnap(live, now)
-        return self._memory, live
 
     async def memory_text(self, home: Home, now: datetime) -> str:
         """The Markdown prefix for a reminder. Even an unexpired prefix must drop removed lines."""
@@ -313,7 +301,7 @@ class PromptCache:
             # The worker holds just this chat's immutable snapshots. Cancellation cannot leave a
             # half-updated cache, and a late read cannot undo a newer visibility change.
             memory, notes = self._memory, self._notes.get(key)
-            work = PromptCache(self.memory_interval, self.notes_interval)
+            work = PromptCache()
             work._memory = memory
             if notes is not None:
                 work._notes[key] = notes
@@ -342,7 +330,8 @@ class PromptCache:
         It is held and diffed line by line exactly as the notes are."""
         allow_private = scope == "owner_dm"
         if layered is not None:
-            memory, live_memory = self._layered_memory_view(layered.shared, now)
+            live_memory = layered.shared
+            memory = self._memory_view(live_memory, now, layered=True)
             live_notes = dict(layered.notes)
         else:
             live_memory, scoped_memory = _read_memory(home, scope, chat_id)
@@ -352,7 +341,7 @@ class PromptCache:
             )
         key = (chat_id, scope)
         held = self._notes.get(key)
-        if held is not None and (held.trim_seq != trim_seq or now - held.captured_at >= self.notes_interval):
+        if held is not None and (held.trim_seq != trim_seq or now - held.captured_at >= NOTES_REFRESH_INTERVAL):
             held = None  # a trim or the hourly refresh loads the notes into the prompt afresh
         memory_key = "Always in mind (every chat)" if layered is not None else "memory/MEMORY.md"
         changes: dict[str, NoteChange] = {}

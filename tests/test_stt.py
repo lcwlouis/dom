@@ -2,7 +2,6 @@ import asyncio
 import base64
 import io
 import json
-import tomllib
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from importlib.resources import files
@@ -12,7 +11,7 @@ import httpx
 import pytest
 
 from dom import video
-from dom.config import ProviderEndpoint, load_config
+from dom.config import ProviderEndpoint
 from dom.llm import ChatClient
 from dom.media import MediaDescriber
 from dom.modalities import Modalities
@@ -83,21 +82,18 @@ async def test_media_describer_prefers_local_stt_and_falls_back_on_error():
     def fail_handler(request):
         return httpx.Response(503, text="offline")
 
-    voice = {"kind": "voice", "file_id": "v1", "file_size": 100, "mime": "audio/ogg"}
-    photo = {"kind": "photo", "file_id": "p1", "file_size": 100, "mime": "image/jpeg"}
-
     async with httpx.AsyncClient(transport=httpx.MockTransport(ok_handler)) as http:
         fallback = FakeMediaClient("cloud transcript")
         describer = MediaDescriber(fallback, FakeDownload(), stt=SttClient(http, "http://127.0.0.1:8000/v1"))
-        assert await describer.describe(voice) == "local voice transcript"
+        assert await describer.describe(VOICE) == "local voice transcript"
         assert not fallback.calls
-        assert await describer.describe(photo) == "cloud transcript"
+        assert await describer.describe(PHOTO) == "cloud transcript"
         assert len(fallback.calls) == 1
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(fail_handler)) as http:
         fallback = FakeMediaClient("cloud fallback")
         describer = MediaDescriber(fallback, FakeDownload(), stt=SttClient(http, "http://127.0.0.1:8000/v1"))
-        assert await describer.describe(voice) == "cloud fallback"
+        assert await describer.describe(VOICE) == "cloud fallback"
         assert len(fallback.calls) == 1
 
 
@@ -175,12 +171,11 @@ async def test_voice_fallback_works_with_real_single_use_media_request_context(m
     def fail_handler(request):
         return httpx.Response(503, text="offline")
 
-    voice = {"kind": "voice", "file_id": "v1", "file_size": 100, "mime": "audio/ogg"}
     async with httpx.AsyncClient(transport=httpx.MockTransport(fail_handler)) as http:
         fallback = FakeMediaClient("cloud fallback ok")
         describer = MediaDescriber(fallback, FakeDownload(), stt=SttClient(http, "http://127.0.0.1:8000/v1"))
         # Pass the real single-use asynccontextmanager from Dispatcher._media_request
-        result = await describer.describe(voice, request=app.dispatch._media_request(-1001))
+        result = await describer.describe(VOICE, request=app.dispatch._media_request(-1001))
         assert result == "cloud fallback ok"
         assert len(fallback.calls) == 1
 

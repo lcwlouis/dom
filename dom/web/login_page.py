@@ -6,7 +6,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
 from dom.web.auth import same_origin
@@ -36,6 +36,19 @@ async def read_body(request: Request, limit: int) -> bytes | None:
         if len(body) > limit:
             return None
     return body
+
+
+async def read_json_object(request: Request, limit: int) -> dict:
+    """The request's body as a JSON object (an empty body is an empty one). Refused with 400 when it is anything else,
+    or larger than `limit`."""
+    raw = await read_body(request, limit)
+    try:
+        data = None if raw is None else ({} if not raw else json.loads(raw))
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Send a JSON object.")
+    return data
 
 
 def login_router(home: Path, sessions: Callable[[], Sessions | None], next_page: str, public_url: str = "") -> APIRouter:

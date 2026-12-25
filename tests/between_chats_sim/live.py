@@ -13,6 +13,7 @@ sends each request one of three ways (spec §3.6, §3.7):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -173,8 +174,6 @@ class LiveAnswerer:
         self.slot = asyncio.Semaphore(max(1, chat_slots))
         self.secrets = tuple(s for s in secrets if s)
         self.failure: str | None = None
-        self.in_flight = 0
-        self.peak = 0
 
     def scrub(self, text: str) -> str:
         for secret in self.secrets:
@@ -206,15 +205,7 @@ class LiveAnswerer:
         chat = call.route == "chat"
         for attempt in (0, 1):
             try:
-                if chat:
-                    async with self.slot:
-                        self.in_flight += 1
-                        self.peak = max(self.peak, self.in_flight)
-                        try:
-                            status, raw, ctype, seconds = await self._once(request)
-                        finally:
-                            self.in_flight -= 1
-                else:
+                async with self.slot if chat else contextlib.nullcontext():
                     status, raw, ctype, seconds = await self._once(request)
                 problem = f"{call.route} answered {status}" if status >= 400 else None  # a wrong key or model is as fatal as a down box
             except httpx.HTTPError as exc:

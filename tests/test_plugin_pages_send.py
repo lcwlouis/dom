@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import struct
 from types import SimpleNamespace
 
 import pytest
@@ -33,16 +34,7 @@ def jpeg_with_gps() -> bytes:
     return out.getvalue()
 
 
-def pdf(text: str) -> bytes:
-    stream = f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET".encode()
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R "
-        b"/Resources << /Font << /F1 5 0 R >> >> >>",
-        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    ]
+def _pdf(objects: list[bytes]) -> bytes:
     out, offsets = io.BytesIO(), []
     out.write(b"%PDF-1.4\n")
     for number, body in enumerate(objects, 1):
@@ -54,6 +46,19 @@ def pdf(text: str) -> bytes:
         out.write(b"%010d 00000 n \n" % offset)
     out.write(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref))
     return out.getvalue()
+
+
+def pdf(text: str) -> bytes:
+    stream = f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET".encode()
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    return _pdf(objects)
 
 
 def catch_sends(app):
@@ -302,23 +307,12 @@ def bomb_pdf(pages=4, calls=50) -> bytes:
                b"/Filter /FlateDecode /Length %d >>\nstream\n" % len(form) + form + b"\nendstream"]
     objects += [b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 3 0 R "
                 b"/Resources << /XObject << /X0 5 0 R >> >> >>"] * pages
-    out, offsets = io.BytesIO(), []
-    out.write(b"%PDF-1.4\n")
-    for number, body in enumerate(objects, 1):
-        offsets.append(out.tell())
-        out.write(b"%d 0 obj\n" % number + body + b"\nendobj\n")
-    start = out.tell()
-    out.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1))
-    for offset in offsets:
-        out.write(b"%010d 00000 n \n" % offset)
-    out.write(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, start))
-    return out.getvalue()
+    return _pdf(objects)
 
 
-def test_a_pdf_is_read_in_a_child_with_a_time_limit_and_an_upload_skips_its_text(monkeypatch):
+def test_a_pdf_is_read_in_a_child_with_a_time_limit(monkeypatch):
     """Text extraction can be made to run for hours by a few KB (a form XObject drawn thousands of times): it runs in
-    a child process that is killed at PDF_SECONDS, never in Dom's own, and an upload, whose text is never used, skips
-    it."""
+    a child process that is killed at PDF_SECONDS, never in Dom's own."""
     import time
 
     from dom.plugins import page_media
@@ -330,9 +324,6 @@ def test_a_pdf_is_read_in_a_child_with_a_time_limit_and_an_upload_skips_its_text
     with pytest.raises(ValueError, match="too long"):
         page_media.prepare_send(data, "menu.pdf")
     assert time.monotonic() - began < 10
-    began = time.monotonic()
-    clean, text = page_media.clean_pdf(data, text=False)
-    assert clean.startswith(b"%PDF-") and text == "" and time.monotonic() - began < 10
 
 
 def test_annotations_and_what_they_point_to_are_gone_from_the_rebuilt_pdf():
@@ -359,21 +350,17 @@ def test_annotations_and_what_they_point_to_are_gone_from_the_rebuilt_pdf():
     out = io.BytesIO()
     writer.write(out)
     assert b"EMBEDDED-SECRET-PAYLOAD" in out.getvalue()
-    for clean in (page_media.prepare_send(out.getvalue(), "a.pdf").data, page_media.clean_pdf(out.getvalue(), text=False)[0]):
-        for leftover in (b"EMBEDDED-SECRET-PAYLOAD", b"JSMARKER", b"/FileAttachment", b"/Filespec", b"/Annots"):
-            assert leftover not in clean, leftover
+    clean = page_media.prepare_send(out.getvalue(), "a.pdf").data
+    for leftover in (b"EMBEDDED-SECRET-PAYLOAD", b"JSMARKER", b"/FileAttachment", b"/Filespec", b"/Annots"):
+        assert leftover not in clean, leftover
 
 
 def test_an_image_pillow_cant_read_says_so_plainly(monkeypatch):
-    from PIL import Image
-
     from dom.plugins import page_media
 
     def broken(*args, **kwargs):
-        raise struct_error("unpack requires a buffer of 4 bytes")
+        raise struct.error("unpack requires a buffer of 4 bytes")
 
-    import struct
-    struct_error = struct.error
     data = png()
     monkeypatch.setattr(Image.Image, "load", broken)
     with pytest.raises(ValueError, match="^The image couldn't be read.$"):

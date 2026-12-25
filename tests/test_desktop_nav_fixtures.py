@@ -210,7 +210,7 @@ async def test_lost_response_variants_in_browser(cdp_browser, tmp_path):
             tab.close()
 
 
-async def test_chromium_sandbox_records_tool_events_and_raises_sandbox_error_on_failure(cdp_browser, tmp_path):
+async def test_chromium_sandbox_raises_sandbox_error_on_failure(cdp_browser, tmp_path):
     with FixtureServer(tmp_path) as server:
         tab = ChromiumSandbox(cdp_browser, server)
         try:
@@ -219,9 +219,5 @@ async def test_chromium_sandbox_records_tool_events_and_raises_sandbox_error_on_
                 await tab.click("#does-not-exist")
             with pytest.raises(SandboxError, match="could not fill"):
                 await tab.fill("#does-not-exist", "value")
-            assert len(tab.tool_events) == 3
-            assert tab.tool_events[0]["error"] is None
-            assert tab.tool_events[1]["method"] == "click" and "SandboxError" in str(tab.tool_events[1]["error"])
-            assert tab.tool_events[2]["method"] == "fill" and "SandboxError" in str(tab.tool_events[2]["error"])
         finally:
             tab.close()

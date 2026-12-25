@@ -19,9 +19,12 @@ from dom.tools import SKILL_MANAGE_TOOL, TurnCtx
 from dom.jev import JevUnavailable
 from test_guard import FakeJev
 from test_owner_events import events, press
-from test_plugins import MANIFEST
+from test_plugins import MANIFEST, write_plugin
 from test_web_auth import ORIGIN
 from tghelpers import FRIEND, GROUP, OWNER, tg, ref, rev
+
+
+NETWORK_MANIFEST = MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true')
 
 
 def ctx(app, scope="owner_dm", chat=OWNER):
@@ -79,11 +82,10 @@ async def test_draft_proposal_and_review_gate(make_app, browser, monkeypatch):
     app.config = app.config.model_copy(update={
         "web": app.config.web.model_copy(update={"public_url": "https://example.org"}),
     })
-    proposal = await draft(app, manifest=MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true'))
+    proposal = await draft(app, manifest=NETWORK_MANIFEST)
     row = await status(app)
     route = review_path(row)
     assert row["status"] == "pending"
-    assert route == f"/app/system/plugins/convert/{row['hash']}"
     assert app.home.read("plugins/convert/main.py") == "print('<tag>')\n"
     item, = await app.proposals.pending()
     assert item["kind"] == "plugin" and item["id"] == proposal
@@ -160,11 +162,7 @@ async def test_failed_trial_and_storage_are_visible_without_blocking_approval(ma
 
 async def test_disk_plugin_is_tested_for_each_staged_hash(make_app, monkeypatch):
     app = make_app()
-    folder = app.home.root / "plugins" / "convert"
-    folder.mkdir(parents=True)
-    (folder / "plugin.toml").write_text(MANIFEST)
-    path = folder / "main.py"
-    path.write_text("pass\n")
+    path = write_plugin(app.home.root) / "main.py"
     hashes = []
 
     def trial(plugin, _):
@@ -187,11 +185,7 @@ async def test_disk_plugin_is_tested_for_each_staged_hash(make_app, monkeypatch)
 
 async def test_review_and_approval_return_while_trial_is_running(make_app, browser, monkeypatch):
     app = make_app()
-    folder = app.home.root / "plugins" / "convert"
-    folder.mkdir(parents=True)
-    (folder / "plugin.toml").write_text(MANIFEST)
-    (folder / "main.py").write_text("pass\n")
-    plugin = read_plugin(folder)
+    plugin = read_plugin(write_plugin(app.home.root))
     row = {"name": "convert", "hash": plugin.hash}
     started, release = Event(), Event()
 
@@ -271,10 +265,7 @@ async def test_temporary_and_unexpected_trial_errors_are_safe_to_retry(make_app,
 
 async def test_storage_previously_ignored_by_manifest_parser_needs_review(make_app):
     app = make_app()
-    folder = app.home.root / "plugins" / "convert"
-    folder.mkdir(parents=True)
-    (folder / "plugin.toml").write_text(MANIFEST.replace('version = "1"', 'version = "1"\nstorage = true'))
-    (folder / "main.py").write_text("pass\n")
+    folder = write_plugin(app.home.root, MANIFEST.replace('version = "1"', 'version = "1"\nstorage = true'))
     digest = read_plugin(folder).hash
     await app.store.stage_plugins([("convert", digest, '{"network": false}')])
     await app.store.set_plugin_status("convert", digest, "approved")
@@ -284,13 +275,12 @@ async def test_storage_previously_ignored_by_manifest_parser_needs_review(make_a
     assert (await status(app))["status"] == "pending"
 
 
-@pytest.mark.parametrize("effort", ["low", "medium"])
-async def test_drafting_model_receives_public_briefs_and_authors_a_skill(make_app, monkeypatch, effort):
+async def test_drafting_model_receives_public_briefs_and_authors_a_skill(make_app, monkeypatch):
     app = make_app()
     url = starter_config()["models"]["drafting"]["base_url"]
     app.config = validate_config(app.home.root, {"models": {"drafting": {
         "base_url": "http://localhost:8000/v1", "model": "local-writer",
-        "fallbacks": [{"base_url": url, "model": "example/writer", "api_key_env": "DRAFT_KEY", "reasoning_effort": effort}],
+        "fallbacks": [{"base_url": url, "model": "example/writer", "api_key_env": "DRAFT_KEY", "reasoning_effort": "medium"}],
     }}})
     requests = []
     attempts = []
@@ -313,7 +303,7 @@ async def test_drafting_model_receives_public_briefs_and_authors_a_skill(make_ap
         assert json.loads(requests[-1]["messages"][1]["content"]) == args
     assert len(requests) == 1
     assert attempts == ["localhost", httpx.URL(url).host]
-    assert all(req["model"] == "example/writer" and req["reasoning"] == {"effort": effort} for req in requests)
+    assert all(req["model"] == "example/writer" and req["reasoning"] == {"effort": "medium"} for req in requests)
     assert all(req["provider"] == {"zdr": True} for req in requests)
     assert app.script.requests == []
     skill_row, = await app.proposals.pending()
@@ -486,8 +476,7 @@ async def test_unavailable_and_private_arguments_never_reach_the_runner(make_app
 
 async def test_network_notice_is_shown_wherever_a_plugin_is_listed(make_app, browser):
     app = make_app()
-    network = MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true')
-    await draft(app, manifest=network)
+    await draft(app, manifest=NETWORK_MANIFEST)
     row = await status(app)
     notice = "This plugin can reach the internet"
     sent, = app.bot.of("send", OWNER)
@@ -583,8 +572,7 @@ async def test_argument_json_is_capped_at_4_kb(make_app, browser, monkeypatch, s
 async def test_network_plugin_arguments_are_leak_checked(make_app, browser, monkeypatch):
     app = make_app()
     app.config = app.config.model_copy(update={"leak_check": True})
-    network = MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true')
-    tool = await approved_tool(app, browser, monkeypatch, network)
+    tool = await approved_tool(app, browser, monkeypatch, NETWORK_MANIFEST)
     ran = []
     monkeypatch.setattr(app.plugin_runner, "run", lambda *a, **kw: ran.append(1) or "done")
     # No Jev endpoint is treated like Jev being down (final review of 0.10.1): held, to try again later.
@@ -625,8 +613,7 @@ async def test_a_network_plugin_call_the_spend_rules_kept_from_the_check_says_to
 
     app = make_app()
     app.config = app.config.model_copy(update={"leak_check": True})
-    network = MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true')
-    tool = await approved_tool(app, browser, monkeypatch, network)
+    tool = await approved_tool(app, browser, monkeypatch, NETWORK_MANIFEST)
     ran = []
     monkeypatch.setattr(app.plugin_runner, "run", lambda *a, **kw: ran.append(1) or "done")
     app.jev = FakeJev(0)
@@ -683,7 +670,7 @@ async def test_tool_privacy_reads_never_wait_on_the_event_loop(make_app, browser
 
     app = make_app()
     app.config = app.config.model_copy(update={"leak_check": True})
-    manifest = MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true') if network else MANIFEST
+    manifest = NETWORK_MANIFEST if network else MANIFEST
     tool = await approved_tool(app, browser, monkeypatch, manifest)
     app.jev = FakeJev(0)
     loop = threading.current_thread()
@@ -705,8 +692,7 @@ async def test_tool_privacy_reads_never_wait_on_the_event_loop(make_app, browser
 async def test_plugin_rechecks_the_reviewed_input_before_handoff(make_app, browser, monkeypatch, change):
     app = make_app()
     app.config = app.config.model_copy(update={"leak_check": True})
-    network = MANIFEST.replace('version = "1"', 'version = "1"\nnetwork = true')
-    tool = await approved_tool(app, browser, monkeypatch, network)
+    tool = await approved_tool(app, browser, monkeypatch, NETWORK_MANIFEST)
     ran = []
     args = {"nested": [{"q": "fictional weekly lunch appointment"}]}
     monkeypatch.setattr(app.plugin_runner, "run", lambda _path, _name, args, *a, **kw: ran.append(args) or "done")

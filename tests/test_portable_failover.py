@@ -148,6 +148,21 @@ def _openrouter_tool_with_details(call_id: str, sentinel: str) -> httpx.Response
     })
 
 
+async def remind_turn(client, app):
+    return await run_turn(
+        client,
+        [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": REMIND_PROMPT, "cache_plan": {"cuts": [10], "marks": [10]}},
+        ],
+        core_tools(),
+        _owner_ctx(app, REMIND_PROMPT),
+        requested=requested_actions(REMIND_PROMPT),
+        required_tool=("remind", REMIND_REQUEST),
+        keep_word=True,
+    )
+
+
 @pytest.mark.parametrize(
     "primary_name, fallback_name, fail_mode",
     [
@@ -194,18 +209,7 @@ async def test_failover_after_completed_create_preserves_id_and_receipt_without_
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http:
         client = FallbackClient(_chat_client(primary, http), _chat_client(fallback, http))
-        actions = await run_turn(
-            client,
-            [
-                {"role": "system", "content": "Be brief."},
-                {"role": "user", "content": REMIND_PROMPT, "cache_plan": {"cuts": [10], "marks": [10]}},
-            ],
-            core_tools(),
-            _owner_ctx(app, REMIND_PROMPT),
-            requested=requested_actions(REMIND_PROMPT),
-            required_tool=("remind", REMIND_REQUEST),
-            keep_word=True,
-        )
+        actions = await remind_turn(client, app)
 
     assert actions == Actions(bubbles=[Bubble(text=REMIND_REPLY)])
     assert sentinel not in json.dumps(actions.model_dump(mode="json"))
@@ -283,18 +287,7 @@ async def test_failover_after_truncated_tool_call_creates_exactly_one_row(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http:
         client = FallbackClient(_chat_client(primary, http), _chat_client(fallback, http))
-        actions = await run_turn(
-            client,
-            [
-                {"role": "system", "content": "Be brief."},
-                {"role": "user", "content": REMIND_PROMPT, "cache_plan": {"cuts": [10], "marks": [10]}},
-            ],
-            core_tools(),
-            _owner_ctx(app, REMIND_PROMPT),
-            requested=requested_actions(REMIND_PROMPT),
-            required_tool=("remind", REMIND_REQUEST),
-            keep_word=True,
-        )
+        actions = await remind_turn(client, app)
 
     assert actions == Actions(bubbles=[Bubble(text=REMIND_REPLY)])
     assert client.last_model == fallback.model

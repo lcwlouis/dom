@@ -341,10 +341,7 @@ async def test_late_media_of_an_older_turn_never_ends_a_newer_pending_catch_up(m
 
     # Meanwhile a newer message came in, and its catch-up turn hit the flood limit before sending anything: it is
     # unread and pending as a catch-up. Then the older turn's voice lands, and its record re-marks message 1 read.
-    await app.store.record_new_message(StoredMessage(
-        chat_id=str(OWNER), msg_id=2, sender_user_id=OWNER, visibility_scope=app.store.visibility_for(OWNER),
-        text="and another thing", created_at=app.dispatch.now().isoformat(),
-    ))
+    await user_message(app, OWNER, 2, "and another thing")
     await app.store.set_catch_up_pending(OWNER, None, True)
     release.set()
     await drain_dispatch(app.dispatch)
@@ -360,10 +357,7 @@ async def test_the_catch_up_flag_ends_only_when_the_cursor_moves(make_app):
     store = app.store
     await online(app, OWNER)
     for msg_id in (1, 2):
-        await store.record_new_message(StoredMessage(
-            chat_id=str(OWNER), msg_id=msg_id, sender_user_id=OWNER, visibility_scope=store.visibility_for(OWNER),
-            text=f"message {msg_id}", created_at=app.dispatch.now().isoformat(),
-        ))
+        await user_message(app, OWNER, msg_id, f"message {msg_id}")
     await store.mark_chat_read(OWNER, 1)
     await store.set_catch_up_pending(OWNER, None, True)
     await store.mark_chat_read(OWNER, 1)  # nothing new is read
@@ -420,10 +414,6 @@ class DiesRecording:
         return await self.real(message, **kwargs)
 
 
-def outcomes(turns) -> list[str]:
-    return [turn["outcome"] for turn in turns]
-
-
 async def test_a_crash_after_telegrams_ack_resends_that_message_once_word_for_word(make_app, monkeypatch):
     app = make_app(contents=(reply("first try"), reply("never composed")))
     await online(app, OWNER)
@@ -443,7 +433,7 @@ async def test_a_crash_after_telegrams_ack_resends_that_message_once_word_for_wo
     assert await replies_recorded(app) == ["first try"]
     assert await app.store.get_unread(OWNER) == (0, None)
     assert await app.store.pending_sends(OWNER) == []
-    assert "Resent after an interrupted send (1)" in outcomes(await app.store.recent_turns(str(OWNER)))
+    assert "Resent after an interrupted send (1)" in [turn["outcome"] for turn in await app.store.recent_turns(str(OWNER))]
 
 
 async def test_a_send_that_times_out_where_telegram_may_have_taken_it_is_resent_once_on_the_next_tick(make_app):
@@ -905,12 +895,7 @@ async def test_a_reply_cut_off_under_directives_only_is_resent_and_never_called_
 # ---- what a resend settles, and every path settling a cut-off reply first -----------------------------------------
 
 
-async def test_a_resend_settles_the_follow_up_and_memory_check_its_reply_carried(make_app, monkeypatch):
-    app = make_app()
-    await online(app, OWNER)
-    await user_message(app, OWNER, 1, "question")
-    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="did you ask your sister?")]),
-                  follow_ups=[7], memory_check=(3, "the owner's sister"))
+def spy_on_follow_ups(app, monkeypatch) -> tuple[list, list]:
     woven, checked = [], []
 
     async def weave(chat_id, texts, offered):
@@ -922,6 +907,16 @@ async def test_a_resend_settles_the_follow_up_and_memory_check_its_reply_carried
 
     monkeypatch.setattr(app.dispatch.follow_ups, "woven", weave)
     monkeypatch.setattr(dispatch_module.memory_recall, "checked_in_turn", check)
+    return woven, checked
+
+
+async def test_a_resend_settles_the_follow_up_and_memory_check_its_reply_carried(make_app, monkeypatch):
+    app = make_app()
+    await online(app, OWNER)
+    await user_message(app, OWNER, 1, "question")
+    await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="did you ask your sister?")]),
+                  follow_ups=[7], memory_check=(3, "the owner's sister"))
+    woven, checked = spy_on_follow_ups(app, monkeypatch)
     await app.dispatch.tick()
     assert sent_texts(app) == ["did you ask your sister?"]
     assert woven == [(OWNER, ["did you ask your sister?"], [7])]
@@ -1204,17 +1199,7 @@ async def test_a_reply_whose_last_message_was_recorded_still_settles_what_it_car
     await cut_off(app, OWNER, 1, Actions(bubbles=[Bubble(text="did you ask your sister?")]),
                   follow_ups=[7], memory_check=(3, "the owner's sister"))
     app.store._conn.execute("UPDATE pending_sends SET sent = 1")  # recorded, then the process died before on_sent
-    woven, checked = [], []
-
-    async def weave(chat_id, texts, offered):
-        woven.append((chat_id, texts, offered))
-
-    async def check(app_, fact, texts):
-        checked.append((fact, texts))
-        return True
-
-    monkeypatch.setattr(app.dispatch.follow_ups, "woven", weave)
-    monkeypatch.setattr(dispatch_module.memory_recall, "checked_in_turn", check)
+    woven, checked = spy_on_follow_ups(app, monkeypatch)
     await app.dispatch.tick()
     assert sent_texts(app) == []
     assert woven == [(OWNER, ["did you ask your sister?"], [7])]

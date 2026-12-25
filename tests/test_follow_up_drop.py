@@ -16,6 +16,7 @@ from dom.actions import REQUESTED_ACTIONS
 from dom.agent import execute_tool_call, run_turn
 from dom.telegram import handlers
 from dom.tools import BETWEEN_CHATS, TurnCtx
+from test_openers import Jev
 from dom.cross_chat import DROPPED_BY_OWNER
 from dom.turn_ledger import FOLLOW_UP_OPEN
 from test_agent import Script, call, reply, said
@@ -27,24 +28,6 @@ ALICE, BOB = 7001, 7002
 BADMINTON = "ask how the badminton tournament went"
 INTERVIEW = "ask how the job interview went"
 CALL_OFF = "no need to check back about the badminton"
-
-
-class Jev:
-    """A scripted decisions model: `answers` by question key (a prefix ending in "_" answers every key it starts)."""
-
-    def __init__(self, **answers):
-        self.answers = answers
-        self.calls: list[tuple[str, dict]] = []
-
-    async def decide(self, state, questions):
-        self.calls.append((state, questions))
-        out = {}
-        for key in questions:
-            out[key] = self.answers.get(key) or next(
-                (answer for prefix, answer in self.answers.items() if prefix.endswith("_") and key.startswith(prefix)),
-                None,
-            )
-        return out
 
 
 def pick(choice: str, confidence: float = 0.9) -> dict:
@@ -63,6 +46,25 @@ async def follow_up(app, sender: int, name: str, gist: str, msg_id: int, *, shad
 
 async def two_open(app) -> tuple[int, int]:
     return await follow_up(app, ALICE, "Alice", BADMINTON, 11), await follow_up(app, BOB, "Bob", INTERVIEW, 12)
+
+
+def reads(item_id: int):
+    """A scripted called-off reader picking this follow-up: Jev's pick, without a Jev on the whole dispatch."""
+    async def jev_reads(words, open_ones, thread_id):
+        return next(item for item in open_ones if item["id"] == item_id)
+
+    return jev_reads
+
+
+def reads_in_turn(*choices: str):
+    """A scripted called-off reader giving each choice ("f<id>" or "unclear") in turn."""
+    picks = iter(choices)
+
+    async def jev_reads(words, open_ones, thread_id):
+        choice = next(picks)
+        return "unclear" if choice == "unclear" else next(item for item in open_ones if f"f{item['id']}" == choice)
+
+    return jev_reads
 
 
 async def state_of(app, item_id: int) -> str:
@@ -258,13 +260,7 @@ async def test_dropped_both_beside_a_refused_drop_is_corrected(make_app):
     """S9: one drop went through and one was refused, so "dropped both" says more than was done."""
     app = make_app()
     badminton, interview = await two_open(app)
-    picks = iter([pick(f"f{badminton}"), pick("unclear")])
-
-    async def jev_reads(words, open_ones, thread_id):
-        choice = next(picks)["choice"]
-        return "unclear" if choice == "unclear" else next(item for item in open_ones if f"f{item['id']}" == choice)
-
-    app.dispatch.cross_chat._called_off = jev_reads
+    app.dispatch.cross_chat._called_off = reads_in_turn(f"f{badminton}", "unclear")
     app.dispatch.jev = Jev(said_0=pick("dropped"))
     sent = await turn(app, "no need to check back about the badminton or the interview",
                       reply(tool_calls=[call("between_chats", {"action": "drop"}, "a"),
@@ -279,13 +275,7 @@ async def test_dropped_both_beside_a_refused_drop_is_corrected(make_app):
 async def test_control_naming_only_the_one_dropped_beside_a_refused_drop_stands(make_app):
     app = make_app()
     badminton, interview = await two_open(app)
-    picks = iter([pick(f"f{badminton}"), pick("unclear")])
-
-    async def jev_reads(words, open_ones, thread_id):
-        choice = next(picks)["choice"]
-        return "unclear" if choice == "unclear" else next(item for item in open_ones if f"f{item['id']}" == choice)
-
-    app.dispatch.cross_chat._called_off = jev_reads
+    app.dispatch.cross_chat._called_off = reads_in_turn(f"f{badminton}", "unclear")
     app.dispatch.jev = Jev(said_0=pick("dropped_listed"))
     sent = await turn(app, "no need to check back about the badminton or the interview",
                       reply(tool_calls=[call("between_chats", {"action": "drop"}, "a"),
@@ -327,10 +317,7 @@ async def test_a_drop_cut_off_before_the_reply_is_told_once_and_the_others_stay_
     badminton, interview = await two_open(app)
     cross = app.dispatch.cross_chat
 
-    async def jev_reads(words, open_ones, thread_id):  # Jev's pick, without a Jev on the whole dispatch
-        return next(item for item in open_ones if item["id"] == badminton)
-
-    cross._called_off = jev_reads
+    cross._called_off = reads(badminton)
     model = Model(reply(tool_calls=[call("between_chats", {"action": "drop", "description": "the badminton"})]), hold_at=2)
     use(app, model)
     await handlers.handle_message(app, owner_message(app, 1, CALL_OFF))
@@ -355,9 +342,6 @@ async def test_a_drop_stopped_mid_call_is_read_from_the_follow_ups(make_app):
     badminton, interview = await two_open(app)
     cross, reached = app.dispatch.cross_chat, asyncio.Event()
 
-    async def jev_reads(words, open_ones, thread_id):
-        return next(item for item in open_ones if item["id"] == badminton)
-
     real = app.store.settle_follow_up
 
     async def settles_then_stops(*args, **kwargs):
@@ -365,7 +349,7 @@ async def test_a_drop_stopped_mid_call_is_read_from_the_follow_ups(make_app):
         reached.set()
         await asyncio.Future()
 
-    cross._called_off = jev_reads
+    cross._called_off = reads(badminton)
     app.store.settle_follow_up = settles_then_stops
     use(app, Model(reply(tool_calls=[call("between_chats", {"action": "drop", "description": "the badminton"})])))
     await handlers.handle_message(app, owner_message(app, 1, CALL_OFF))
@@ -403,13 +387,10 @@ async def test_a_drop_stopped_while_choosing_is_never_credited_with_another_drop
     await app.store.settle_follow_up(interview, app.dispatch.now(), state="dropped", why="the owner said not to",
                                      drop_reason=DROPPED_BY_OWNER)
 
-    async def jev_reads(words, open_ones, thread_id):
-        return next(item for item in open_ones if item["id"] == badminton)
-
     after = Model(reply(tool_calls=[call("between_chats", {"action": "drop", "description": "the badminton"})]),
                   reply(said("dropped the badminton one!")))
     restart(app, after, minutes=1)
-    app.dispatch.cross_chat._called_off = jev_reads
+    app.dispatch.cross_chat._called_off = reads(badminton)
     await app.dispatch.tick()
     await drain_dispatch(app.dispatch)
     assert sent_texts(app) == ["dropped the badminton one!"]

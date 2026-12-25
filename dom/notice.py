@@ -27,6 +27,12 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+(?=\S)")
 _LEADING_LABEL = re.compile(r"^(?:done|summary|result|finished|complete[d]?)\s*[.:\-–—]\s*", re.IGNORECASE)
 
 
+def one_line(text: str | None, limit: int) -> str:
+    """Whitespace collapsed; cut at `limit` characters with "…", mid-word if need be (unlike `shorten`)."""
+    line = " ".join((text or "").split())
+    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+
+
 def shorten(text: str, limit: int) -> str:
     """Whitespace collapsed; cut at a word boundary with "…" if longer than `limit` characters."""
     text = " ".join(str(text).split())

@@ -84,6 +84,14 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.write_line(f"{seconds:7.1f}s  {name}")
 
 
+@pytest.fixture
+def store(request, tmp_path):
+    """A Store owned by the test module's OWNER, closed afterwards."""
+    opened = Store(tmp_path, owner_id=getattr(request.module, "OWNER", OWNER))
+    yield opened
+    opened.close()
+
+
 @pytest.fixture(scope="session")
 def migrated_template(tmp_path_factory):
     """One database migrated to the current version, once per session. A fresh `Store` runs every migration (about

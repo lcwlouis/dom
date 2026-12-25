@@ -474,8 +474,6 @@ def _safe_token_list(value: Any) -> list[str]:
 
 
 def _safe_scalar(value: Any) -> str | int | float | bool | None:
-    if isinstance(value, bool):
-        return value
     if isinstance(value, int):
         return value
     if isinstance(value, float):

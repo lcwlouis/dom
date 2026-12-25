@@ -31,7 +31,6 @@ SEEN = "👀"
 
 
 TELEGRAM_TEXT_LIMIT = 4096
-MAX_BUBBLE_CHARS = TELEGRAM_TEXT_LIMIT
 
 
 def utf16_len(text: str) -> int:
@@ -298,7 +297,6 @@ _ON_YOUR_WORD = re.compile(
 _FIRST_PERSON_CLAUSE = re.compile(rf"\b{_FIRST_PERSON}\b", re.IGNORECASE)
 _AHEAD_OF_THE_PROMISE = re.compile(r"\bthe\s+(?:second|minute)\b", re.IGNORECASE)  # "the second i'm home i'll ...": a time
 _CLAUSE_BREAK = re.compile(r"\s*[,;:\u2014\u2013]\s*|\s+-+\s+|\s+(?:and|then|but)\s+", re.IGNORECASE)
-_QUOTE_CHARS = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
 ACTION_QUOTE_MAX = 160
 
 
@@ -332,7 +330,7 @@ def _waits(words: str, promise: re.Match[str]) -> bool:
 def promised_action(text: str) -> str | None:
     """The first sentence of a bubble that promises Dom is about to do something now, as written, else None. Quoted
     words and questions are not looked at; a negation, a deferral or reported speech rules a promise out."""
-    masked = _QUOTE_CHARS.sub(lambda quoted: " " * len(quoted.group()), text.replace("\u2019", "'"))
+    masked = _QUOTED.sub(lambda quoted: " " * len(quoted.group()), text.replace("\u2019", "'"))
     for sentence in _SENTENCE.finditer(masked):
         words = sentence.group()
         if words.rstrip().endswith("?"):
@@ -515,7 +513,7 @@ def completion_sentences(text: str, unbacked: tuple[RequestedAction, ...]) -> It
     """Spans of sentences claiming one of `unbacked` done. Questions and quoted words are left alone."""
     if not unbacked:
         return
-    masked = _QUOTE_CHARS.sub(lambda quoted: " " * len(quoted.group()), text.replace("’", "'"))
+    masked = _QUOTED.sub(lambda quoted: " " * len(quoted.group()), text.replace("’", "'"))
     for sentence in _SENTENCE.finditer(masked):
         words = sentence.group().rstrip()
         if not words.endswith("?") and any(action.claim.match(words) for action in unbacked):

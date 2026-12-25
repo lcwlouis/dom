@@ -8,7 +8,6 @@ makes that the on run did not is reported, and answered by `fallback` (the scrip
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -130,7 +129,3 @@ async def run_shadow(
 
     shadow = await run_scenario(scenario, cast, workdir=workdir, mode="shadow", repeat=on.repeat, answerer=answerer, routes=routes, shadow=True)
     return shadow, compare(on, shadow, made[0])
-
-
-def parity_json(parity: Parity) -> str:
-    return json.dumps(parity.to_dict(), sort_keys=True)

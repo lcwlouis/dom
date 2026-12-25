@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import json
+import sqlite3
 import os
 import stat
 import subprocess
@@ -33,7 +34,7 @@ BIG, SMALL, PENDING, EXCLUDED = "-1001", "-1002", "-1003", "-1004"
 
 def make_db(home: Path) -> Path:
     Store(home, owner_id=111).close()
-    conn = __import__("sqlite3").connect(home / "state.db")
+    conn = sqlite3.connect(home / "state.db")
     for chat, status in ((BIG, "approved"), (SMALL, "approved"), (PENDING, "pending_approval"), (EXCLUDED, "approved")):
         conn.execute("INSERT INTO chats (chat_id, chat_type, visibility_scope, updated_at, authorization_status) "
                      "VALUES (?, 'supergroup', 'group', ?, ?)", (chat, NOW.isoformat(), status))
@@ -205,7 +206,7 @@ def test_pull_refuses_folders_icloud_can_sync(tmp_path, monkeypatch):
 def test_a_mention_of_a_longer_username_is_not_dom(tmp_path):
     """With Dom as \"sam\", \"@sam_example\" is someone else."""
     db = make_db(tmp_path)
-    conn = __import__("sqlite3").connect(db)
+    conn = sqlite3.connect(db)
     conn.execute("INSERT INTO messages (chat_id, msg_id, role, visibility_scope, text, sender_user_id, created_at) "
                  "VALUES (?, 900, 'user', 'group', 'hey @sam_example', 7001, ?)", (BIG, NOW.isoformat()))
     conn.commit()
@@ -217,8 +218,6 @@ def test_a_mention_of_a_longer_username_is_not_dom(tmp_path):
 
 
 def test_an_old_schema_without_the_command_flag_still_leaves_commands_out(tmp_path):
-    import sqlite3
-
     conn = sqlite3.connect(tmp_path / "state.db")
     conn.execute("CREATE TABLE chats (chat_id TEXT, chat_type TEXT, authorization_status TEXT)")
     conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, chat_id TEXT, msg_id INTEGER, reply_to_msg_id INTEGER, "

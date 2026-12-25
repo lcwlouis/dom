@@ -14,6 +14,7 @@ from PIL import Image
 from dom import traits
 from dom.home import MAX_SOUL, limit_for
 from dom.memory_import import MAX_DOCUMENT_BYTES
+from dom.models import StoredMessage
 from dom.stickers import (
     MAX_STICKERS, PREVIEW_CACHE_BYTES, PREVIEW_DIR, PREVIEW_SIDE, PREVIEW_SOURCE_BYTES,
     THUMBNAIL_CACHE_BYTES, THUMBNAIL_DIR, Stickers,
@@ -410,8 +411,6 @@ async def test_chats_list_has_state_presets_and_no_message_text(make_app, browse
 async def test_a_chats_recent_messages_are_full_only_in_the_owners_dm(make_app, browser):
     """Your DM in full. Another chat: every message as one line, Dom's own too: a reply of his can quote a friend's
     private words, so it is capped like theirs."""
-    from dom.models import StoredMessage
-
     app = make_app()
     await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
     await app.store.set_chat_auth_status(FRIEND, "pending_approval", title="Stranger")
@@ -449,8 +448,6 @@ async def test_owner_dm_messages_carry_the_turn_that_sent_them(make_app, browser
     tokens over the turn's own calls (not the work recorded after it), its cost from the usage rows linked to it,
     time taken and lane. A background call, an overlapping turn's call or another chat's never adds to it. A message
     no turn covers, the owner's own messages and every other chat carry none."""
-    from dom.models import StoredMessage
-
     app = make_app()
     await app.store.set_chat_auth_status(GROUP, "approved", title="Book Club")
     start = app.dispatch.now()
@@ -504,8 +501,6 @@ async def test_owner_dm_messages_carry_the_turn_that_sent_them(make_app, browser
 async def test_owner_dm_messages_match_their_turn_however_many_turns_ran(make_app, browser):
     """Each message is matched on its own, so a busy stretch (more turns than any page-wide cap) can't drop the newest
     messages' turns; a turn from before usage was linked shows no cost rather than a guess."""
-    from dom.models import StoredMessage
-
     app = make_app()
     start = app.dispatch.now() - timedelta(hours=1)
     store = app.store
@@ -555,8 +550,6 @@ async def test_a_turns_own_usage_is_linked_to_it_and_background_work_is_not(make
 async def test_owner_dm_messages_survive_a_turn_row_they_cannot_read(make_app, browser):
     """A turn with unreadable model calls or steps still matches, without tokens or a lane; a store failure while
     matching leaves the bubbles without turns rather than failing the page."""
-    from dom.models import StoredMessage
-
     app = make_app()
     start = app.dispatch.now()
     turn = await app.store.record_turn(start, OWNER, "owner_dm", 1, [], "example/chat", True, 5000, "Replied")
@@ -811,7 +804,8 @@ async def test_sticker_set_detail_is_owner_only_and_caches_bounded_thumbnails(ma
         assert list((app.home.root / THUMBNAIL_DIR).iterdir()) == []
 
 
-async def test_in_flight_thumbnail_cannot_recreate_removed_set(make_app):
+async def add_with_gated_download(make_app):
+    """A set being added whose file download waits for `release`; `started` says it has begun."""
     app = make_app()
     sticker_bot(app, {SET: [("📚", "file-a")]})
     started, release = asyncio.Event(), asyncio.Event()
@@ -825,6 +819,11 @@ async def test_in_flight_thumbnail_cannot_recreate_removed_set(make_app):
 
     app.bot.download = download
     await app.stickers.change("add", SET)
+    return app, started, release
+
+
+async def test_in_flight_thumbnail_cannot_recreate_removed_set(make_app):
+    app, started, release = await add_with_gated_download(make_app)
     assert app.stickers.dashboard_set(SET)["pending"]
     await asyncio.wait_for(started.wait(), 2)
     job = app.stickers._thumbnail_tasks[SET]
@@ -837,20 +836,7 @@ async def test_in_flight_thumbnail_cannot_recreate_removed_set(make_app):
 
 
 async def test_sticker_preview_download_cannot_recreate_a_removed_set(make_app):
-    app = make_app()
-    sticker_bot(app, {SET: [("📚", "file-a")]})
-    started = asyncio.Event()
-    release = asyncio.Event()
-    image = io.BytesIO()
-    Image.new("RGBA", (48, 48), "red").save(image, "WEBP")
-
-    async def download(_):
-        started.set()
-        await release.wait()
-        return io.BytesIO(image.getvalue())
-
-    app.bot.download = download
-    await app.stickers.change("add", SET)
+    app, started, release = await add_with_gated_download(make_app)
     assert app.stickers.dashboard_previews() == ([], True)
     await started.wait()
     await app.stickers.change("remove", SET)

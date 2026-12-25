@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from datetime import time as clock_time
 from types import SimpleNamespace
 
@@ -216,9 +216,8 @@ async def test_the_dashboard_must_answer(tmp_path):
 
 async def test_the_self_work_network_guard_is_checked_from_inside_the_sandbox(make_app, monkeypatch):
     app = make_app()
-    host = {"name": "default", "mode": "local"}
     on = app.config.model_copy(update={"self_work": SelfWorkConfig(enabled=True)})
-    monkeypatch.setattr(type(on), "desktop_hosts", property(lambda self: [SimpleNamespace(mode="local", **{k: v for k, v in host.items() if k != "mode"})]))
+    monkeypatch.setattr(type(on), "desktop_hosts", property(lambda self: [SimpleNamespace(mode="local", name="default")]))
     ran = []
 
     class Worker:
@@ -386,10 +385,6 @@ def install(monkeypatch, *checks):
     monkeypatch.setattr(selftest, "CANARIES", checks)
 
 
-async def tell_night(app):
-    await selftest.run_night(app)
-
-
 def sends(app):
     return [(call[2]) for call in app.bot.calls if call[0] == "send" and call[1] == OWNER]
 
@@ -401,8 +396,6 @@ async def events(app):
 async def test_it_runs_in_the_hours_dom_sleeps(tmp_path):
     habits = parse_habits("sleep: 23:00-07:00")
     assert habits.sleep_start == clock_time(23) and habits.sleep_end == clock_time(7)
-    from datetime import datetime, timezone
-
     def at(hour, minute=0):
         return datetime(2026, 1, 1, hour, minute, tzinfo=timezone.utc)
 
@@ -412,7 +405,7 @@ async def test_it_runs_in_the_hours_dom_sleeps(tmp_path):
 async def test_a_new_failure_is_told_once_in_doms_voice_with_what_still_works(make_app, monkeypatch):
     app = make_app()
     install(monkeypatch, fake("reminders", group="reminders", name="Reminders"), fake("pictures", "fail", "the media model answered 404", group="pictures", name="Picture descriptions"))
-    await tell_night(app)
+    await selftest.run_night(app)
     [text] = sends(app)
     assert app.bot.of("send", OWNER)[0][3]["disable_notification"] is True  # in the night: no ping
     assert "Something broke overnight" in text and "Picture descriptions: the media model answered 404" in text
@@ -422,27 +415,27 @@ async def test_a_new_failure_is_told_once_in_doms_voice_with_what_still_works(ma
     assert selftest.load(app.home.root).notified == {"pictures"}
 
     app.dispatch.now.advance(days=1)  # the same failure the next night: no repeat
-    await tell_night(app)
+    await selftest.run_night(app)
     assert len(sends(app)) == 1 and len(await events(app)) == 1
 
     install(monkeypatch, fake("reminders", group="reminders"), fake("pictures", group="pictures"))  # fixed: silent, and forgotten
     app.dispatch.now.advance(days=1)
-    await tell_night(app)
+    await selftest.run_night(app)
     assert len(sends(app)) == 1 and selftest.load(app.home.root).notified == frozenset()
 
     install(monkeypatch, fake("pictures", "fail", "gone again", group="pictures", name="Picture descriptions"))
     app.dispatch.now.advance(days=1)
-    await tell_night(app)
+    await selftest.run_night(app)
     assert len(sends(app)) == 2  # broken again after passing is new again
 
 
 async def test_two_new_failures_are_one_message_and_an_old_one_is_not_repeated(make_app, monkeypatch):
     app = make_app()
     install(monkeypatch, fake("a", "fail", "x", name="Alpha"))
-    await tell_night(app)
+    await selftest.run_night(app)
     install(monkeypatch, fake("a", "fail", "x", name="Alpha"), fake("b", "fail", "y", name="Beta"), fake("c", "fail", "z", name="Gamma"))
     app.dispatch.now.advance(days=1)
-    await tell_night(app)
+    await selftest.run_night(app)
     assert len(sends(app)) == 2
     assert "Beta" in sends(app)[1] and "Gamma" in sends(app)[1] and "Alpha" not in sends(app)[1]
 
@@ -450,7 +443,7 @@ async def test_two_new_failures_are_one_message_and_an_old_one_is_not_repeated(m
 async def test_all_well_is_silent_and_the_run_is_stored(make_app, monkeypatch):
     app = make_app()
     install(monkeypatch, fake("a"), fake("b", "skip", "off"))
-    await tell_night(app)
+    await selftest.run_night(app)
     assert sends(app) == [] and await events(app) == []
     state = selftest.load(app.home.root)
     assert state.last is not None and [r.status for r in state.last.results] == ["ok", "skip"]
@@ -466,12 +459,12 @@ async def test_a_night_is_run_once_even_when_the_job_day_turns_over_at_midnight(
         return "fine"
 
     install(monkeypatch, Canary("a", "setup", "A", counted))
-    await tell_night(app)
+    await selftest.run_night(app)
     app.dispatch.now.advance(hours=2)  # still the same night
-    await tell_night(app)
+    await selftest.run_night(app)
     assert len(calls) == 1
     app.dispatch.now.advance(days=1)
-    await tell_night(app)
+    await selftest.run_night(app)
     assert len(calls) == 2
 
 
@@ -485,8 +478,8 @@ async def test_nothing_runs_while_off_or_without_an_owner(make_app, monkeypatch)
     install(monkeypatch, Canary("a", "setup", "A", counted))
     off = make_app()
     off.config = off.config.model_copy(update={"selftest": SelfTestConfig(enabled=False)})
-    await tell_night(off)
-    await tell_night(make_app(owner_id=None))
+    await selftest.run_night(off)
+    await selftest.run_night(make_app(owner_id=None))
     assert calls == []
 
 
@@ -504,16 +497,16 @@ async def test_it_waits_while_the_owner_is_talking_or_something_is_running(make_
         visibility_scope=f"chat:{OWNER}", text="still here?", created_at=app.dispatch.now().isoformat(),
     ))
     with pytest.raises(Unfinished, match="conversation"):
-        await tell_night(app)
+        await selftest.run_night(app)
     app.dispatch.now.advance(hours=1)
     assert await app.self_work.quiet_reason() is None
     app.desktop_worker = SimpleNamespace(lanes={"x": SimpleNamespace(worker=SimpleNamespace(busy=lambda: True))})
     with pytest.raises(Unfinished, match="desktop"):
-        await tell_night(app)
+        await selftest.run_night(app)
     app.desktop_worker = None
     app.self_work._job = asyncio.get_running_loop().create_future()
     with pytest.raises(Unfinished, match="task of his own"):
-        await tell_night(app)
+        await selftest.run_night(app)
     assert calls == [] and selftest.load(app.home.root).last is None
 
 
@@ -532,7 +525,7 @@ async def test_a_run_cut_short_is_not_kept_and_is_tried_again(make_app, monkeypa
 
     monkeypatch.setattr(app.self_work, "quiet_reason", quiet_then_not)
     with pytest.raises(Unfinished, match="in a conversation"):
-        await tell_night(app)
+        await selftest.run_night(app)
     assert selftest.load(app.home.root).last is None and sends(app) == []
 
 
@@ -548,11 +541,11 @@ async def test_a_failed_telling_is_tried_again_the_next_night(make_app, monkeypa
         return await real(chat_id, text, **kw)
 
     monkeypatch.setattr(app.bot, "send_message", flaky)
-    await tell_night(app)
+    await selftest.run_night(app)
     assert selftest.load(app.home.root).notified == frozenset()
     boom["on"] = False
     app.dispatch.now.advance(days=1)
-    await tell_night(app)
+    await selftest.run_night(app)
     assert len(sends(app)) == 1
 
 
@@ -584,8 +577,6 @@ def report(*results, source="night"):
 @pytest.fixture
 def soon_after_the_run(monkeypatch):
     """Pin the clock to a few hours after `report()`'s run, so the run reads as fresh whatever day the tests run on."""
-    from datetime import datetime, timezone
-
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -657,13 +648,13 @@ async def test_dom_hears_what_is_broken_in_the_owner_dm_until_it_works_again(mak
     app = make_app()
     assert selftest.turn_note(app) == ""
     install(monkeypatch, fake("pictures", "fail", "the media model answered 404", group="pictures", name="Picture <descriptions>"), fake("reminders", group="reminders"))
-    await tell_night(app)
+    await selftest.run_night(app)
     note = selftest.turn_note(app)
     assert "<self_test>" in note and "Picture &lt;descriptions&gt;: the media model answered 404" in note
     assert "Don't promise" in note and "Still working: reminders." in note
     install(monkeypatch, fake("pictures", group="pictures"))
     app.dispatch.now.advance(days=1)
-    await tell_night(app)
+    await selftest.run_night(app)
     assert selftest.turn_note(app) == ""
     app.config = app.config.model_copy(update={"selftest": SelfTestConfig(enabled=False)})
     assert selftest.turn_note(app) == ""
@@ -677,7 +668,7 @@ async def test_only_the_owner_dm_turn_note_carries_it(make_app, monkeypatch, cha
 
     app = make_app(contents=(FINAL, FINAL, FINAL))
     install(monkeypatch, fake("pictures", "fail", "the media model answered 404", group="pictures", name="Picture descriptions"))
-    await tell_night(app)
+    await selftest.run_night(app)
     await app.store.set_chat_auth_status(chat, "approved", title="Chat")
     await app.dispatch.presence.wake(chat, parse_habits(""))
     app.dispatch.now.advance(minutes=2)
@@ -787,19 +778,19 @@ async def test_a_nightly_job_whose_database_question_hangs_ends_inside_the_time_
 
     monkeypatch.setattr(app.self_work, "quiet_reason", stuck)
     with pytest.raises(Unfinished, match="ran out of time"):
-        await asyncio.wait_for(tell_night(app), 5)
+        await asyncio.wait_for(selftest.run_night(app), 5)
 
 
 async def test_a_check_the_cap_skipped_is_not_a_recovery_and_the_owner_is_not_told_twice(make_app, monkeypatch):
     app = make_app()
     broken = fake("models", "fail", "HTTP 401", group="models", name="Chat model")
     install(monkeypatch, broken, fake("reminders", group="reminders"))
-    await tell_night(app)
+    await selftest.run_night(app)
     assert len(sends(app)) == 1 and selftest.load(app.home.root).notified == {"models"}
 
     install(monkeypatch, fake("models", "skip", "the run's cost cap of $0.05 was reached", group="models", name="Chat model"), fake("reminders", group="reminders"))
     app.dispatch.now.advance(days=1)
-    await tell_night(app)
+    await selftest.run_night(app)
     state = selftest.load(app.home.root)
     assert state.notified == {"models"}  # still a failure the owner was told about
     assert [(r.id, r.status) for r in state.last.results if r.group == "models"] == [("models", "skip"), ("models", "fail")]
@@ -809,26 +800,26 @@ async def test_a_check_the_cap_skipped_is_not_a_recovery_and_the_owner_is_not_to
 
     install(monkeypatch, broken, fake("reminders", group="reminders"))
     app.dispatch.now.advance(days=1)
-    await tell_night(app)
+    await selftest.run_night(app)
     assert len(sends(app)) == 1  # it failed again after being skipped: the same ongoing failure, no second message
 
     install(monkeypatch, fake("models", group="models"), fake("reminders", group="reminders"))
     app.dispatch.now.advance(days=1)
-    await tell_night(app)
+    await selftest.run_night(app)
     assert selftest.load(app.home.root).notified == frozenset() and selftest.turn_note(app) == ""
 
 
 async def test_a_failure_with_its_check_gone_is_forgotten_only_by_a_run_that_looked_at_everything(make_app, monkeypatch):
     app = make_app()
     install(monkeypatch, fake("old", "fail", "x", group="voice", name="Voice"))
-    await tell_night(app)
+    await selftest.run_night(app)
     install(monkeypatch, fake("other", group="setup"), fake("limited", "skip", "off", group="search"))
     app.dispatch.now.advance(days=1)
-    await tell_night(app)
+    await selftest.run_night(app)
     assert selftest.load(app.home.root).notified == {"old"}  # a skipped check somewhere: not sure it is gone
     install(monkeypatch, fake("other", group="setup"))
     app.dispatch.now.advance(days=1)
-    await tell_night(app)
+    await selftest.run_night(app)
     assert selftest.load(app.home.root).notified == frozenset()
 
 
@@ -877,18 +868,16 @@ async def test_a_run_waits_while_another_holds_the_lock_and_the_command_line_ref
     with selftest.exclusive(app.home.root) as free:
         assert free
         with pytest.raises(Deferred, match="another self-test"):
-            await tell_night(app)
+            await selftest.run_night(app)
         assert selftest.load(app.home.root).last is None
         assert selftest.command(app.home.root, running=False) == 2
         assert "already running" in capsys.readouterr().out
         assert selftest.load(app.home.root).last is None
-    await tell_night(app)  # free again
+    await selftest.run_night(app)  # free again
     assert selftest.load(app.home.root).last is not None
 
 
 def test_a_run_nobody_has_made_for_two_days_says_nothing_about_now(tmp_path):
-    from datetime import datetime, timezone
-
     config = Config(home=tmp_path, timezone="UTC")
     selftest.save(tmp_path, selftest.record(selftest.State(), report(Result("b", "search", "Web search", "fail", "HTTP 500"))))
     soon = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
@@ -901,7 +890,7 @@ def test_a_run_nobody_has_made_for_two_days_says_nothing_about_now(tmp_path):
 async def test_dom_stops_hearing_about_a_failure_nobody_has_checked_for_two_days(make_app, monkeypatch):
     app = make_app()
     install(monkeypatch, fake("pictures", "fail", "HTTP 404", group="pictures", name="Picture descriptions"))
-    await tell_night(app)
+    await selftest.run_night(app)
     assert "Picture descriptions" in selftest.turn_note(app)
 
     def ran(hours_ago):  # the stored run's time, as if it ended that long before Dom's clock now
@@ -1079,7 +1068,7 @@ async def test_the_nightly_run_stops_starting_checks_when_the_sleep_window_ends(
 
     install(monkeypatch, Canary("a", "setup", "A", late), fake("b"))
     monkeypatch.setattr(selftest, "read_habits", lambda home: sleeping(8, 18))
-    await tell_night(app)
+    await selftest.run_night(app)
     last = selftest.load(app.home.root).last
     assert [(r.id, r.status) for r in last.results] == [("a", "ok"), ("b", "skip")] and "waking up" in last.results[1].detail
 
@@ -1121,21 +1110,19 @@ async def test_a_picture_is_one_request_to_one_provider_with_a_short_answer(tmp_
     assert json.loads(net.requests[0].content)["max_tokens"] == selftest.PICTURE_TOKENS
 
 
-async def test_a_check_that_may_make_one_request_is_stopped_at_its_second(tmp_path):
+async def test_a_check_that_may_make_one_request_is_stopped_at_its_second(tmp_path, monkeypatch):
     net = Net({("a.test", "/x"): {"ok": True}})
-    the_rig = rig(config_for(tmp_path), tmp_path, net)
 
-    async def hook(request):  # the run's client hook, as `run` installs it
-        if the_rig.requests_left is not None:
-            if the_rig.requests_left <= 0:
-                raise selftest.CapReached
-            the_rig.requests_left -= 1
+    async def one_only(rig):
+        rig.requests_left = 1
+        await rig.http.get("https://a.test/x")
+        with pytest.raises(selftest.CapReached):
+            await rig.http.get("https://a.test/x")
+        return "stopped"
 
-    the_rig.http.event_hooks["request"].append(hook)
-    the_rig.requests_left = 1
-    await the_rig.http.get("https://a.test/x")
-    with pytest.raises(selftest.CapReached):
-        await the_rig.http.get("https://a.test/x")
+    monkeypatch.setattr(selftest, "CANARIES", (Canary("a", "setup", "A", one_only),))
+    report = await selftest.run(config_for(tmp_path), tmp_path, http=httpx.AsyncClient(transport=httpx.MockTransport(net)))
+    assert [(r.status, r.detail) for r in report.results] == [("ok", "stopped")]
     assert len(net.requests) == 1
 
 

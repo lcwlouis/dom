@@ -84,11 +84,5 @@ async def confirm(jev: JevClient | None, pairs: Sequence[tuple[str, str]]) -> li
 def _verdict(answer: object) -> bool | None:
     if not isinstance(answer, dict) or answer.get("type") != "choice" or answer.get("choice") not in _YES_NO:
         return None
-    return _sure_yes(answer)
-
-
-def _sure_yes(answer: object) -> bool:
-    if not isinstance(answer, dict) or answer.get("type") != "choice" or answer.get("choice") != "yes":
-        return False
     confidence = answer.get("confidence")
-    return type(confidence) in (int, float) and MIN_CONFIDENCE <= confidence <= 1
+    return answer["choice"] == "yes" and type(confidence) in (int, float) and MIN_CONFIDENCE <= confidence <= 1

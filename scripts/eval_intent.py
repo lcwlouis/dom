@@ -170,15 +170,12 @@ def report(results: list[tuple[Case, dict[str, tuple[str, bool]]]], costs: list[
     return 0 if confident > 0 and accuracy >= TARGET_ACCURACY and unsure_rate < MAX_UNSURE_RATE else 1
 
 
-async def evaluate(cases: list[Case], key: str, model: str, *, base_url: str | None = None, http: httpx.AsyncClient | None = None) -> int:
+async def evaluate(cases: list[Case], key: str, model: str, *, http: httpx.AsyncClient | None = None) -> int:
     tracker = _CostTracker()
     results: list[tuple[Case, dict[str, tuple[str, bool]]]] = []
 
     async def _run(client: httpx.AsyncClient) -> int:
-        kwargs: dict[str, Any] = {"usage": tracker}
-        if base_url is not None:
-            kwargs["base_url"] = base_url
-        jev = JevClient(client, key, model, **kwargs)
+        jev = JevClient(client, key, model, usage=tracker)
         for index, case in enumerate(cases, start=1):
             try:
                 answers = await jev.decide(case_state(case), QUESTIONS)

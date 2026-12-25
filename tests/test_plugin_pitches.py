@@ -11,6 +11,7 @@ import pytest
 from dom import plugin_pitches
 from dom.jev import JevUnavailable
 from dom.models import StoredMessage, VISIBILITY_OWNER_PRIVATE
+from test_noticings import make_callback
 from test_usage import chat, completion
 from tghelpers import FRIEND, GROUP, OWNER
 
@@ -322,12 +323,6 @@ async def pitched(app):
     return row
 
 
-def callback(data):
-    from test_noticings import make_callback
-
-    return make_callback(data)
-
-
 async def test_the_pitch_goes_out_as_the_days_opener_with_three_buttons(make_app):
     from dom.noticings import card_markup
 
@@ -347,7 +342,7 @@ async def test_build_it_starts_the_plugin_build_once(make_app):
 
     app = make_app()
     row = await pitched(app)
-    await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
+    await handle_callback(app, make_callback(f"notice:do:{row['public_id']}"))
     [(chat_id, brief, build)] = app.desktop_worker.calls
     assert chat_id == OWNER and brief.startswith("Make the plugin bus_times. Show the next arrivals")
     assert build["checks"] == "build_plugin" and build["name"] == "plugin-bus-times"
@@ -357,7 +352,7 @@ async def test_build_it_starts_the_plugin_build_once(make_app):
     sent = [call for call in app.bot.calls if call[0] == "send"]
     assert sent and "waits for your review" in sent[-1][2] and "made" not in sent[-1][2].casefold()
     # A second tap starts nothing.
-    await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
+    await handle_callback(app, make_callback(f"notice:do:{row['public_id']}"))
     assert len(app.desktop_worker.calls) == 1
 
 
@@ -367,9 +362,19 @@ async def test_a_busy_desktop_leaves_the_pitch_waiting(make_app):
     app = make_app()
     row = await pitched(app)
     app.desktop_worker.busy = "I'm already on something"
-    await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
+    await handle_callback(app, make_callback(f"notice:do:{row['public_id']}"))
     assert (await app.store.get_noticing(row["id"]))["status"] == "pending"
     assert any(call[0] == "answer" and "Not started" in (call[2] or "") for call in app.bot.calls)
+
+
+async def assert_next_week_stops_before_jev(app):
+    """Next week the same gap comes up again: code stops it before Jev."""
+    await app.store._run(app.store._conn.execute, "UPDATE noticings SET created_at = ?, decided_at = ?",
+                         ((app.dispatch.now() - timedelta(days=8)).isoformat(),) * 2)
+    await app.store.kv_set_many({"job:reflection:noticings:last": "", "noticings:last_end": ""})
+    jev = PitchJev()
+    await run_night(app, {"plugin_gap": gap([201, 301])}, jev)
+    assert jev.calls == [] and len(await rows(app)) == 1
 
 
 async def test_not_that_declines_and_stops_a_like_pitch(make_app):
@@ -377,17 +382,11 @@ async def test_not_that_declines_and_stops_a_like_pitch(make_app):
 
     app = make_app()
     row = await pitched(app)
-    await handle_callback(app, callback(f"notice:never:{row['public_id']}"))
+    await handle_callback(app, make_callback(f"notice:never:{row['public_id']}"))
     after = await app.store.get_noticing(row["id"])
     assert after["status"] == "declined"
     assert any(call[0] == "markup" or call[0] == "edit" for call in app.bot.calls)
-    # Next week the same gap comes up again: code stops it before Jev.
-    await app.store._run(app.store._conn.execute, "UPDATE noticings SET created_at = ?, decided_at = ?",
-                         ((app.dispatch.now() - timedelta(days=8)).isoformat(),) * 2)
-    await app.store.kv_set_many({"job:reflection:noticings:last": "", "noticings:last_end": ""})
-    jev = PitchJev()
-    await run_night(app, {"plugin_gap": gap([201, 301])}, jev)
-    assert jev.calls == [] and len(await rows(app)) == 1
+    await assert_next_week_stops_before_jev(app)
 
 
 async def test_not_now_puts_a_like_pitch_off_for_thirty_days(make_app):
@@ -395,21 +394,20 @@ async def test_not_now_puts_a_like_pitch_off_for_thirty_days(make_app):
     row = await pitched(app)
     ok, _, _ = await app.noticings.decide(row["id"], accept=False)
     assert ok and (await app.store.get_noticing(row["id"]))["status"] == "dismissed"
-    await app.store._run(app.store._conn.execute, "UPDATE noticings SET created_at = ?, decided_at = ?",
-                         ((app.dispatch.now() - timedelta(days=8)).isoformat(),) * 2)
-    await app.store.kv_set_many({"job:reflection:noticings:last": "", "noticings:last_end": ""})
-    jev = PitchJev()
-    await run_night(app, {"plugin_gap": gap([201, 301])}, jev)
-    assert jev.calls == [] and len(await rows(app)) == 1
+    await assert_next_week_stops_before_jev(app)
+
+
+async def other_idea(app, day):
+    return await app.store.create_noticings(day, [{
+        "kind": "idea", "title": "Other", "body": "Something else", "action_kind": "chat", "action_payload_json": "{}",
+        "source_kind": "memory", "source_chat_id": None, "source_msg_id": None, "source_label": "Memory",
+    }], app.dispatch.now().isoformat())
 
 
 async def test_the_switch_off_means_no_pitch_and_none_sent(make_app):
     app = make_app()
     row = await pitched(app)
-    await app.store.create_noticings(row["day"], [{
-        "kind": "idea", "title": "Other", "body": "Something else", "action_kind": "chat", "action_payload_json": "{}",
-        "source_kind": "memory", "source_chat_id": None, "source_msg_id": None, "source_label": "Memory",
-    }], app.dispatch.now().isoformat())
+    await other_idea(app, row["day"])
     await app.store._run(app.store._conn.execute, "UPDATE noticings SET id = id + 100 WHERE kind = 'plugin'")  # newest
     assert (await app.noticings.opener_due(app.dispatch.now()))["kind"] == "plugin"
     app.config = app.config.model_copy(update={"plugins": app.config.plugins.model_copy(update={"pitches": False})})
@@ -478,7 +476,7 @@ async def test_a_failure_after_the_claim_gives_the_pitch_back(make_app):
         raise OSError("disk full")
 
     app.desktop_worker.enqueue = broken
-    await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
+    await handle_callback(app, make_callback(f"notice:do:{row['public_id']}"))
     assert (await app.store.get_noticing(row["id"]))["status"] == "pending"
     assert any(call[0] == "answer" and "Not started" in (call[2] or "") for call in app.bot.calls)
     assert not [call for call in app.bot.calls if call[0] == "markup"]  # the card keeps its buttons
@@ -508,10 +506,7 @@ async def test_a_pitch_left_a_week_expires_and_frees_the_next(make_app):
 
 async def test_never_on_an_ordinary_noticing_does_nothing(make_app):
     app = make_app()
-    [row] = await app.store.create_noticings("d", [{
-        "kind": "idea", "title": "Other", "body": "Something else", "action_kind": "chat", "action_payload_json": "{}",
-        "source_kind": "memory", "source_chat_id": None, "source_msg_id": None, "source_label": "Memory",
-    }], app.dispatch.now().isoformat())
+    [row] = await other_idea(app, "d")
     ok, _, _ = await app.noticings.decline(row["id"])
     assert not ok and (await app.store.get_noticing(row["id"]))["status"] == "pending"
 
@@ -534,10 +529,7 @@ async def test_a_pitch_reaches_the_owner_dm_with_openers_off(make_app):
 
     app = make_app()
     row = await pitched(app)
-    await app.store.create_noticings(row["day"], [{
-        "kind": "idea", "title": "Other", "body": "Something else", "action_kind": "chat", "action_payload_json": "{}",
-        "source_kind": "memory", "source_chat_id": None, "source_msg_id": None, "source_label": "Memory",
-    }], app.dispatch.now().isoformat())  # newer than the pitch: an opener would send it first
+    await other_idea(app, row["day"])  # newer than the pitch: an opener would send it first
     app.config = app.config.model_copy(update={"openers": OpenersConfig(enabled=False)})
     app.dispatch.openers.rng = Draw(0)
     await app.store.mark_chat_read(OWNER, 301)  # Dom has read the owner's last message, two hours ago
@@ -563,11 +555,7 @@ async def test_openers_turned_off_mid_turn_send_nothing_but_a_pitch(make_app, mo
     await two_days(app)
     monkeypatch.setattr(plugin_pitches, "enabled", lambda app: True)  # pitches on, no desktop needed to compose
     if pending == "noticing":
-        await app.store.create_noticings(app.dispatch.now().date().isoformat(), [{
-            "kind": "idea", "title": "Other", "body": "Something else", "action_kind": "chat",
-            "action_payload_json": "{}", "source_kind": "memory", "source_chat_id": None, "source_msg_id": None,
-            "source_label": "Memory",
-        }], app.dispatch.now().isoformat())
+        await other_idea(app, app.dispatch.now().date().isoformat())
     app.config = app.config.model_copy(update={"openers": OpenersConfig(enabled=True)})
     app.dispatch.openers.rng = Draw(0)
     await app.store.mark_chat_read(OWNER, 301)
@@ -615,7 +603,7 @@ async def test_an_internet_pitch_carries_its_sample_pages_into_the_build(make_ap
     kept = ["https://bus.example.org/arrivals?stop=1", "https://bus.example.org/stops", "https://bus.example.org/routes"]
     assert plugin_pitches.payload(row)["sample_urls"] == kept  # public https:// only, at most three
     assert f"Sample pages I'd save for its offline tests: {', '.join(kept)}" in format_card(row)
-    await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
+    await handle_callback(app, make_callback(f"notice:do:{row['public_id']}"))
     [(_, _, build)] = app.desktop_worker.calls
     assert build["samples"] == kept
 
@@ -654,7 +642,7 @@ async def test_sample_pages_with_private_or_group_text_never_reach_the_pitch_or_
     [row] = await rows(app)
     assert plugin_pitches.payload(row)["sample_urls"] == [clean]
     assert "kyoto" not in plugin_pitches.card_text(row).casefold() and "pier" not in plugin_pitches.card_text(row)
-    await handle_callback(app, callback(f"notice:do:{row['public_id']}"))
+    await handle_callback(app, make_callback(f"notice:do:{row['public_id']}"))
     [(_, _, build)] = app.desktop_worker.calls
     assert build["samples"] == [clean]
 

@@ -166,13 +166,6 @@ def parse_rules(args: dict, previous: Rules) -> Rules:
     return Rules(windows, notice, ahead, invite)
 
 
-def _rules_from_json(raw: Any) -> Rules:
-    try:
-        return parse_rules(raw, Rules()) if isinstance(raw, dict) else Rules()
-    except ValueError:  # a record that no longer validates books nothing
-        return Rules()
-
-
 # ---- slots -----------------------------------------------------------------------------------------------------------
 
 
@@ -282,9 +275,12 @@ class Booking:
 
     async def rules(self) -> Rules:
         raw = await self.app.store.kv_get(KEY)
+        if not raw:
+            return Rules()
         try:
-            return _rules_from_json(json.loads(raw)) if raw else Rules()
-        except ValueError:
+            data = json.loads(raw)
+            return parse_rules(data, Rules()) if isinstance(data, dict) else Rules()
+        except ValueError:  # a record that no longer parses or validates books nothing
             return Rules()
 
     async def set_rules(self, args: dict) -> Rules:
@@ -392,7 +388,6 @@ class Booking:
             nonlocal counter_proposed
             matched = find_slots(rules, busy, held, now=now, minutes=minutes, zone=zone, after=after, before=before)
             if matched or (after is None and before is None):
-                counter_proposed = False
                 return matched
             fallback = find_slots(rules, busy, held, now=now, minutes=minutes, zone=zone)
             counter_proposed = bool(fallback)
@@ -452,7 +447,7 @@ class Booking:
         # Another chat's offer is not found at all: an offer id says nothing outside the chat that holds it.
         if offer is None or offer["chat_id"] != ctx.chat_id or offer["state"] != "offered" or datetime.fromisoformat(offer["expires_at"]) <= now:
             return "That offer is not open any more. Offer times again if the friend still wants to meet."
-        slots = [datetime.fromisoformat(item) for item in json_list(offer["slots"])]
+        slots = [datetime.fromisoformat(item) for item in json.loads(offer["slots"])]
         index = args.get("slot")
         if type(index) is not int or not 1 <= index <= len(slots):
             return f"error: slot must be a number from 1 to {len(slots)}, one of the times offered."
@@ -689,11 +684,6 @@ class Booking:
         await store.record_chat_event(offer["chat_id"], f"Booking confirmed for {when}.")
         await store.record_owner_event(f"Booking for {friend}: Dom restarted while booking and found the event made, so it is booked on {when}.")
         await self._tell(offer["chat_id"], FRIEND_BOOKED.format(when=when))
-
-
-def json_list(raw: str) -> list[str]:
-    value = json.loads(raw)
-    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
 # ---- the tool --------------------------------------------------------------------------------------------------------

@@ -42,16 +42,14 @@ OVER_LIMIT = "files over the size limit"
 OVER_CAP = "files over the cap"
 
 
-def _archive_workspace(
-    tar: tarfile.TarFile, home: Path, folder: str = workspace.WORKSPACE_DIR, projects_cap: int = projects.TOTAL_MB * 1_000_000,
-) -> None:
+def _archive_workspace(tar: tarfile.TarFile, home: Path, folder: str = workspace.WORKSPACE_DIR) -> None:
     """Archive `workspace/` (or `projects/`) without trusting any name in it. The desktop container writes there while
     the backup runs, so a file may be replaced by a link, or a second name given to one of the owner's files, at any
     moment. Each directory is opened relative to its parent with O_NOFOLLOW, each file the same way and checked on the
     open descriptor (a regular file with one name), and the bytes come from that descriptor. Everything else is skipped
     and counted. No more than the folder's size cap is archived, and when the files do not all fit the newest are kept.
     A project's dependency folders (node_modules, .venv...) are left out: they can be made again."""
-    cap = workspace.MAX_TOTAL_BYTES if folder == workspace.WORKSPACE_DIR else projects_cap
+    cap = workspace.MAX_TOTAL_BYTES if folder == workspace.WORKSPACE_DIR else projects.TOTAL_MB * 1_000_000
     leave_out = frozenset() if folder == workspace.WORKSPACE_DIR else projects.DEPENDENCY_DIRS
     try:
         root = os.open(home / folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -110,7 +108,7 @@ def _skip_staging(name: str, info: os.stat_result) -> bool:
     return stat.S_ISREG(info.st_mode) and workspace.is_staging(name)
 
 
-def _scan(directory: int, arcname: str, found: list[tuple[float, str, int]], leave_out: frozenset[str] = frozenset()) -> None:
+def _scan(directory: int, arcname: str, found: list[tuple[float, str, int]], leave_out: frozenset[str]) -> None:
     """The files that could be archived, with their age and size, so the cap can be spent on the newest first."""
     for name, info in _entries(directory):
         child = f"{arcname}/{name}"
@@ -129,7 +127,7 @@ def _scan(directory: int, arcname: str, found: list[tuple[float, str, int]], lea
 
 def _archive_directory(
     tar: tarfile.TarFile, directory: int, arcname: str, kept: set[str], budget: list[int], skipped: dict[str, int],
-    capped: list[str], leave_out: frozenset[str] = frozenset(),
+    capped: list[str], leave_out: frozenset[str],
 ) -> None:
     info = tarfile.TarInfo(arcname)
     info.type, info.mode, info.mtime = tarfile.DIRTYPE, 0o700, os.fstat(directory).st_mtime

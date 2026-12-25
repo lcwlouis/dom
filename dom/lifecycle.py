@@ -55,21 +55,19 @@ def restart_refusal(app: App) -> str | None:
     None. In-memory state only: a desktop task, its log-in handoff or step budget card, an approval card, and the model
     switch and T3 send cards are all lost on exit; waiting proposals live in the database and survive."""
     fleet = app.desktop_worker
-    for lane in list(getattr(fleet, "lanes", {}).values()) if fleet is not None else []:
+    for lane in list(fleet.lanes.values()) if fleet is not None else []:
         worker = lane.worker
         if worker.in_handoff():
             return "A desktop task is waiting for you to log in. Finish or cancel it first."
-        if getattr(worker, "_budget_ask", None) is not None:
+        if worker._budget_ask is not None:
             return "A desktop task is asking for more steps. Answer its card first."
         if worker.busy():
             return "A desktop task is running. Wait for it to finish or cancel it first."
-    perms = getattr(app, "desktop_permissions", None)
-    if perms is not None and perms.has_pending():
+    if app.desktop_permissions.has_pending():
         return "An approval card is waiting for your answer. Answer it first."
     if app.dispatch.escalation.pending:
         return "A model switch card is waiting for your answer. Answer it first."
-    bridge = getattr(app, "t3", None)
-    if bridge is not None and getattr(bridge, "pending", None):
+    if app.t3 is not None and app.t3.pending:
         return "A T3 Code message is waiting for you to confirm it. Confirm or cancel it first."
     return None
 
@@ -82,7 +80,7 @@ async def close_for_stop(app: App) -> str | None:
     app.restart_requested = True
     try:
         fleet = app.desktop_worker
-        for lane in list(getattr(fleet, "lanes", {}).values()) if fleet is not None else []:
+        for lane in list(fleet.lanes.values()) if fleet is not None else []:
             if (control := getattr(lane.worker, "control", None)) is not None:
                 async with control:
                     pass

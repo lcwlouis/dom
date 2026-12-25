@@ -36,7 +36,7 @@ from dom import fact_match, interests, notes, plugin_pitches, projects, reflecti
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
-from dom.owner_time import day_label
+from dom.owner_time import aware, day_label
 from dom.style import DASHES
 from dom.home import Home, PrivateAccessError
 from dom.jobs import Unfinished
@@ -317,11 +317,7 @@ def _named_days(text: str, made_on: date) -> list[date] | None:
 
 def _source(card: dict) -> tuple | None:
     """What a card was drawn from: the goal it links to, else the message it cites, else None."""
-    try:
-        payload = json.loads(card.get("action_payload_json") or "{}")
-    except ValueError:
-        payload = {}
-    if isinstance(payload, dict) and isinstance(goal := payload.get("goal_id"), str):
+    if isinstance(goal := plugin_pitches.payload(card).get("goal_id"), str):
         return ("goal", goal)
     if card.get("source_msg_id") is not None:
         return ("message", card.get("source_kind"), card.get("source_chat_id"), card["source_msg_id"])
@@ -332,19 +328,10 @@ def _plain_title(title: str) -> str:
     return " ".join(re.findall(r"\w+", title.casefold()))
 
 
-def _instant(stamp: str) -> datetime:
-    at = datetime.fromisoformat(stamp)
-    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
-
-
 def _over(card: dict, now: datetime, today: date, tz: ZoneInfo, goal_status: dict[str, str]) -> str | None:
     """Why a waiting card is over (`Noticings.tidy`), or None while it still matters."""
-    try:
-        payload = json.loads(card.get("action_payload_json") or "{}")
-    except ValueError:
-        payload = {}
-    payload = payload if isinstance(payload, dict) else {}
-    made = _instant(card["created_at"])
+    payload = plugin_pitches.payload(card)
+    made = aware(card["created_at"])
     if card["action_kind"] == "reminder" and isinstance(when := payload.get("when"), str):
         try:
             at = datetime.fromisoformat(when)
@@ -378,14 +365,6 @@ def clean_noticing_text(value: object, limit: int) -> str:
         return ""
     stripped = _RAW_TAG_RE.sub("", notes.strip_tags(value))
     return " ".join(stripped.split())[:limit]
-
-
-def _one_line_group_ok(text: str, group_texts: list[str], leaked_handles: set[str]) -> bool:
-    if not text or len(text) > MAX_GROUP_PARAPHRASE:
-        return False
-    if "\n" in text or "\r" in text:
-        return False
-    return group_safe(text, group_texts, leaked_handles)
 
 
 def group_safe(text: str, group_texts: list[str], leaked_handles: set[str]) -> bool:
@@ -460,10 +439,8 @@ def validate_noticing_item(
         source_label = group_title or source_chat_id
     else:
         # memory / self_work / goal must not carry an unverified foreign chat pointer
-        if source_chat_id is not None:
-            if source_chat_id == str(owner_id):
-                pass
-            elif source_chat_id in approved_groups:
+        if source_chat_id is not None and source_chat_id != str(owner_id):
+            if source_chat_id in approved_groups:
                 source_kind = "group_paraphrase"
                 group_title, msg_ids = approved_groups[source_chat_id]
                 if source_msg_id is not None and source_msg_id not in msg_ids:
@@ -489,7 +466,7 @@ def validate_noticing_item(
     if contains_group_verbatim(title, group_texts) or contains_group_verbatim(body, group_texts):
         return None
     if source_kind == "group_paraphrase":
-        if not (_one_line_group_ok(title, group_texts, leaked_handles) and _one_line_group_ok(body, group_texts, leaked_handles)):
+        if not (group_safe(title, group_texts, leaked_handles) and group_safe(body, group_texts, leaked_handles)):
             return None
 
     payload = raw.get("action_payload")
@@ -498,6 +475,7 @@ def validate_noticing_item(
     if any(contains_group_verbatim(val, group_texts) for val in _iter_strings(payload)):
         return None
 
+    # A goal's public id only: a number is not one the model was given.
     goal = payload.get("goal_id") if public_id.kind_of(payload.get("goal_id")) == "g" else None
     if action_kind == "self_work":
         parsed = selfwork.parse_task(payload, max_minutes, max_steps, search)
@@ -517,8 +495,6 @@ def validate_noticing_item(
                 "importance": payload.get("importance") if payload.get("importance") in ("critical", "normal", "casual") else "normal",
                 "repeat": payload.get("repeat") if payload.get("repeat") in ("", "daily", "weekdays", "weekly") else "",
             }
-            if public_id.kind_of(payload.get("goal_id")) == "g":  # a goal's public id; a number is not one the model was given
-                clean_payload["goal_id"] = payload["goal_id"]
             payload = clean_payload
     elif action_kind == "cross_chat":
         chat = clean_noticing_text(payload.get("chat"), 120)
@@ -530,7 +506,7 @@ def validate_noticing_item(
             payload = {"chat": chat, "text": text, "reason": reason}
     else:
         payload = {}
-    if goal is not None and action_kind in ("chat", "brief"):  # the goal it is about: it settles when that goal closes
+    if goal is not None and action_kind in ("chat", "brief", "reminder"):  # its goal: it settles when that goal closes
         payload = {**payload, "goal_id": goal}
 
     return {
@@ -790,9 +766,6 @@ class Noticings:
         line = interests.card_topic(await asyncio.to_thread(interests.read, home), day, _used_topics(cards))
         if line is None:
             return
-        for card in cards:  # an older card that never went out is past its days: settle it, so none pile up
-            if card["status"] == "pending" and not card["sent_as_opener_at"]:
-                await app.store.decide_noticing(card["id"], "shadow", "Never sent", now.isoformat())
         await app.store.create_noticings(day.isoformat(), [{
             "kind": "idea", "title": line.text, "body": interests.card_body(line), "action_kind": "chat",
             "action_payload_json": json.dumps({"source": line.source}), "source_kind": "memory",
@@ -845,7 +818,7 @@ class Noticings:
         since = (now_local - CLOSED_NEWS).astimezone(timezone.utc)
         closed = [
             goal for goal in await app.store.list_goals(limit=200)
-            if goal["status"] in ("dropped", "done") and goal.get("closed_at") and _instant(goal["closed_at"]) >= since
+            if goal["status"] in ("dropped", "done") and goal.get("closed_at") and aware(goal["closed_at"]) >= since
         ]
 
         approved_groups: dict[str, tuple[str, set[int]]] = {}
@@ -868,10 +841,7 @@ class Noticings:
         group_texts.extend(group_note_lines)
 
         if not (owner_msgs or group_msgs or active_goals or recent_self or notes_text):
-            await app.store.kv_set_many({
-                NOTICINGS_DAY_KEY: day.isoformat(),
-                NOTICINGS_LAST_END_KEY: end_utc.isoformat(),
-            })
+            await self._night_done(app, day, end_utc)
             return []
 
         _, soul = app.home.scoped(allow_private=False).soul()
@@ -920,10 +890,7 @@ class Noticings:
             data = None
         if not isinstance(data, dict):
             log.warning("noticings reflection skipped after malformed reply")
-            await app.store.kv_set_many({
-                NOTICINGS_DAY_KEY: day.isoformat(),
-                NOTICINGS_LAST_END_KEY: end_utc.isoformat(),
-            })
+            await self._night_done(app, day, end_utc)
             return []
 
         # Apply validated goal progress updates (active goals only, never verbatim group text).
@@ -979,11 +946,12 @@ class Noticings:
             )
         except Exception:  # a pitch is optional: it never costs the night's noticings
             log.exception("could not consider a plugin pitch")
-        await app.store.kv_set_many({
-            NOTICINGS_DAY_KEY: day.isoformat(),
-            NOTICINGS_LAST_END_KEY: end_utc.isoformat(),
-        })
+        await self._night_done(app, day, end_utc)
         return stored
+
+    async def _night_done(self, app: App, day: date, end_utc: datetime) -> None:
+        """This night's reflection is over: its day and the end of what it read move together."""
+        await app.store.kv_set_many({NOTICINGS_DAY_KEY: day.isoformat(), NOTICINGS_LAST_END_KEY: end_utc.isoformat()})
 
     def _build_context(
         self,
@@ -1169,12 +1137,7 @@ class Noticings:
         app = self.app
         owner = app.owner_id
         action_kind = row.get("action_kind") or "chat"
-        try:
-            payload = json.loads(row.get("action_payload_json") or "{}")
-            if not isinstance(payload, dict):
-                payload = {}
-        except ValueError:
-            payload = {}
+        payload = plugin_pitches.payload(row)
 
         if action_kind == "reminder":
             try:

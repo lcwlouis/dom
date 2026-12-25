@@ -18,7 +18,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -60,7 +60,6 @@ class Unit:
     id: int
     actor: str
     seq: int = 0
-    corroborated: list[int] = field(default_factory=list)
     owner_chat: str = ""
 
     # ---- logging ----------------------------------------------------------
@@ -146,7 +145,6 @@ class Unit:
                 # words passed on) can't make a fact look much used.
                 if not message_ids or any(not db.forwarded(self.conn, m) for m in new):
                     db.used(self.conn, [int(same[0])])
-                self.corroborated.append(int(same[0]))
                 return int(same[0])
         stamp = db.now()
         cur = self.conn.execute(
@@ -256,8 +254,7 @@ class Unit:
         before = self._fact(fact_id)
         if before["layer"] == layer:
             return
-        order = {"hot": 0, "warm": 1, "cold": 2}
-        op = "demote" if order[layer] > order[before["layer"]] else "promote"
+        op = "demote" if db.LAYERS.index(layer) > db.LAYERS.index(before["layer"]) else "promote"
         self._update(fact_id, op, {"layer": layer}, f"Moved to {db.LAYER_LABELS[layer]}: {{text}}", reason)
 
     def move_entity(self, fact_id: int, entity_id: int, *, reason: str = "") -> None:
@@ -295,12 +292,8 @@ class Unit:
         """No longer true: Past, and Archive only. Kept, never deleted (Forget is the owner's alone)."""
         self._update(fact_id, "remove", {"status": "past", "layer": "cold"}, "No longer true: {text}", reason)
 
-    def dispute(self, fact_id: int, *, reason: str = "") -> None:
-        self._update(fact_id, "dispute", {"status": "disputed"}, "Disputed: {text}", reason)
-
-    def resolve_dispute(self, fact_id: int, status: str = "current", *, reason: str = "") -> None:
-        _check(status in db.STATUSES, "bad_status")
-        self._update(fact_id, "resolve_dispute", {"status": status}, "Settled: {text}", reason)
+    def resolve_dispute(self, fact_id: int, *, reason: str = "") -> None:
+        self._update(fact_id, "resolve_dispute", {"status": "current"}, "Settled: {text}", reason)
 
     def drop(self, fact_id: int, *, summary: str, reason: str = "") -> None:
         """Take a fact off the owner's pages without forgetting it: for words that live on elsewhere (a line of Dom's
@@ -407,9 +400,6 @@ class Unit:
         candidate_entity_id: int | None = None,
         payload: str = "{}",
         import_batch_id: str | None = None,
-        attempts: int = 0,
-        errors: int = 0,
-        retry_at: str | None = None,
     ) -> int:
         if kind == "disputed" and target_fact_id is not None:
             target = self._fact(target_fact_id)
@@ -417,10 +407,10 @@ class Unit:
         stamp = db.now()
         cur = self.conn.execute(
             "INSERT INTO memory_inbox (kind, state, import_batch_id, target_fact_id, candidate_entity_id, "
-            "proposed_text, payload_json, reason, attempts, errors, retry_at, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "proposed_text, payload_json, reason, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (kind, state, import_batch_id, target_fact_id, candidate_entity_id, proposed_text, payload, reason,
-             attempts, errors, retry_at, stamp, stamp),
+             stamp, stamp),
         )
         inbox_id = int(cur.lastrowid)
         self.log("inbox_create", f"For you to look at: {proposed_text}"[:300], inbox_id=inbox_id,
@@ -878,7 +868,6 @@ class ForgetPreview:
     text: str
     history: int
     pages: tuple[str, ...]
-    always_in_mind: bool
     messages: int
 
 
@@ -896,7 +885,7 @@ def forget_preview(conn: sqlite3.Connection, fact_id: int) -> ForgetPreview:
     messages = conn.execute(
         "SELECT COUNT(*) FROM memory_fact_sources WHERE fact_id = ? AND message_id IS NOT NULL", (fact_id,),
     ).fetchone()[0]
-    return ForgetPreview(fact["text"], history, tuple(pages), fact["layer"] == "hot", messages)
+    return ForgetPreview(fact["text"], history, tuple(pages), messages)
 
 
 def wordings(conn: sqlite3.Connection, fact: dict[str, Any]) -> set[str]:

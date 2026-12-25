@@ -286,7 +286,7 @@ async def test_recent_builds_put_a_waiting_start_card_first(make_app):
 
 
 
-# ---- review follow-ups: an approval with nothing to approve, "old" in another clause, a card settled mid-reply ------
+# ---- an approval with nothing to approve, "old" in another clause, a card settled mid-reply ------
 
 
 @pytest.mark.parametrize("bubbles", [
@@ -386,9 +386,6 @@ async def test_a_held_card_still_waiting_after_the_reread_keeps_waiting():
     held = dict(held_cards=CARD, card_now=card("waiting"))
     assert await said("it's waiting on your OK before I start", HELD, **held) == ["it's waiting on your OK before I start"]
     assert await said("I've built the plugin", HELD, **held) == [HELD_LINE]
-
-
-# ---- review round 2 ------------------------------------------------------------------------------------------------
 
 
 async def test_approve_on_a_plugin_card_that_was_never_made_is_dropped():
@@ -517,7 +514,7 @@ async def test_a_declined_card_is_closed_whatever_else_ran_on_the_project(make_a
     assert await app.dispatch._card_now(held["proposal"]) == {"state": "closed"}
 
 
-# ---- review round 3: short asks about what's in flight, a card mid-start ---------------------------------------------
+# ---- short asks about what's in flight, a card mid-start ---------------------------------------------
 
 TERSE = ["how did it go?", "ready yet?", "done yet?", "any update?", "can i use it now?", "so?", "how's it looking", "did it go through?",
          "what's the status", "ok approved, now?"]
@@ -598,7 +595,7 @@ async def test_card_now_reads_an_approved_card_with_no_task_noted_as_starting(ma
     assert await app.dispatch._card_now(mid["proposal"]) == {"state": "starting"}
 
 
-# ---- review round 4: a question with its own subject is not about the build ------------------------------------------
+# ---- a question with its own subject is not about the build ------------------------------------------
 
 
 def in_flight_states():
@@ -619,7 +616,7 @@ async def test_a_question_with_its_own_subject_is_not_about_the_build(owner, dra
         assert await said(draft, owner=owner, **state) == [draft]
 
 
-# ---- review round 5: switched on, approved or enabled is not a build claim on its own ---------------------------------
+# ---- switched on, approved or enabled is not a build claim on its own ---------------------------------
 
 STALE = FAILED | {"tests": "fail", "at": "2026-12-01T00:00:00+00:00"}
 

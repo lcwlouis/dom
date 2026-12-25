@@ -295,6 +295,17 @@ def _app_verdict(result: tuple[dict, bytes | None]) -> tuple[str, str | None]:
     return "failed", inspection.reason_key(run.get("error"), "status")
 
 
+def _png(data: object) -> bytes | None:
+    """The PNG a helper sent as base64, or None for anything else."""
+    if not isinstance(data, str):
+        return None
+    try:
+        shot = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return shot if shot.startswith(PNG) else None
+
+
 @inspection.check("run_check", "app_probe", "server", _app_verdict)
 async def run_app(runner, archive: IO[bytes], command: str, port: int, seconds: int,
                   user: tuple[int, int]) -> tuple[dict, bytes | None]:
@@ -324,14 +335,7 @@ async def run_app(runner, archive: IO[bytes], command: str, port: int, seconds: 
         await runner.stop(app)
     status = answer.get("status")
     run["status"] = status if type(status) is int else None
-    shot = None
-    if isinstance(answer.get("png"), str):
-        try:
-            shot = base64.b64decode(answer["png"], validate=True)
-        except (binascii.Error, ValueError):
-            shot = None
-        if shot is not None and not shot.startswith(PNG):
-            shot = None
+    shot = _png(answer.get("png"))
     if shot is None:
         error = answer.get("error")
         run["error"] = error if error in ("start", "status", "screenshot") else "screenshot" if run["status"] else "start"
@@ -354,12 +358,7 @@ def _look(answer: object) -> tuple[dict, bytes | None] | None:
         rules = [{"id": item["id"], "impact": item["impact"], "nodes": item["nodes"]} for item in axe
                  if isinstance(item, dict) and isinstance(item.get("id"), str) and re.fullmatch(r"[a-z0-9-]{1,64}", item["id"])
                  and item.get("impact") in ("minor", "moderate", "serious", "critical") and type(item.get("nodes")) is int][:50]
-    shot = None
-    if isinstance(answer.get("png"), str):
-        with contextlib.suppress(binascii.Error, ValueError):
-            shot = base64.b64decode(answer["png"], validate=True)
-        if shot is not None and not shot.startswith(PNG):
-            shot = None
+    shot = _png(answer.get("png"))
     return {"width": answer["width"], "loaded": answer.get("loaded") is True, "hung": answer.get("hung") is True,
             "errors": count("errors"), "csp": count("csp"), "requests": count("requests"), "axe": rules}, shot
 

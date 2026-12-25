@@ -104,6 +104,30 @@ async def held_notice_state(app, run_id):
     return json.loads(value) if value is not None else None
 
 
+async def telegram_down(*args, **kwargs):
+    raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "temporary failure")
+
+
+class PowerLoss(BaseException):
+    pass
+
+
+async def uncited(query):
+    return SearchOutcome("Uncited answer.", "openrouter", "Test", "search.test")
+
+
+def bill_search(app):
+    """Make each search cost the owner 0.01."""
+    search = app.search_client.search_with_meta
+
+    async def paid_search(query):
+        result = await search(query)
+        await app.dispatch.usage.record("search", "search", "search.test", {"cost": 0.01}, OWNER)
+        return result
+
+    app.search_client.search_with_meta = paid_search
+
+
 def test_default_configuration_and_no_limit_forms():
     assert starter_config()["jobs"] == {"enabled": False, "day_usd": 0.30, "run_usd": 0.10, "active_limit": 10}
     unlimited = JobsConfig(day_usd="Unlimited", run_usd="UNLIMITED", active_limit="unlimited")
@@ -260,19 +284,13 @@ async def test_restart_recovers_generation_but_never_repeats_delivery(make_app, 
 async def test_restart_never_repeats_paid_search(make_app, monkeypatch, cut):
     app = await ready(make_app, BRIEF)
     job = await create(app, queries=["market"])
-    search = app.search_client.search_with_meta
     unread = app.store.get_unread
-
-    async def paid_search(query):
-        result = await search(query)
-        await app.dispatch.usage.record("search", "search", "search.test", {"cost": 0.01}, OWNER)
-        return result
 
     async def busy_after_search(*args):
         result = await unread(*args)
         return (1, *result[1:]) if app.search_client.calls else result
 
-    app.search_client.search_with_meta = paid_search
+    bill_search(app)
     with monkeypatch.context() as patch:
         if cut == "busy":
             patch.setattr(app.store, "get_unread", busy_after_search)
@@ -311,9 +329,6 @@ async def test_restart_closes_existing_paid_deferral_without_claim(make_app, ret
 
 async def interrupt_after_draft(app, monkeypatch):
     from dom.telegram import executor
-
-    class PowerLoss(BaseException):
-        pass
 
     async def crash(*args, **kwargs):
         raise PowerLoss
@@ -412,9 +427,6 @@ async def test_restart_delivers_vetted_draft_at_run_cap(make_app, monkeypatch, r
 async def test_restart_at_job_run_boundaries(make_app, monkeypatch, cut, expected, sends_before):
     from dom.telegram import executor
 
-    class PowerLoss(BaseException):
-        pass
-
     brief = '{"bubbles":[{"text":"A market update."},{"text":"A second update."}]}'
     app = await ready(make_app, brief, brief)
     job = await create(app, queries=["market"])
@@ -478,9 +490,6 @@ async def test_restart_at_job_run_boundaries(make_app, monkeypatch, cut, expecte
 @pytest.mark.parametrize("cut", ["claimed", "searched", "stored", "delivered"])
 async def test_restart_uses_the_interrupted_revision(make_app, monkeypatch, change, cut):
     from dom.telegram import executor
-
-    class PowerLoss(BaseException):
-        pass
 
     app = await ready(make_app, BRIEF, BRIEF)
     job = await create(app, title="Original", queries=["original query"])
@@ -624,14 +633,7 @@ async def test_upgrade_never_replays_legacy_deferral(tmp_path, make_app, version
     for minute in (1, 2):
         # Each app opens its own Store against the same migrated database.
         app = await ready(make_app, BRIEF, BRIEF)
-        search = app.search_client.search_with_meta
-
-        async def paid_search(query):
-            result = await search(query)
-            await app.dispatch.usage.record("search", "search", "search.test", {"cost": 0.01}, OWNER)
-            return result
-
-        app.search_client.search_with_meta = paid_search
+        bill_search(app)
         await tick(app, minutes=minute)
         run = await app.store.get_job_run(1)
         charges = app.store._conn.execute(
@@ -842,10 +844,7 @@ async def test_an_undecided_output_whose_notice_fails_says_so_in_the_event(make_
     app = await ready(make_app, BRIEF)
     app.jev.answer = lambda *_: verdict(confidence=0.3)
 
-    async def down(*args, **kwargs):
-        raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "telegram down")
-
-    monkeypatch.setattr(app.bot, "send_message", down)
+    monkeypatch.setattr(app.bot, "send_message", telegram_down)
     job = await create(app)
     await tick(app)
     assert (await latest(app, job))["state"] == "held"
@@ -864,10 +863,7 @@ async def test_a_held_notice_sent_on_its_second_attempt_leaves_one_event_saying_
     app.jev.answer = lambda *_: verdict(confidence=0.3)
     send = app.bot.send_message
 
-    async def down(*args, **kwargs):
-        raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "telegram down")
-
-    monkeypatch.setattr(app.bot, "send_message", down)
+    monkeypatch.setattr(app.bot, "send_message", telegram_down)
     job = await create(app)
     await tick(app)
     monkeypatch.setattr(app.bot, "send_message", send)
@@ -993,6 +989,8 @@ async def test_held_runs_notify_and_then_auto_pause(make_app):
     assert (await app.store.get_job(job["id"]))["paused_reason"] == "failures"
     assert len(await app.store.job_runs(job["id"])) == 3
     assert len(await owner_events(app, "did not run")) == 3 and len(sends(app)) == 3
+    assert all('Daily brief' in notice[2] for notice in sends(app))
+    assert 'paused' in sends(app)[2][2].lower()
     [check] = [check for check in _scheduled_jobs(app.config, app.home.root) if check.id == "jobs.runs"]
     assert check.status == "warn" and "Daily brief was held" in check.detail  # /setup no longer shows jobs as fine
     assert await app.scheduled.resume(job["public_id"])
@@ -1033,14 +1031,7 @@ async def test_active_count_is_atomic_and_independently_unlimited(make_app):
 async def test_real_jev_path_and_search_costs_link_to_the_run_and_turn(make_app):
     app = await ready(make_app, BRIEF)
     app.client.usage = app.dispatch.usage
-    search = app.search_client.search_with_meta
-
-    async def paid_search(query):
-        result = await search(query)
-        await app.dispatch.usage.record("search", "search", "search.test", {"cost": 0.01}, OWNER)
-        return result
-
-    app.search_client.search_with_meta = paid_search
+    bill_search(app)
     def respond(request):
         seen = json.loads(request.content)
         return httpx.Response(200, json={
@@ -1068,14 +1059,7 @@ async def test_real_jev_path_and_search_costs_link_to_the_run_and_turn(make_app)
 async def test_cap_stops_next_paid_call_and_never_sends_partial_pipeline(make_app, kind):
     app = await ready(make_app, BRIEF, **({"day_usd": 0.01, "run_usd": "unlimited"} if kind == "day" else
                                      {"run_usd": 0.01, "day_usd": "unlimited"}))
-    search = app.search_client.search_with_meta
-
-    async def paid_search(query):
-        result = await search(query)
-        await app.dispatch.usage.record("search", "search", "search.test", {"cost": 0.01}, OWNER)
-        return result
-
-    app.search_client.search_with_meta = paid_search
+    bill_search(app)
     first = await create(app, queries=["news", "other news"])
     second = await create(app, queries=["news", "other news"])
     await tick(app)
@@ -1222,9 +1206,6 @@ async def test_later_slot_is_not_run_for_a_job_created_after_its_time(make_app):
 async def test_uncited_prose_never_allows_unparsed_or_foreign_links(make_app, bad_output):
     app = await ready(make_app, json.dumps({"bubbles": [{"text": bad_output}]}))
 
-    async def uncited(query):
-        return SearchOutcome("Uncited answer.", "openrouter", "Test", "search.test")
-
     app.search_client.search_with_meta = uncited
     job = await create(app, queries=["fx"])
     await tick(app)
@@ -1234,9 +1215,6 @@ async def test_uncited_prose_never_allows_unparsed_or_foreign_links(make_app, ba
 
 async def test_uncited_prose_allows_decimals_and_versions(make_app):
     app = await ready(make_app, json.dumps({"bubbles": [{"text": "SGD/USD is 0.7421, up 1.2% since yesterday; v2.0 shipped."}]}))
-
-    async def uncited(query):
-        return SearchOutcome("Uncited answer.", "openrouter", "Test", "search.test")
 
     app.search_client.search_with_meta = uncited
     job = await create(app, queries=["fx"])
@@ -1299,14 +1277,7 @@ async def test_moving_already_run_job_later_today_waits_for_tomorrow_while_unrun
 
 async def test_run_budget_block_counts_as_failure_notifies_once_and_auto_pauses(make_app):
     app = await ready(make_app, *([BRIEF] * 4), day_usd="unlimited", run_usd=0.01)
-    search = app.search_client.search_with_meta
-
-    async def paid_search(query):
-        result = await search(query)
-        await app.dispatch.usage.record("search", "search", "search.test", {"cost": 0.01}, OWNER)
-        return result
-
-    app.search_client.search_with_meta = paid_search
+    bill_search(app)
     job = await create(app, queries=["news"])
     for days in range(4):
         await tick(app, days=days)
@@ -1579,18 +1550,6 @@ async def test_job_prompt_requests_only_deliverable_text_for_preview_and_run(mak
         assert 'Do not mention tools, searches, or the process' in note
 
 
-async def test_each_held_run_gets_one_notice_even_when_auto_paused(make_app):
-    app = await ready(make_app, BRIEF, BRIEF, BRIEF)
-    app.jev.answer = lambda *_: verdict('yes')
-    job = await create(app)
-    for day in range(3):
-        await tick(app, days=day)
-    assert (await app.store.get_job(job['id']))['status'] == 'paused'
-    assert len(sends(app)) == 3
-    assert all('Daily brief' in notice[2] for notice in sends(app))
-    assert 'paused' in sends(app)[2][2].lower()
-
-
 async def test_each_undecided_run_uses_the_shared_reason_and_sends_one_notice(make_app):
     app = await ready(make_app, BRIEF, BRIEF, BRIEF)
     app.jev.answer = lambda *_: verdict(confidence=0.3)
@@ -1708,9 +1667,7 @@ async def test_held_notice_recovers_after_settlement_failure(make_app, monkeypat
     job = await create(app)
     if failure == 'telegram':
         send = app.bot.send_message
-        async def down(*args, **kwargs):
-            raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "temporary failure")
-        monkeypatch.setattr(app.bot, 'send_message', down)
+        monkeypatch.setattr(app.bot, 'send_message', telegram_down)
         await tick(app)
         monkeypatch.setattr(app.bot, 'send_message', send)
     else:
@@ -1823,9 +1780,7 @@ async def test_failed_held_notice_retries_without_a_restart(make_app, monkeypatc
     app.jev.answer = lambda state, key: verdict('yes' if key == 'h1' else 'no')
     job = await create(app)
     send = app.bot.send_message
-    async def down(*args, **kwargs):
-        raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "temporary failure")
-    monkeypatch.setattr(app.bot, 'send_message', down)
+    monkeypatch.setattr(app.bot, 'send_message', telegram_down)
     await tick(app)
     monkeypatch.setattr(app.bot, 'send_message', send)
     await tick(app, minutes=1)
@@ -1841,9 +1796,7 @@ async def test_pending_held_notice_is_never_sent_to_a_new_owner(make_app, monkey
     app.jev.answer = lambda state, key: verdict('yes' if key == 'h1' else 'no')
     job = await create(app)
     send = app.bot.send_message
-    async def down(*args, **kwargs):
-        raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "temporary failure")
-    monkeypatch.setattr(app.bot, 'send_message', down)
+    monkeypatch.setattr(app.bot, 'send_message', telegram_down)
     await tick(app)
     monkeypatch.setattr(app.bot, 'send_message', send)
     app.store.owner_id = OWNER + 1
@@ -1911,9 +1864,7 @@ async def test_pending_held_notice_survives_run_pruning_until_delivered(make_app
     app.jev.answer = lambda state, key: verdict('yes' if key == 'h1' else 'no')
     job = await create(app)
     send = app.bot.send_message
-    async def down(*args, **kwargs):
-        raise TelegramBadRequest(SendMessage(chat_id=OWNER, text="notice"), "temporary failure")
-    monkeypatch.setattr(app.bot, 'send_message', down)
+    monkeypatch.setattr(app.bot, 'send_message', telegram_down)
     await tick(app)
     run = await latest(app, job)
     await app.store.prune_job_runs(NOW + timedelta(days=1))

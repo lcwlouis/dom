@@ -59,7 +59,6 @@ def _backup_key(
 PNG = b"\x89PNG\r\n\x1a\n"
 MAX_PORTRAIT_BYTES = 4 * 1024 * 1024
 MAX_AUDIO_BYTES = 3 * 1024 * 1024
-# Cloud avatars use an approved portrait and Dom's voice track.
 VIDEO_POLL_SECONDS = 5
 VIDEO_NOTE_SIDE = 640  # Telegram's round video notes are square, at most 640 px
 VIDEO_NOTE_SECONDS = 59  # Telegram's limit is 60 s
@@ -233,11 +232,8 @@ def _validate_pcm(data: bytes) -> bytes:
     return data
 
 
-async def _ffmpeg_audio(args: tuple[str, ...], data: bytes) -> bytes:
-    process = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-hide_banner", "-loglevel", "error", *args,
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-    )
+async def _communicate(process: asyncio.subprocess.Process, data: bytes) -> bytes:
+    """Feed and drain a subprocess; one still running when this ends (a failure or a cancel) is killed and reaped."""
     try:
         output, _ = await process.communicate(data)
     finally:
@@ -247,6 +243,15 @@ async def _ffmpeg_audio(args: tuple[str, ...], data: bytes) -> bytes:
             except ProcessLookupError:
                 pass
             await process.wait()
+    return output
+
+
+async def _ffmpeg_audio(args: tuple[str, ...], data: bytes) -> bytes:
+    process = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", *args,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    output = await _communicate(process, data)
     if process.returncode or not output:
         raise ValueError("could not convert studio audio")
     return output
@@ -316,15 +321,7 @@ async def video_note(data: bytes, audio: bytes, duration: float) -> bytes:
             "-fs", str(MAX_MEDIA_BYTES), "-f", "mp4", str(target),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
         )
-        try:
-            await process.communicate(audio)
-        finally:
-            if process.returncode is None:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-                await process.wait()
+        await _communicate(process, audio)
         if process.returncode:
             raise ValueError("could not encode the video note")
         output = await asyncio.to_thread(_read_note, target)

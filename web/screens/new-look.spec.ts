@@ -1,6 +1,6 @@
-import AxeBuilder from "@axe-core/playwright";
 import { mkdirSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { axe } from "./axe";
 
 // The redesign's kit (slice A): its gallery view at three widths in both themes, its dialogs, and proof that the
 // "New look" switch leaves every page that hasn't moved exactly as it was (the same baselines as app.spec.ts).
@@ -17,11 +17,6 @@ if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const lookOn = (page: Page) => page.addInitScript(() => localStorage.setItem("dom-look", "new"));
 const noSideScroll = async (page: Page) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
-
-async function axe(page: Page, scope: string) {
-  const result = await new AxeBuilder({ page }).include(scope).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
-  expect(result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
-}
 
 /** Every day bar, with room for its 4 px focus ring, sits inside its card, and no strip has to scroll. */
 async function barsInCards(page: Page) {
@@ -418,11 +413,8 @@ test.describe("new look kit, interactions", () => {
 });
 
 // With the switch on, the pages that haven't moved look exactly as they do with it off: the same baselines app.spec.ts
-// keeps, captured the same way, with a dialog open on one of them. Only pages whose data no earlier spec changes, so the
+// keeps, captured the same way. Only pages whose data no earlier spec changes, so the
 // comparison holds in a full run as well as alone. Today and Chat are converted now; their new looks have their own specs.
-const unconverted: { name: string; path: string; heading: string; click?: string; full?: boolean }[] = [
-  { name: "gallery", path: "/app/gallery", heading: "Component library", full: true },
-];
 const devices = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
 for (const [device, viewport] of Object.entries(devices)) {
   for (const scheme of schemes) {
@@ -442,24 +434,17 @@ for (const [device, viewport] of Object.entries(devices)) {
     });
     test.describe(`unconverted pages with the new look on, ${device} ${scheme}`, () => {
       test.use({ viewport, colorScheme: scheme });
-      for (const { name, path, heading, click, full } of unconverted) {
-        test(name, async ({ page }) => {
-          await lookOn(page);
-          await page.clock.setFixedTime(PREVIEW_NOW);
-          await page.goto(path);
-          await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
-          if (click) await page.getByRole("button", { name: click, exact: true }).first().click();
-          await page.waitForLoadState("networkidle");
-          await page.evaluate(() => document.fonts.ready);
-          expect(await page.evaluate(() => localStorage.getItem("dom-look"))).toBe("new");
-          await expect(page.locator("[data-look]")).toHaveCount(0);
-          if (!full) {
-            const height = await page.evaluate(() => document.documentElement.scrollHeight);
-            await page.setViewportSize({ width: viewport.width, height: Math.max(viewport.height, height) });
-          }
-          await expect(page).toHaveScreenshot(`${name}-${device}-${scheme}.png`, { mask: [page.locator("[data-clock]")], fullPage: full });
-        });
-      }
+      test("gallery", async ({ page }) => {
+        await lookOn(page);
+        await page.clock.setFixedTime(PREVIEW_NOW);
+        await page.goto("/app/gallery");
+        await expect(page.getByRole("heading", { level: 1, name: "Component library" })).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        await page.evaluate(() => document.fonts.ready);
+        expect(await page.evaluate(() => localStorage.getItem("dom-look"))).toBe("new");
+        await expect(page.locator("[data-look]")).toHaveCount(0);
+        await expect(page).toHaveScreenshot(`gallery-${device}-${scheme}.png`, { mask: [page.locator("[data-clock]")], fullPage: true });
+      });
     });
   }
 }

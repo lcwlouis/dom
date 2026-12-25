@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from dom.actions import asks_for_media
+from dom.owner_time import aware
 from dom.store.store import style_lines
 from dom.style import SLANG, Line, energy_label, tells, top_emoji, turns
 
@@ -32,9 +33,7 @@ def connect(home: Path) -> sqlite3.Connection:
     path = Path(home) / "state.db"
     if not path.is_file():
         raise FileNotFoundError(f"no database at {path}")
-    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-    conn.execute("PRAGMA busy_timeout=5000")
-    return conn
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
 
 
 def _since(days: float, now: datetime) -> str:
@@ -57,11 +56,6 @@ def put_back_rate(conn: sqlite3.Connection, since: str, chat_id: str | None = No
     return (restyled or 0) / answered if answered else None
 
 
-def _instant(value: str) -> datetime:
-    instant = datetime.fromisoformat(value)
-    return instant if instant.tzinfo else instant.replace(tzinfo=timezone.utc)
-
-
 def media_days(
     conn: sqlite3.Connection, days: float, now: datetime, chat_id: str | None = None,
 ) -> list[dict[str, int]] | None:
@@ -75,7 +69,7 @@ def media_days(
 
     def bucket(at: str) -> dict[str, int] | None:
         try:
-            index = int((now - _instant(at)) // timedelta(days=1))
+            index = int((now - aware(at)) // timedelta(days=1))
         except (TypeError, ValueError):
             return None
         return buckets[index] if 0 <= index < len(buckets) else None
@@ -105,7 +99,7 @@ def media_days(
         asked = False
         if trigger_at is not None:
             try:
-                start = (_instant(trigger_at) - ASK_LOOKBACK).isoformat()
+                start = (aware(trigger_at) - ASK_LOOKBACK).isoformat()
             except (TypeError, ValueError):
                 start = trigger_at
             # What the reply answered: what the trigger's sender said in its topic since Dom last spoke there, within

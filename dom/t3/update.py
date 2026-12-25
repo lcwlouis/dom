@@ -121,11 +121,7 @@ def _systemctl(*args: str) -> subprocess.CompletedProcess:
 # ---- the journal and the lock ------------------------------------------------------------------------------------
 
 def read_state(home: Path) -> dict | None:
-    try:
-        value = json.loads((Path(home) / STATE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
+    return release._read_json(Path(home) / STATE)
 
 
 def write_state(home: Path, state: dict) -> None:
@@ -568,17 +564,13 @@ def _update(home, config, version, state, check, progress, transport) -> Outcome
     except BaseException as exc:  # Ctrl-C, a hangup or a terminate signal leave the service stopped: roll back too
         progress(f"Failed: {why(exc)}. Rolling back to {old}")
         rejected = isinstance(exc, UpdateRejected) or (isinstance(exc, Exception) and state["step"] == "probe")
-        return _roll_back(home, config, state, f"{failed} ({why(exc)})", transport, rejected=rejected)
+        return _undo(home, config, state, f"{failed} ({why(exc)})", transport, rejected=rejected)
     prune(home, keep={old, version})
     return Outcome(True, f"T3 Code bridge updated {old} → {version}", "ok")
 
 
-def _roll_back(home: Path, old: T3Config, state: dict, failed: str, transport, *, rejected: bool = False) -> Outcome:
-    with _shielded():
-        return _undo(home, old, state, failed, transport, rejected)
-
-
-def _undo(home: Path, old: T3Config, state: dict, failed: str, transport, rejected: bool) -> Outcome:
+@_shielded()
+def _undo(home: Path, old: T3Config, state: dict, failed: str, transport, *, rejected: bool = False) -> Outcome:
     """Undo the steps that ran, each on its own so one failing does not stop the rest, and end by starting the old unit
     whatever happened. The release is blamed (`rejected`, so never tried again) only when its own unit restarted or
     failed, or Dom could not read from it; a slow start or an interrupted worker says nothing about it."""
@@ -627,7 +619,7 @@ def recover(home: Path, config: T3Config, *, transport: httpx.BaseTransport | No
                 outcome = Outcome(False, f"T3 Code bridge update {old} → {new} was interrupted before it changed "
                                          "anything.", "error")
             else:
-                outcome = _roll_back(
+                outcome = _undo(
                     home, config.model_copy(update={"version": old}), state,
                     f"T3 Code bridge update {old} → {new} was interrupted", transport,
                 )
@@ -660,7 +652,6 @@ def launch(home: Path, config: T3Config, version: str, *, python: Path | None = 
         raise UpdateError(f"Could not start the update ({type(exc).__name__}).") from None
     if result.returncode:
         (home / STATE).unlink(missing_ok=True)
-        busy = "already" in result.stderr or "exists" in result.stderr
-        if busy:
+        if "already" in result.stderr or "exists" in result.stderr:
             raise UpdateBusy("An update is already running.")
         raise UpdateError(f"Could not start the update: {result.stderr.strip()[:300]}")

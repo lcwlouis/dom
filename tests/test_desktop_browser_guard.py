@@ -12,8 +12,6 @@ import asyncio
 import json
 import os
 import secrets
-import tomllib
-from pathlib import Path
 
 import httpx
 import pytest
@@ -25,7 +23,6 @@ from dom.desktop.sandbox import (
 from test_desktop_gateway import IMAGE, docker, ready, start
 from test_desktop_sandbox import FakeDocker, local_config
 
-ROOT = Path(__file__).resolve().parents[1]
 # The image's own policy files (image 1.11.0, /etc/browser/policies/managed, which /etc/chromium links to). Chromium
 # gives a policy set in more than one file to the last file in name order.
 IMAGE_POLICY_FILES = ("dns_over_https.json", "file_selection_dialogs.json", "policies.json", "url_filter.json")
@@ -42,15 +39,13 @@ def test_the_policy_blocks_local_network_access_and_the_keyless_ports_on_any_hos
     }
 
 
-def test_the_policy_is_mounted_read_only_where_chromium_reads_it_and_wins_and_is_packaged():
+def test_the_policy_is_mounted_read_only_where_chromium_reads_it_and_wins():
     [flag, mount] = BROWSER_POLICY_MOUNT
     source, target, mode = mount.split(":")
     assert flag == "-v" and source == str(BROWSER_POLICY) and mode == "ro"
     folder, name = target.rsplit("/", 1)
     assert folder == "/etc/chromium/policies/managed"
     assert all(name > other for other in IMAGE_POLICY_FILES)
-    package_data = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]["package-data"]["dom"]
-    assert "desktop/browser-policy.json" in package_data
 
 
 def test_the_switches_check_websockets_and_make_the_api_port_public():

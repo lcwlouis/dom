@@ -1040,7 +1040,6 @@ class CrossChat:
                 log.exception("could not show the owner pending send %s", row["id"])
             finally:
                 self._sending = False
-        message_id = message_id if isinstance(message_id, int) else None
         await self.store.set_cross_chat_preview(row["id"], message_id, self.now().isoformat())
 
     async def settle_previews(self) -> None:
@@ -1052,16 +1051,7 @@ class CrossChat:
             buttons = [InlineKeyboardButton(text=label, callback_data="noop")]
             if row["status"] == "sent" and row["sent_msg_id"] is not None:
                 buttons.append(InlineKeyboardButton(text="Unsend", callback_data=UNSEND_BUTTON.format(row["id"])))
-            markup = InlineKeyboardMarkup(inline_keyboard=[buttons])
-            try:
-                await executor.retry_telegram(
-                    lambda mid=row["preview_msg_id"]: self.app.bot.edit_message_reply_markup(
-                        chat_id=self.app.owner_id, message_id=mid, reply_markup=markup,
-                    ),
-                    sleep=self.app.sleep,
-                )
-            except TelegramAPIError:  # too old, deleted, or already showing it
-                log.info("could not settle the preview of cross-chat send %s", row["id"])
+            await self._set_buttons(row["preview_msg_id"], [buttons])
             await self.store.set_cross_chat_preview(row["id"], None)
 
     async def cancel_send(self, item_id: int) -> str:
@@ -1106,17 +1096,7 @@ class CrossChat:
         if not deleted:
             return "Telegram wouldn't let me delete it."
         await self.store.record_message_delete(str(target), [message_id])
-        if preview_msg_id is not None:
-            markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Unsent", callback_data="noop")]])
-            try:
-                await executor.retry_telegram(
-                    lambda: self.app.bot.edit_message_reply_markup(
-                        chat_id=self.app.owner_id, message_id=preview_msg_id, reply_markup=markup,
-                    ),
-                    sleep=self.app.sleep,
-                )
-            except TelegramAPIError:
-                log.info("could not mark the preview of cross-chat message %s unsent", item_id)
+        await self._set_buttons(preview_msg_id, [[InlineKeyboardButton(text="Unsent", callback_data="noop")]])
         title = row["target_title"] or "the chat"
         return f'Unsent. It is gone from "{title}", though people may have read it.'
 

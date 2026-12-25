@@ -115,22 +115,28 @@ def check(text: str, photo: bytes | None, mime: str | None, document: bytes | No
     return text
 
 
+async def _stage_document(app: App, msg: IncomingMessage, name: str | None, document: bytes) -> None:
+    """A document that came with a message: staged for a desktop command, and kept in the workspace from the bytes in
+    hand, so the dispatcher has nothing to download and the turn reads where it is."""
+    from dom.telegram.handlers import _desktop_command, stage_desktop_document
+
+    if app.config.desktop_mode != "off" and _desktop_command(msg.text, app.bot_username):
+        try:
+            staged = await stage_desktop_document(app, name, document)
+            if msg.media is not None:
+                msg.media = {**msg.media, "desktop_inbox": staged}
+        except ValueError as error:
+            log.warning("could not stage a desktop document (%s)", error)
+    if (fields := await workspace.document_fields(app, msg, data=document)) is not None:
+        msg.media = {**msg.media, **fields}
+
+
 async def _fallback_ordinary_message(
     app: App, row_id: int, msg: IncomingMessage, *, document: bytes | None, name: str | None,
 ) -> None:
     """If a plugin command stopped being approved between lookup and run, process it as an ordinary message."""
-    from dom.telegram.handlers import _desktop_command, stage_desktop_document
-
     if document is not None:
-        if app.config.desktop_mode != "off" and _desktop_command(msg.text, app.bot_username):
-            try:
-                staged = await stage_desktop_document(app, name, document)
-                if msg.media is not None:
-                    msg.media = {**msg.media, "desktop_inbox": staged}
-            except ValueError as error:
-                log.warning("could not stage a desktop document (%s)", error)
-        if (fields := await workspace.document_fields(app, msg, data=document)) is not None:
-            msg.media = {**msg.media, **fields}
+        await _stage_document(app, msg, name, document)
     media_json = json.dumps({"description": None, **msg.media}) if msg.media else None
     await app.store.promote_command_to_message(row_id, media_json=media_json)
     app.active_context.owner_message(row_id, msg)
@@ -182,13 +188,7 @@ async def send_from_dashboard(
     ingest lock throughout the mirror and recording, as Telegram ingress does, so a message typed in Telegram at the
     same moment is recorded strictly before or after this one. With `thread` it goes to that side thread, and with
     `side_from` it starts one from that message (dom.side_threads): either way the mirror replies in the chain."""
-    from dom.telegram.handlers import (
-        _desktop_command,
-        is_known_owner_command,
-        record_command_message,
-        record_incoming,
-        stage_desktop_document,
-    )
+    from dom.telegram.handlers import is_known_owner_command, record_command_message, record_incoming
 
     owner_id = app.owner_id
     if owner_id is None:
@@ -267,16 +267,7 @@ async def send_from_dashboard(
             row_id = await record_command_message(app, msg, msg_id=sent.message_id, origin=ORIGIN)
         else:
             if document is not None:
-                if app.config.desktop_mode != "off" and _desktop_command(msg.text, app.bot_username):
-                    try:
-                        staged = await stage_desktop_document(app, name, document)
-                        if msg.media is not None:
-                            msg.media = {**msg.media, "desktop_inbox": staged}
-                    except ValueError as error:
-                        log.warning("could not stage a desktop document (%s)", error)
-                # Kept from the bytes in hand, so the dispatcher has nothing to download and the turn reads where it is.
-                if (fields := await workspace.document_fields(app, msg, data=document)) is not None:
-                    msg.media = {**msg.media, **fields}
+                await _stage_document(app, msg, name, document)
             await record_incoming(app, msg, origin="dashboard-artifact" if artifact_id else ORIGIN)
     if is_command:
         app.talk_commands_running += 1

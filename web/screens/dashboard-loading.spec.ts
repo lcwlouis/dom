@@ -10,10 +10,6 @@ function reads(page: Page) {
   return paths;
 }
 
-test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
-});
-
 test("Chat refreshes the room list on return and leaves Today to the Today page", async ({ page }) => {
   await page.clock.install();
   const paths = reads(page);

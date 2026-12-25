@@ -390,15 +390,12 @@ def meta_of(trace: turn_log.TurnTrace) -> dict:
 
 
 def encode(
-    trace: turn_log.TurnTrace, secrets: Secrets | Iterable[str], *, cut: int | None = None, drop_bodies: bool = False,
+    trace: turn_log.TurnTrace, secrets: Secrets, *, cut: int | None = None, drop_bodies: bool = False,
     stub: bool = False,
 ) -> dict:
     """The trace as the JSON body stored: its metadata as it is, its content cleaned (media out, secrets redacted).
     Runs in a worker thread. A `stub` keeps only each event's type and time: the last resort for a trace still over
     the cap without its bodies."""
-    if not isinstance(secrets, Secrets):
-        values = sorted(set(secrets), key=len, reverse=True)
-        secrets = Secrets(tuple(v for v in values if len(v) >= MIN_SECRET_CHARS), tuple(v for v in values if 0 < len(v) < MIN_SECRET_CHARS))
     # A draft can occur in the provider response, tool call and every following request. Retain timings
     # without keeping another copy of any version in traces after the owner deletes it.
     if any(_carries_draft(item) for item in trace.events):
@@ -427,11 +424,9 @@ def _serialise(body: dict) -> bytes:
     return zlib.compress(json.dumps(body, ensure_ascii=False).encode(), 6)
 
 
-def pack(trace: turn_log.TurnTrace, secrets: Secrets | Iterable[str]) -> tuple[dict, bytes]:
+def pack(trace: turn_log.TurnTrace, secrets: Secrets) -> tuple[dict, bytes]:
     """Encode and compress, shrinking a trace past MAX_TRACE_BYTES: cut long strings, then drop the bodies, then keep
     a stub of event types and times, then the outline alone."""
-    if not isinstance(secrets, Secrets):
-        secrets = tuple(secrets)
     for options in ({}, {"cut": CUT_CHARS}, {"cut": CUT_CHARS, "drop_bodies": True}, {"drop_bodies": True, "stub": True}):
         body = encode(trace, secrets, **options)
         blob = _serialise(body)
@@ -581,10 +576,6 @@ class TraceStore:
 
         return await self._run(read)
 
-    async def turn(self, turn_id: int) -> list[dict]:
-        data = await self.turn_json(turn_id)
-        return await asyncio.to_thread(lambda: json.loads(data)["parts"]) if data is not None else []
-
     async def traced(self, turn_ids: Iterable[int]) -> set[int]:
         ids = [int(turn_id) for turn_id in turn_ids][:500]
         if not ids:
@@ -624,7 +615,7 @@ class TraceWriter:
 
     store: TraceStore
     settings: Callable[[], tuple[int, int]]  # (retention days, cap in bytes), read at each write
-    secrets: Callable[[], Iterable[str]]  # may read files: called in the worker thread, never on the event loop
+    secrets: Callable[[], Secrets]  # may read files: called in the worker thread, never on the event loop
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
     dropped: int = 0
     written: int = 0

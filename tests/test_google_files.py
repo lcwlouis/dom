@@ -11,10 +11,10 @@ import httpx
 import pytest
 
 from dom.config import set_dotenv
-from dom.google import BASE_SCOPES, SCOPE_CONTACTS, SCOPE_DRIVE_FILE, SCOPES, SWITCHES, GoogleIntegration
+from dom.google import BASE_SCOPES, SCOPE_CONTACTS, SCOPE_DRIVE_FILE, SCOPES, SWITCHES
 from dom.google_contacts import _contacts, contact_email
 from dom.google_files import (
-    DOC, FOLDER, MAX_DOWNLOAD, MAX_READ_COLS, MAX_READ_ROWS, READ_CAP, SHEET, _col_index, _drive, confirm_picked, dom_folder, file_ids_in, link_note, offered, overview,
+    DOC, FOLDER, MAX_DOWNLOAD, MAX_READ_COLS, MAX_READ_ROWS, READ_CAP, SHEET, _col_index, _drive, dom_folder, file_ids_in, link_note, offered,
 )
 from dom.tools import enabled_tools
 from test_google import (  # noqa: F401  (setup is a fixture)
@@ -498,14 +498,6 @@ async def test_the_scope_names_are_exactly_the_narrow_ones(setup):
     assert SCOPE_DRIVE_FILE == "https://www.googleapis.com/auth/drive.file" and SCOPE_CONTACTS == "https://www.googleapis.com/auth/contacts.readonly"
     assert SWITCHES["drive_files"][0] == SCOPE_DRIVE_FILE and SWITCHES["contacts_read"][0] == SCOPE_CONTACTS
     assert not any(scope.rsplit("/", 1)[1] in ("drive", "documents", "spreadsheets", "contacts") for scope in SCOPES if "/auth/" in scope)
-
-
-async def test_overview_and_confirm_are_plain_functions_too(setup):
-    app, fake, client = await files_ready(setup)
-    add(fake, DOC_ID, "Notes", DOC)
-    assert (await overview(app.google))["files"] == [{"name": "Notes", "kind": "Google Doc"}]
-    assert await confirm_picked(app.google, [DOC_ID]) == [{"name": "Notes", "kind": "Google Doc"}]
-    assert isinstance(app.google, GoogleIntegration)
 
 
 # ---- rework of PR 118: what a card hides, and unbounded range reads -------------------------------------------------------

@@ -11,14 +11,13 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom import allowances
 from dom.desktop.permissions import (
     ACTION_META,
     ACTIONS,
     NO_ALLOW_POLICY,
-    POLICIES,
     SITE_SCOPED_ACTIONS,
     ApprovalDecision,
     DesktopAction,
@@ -27,7 +26,7 @@ from dom.desktop.permissions import (
 from dom.review import CHANGED
 from dom.secrets import SECRET_VALUE_LIMIT, SecretStoreError
 from dom.web.model_settings import _input
-from dom.web.shared import PublicRef, ReviewRef, owner_app, ref_key
+from dom.web.shared import PublicRef, ReviewRef, Strict, owner_app, ref_key
 
 router = APIRouter()
 PREFIX = "/api/access"
@@ -53,10 +52,6 @@ JSON_POSTS = {
 }
 
 ID = Field(gt=0, lt=2**63)
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class SaveLoginInput(Strict):
@@ -110,18 +105,11 @@ class SecretLookupInput(Strict):
     request_id: PublicRef | None = None
 
 
-class SecretSubmitInput(Strict):
-    token: str | None = Field(default=None, max_length=256)
-    request_id: PublicRef | None = None
+class SecretSubmitInput(SecretLookupInput):
     value: str | None = Field(default=None, max_length=SECRET_VALUE_LIMIT)
     site: str | None = Field(default=None, max_length=253)
     username: str | None = Field(default=None, max_length=320)
     password: str | None = Field(default=None, max_length=SECRET_VALUE_LIMIT)
-
-
-class SecretCancelInput(Strict):
-    token: str | None = Field(default=None, max_length=256)
-    request_id: PublicRef | None = None
 
 
 async def _access_view(app, *, action: str = "", status: str = "") -> dict:
@@ -254,8 +242,6 @@ async def rotate_key(request: Request) -> dict:
 async def set_policy(request: Request) -> dict:
     app = owner_app(request)
     body = await _input(request, PolicyInput)
-    if body.policy not in POLICIES:
-        raise HTTPException(422, "Invalid policy.")
     try:
         await app.desktop_permissions.set_policy(body.action, body.policy)
     except ValueError as exc:
@@ -345,7 +331,7 @@ async def submit_secret_request(request: Request) -> dict:
 @router.post(SECRET_PREFIX + "/cancel")
 async def cancel_secret_request(request: Request) -> dict:
     app = owner_app(request)
-    body = await _input(request, SecretCancelInput)
+    body = await _input(request, SecretLookupInput)
     if not body.token and body.request_id is None:
         raise HTTPException(422, "Provide a request token or id.")
     cancelled = await app.secret_requests.cancel(token=body.token, request_id=await ref_key(app, "k", body.request_id))

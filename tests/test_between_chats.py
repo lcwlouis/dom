@@ -16,7 +16,6 @@ from dom.presence import parse_habits
 from dom.web import api_between
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, migrate_database
 from dom.telegram.handlers import handle_message
-from dom.review import SERVER
 from test_cross_chat import approve_chat, call_tool, process_ready
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
 
@@ -38,10 +37,10 @@ async def mention(app, msg_id, *, sender=FRIEND, chat=GROUP, text=None):
     await flush(app)
 
 
-async def flush(app):
-    """Let waiting pings go: they gather for two minutes after the first."""
+async def flush(app, seconds=pings.GATHER.total_seconds()):
+    """Run the queue, let `seconds` pass (by default the two minutes waiting pings gather for), and run it again."""
     await process_ready(app)
-    app.dispatch.now.advance(seconds=pings.GATHER.total_seconds())
+    app.dispatch.now.advance(seconds=seconds)
     await process_ready(app)
 
 
@@ -323,8 +322,6 @@ async def say(app, text, *, msg_id, chat=GROUP, sender=FRIEND, reply_to=None):
 
 
 def owner_message(app, msg_id=2):
-    from aiogram.types import User
-
     return tg(sender=OWNER, msg_id=msg_id, text="I'll bring the quiz sheets", chat_type="supergroup").model_copy(update={
         "from_user": User(id=OWNER, is_bot=False, first_name="Captain", username="captain"),
         "date": app.dispatch.now() - timedelta(hours=1),
@@ -503,7 +500,6 @@ async def test_three_asks_in_a_minute_arrive_as_one_message_in_doms_words(make_a
 async def test_the_ping_writer_sees_only_the_asking_chat(make_app):
     app = make_app(contents=[VOICE, VOICE, VOICE])  # the owner's DM turn (and its put-back) and the ping, in either order
     await setup(app)
-    from aiogram.types import User
 
     await handle_message(app, tg(chat_id=OWNER, sender=OWNER, msg_id=1, text="owner secret plan").model_copy(update={
         "date": app.dispatch.now(), "from_user": User(id=OWNER, is_bot=False, first_name="Captain", username="captain"),
@@ -711,9 +707,7 @@ async def test_a_reply_to_the_ping_answers_that_ask_and_its_answer_closes_it(mak
     assert "sent yet" in sent
     again = await draft(app, chat=str(GROUP - 1), text="yes 8", ask=book_club)
     assert again.startswith("error:") and "already passed" in again
-    await process_ready(app)
-    app.dispatch.now.advance(seconds=DELAY)
-    await process_ready(app)
+    await flush(app, DELAY)
     assert [call[2] for call in app.bot.of("send", GROUP - 1)] == ["he says yes, around 8"]
 
     item = [item for item in items(app) if item["id"] == book_club][0]
@@ -756,9 +750,7 @@ async def test_the_answer_to_a_friends_dm_ask_names_that_chat_by_id_and_the_frie
     number, chat = re.search(r"#(\d+): .*, chat ID (-?\d+) ", answering.replace("\\", "")).groups()
     sent = await draft(app, chat=chat, text="he says saturday works", ask=number)
     assert not sent.startswith("error:") and "sent yet" in sent
-    await process_ready(app)
-    app.dispatch.now.advance(seconds=DELAY)
-    await process_ready(app)
+    await flush(app, DELAY)
     assert [call[2] for call in app.bot.of("send", FRIEND)][-1] == "he says saturday works"
     assert [item for item in items(app) if item["id"] == int(number)][0]["state"] == "done"
 
@@ -793,9 +785,7 @@ async def test_unsend_deletes_the_message_once_and_hides_it(make_app, client):
     await approve_chat(app, GROUP, "Book club")
     use_jev(app, client, 0.1)
     await draft(app)
-    await process_ready(app)
-    app.dispatch.now.advance(seconds=DELAY)
-    await process_ready(app)
+    await flush(app, DELAY)
     [(_, _, text, _)] = app.bot.of("send", GROUP)
     [item] = await app.store.cross_chat_items()
     [(_, _, _, markup)] = app.bot.of("markup", OWNER)
@@ -818,9 +808,7 @@ async def test_unsend_is_refused_after_48_hours_and_when_telegram_says_no(make_a
     await approve_chat(app, GROUP, "Book club")
     use_jev(app, client, 0.1)
     await draft(app)
-    await process_ready(app)
-    app.dispatch.now.advance(seconds=DELAY)
-    await process_ready(app)
+    await flush(app, DELAY)
     [item] = await app.store.cross_chat_items()
     app.bot.delete_error = TelegramBadRequest(
         method=DeleteMessage(chat_id=GROUP, message_id=1), message="Bad Request: message can't be deleted",
@@ -838,9 +826,7 @@ async def test_the_log_offers_unsend_for_a_passed_on_answer(make_app, browser):
     app.dispatch.jev = AnswerJev()
     await pinged(app)
     await draft(app, chat="The Group", text="he says yes", ask=ask_id(app, GROUP))
-    await process_ready(app)
-    app.dispatch.now.advance(seconds=DELAY)
-    await process_ready(app)
+    await flush(app, DELAY)
     async with browser(app) as web:
         [row] = (await web.get("/api/between-chats")).json()["items"]
         assert row["state_label"] == "Passed your answer on"
@@ -1274,13 +1260,8 @@ async def test_a_voice_answer_is_checked_again_right_before_it_is_sent(make_app)
 
     app.studio, app.bot.send_voice, app.bot.send_chat_action = FakeStudio(), fake_send_voice, fake_chat_action
     await draft(app, chat=str(GROUP), text="he says yes", ask=ask_id(app, GROUP), voice=True)
-    await process_ready(app)
-    app.dispatch.now.advance(seconds=DELAY)
-    await process_ready(app)
-    [pending] = await app.proposals.pending() or [None]
-    if pending is not None:  # a voice answer may need its card: approve it
-        await app.proposals.decide(pending["id"], True, revision=SERVER)
-        await process_ready(app)
+    await flush(app, DELAY)
+    assert await app.proposals.pending() == []  # no card: a voice answer is sent or dropped by itself
     assert sent_voices == []
     [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
     assert (answer["status"], answer["drop_reason"]) == ("dropped", "the ask was closed")
@@ -1321,9 +1302,7 @@ async def test_dont_do_that_is_truthful_once_sent_and_a_second_tap_saves_one_rul
     app.dispatch.jev = AnswerJev()
     await pinged(app)
     await draft(app, chat=str(GROUP), text="he says yes, my private words", ask=ask_id(app, GROUP))
-    await process_ready(app)
-    app.dispatch.now.advance(seconds=DELAY)
-    await process_ready(app)
+    await flush(app, DELAY)
     [answer] = [row for row in await app.store.cross_chat_items() if row["kind"] == "message"]
     assert answer["status"] == "sent"
     assert (await tap(app, f"undo:dont:{answer['id']}")).startswith("Too late to stop this one")

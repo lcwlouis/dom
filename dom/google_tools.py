@@ -210,8 +210,7 @@ async def _events(
         }
         if token:
             params["pageToken"] = token
-        options = {"ticket": ticket} if ticket is not None else {}
-        data = await g.call("GET", _events_url(calendar_id), params=params, **options)
+        data = await g.call("GET", _events_url(calendar_id), params=params, ticket=ticket)
         if not isinstance(data, dict) or not isinstance(data.get("items", []), list):
             raise GoogleError("Calendar did not return an event list.")
         page = data.get("items", [])

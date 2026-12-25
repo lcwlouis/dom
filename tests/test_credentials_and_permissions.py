@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -21,14 +22,11 @@ from dom.desktop import tools as desktop_tools
 from dom.desktop.client import SandboxClient
 from dom.desktop.files import stage_inbox
 from dom.desktop.permissions import host_matches_site, normalize_site
-from dom.desktop.vnc_type import char_keysym, encode_typing_frames
-from dom.desktop.worker import DesktopWorker
 from dom.home import Home
 from dom.secrets import (
     MASTER_KEY_ENV,
     PREVIOUS_KEY_ENV,
     SECRET_REQUEST_TTL,
-    SecretStore,
     SecretStoreError,
     generate_master_key,
     mask_username,
@@ -39,7 +37,7 @@ from dom.tools import REQUEST_SECRET_TOOL, TurnCtx, enabled_tools
 from dom.lifecycle import restart_refusal
 from dom.web.app import create_app
 from dom.web.auth import Auth
-from test_desktop_worker import Sandbox, adopt, call, task_row, wait_status, wait_task, worker_for
+from test_desktop_worker import Sandbox, call, task_row, wait_status, wait_task, worker_for
 from tghelpers import FRIEND, GROUP, OWNER, Clock, tg, ref
 
 
@@ -72,6 +70,28 @@ class FakeVncSocket:
                 msg_type, down, keysym = struct.unpack("!BBxxI", data[offset : offset + 8])
                 if msg_type == 4:
                     self.typed_keysyms.append((keysym, bool(down)))
+
+def record_vnc(monkeypatch) -> list[FakeVncSocket]:
+    """Every VNC connection from here on is a recorder, listed in the order opened."""
+    sessions: list[FakeVncSocket] = []
+
+    @asynccontextmanager
+    async def connect(url, **kwargs):
+        sessions.append(FakeVncSocket())
+        yield sessions[-1]
+
+    monkeypatch.setattr("dom.desktop.vnc_type.connect_vnc", connect)
+    return sessions
+
+
+def sandbox_for(client):
+    """The fake sandbox that hands the worker this client."""
+
+    class Sbx(Sandbox):
+        async def ensure_running(self):
+            return client
+
+    return Sbx()
 
 
 def decode_typed_chars(keysyms: list[tuple[int, bool]]) -> str:
@@ -405,15 +425,7 @@ async def test_fill_saved_login_refuses_http_wrong_host_and_unfocused_password(m
     meta = await app.desktop_permissions.save_login(site="app.example.org", username="u", password="secret-password-xyz")
     await app.desktop_permissions.set_site_rule("app.example.org", "fill_login", "allow")
 
-    vnc_called = False
-
-    @asynccontextmanager
-    async def mock_vnc_connect(url, **kwargs):
-        nonlocal vnc_called
-        vnc_called = True
-        yield FakeVncSocket()
-
-    monkeypatch.setattr("dom.desktop.vnc_type.connect_vnc", mock_vnc_connect)
+    vnc_sessions = record_vnc(monkeypatch)
 
     # Case 1: HTTP (not HTTPS) -> refused before VNC.
     worker = await worker_for(
@@ -425,7 +437,7 @@ async def test_fill_saved_login_refuses_http_wrong_host_and_unfocused_password(m
     worker.sandbox.url = "http://app.example.org/login"
     await worker.enqueue(OWNER, "Login")
     await wait_task(worker)
-    assert not vnc_called
+    assert not vnc_sessions
     assert "https:// page on app.example.org" in json.dumps(app.client.requests)
 
     # Case 2: a hostile answer about the focused field -> aborts before sending password over VNC.
@@ -446,10 +458,6 @@ async def test_fill_saved_login_refuses_http_wrong_host_and_unfocused_password(m
     async with httpx.AsyncClient(transport=httpx.MockTransport(hostile_eval)) as http:
         client = SandboxClient("http://127.0.0.1:18080", "k", http)
 
-        class Sbx(Sandbox):
-            async def ensure_running(self):
-                return client
-
         meta2 = await app.desktop_permissions.save_login(site="app.example.org", username="", password="pw-never-typed")
         worker2 = await worker_for(
             app,
@@ -457,10 +465,10 @@ async def test_fill_saved_login_refuses_http_wrong_host_and_unfocused_password(m
             call("finish", result="aborted"),
             {"content": '{"bubbles":[{"text":"stopped"}]}'},
         )
-        worker2.sandbox = Sbx()
+        worker2.sandbox = sandbox_for(client)
         await worker2.enqueue(OWNER, "Login")
         await wait_task(worker2)
-        assert not vnc_called
+        assert not vnc_sessions
         assert "not a top-level password field" in json.dumps(app.client.requests)
 
 
@@ -655,6 +663,39 @@ async def test_e101_request_secret_scope_guardrails_and_submission(make_app):
     assert await app.secret_requests.lookup(request_id=c_req["request_id"]) is None
 
 
+async def test_a_secret_request_is_found_only_by_its_own_token_or_id(make_app):
+    app = make_app()
+    now = app.dispatch.now()
+
+    async def stored(token: str, *, expires: datetime = now + SECRET_REQUEST_TTL) -> int:
+        return await app.store.create_secret_request(
+            label=token, reason="test", target="secret", target_key=token,
+            token_hash=hashlib.sha256(token.encode()).hexdigest(), created_at=now.isoformat(),
+            expires_at=expires.isoformat(),
+        )
+
+    old = await stored("old", expires=now - timedelta(minutes=1))
+    # Cancelling ignores expiry: the card can still be dismissed.
+    assert await app.secret_requests.cancel(request_id=old) is True
+    first, second = await stored("first"), await stored("second")
+    requests = app.secret_requests
+
+    assert (await requests.lookup(token="first"))["label"] == "first"
+    assert (await requests.lookup(request_id=second))["label"] == "second"
+    assert (await requests.lookup(token="", request_id=second))["label"] == "second"  # an empty token is no token
+    # A wrong token never falls through to the id beside it.
+    for by in ({"token": "wrong"}, {"token": "wrong", "request_id": first}, {"request_id": 0}, {}):
+        assert await requests.lookup(**by) is None
+        assert await requests.cancel(**by) is False
+        with pytest.raises(ValueError, match="expired or was already used"):
+            await requests.submit(value="never-saved", **by)
+    assert await app.secrets.get("owner_secret", "first") is None
+
+    assert (await requests.submit(token="first", value="saved-by-token"))["status"] == "set"
+    assert await requests.cancel(token="second") is True
+    assert await requests.lookup(request_id=first) is None and await requests.lookup(request_id=second) is None
+
+
 # ---- 6. Dashboard API (`/api/access/*`, `/api/secrets/request/*`, `/api/waiting`) ------------------------------
 
 
@@ -814,15 +855,7 @@ async def test_b2b_and_b2c_clears_leftover_password_and_redacts_per_run(make_app
     )
     await app.desktop_permissions.set_site_rule("vault.example.org", "fill_login", "allow")
 
-    vnc_sessions: list[FakeVncSocket] = []
-
-    @asynccontextmanager
-    async def mock_vnc_connect(url, **kwargs):
-        session = FakeVncSocket()
-        vnc_sessions.append(session)
-        yield session
-
-    monkeypatch.setattr("dom.desktop.vnc_type.connect_vnc", mock_vnc_connect)
+    vnc_sessions = record_vnc(monkeypatch)
 
     def sandbox_handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -872,10 +905,6 @@ async def test_b2b_and_b2c_clears_leftover_password_and_redacts_per_run(make_app
     async with httpx.AsyncClient(transport=httpx.MockTransport(sandbox_handler)) as http:
         client = SandboxClient("http://127.0.0.1:18080", "sb-k", http)
 
-        class Sbx(Sandbox):
-            async def ensure_running(self):
-                return client
-
         worker = await worker_for(
             app,
             call("fill_saved_login", login_id=meta["id"]),
@@ -884,7 +913,7 @@ async def test_b2b_and_b2c_clears_leftover_password_and_redacts_per_run(make_app
             call("finish", result=f"Tried {canary_user} with {canary_pass}"),
             {"content": '{"bubbles":[{"text":"Done."}]}'},
         )
-        worker.sandbox = Sbx()
+        worker.sandbox = sandbox_for(client)
         task_id = await worker.enqueue(OWNER, "Log in")
         await wait_task(worker)
 
@@ -948,15 +977,7 @@ async def test_s1_reverify_before_each_typing_step_uses_evaluate_origin_focus_an
             "form",
         ),
     ]:
-        vnc_called = False
-
-        @asynccontextmanager
-        async def mock_vnc_connect(url, **kwargs):
-            nonlocal vnc_called
-            vnc_called = True
-            yield FakeVncSocket()
-
-        monkeypatch.setattr("dom.desktop.vnc_type.connect_vnc", mock_vnc_connect)
+        vnc_sessions = record_vnc(monkeypatch)
 
         def handler(request: httpx.Request, payload=eval_payload) -> httpx.Response:
             if request.url.path == "/v1/browser/tabs":
@@ -972,20 +993,16 @@ async def test_s1_reverify_before_each_typing_step_uses_evaluate_origin_focus_an
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
             client = SandboxClient("http://127.0.0.1:18080", "k", http)
 
-            class Sbx(Sandbox):
-                async def ensure_running(self):
-                    return client
-
             worker = await worker_for(
                 app,
                 call("fill_saved_login", login_id=meta["id"]),
                 call("finish", result=f"stopped {scenario}"),
                 {"content": '{"bubbles":[{"text":"ok"}]}'},
             )
-            worker.sandbox = Sbx()
+            worker.sandbox = sandbox_for(client)
             await worker.enqueue(OWNER, f"Test {scenario}")
             await wait_task(worker)
-            assert not vnc_called, f"VNC should not have been called for scenario {scenario}"
+            assert not vnc_sessions, f"VNC should not have been called for scenario {scenario}"
             assert expected_err in json.dumps(app.client.requests).lower(), f"Missing expected refusal for {scenario}"
 
 
@@ -995,15 +1012,7 @@ async def test_s2_focus_stolen_mid_typing_aborts_clears_and_alerts_owner(make_ap
     meta = await app.desktop_permissions.save_login(site="app.example.org", username="", password="pw-s2-stolen")
     await app.desktop_permissions.set_site_rule("app.example.org", "fill_login", "allow")
 
-    vnc_sessions: list[FakeVncSocket] = []
-
-    @asynccontextmanager
-    async def mock_vnc_connect(url, **kwargs):
-        s = FakeVncSocket()
-        vnc_sessions.append(s)
-        yield s
-
-    monkeypatch.setattr("dom.desktop.vnc_type.connect_vnc", mock_vnc_connect)
+    vnc_sessions = record_vnc(monkeypatch)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/browser/tabs":
@@ -1027,17 +1036,13 @@ async def test_s2_focus_stolen_mid_typing_aborts_clears_and_alerts_owner(make_ap
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         client = SandboxClient("http://127.0.0.1:18080", "k", http)
 
-        class Sbx(Sandbox):
-            async def ensure_running(self):
-                return client
-
         worker = await worker_for(
             app,
             call("fill_saved_login", login_id=meta["id"]),
             call("finish", result="aborted"),
             {"content": '{"bubbles":[{"text":"stopped"}]}'},
         )
-        worker.sandbox = Sbx()
+        worker.sandbox = sandbox_for(client)
         await worker.enqueue(OWNER, "Login")
         await wait_task(worker)
 
@@ -1125,7 +1130,8 @@ async def test_s4_concurrent_dotenv_writes_and_cli_rotate_refuses_running_bot(tm
     mark_ready(app.home.root, pid=os.getpid())
     code = await asyncio.to_thread(cli_main, ["rotate-key", str(app.home.root)])
     assert code == 1
-    assert "running" in capsys.readouterr().out.lower()
+    out = capsys.readouterr().out.lower()  # the refusal says how to proceed: stop the bot or delete a stale ready.json
+    assert "running" in out and "stop" in out and "stale" in out and "ready.json" in out
 
 
 async def test_s5_e101_does_not_spend_request_on_validation_or_write_failure(make_app, monkeypatch):
@@ -1374,15 +1380,7 @@ async def test_new1_password_cleared_on_error_and_cancel_after_typing(make_app, 
     await app.desktop_permissions.set_site_rule("app.example.org", "fill_login", "allow")
 
     for mode in ("sandbox_error", "cancelled"):
-        vnc_sessions: list[FakeVncSocket] = []
-
-        @asynccontextmanager
-        async def mock_vnc_connect(url, **kwargs):
-            s = FakeVncSocket()
-            vnc_sessions.append(s)
-            yield s
-
-        monkeypatch.setattr("dom.desktop.vnc_type.connect_vnc", mock_vnc_connect)
+        vnc_sessions = record_vnc(monkeypatch)
 
         def handler(request: httpx.Request, m=mode) -> httpx.Response:
             if request.url.path == "/v1/browser/tabs":
@@ -1414,17 +1412,13 @@ async def test_new1_password_cleared_on_error_and_cancel_after_typing(make_app, 
 
                 monkeypatch.setattr(client, "check_login_target_after_typing", hang_after_typing)
 
-            class Sbx(Sandbox):
-                async def ensure_running(self):
-                    return client
-
             worker = await worker_for(
                 app,
                 call("fill_saved_login", login_id=meta["id"]),
                 call("finish", result="done"),
                 {"content": '{"bubbles":[{"text":"ok"}]}'},
             )
-            worker.sandbox = Sbx()
+            worker.sandbox = sandbox_for(client)
             await worker.enqueue(OWNER, f"Login {mode}")
             if mode == "cancelled":
                 # A real cancel while the password sits typed in the field, before submit.
@@ -1445,15 +1439,7 @@ async def test_s1_tabs_api_origin_rechecked_after_approval_defeats_spoofed_evalu
     meta = await app.desktop_permissions.save_login(site="bank.example.org", username="alice@example.org", password="pw-s1-tabs")
     # Leave fill_login on Ask so the approval wait happens!
 
-    vnc_called = False
-
-    @asynccontextmanager
-    async def mock_vnc_connect(url, **kwargs):
-        nonlocal vnc_called
-        vnc_called = True
-        yield FakeVncSocket()
-
-    monkeypatch.setattr("dom.desktop.vnc_type.connect_vnc", mock_vnc_connect)
+    vnc_sessions = record_vnc(monkeypatch)
 
     tab_url = ["https://bank.example.org/login"]
 
@@ -1480,17 +1466,13 @@ async def test_s1_tabs_api_origin_rechecked_after_approval_defeats_spoofed_evalu
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         client = SandboxClient("http://127.0.0.1:18080", "k", http)
 
-        class Sbx(Sandbox):
-            async def ensure_running(self):
-                return client
-
         worker = await worker_for(
             app,
             call("fill_saved_login", login_id=meta["id"]),
             call("finish", result="aborted after redirect"),
             {"content": '{"bubbles":[{"text":"stopped"}]}'},
         )
-        worker.sandbox = Sbx()
+        worker.sandbox = sandbox_for(client)
         await worker.enqueue(OWNER, "Log into bank")
         pending = await _wait_for_pending_perm(app)
         # While waiting for approval, the tab navigates to an attacker origin!
@@ -1498,11 +1480,11 @@ async def test_s1_tabs_api_origin_rechecked_after_approval_defeats_spoofed_evalu
         await app.desktop_permissions.decide(pending["id"], "once", via="dashboard")
         await wait_task(worker)
 
-    assert not vnc_called, "Must not type anything when tabs API shows tab left bank.example.org during approval"
+    assert not vnc_sessions, "Must not type anything when tabs API shows tab left bank.example.org during approval"
 
 
-async def test_recheck_nits_wildcard_dns_secret_expiry_race_and_rotate_key_message(make_app, monkeypatch, capsys):
-    """Re-check nits: wildcard-DNS/loopback suffixes, secret expiry race mid-write, and rotate-key stale ready.json hint."""
+async def test_recheck_nits_wildcard_dns_and_secret_expiry_race(make_app, monkeypatch):
+    """Re-check nits: wildcard-DNS/loopback suffixes and secret expiry race mid-write."""
     # Nit A: Wildcard-DNS and loopback suffixes (bare and subdomains) must be rejected by normalize_site.
     for bad in (
         "nip.io", "app.nip.io", "sslip.io", "app.sslip.io",
@@ -1529,17 +1511,6 @@ async def test_recheck_nits_wildcard_dns_secret_expiry_race_and_rotate_key_messa
     assert await app.secrets.get("owner_secret", "race_key") == {"value": "secret-saved-mid-expiry", "label": "Race Key"}
     row = await app.store.get_secret_request(req["request_id"])
     assert row is not None and row["status"] == "submitted", f"Expected submitted, got {row}"
-
-    # Nit C: dom rotate-key refusal message explains how to proceed (stop bot OR delete stale ready.json).
-    from dom.release import mark_ready
-
-    app.store.close()
-    (app.home.root / "config.toml").write_text('timezone = "UTC"\n[models.chat]\nbase_url = "http://localhost:8000/v1"\nmodel = "m"\n')
-    mark_ready(app.home.root, pid=os.getpid())
-    code = await asyncio.to_thread(cli_main, ["rotate-key", str(app.home.root)])
-    assert code == 1
-    out = capsys.readouterr().out.lower()
-    assert "stop" in out and "stale" in out and "ready.json" in out
 
 
 async def test_ask_on_visit_site_also_asks_when_a_click_reaches_a_new_site(make_app):

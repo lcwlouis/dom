@@ -21,6 +21,8 @@ FACT_KINDS = ("fact", "preference", "plan", "event")
 STATUSES = ("current", "replaced", "past", "disputed")
 LAYERS = ("hot", "warm", "cold")
 LAYER_LABELS = {"hot": "Always in mind", "warm": "Recalled when needed", "cold": "Archive only"}
+LIVE = ("current", "disputed")  # a fact Dom may be using, so one a card may change
+USED = ("hot", "warm")  # the layers Dom reads (Always in mind, Recalled when needed): Archive only is out of his sight
 POLICIES = ("auto", "ask", "locked")
 ENTITY_KINDS = ("owner", "person", "group", "place", "project", "goal", "topic")
 MAX_TEXT = 1000
@@ -45,6 +47,15 @@ _TAG = re.compile(r"\{(?:any|chat -?\d+|core (?:owner|dom) [^{}\n]*|entities [^{
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def set_kv(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """Write one `kv` row in the caller's transaction."""
+    conn.execute(
+        "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+        "updated_at = excluded.updated_at",
+        (key, value, now()),
+    )
 
 
 def normalise_text(text: str) -> str:

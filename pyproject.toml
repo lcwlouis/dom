@@ -1,6 +1,6 @@
 [project]
 name = "dom"
-version = "0.20.1"
+version = "0.20.2"
 description = "Dom: a Telegram bot account that acts like a friend, and a personal assistant to its owner."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -62,7 +62,6 @@ dom = [
     "starter_home/*/*",
     "web/templates/*.html",
     "web/static/*",
-    "web/static/fonts/*",
     "web/static/login/*",
     "web/static/novnc/*",
     "web/static/novnc/**/*",

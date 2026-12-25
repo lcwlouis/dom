@@ -9,6 +9,7 @@ from typing import Any, Collection
 
 from dom import allowances
 from dom.deletion import hash_matches, stamp_matches
+from dom.plugins import uploads
 from dom.projects import OWN_CONTAINER
 from dom.store.store import (
     ACTIVE_BUILD,
@@ -232,35 +233,24 @@ class TasksMixin:
 
     async def last_container_build(self, container: str) -> dict[str, Any] | None:
         """The latest build row on a container: the one project its staging folder may hold after a crash."""
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute(
-                "SELECT * FROM desktop_tasks WHERE container = ? AND chat_id = ? AND project IS NOT NULL ORDER BY id DESC LIMIT 1",
-                (container, self.owner_id),
-            ).fetchone()
-            return dict(row) if row else None
-
-        return await self._run(select)
+        return await self._one(
+            "SELECT * FROM desktop_tasks WHERE container = ? AND chat_id = ? AND project IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (container, self.owner_id),
+        )
 
     async def active_build(self, project: str) -> dict[str, Any] | None:
         """The build on a project ("owner/<name>") that is queued, running or waiting for the owner, or None."""
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute(
-                f"SELECT * FROM desktop_tasks WHERE project = ? AND chat_id = ? AND status IN {ACTIVE_BUILD} LIMIT 1",
-                (project, self.owner_id),
-            ).fetchone()
-            return dict(row) if row else None
-
-        return await self._run(select)
+        return await self._one(
+            f"SELECT * FROM desktop_tasks WHERE project = ? AND chat_id = ? AND status IN {ACTIVE_BUILD} LIMIT 1",
+            (project, self.owner_id),
+        )
 
     async def project_builds(self, project: str, limit: int = 5) -> list[dict[str, Any]]:
         """The latest builds on a project ("owner/<name>"), newest first."""
-        def select() -> list[dict[str, Any]]:
-            return [dict(row) for row in self._conn.execute(
-                "SELECT * FROM desktop_tasks WHERE project = ? AND chat_id = ? ORDER BY id DESC LIMIT ?",
-                (project, self.owner_id, limit),
-            )]
-
-        return await self._run(select)
+        return await self._all(
+            "SELECT * FROM desktop_tasks WHERE project = ? AND chat_id = ? ORDER BY id DESC LIMIT ?",
+            (project, self.owner_id, limit),
+        )
 
     async def set_desktop_budget(
         self, task_id: int, steps_budget: int, extra_steps: int = 0, auto_extra_steps: int | None = None,
@@ -484,11 +474,7 @@ class TasksMixin:
         return await self._run(select)
 
     async def get_self_task(self, task_id: int) -> dict[str, Any] | None:
-        def select() -> dict[str, Any] | None:
-            row = self._conn.execute("SELECT * FROM self_tasks WHERE id = ?", (task_id,)).fetchone()
-            return dict(row) if row is not None else None
-
-        return await self._run(select)
+        return await self._one("SELECT * FROM self_tasks WHERE id = ?", (task_id,))
 
     async def delete_self_task(
         self, task_id: int, expected_announced_at: str, event_text: str, event_at: str,
@@ -747,6 +733,8 @@ class TasksMixin:
                     return "not_found"
                 if row is not None and not hash_matches(row["hash"], expected_hash):
                     return "stale"
+                # Its uploads' rows go with the plugin's (cascade): read them first, so their files can go by name.
+                uploaded = conn.execute("SELECT * FROM plugin_uploads WHERE plugin = ?", (name,)).fetchall()
                 conn.execute("DELETE FROM plugins WHERE name = ?", (name,))
                 self._stop_plugin_shares(conn, name)
                 where, params = _plugin_kv(name)
@@ -757,6 +745,7 @@ class TasksMixin:
                     (event_at, name),
                 )
                 self._insert_owner_event(conn, event_text, event_at)
+                uploads.unlink(self.home, uploaded)  # last: raising keeps the plugin and all of its rows
             self._append_owner_event_transcript(event_text, event_at)
             return "deleted"
 

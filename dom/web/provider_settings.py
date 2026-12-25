@@ -66,7 +66,6 @@ from dom.web.model_settings import (
     _settings,
     _snapshot,
     _validate_url,
-    chain,
     commit,
     kind_fits,
     provider_catalog,
@@ -173,7 +172,7 @@ def _slot(config, use):
     """The role endpoint or studio backup a use points at."""
     if use.role in STUDIO_CHAINS:
         return getattr(config.studio, f"{use.role}_fallbacks")[use.index]
-    return chain(config, use.role)[use.index]
+    return config.providers(use.role)[use.index]
 
 
 def _http(app: App) -> httpx.AsyncClient:
@@ -254,7 +253,7 @@ def _apply(current: Snapshot, edit: ProviderSave) -> Snapshot:
                 and (endpoint.api_key_env or None) == original.api_key_env
                 and kind_fits(original.kind, original.type, role, endpoint)
                 else endpoint
-                for endpoint in chain(config, role)
+                for endpoint in config.providers(role)
             ]
             set_role(document, role, slots)
     return validated(current, document)
@@ -302,7 +301,7 @@ async def _probe_setup(app: App, config, setup: ProviderSetupView) -> TestResult
         if use.role in STUDIO_CHAINS:
             backup = _slot(config, use).model_copy(update={"api_key_env": setup.api_key_env})
             return await studio_settings.probe(app, config, backup)
-        endpoint = chain(config, use.role)[use.index].model_copy(
+        endpoint = config.providers(use.role)[use.index].model_copy(
             update={"base_url": setup.base_url, "api_key_env": setup.api_key_env},
         )
         return await _probe(app, http, config, endpoint, role=use.role)
@@ -330,8 +329,8 @@ def _changed_slots(current: Snapshot, saved: Snapshot) -> list[tuple[str, int, P
     """Each role slot that will send something not already sent: a new address, key variable, model or effort."""
     changed = []
     for role in SETTINGS_ROLES:
-        before = {_probe_tuple(role, endpoint) for endpoint in chain(current.config, role)}
-        changed += [(role, index, endpoint) for index, endpoint in enumerate(chain(saved.config, role))
+        before = {_probe_tuple(role, endpoint) for endpoint in current.config.providers(role)}
+        changed += [(role, index, endpoint) for index, endpoint in enumerate(saved.config.providers(role))
                     if _probe_tuple(role, endpoint) not in before]
     return changed
 
@@ -399,8 +398,6 @@ def _remove(current: Snapshot, ref: ProviderRef) -> Snapshot:
     if setup.uses:
         uses = ", ".join(_use_label(use) for use in setup.uses)
         raise HTTPException(409, f"{setup.name} is still used by {uses}. Change those roles first.")
-    if not setup.saved:
-        raise HTTPException(404, "There is no saved provider with that name.")
     document = tomlkit.parse(current.text)
     document["providers"].pop(setup.name)
     if not document["providers"]:

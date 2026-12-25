@@ -435,7 +435,7 @@ async def test_a_refused_repeat_leaves_no_draft_in_the_prompt_or_trace(make_app)
         turn_log._current.reset(token)
     assert json.loads(result)["version"] == 2
     assert [e for e in trace.events if e["type"] == "tool"]
-    kept = json.dumps([trace.events, tracer.encode(trace, []), artifact_receipts.note(attempt.saved_drafts)], default=str)
+    kept = json.dumps([trace.events, tracer.encode(trace, tracer.Secrets()), artifact_receipts.note(attempt.saved_drafts)], default=str)
     assert "Gallery" not in kept and "Beach" not in kept
 
 

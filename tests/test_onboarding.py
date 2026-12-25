@@ -12,13 +12,12 @@ import sqlite3
 import stat
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 import httpx
 import pytest
 
-from dom import cli, doctor, setup
-from dom.claim import try_claim, write_claim_code
+from dom import cli, doctor
+from dom.claim import try_claim
 from dom.config import WorldConfig, _read_dotenv, load_config, save_owner
 from dom.home import init_home
 from dom.onboarding import terminal, web as web_onboarding
@@ -124,8 +123,7 @@ def test_fresh_terminal_run_to_claim_and_backup_records_usage_and_redacts_secret
 ):
     clear_secret_env(monkeypatch)
     caplog.set_level(logging.DEBUG)
-    calls: list[tuple[str, str]] = []
-    mock_httpx(monkeypatch, standard_handler(privacy_off=False, calls=calls))
+    mock_httpx(monkeypatch, standard_handler(privacy_off=False))
     monkeypatch.setattr(terminal, "_user_systemd", lambda _p: False)
     monkeypatch.setattr(terminal, "POLL_SECONDS", 0.01)
 
@@ -279,13 +277,7 @@ def test_claimed_home_summary_and_exit_changes_no_bytes(tmp_path, monkeypatch):
     (home / ".env").chmod(0o600)
     before = (home / "config.toml").read_bytes()
 
-    said: list[str] = []
-    rc = terminal.run_setup(
-        home, module=None, offline=True, new_claim_code=False, studio_path=None, studio_url="",
-        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: "", ask_secret=lambda _p: pytest.fail("should not ask"), say=said.append, tty=True,
-    )
-    out = "\n".join(said)
+    rc, out, _ = setup_run(home, answers=[""])
     assert rc == 0
     assert "Telegram: Set up" in out
     assert "Owner: Set up" in out
@@ -329,27 +321,14 @@ def test_non_tty_secret_prompts_refuse_and_exported_env_is_accepted_without_echo
     init_home(home, "UTC")
 
     # Without a TTY and without exported env, secret step refuses.
-    said: list[str] = []
-    rc = terminal.run_setup(
-        home, module="telegram", offline=True, new_claim_code=False, studio_path=None, studio_url="",
-        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: "", ask_secret=lambda _p: pytest.fail("must not prompt without tty"),
-        say=said.append, tty=False,
-    )
+    rc, out, _ = setup_run(home, module="telegram", tty=False)
     assert rc == 1
-    assert "hidden terminal prompt" in "\n".join(said)
+    assert "hidden terminal prompt" in out
     assert not (home / ".env").exists()
 
     # With TELEGRAM_BOT_TOKEN exported in the environment, non-TTY accepts and saves it without echoing it.
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", BOT_TOKEN)
-    said.clear()
-    rc = terminal.run_setup(
-        home, module="telegram", offline=False, new_claim_code=False, studio_path=None, studio_url="",
-        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: "", ask_secret=lambda _p: pytest.fail("must not prompt when exported"),
-        say=said.append, tty=False,
-    )
-    out = "\n".join(said)
+    rc, out, _ = setup_run(home, module="telegram", offline=False, tty=False)
     assert rc == 0
     assert BOT_TOKEN not in out
     assert _read_dotenv(home / ".env")["TELEGRAM_BOT_TOKEN"] == BOT_TOKEN
@@ -405,36 +384,19 @@ def test_bot_token_change_refused_while_running_and_requires_yes_when_bot_id_cha
     (home / ".env").chmod(0o600)
 
     # While running: refused with zero writes.
-    said: list[str] = []
-    answers = iter(["y"])
-    rc = terminal.run_setup(
-        home, module="telegram", offline=False, new_claim_code=False, studio_path=None, studio_url="",
-        running_pid=lambda _p: 4242, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: next(answers), ask_secret=lambda _p: OTHER_BOT_TOKEN, say=said.append, tty=True,
-    )
+    rc, out, _ = setup_run(home, module="telegram", offline=False, answers=["y"], pasted=[OTHER_BOT_TOKEN],
+                           running=lambda _p: 4242)
     assert rc == 1
-    assert "Stop Dom" in "\n".join(said)
+    assert "Stop Dom" in out
     assert _read_dotenv(home / ".env")["TELEGRAM_BOT_TOKEN"] == BOT_TOKEN
 
     # While stopped, declining confirmation keeps old token (offline too).
-    said.clear()
-    answers = iter(["y", "no"])
-    rc = terminal.run_setup(
-        home, module="telegram", offline=True, new_claim_code=False, studio_path=None, studio_url="",
-        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: next(answers), ask_secret=lambda _p: OTHER_BOT_TOKEN, say=said.append, tty=True,
-    )
+    rc, out, _ = setup_run(home, module="telegram", answers=["y", "no"], pasted=[OTHER_BOT_TOKEN])
     assert rc == 1
     assert _read_dotenv(home / ".env")["TELEGRAM_BOT_TOKEN"] == BOT_TOKEN
 
     # While stopped, typing "yes" replaces it.
-    said.clear()
-    answers = iter(["y", "yes"])
-    rc = terminal.run_setup(
-        home, module="telegram", offline=False, new_claim_code=False, studio_path=None, studio_url="",
-        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: next(answers), ask_secret=lambda _p: OTHER_BOT_TOKEN, say=said.append, tty=True,
-    )
+    rc, out, _ = setup_run(home, module="telegram", offline=False, answers=["y", "yes"], pasted=[OTHER_BOT_TOKEN])
     assert rc == 0
     assert _read_dotenv(home / ".env")["TELEGRAM_BOT_TOKEN"] == OTHER_BOT_TOKEN
 
@@ -461,14 +423,9 @@ def test_claim_code_rules(tmp_path):
     assert not (home / ".claim").exists()
 
     # Terminal --new-claim-code on a claimed home prints an explicit one-line notice.
-    said: list[str] = []
-    rc = terminal.run_setup(
-        home, module=None, offline=True, new_claim_code=True, studio_path=None, studio_url="",
-        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: "", ask_secret=lambda _p: pytest.fail("should not ask"), say=said.append, tty=True,
-    )
+    rc, out, _ = setup_run(home, new_claim_code=True, answers=[""])
     assert rc == 0
-    assert "already claimed; the claim code is unchanged" in "\n".join(said)
+    assert "already claimed; the claim code is unchanged" in out
     assert not (home / ".claim").exists()
 
 
@@ -481,25 +438,13 @@ def test_zdr_notice_prints_once_for_non_openrouter_cloud_and_never_for_openroute
     (home / ".env").chmod(0o600)
 
     # OpenRouter chat: no ZDR notice.
-    said: list[str] = []
-    answers = iter(["n", "OpenRouter", ""])
-    rc = terminal.run_setup(
-        home, module="models", offline=False, new_claim_code=False, studio_path=None, studio_url="",
-        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: next(answers), ask_secret=lambda _p: pytest.fail("unexpected secret"), say=said.append, tty=True,
-    )
+    rc, out, _ = setup_run(home, module="models", offline=False, answers=["n", "OpenRouter", ""])
     assert rc == 0
-    assert ZDR_RECOMMENDATION not in "\n".join(said)
+    assert ZDR_RECOMMENDATION not in out
 
     # Non-OpenRouter cloud (DeepSeek): ZDR notice prints once, key saved to .env, never printed.
-    said.clear()
-    answers = iter(["n", "DeepSeek", "deepseek-flash"])
-    rc = terminal.run_setup(
-        home, module="models", offline=False, new_claim_code=False, studio_path=None, studio_url="",
-        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: next(answers), ask_secret=lambda _p: DEEPSEEK_KEY, say=said.append, tty=True,
-    )
-    out = "\n".join(said)
+    rc, out, _ = setup_run(home, module="models", offline=False, answers=["n", "DeepSeek", "deepseek-flash"],
+                           pasted=[DEEPSEEK_KEY])
     assert rc == 0
     assert out.count(ZDR_RECOMMENDATION) == 1
     assert DEEPSEEK_KEY not in out
@@ -656,16 +601,9 @@ def test_google_module_requires_https_public_url_and_cli_surface(tmp_path, monke
     init_home(home, "UTC")
 
     # Without HTTPS public_url: fails before prompting.
-    said: list[str] = []
-    rc = terminal.run_setup(
-        home, module="google", offline=True, new_claim_code=False, studio_path=None, studio_url="",
-        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: pytest.fail("must fail before asking"),
-        ask_secret=lambda _p: pytest.fail("must fail before asking"),
-        say=said.append, tty=True,
-    )
+    rc, out, _ = setup_run(home, module="google")
     assert rc == 1
-    assert "HTTPS public URL" in "\n".join(said)
+    assert "HTTPS public URL" in out
 
     # Surface enforcement: web and web_setup cannot run GOOGLE; web cannot run TELEGRAM.
     with pytest.raises(SetupError):
@@ -679,14 +617,7 @@ def test_google_module_requires_https_public_url_and_cli_surface(tmp_path, monke
         .replace("[web]\nenabled = false", "[web]\nenabled = true")
         .replace('public_url = ""', 'public_url = "https://dom.example.test"')
     )
-    secrets = iter([GOOGLE_ID, GOOGLE_SECRET])
-    said.clear()
-    rc = terminal.run_setup(
-        home, module="google", offline=True, new_claim_code=False, studio_path=None, studio_url="",
-        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: "", ask_secret=lambda _p: next(secrets), say=said.append, tty=True,
-    )
-    out = "\n".join(said)
+    rc, out, _ = setup_run(home, module="google", pasted=[GOOGLE_ID, GOOGLE_SECRET])
     assert rc == 0
     assert "https://dom.example.test/api/integrations/google/callback" in out
     assert GOOGLE_ID not in out and GOOGLE_SECRET not in out
@@ -844,14 +775,8 @@ def test_basics_place_coordinates_and_studio_cloud_probe_tailscale_notice(tmp_pa
 
     # Cloud studio online probe succeeds, prints Tailscale and ZDR notices once, and never leaks token.
     mock_httpx(monkeypatch, standard_handler())
-    said: list[str] = []
-    answers = iter(["cloud", "http://gpu.example.test:8080"])
-    rc = terminal.run_setup(
-        home, module="studio", offline=False, new_claim_code=False, studio_path=None, studio_url="",
-        running_pid=lambda _p: None, run_bot=lambda _p: asyncio.sleep(0),
-        ask=lambda _p: next(answers), ask_secret=lambda _p: STUDIO_TOKEN, say=said.append, tty=True,
-    )
-    out = "\n".join(said)
+    rc, out, _ = setup_run(home, module="studio", offline=False, answers=["cloud", "http://gpu.example.test:8080"],
+                           pasted=[STUDIO_TOKEN])
     assert rc == 0, out
     assert out.count(ZDR_RECOMMENDATION) == 1
     assert out.count(STUDIO_NOTE_TAILSCALE) == 1
@@ -860,11 +785,9 @@ def test_basics_place_coordinates_and_studio_cloud_probe_tailscale_notice(tmp_pa
 
 
 
-# ---- review fixes ------------------------------------------------------------------------------------------------
-
-
 def setup_run(home: Path, *, module: str | None = None, answers=(), pasted=(), tty: bool = True, offline: bool = True,
-              run_bot=None, running=lambda _p: None, studio_path: str | None = None, studio_url: str = ""):
+              run_bot=None, running=lambda _p: None, studio_path: str | None = None, studio_url: str = "",
+              new_claim_code: bool = False):
     """One `dom setup` with scripted answers; an answer that is an exception is raised. Returns (code, output, prompts)."""
     said: list[str] = []
     prompts: list[str] = []
@@ -883,7 +806,7 @@ def setup_run(home: Path, *, module: str | None = None, answers=(), pasted=(), t
         return ask
 
     code = terminal.run_setup(
-        home, module=module, offline=offline, new_claim_code=False, studio_path=studio_path, studio_url=studio_url,
+        home, module=module, offline=offline, new_claim_code=new_claim_code, studio_path=studio_path, studio_url=studio_url,
         running_pid=running, run_bot=run_bot or (lambda _p: pytest.fail("must not start Dom")),
         ask=scripted(answers), ask_secret=scripted(pasted), say=said.append, tty=tty,
     )

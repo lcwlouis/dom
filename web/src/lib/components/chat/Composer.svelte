@@ -280,6 +280,24 @@
   );
 </script>
 
+{#snippet attached(shown: boolean, row: string, size?: "icon")}
+  {#if shown && attachment}
+    {@const Icon = attachment.kind === "photo" ? ImagePlus : Paperclip}
+    <div class={row}>
+      <!-- No thumbnail: Dom's CSP allows images from its own address only, not blob: or data: URLs. -->
+      <Icon class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span class="min-w-0 flex-1 truncate text-meta text-muted-foreground">Attached {attachment.name}</span>
+      <IconButton label={`Remove the ${attachment.kind}`} icon={X} {size} onclick={clearAttachment} />
+    </div>
+  {/if}
+  {#if failedAttach}<p class="mb-2 text-meta text-status-failed" role="alert">{failedAttach}</p>{/if}
+{/snippet}
+
+{#snippet pickers()}
+  <input bind:this={photoInput} type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" id={`${idPrefix}-photo`} tabindex="-1" aria-label="Photo to send" onchange={(event) => pick("photo", event)} />
+  <input bind:this={fileInput} type="file" class="sr-only" id={`${idPrefix}-file`} tabindex="-1" aria-label="File to send" onchange={(event) => pick("file", event)} />
+{/snippet}
+
 {#if revision && full}
   <div class="flex items-center gap-2 border-t bg-tint px-3 py-1 text-meta">
     <span class="min-w-0 flex-1 truncate">Revising {revision.title} · v{revision.version}</span>
@@ -317,27 +335,17 @@
     data-composer={full ? messagePurpose : "note"}
     onsubmit={(event) => {
       event.preventDefault();
-      if (full) submit();
-      else addNote();
+      retry();
     }}
   >
     {@render status()}
-    {#if full && attachment}
-      {@const Icon = attachment.kind === "photo" ? ImagePlus : Paperclip}
-      <div class="mb-2 flex items-center gap-2 px-1">
-        <Icon class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span class="min-w-0 flex-1 truncate text-meta text-muted-foreground">Attached {attachment.name}</span>
-        <IconButton label={`Remove the ${attachment.kind}`} icon={X} size="icon" onclick={clearAttachment} />
-      </div>
-    {/if}
-    {#if failedAttach}<p class="mb-2 text-meta text-status-failed" role="alert">{failedAttach}</p>{/if}
+    {@render attached(full, "mb-2 flex items-center gap-2 px-1", "icon")}
     <fieldset
       disabled={!ready}
       class={cn("flex min-w-0 items-end gap-0.5 rounded-2xl border @max-xs:flex-wrap bg-surface p-1", !full && "border-dashed")}
     >
       {#if full}
-        <input bind:this={photoInput} type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" id={`${idPrefix}-photo`} tabindex="-1" aria-label="Photo to send" onchange={(event) => pick("photo", event)} />
-        <input bind:this={fileInput} type="file" class="sr-only" id={`${idPrefix}-file`} tabindex="-1" aria-label="File to send" onchange={(event) => pick("file", event)} />
+        {@render pickers()}
         <DropdownMenu.Root>
           <DropdownMenu.Trigger type="button" aria-label="Add attachment" class="grid size-11 shrink-0 place-items-center rounded-lg bg-raised text-signal-strong hover:bg-tint">
             <Paperclip class="size-5" aria-hidden="true" />
@@ -408,19 +416,9 @@
       submit();
     }}
   >
-    {#if attachment}
-      {@const Icon = attachment.kind === "photo" ? ImagePlus : Paperclip}
-      <div class="mb-2 flex items-center gap-2">
-        <!-- No thumbnail: Dom's CSP allows images from its own address only, not blob: or data: URLs. -->
-        <Icon class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span class="min-w-0 flex-1 truncate text-meta text-muted-foreground">Attached {attachment.name}</span>
-        <IconButton label={`Remove the ${attachment.kind}`} icon={X} onclick={clearAttachment} />
-      </div>
-    {/if}
-    {#if failedAttach}<p class="mb-2 text-meta text-status-failed" role="alert">{failedAttach}</p>{/if}
+    {@render attached(true, "mb-2 flex items-center gap-2")}
     <fieldset disabled={!ready} class="flex min-w-0 items-end gap-1 sm:gap-2">
-      <input bind:this={photoInput} type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" id={`${idPrefix}-photo`} tabindex="-1" aria-label="Photo to send" onchange={(event) => pick("photo", event)} />
-      <input bind:this={fileInput} type="file" class="sr-only" id={`${idPrefix}-file`} tabindex="-1" aria-label="File to send" onchange={(event) => pick("file", event)} />
+      {@render pickers()}
       <IconButton label="Attach a photo" icon={ImagePlus} onclick={() => photoInput?.click()} variant="ghost" size="icon" />
       <IconButton label="Attach a file" icon={Paperclip} onclick={() => fileInput?.click()} variant="ghost" size="icon" />
       <label for={`${idPrefix}-draft`} class="sr-only">{side ? "Message to Dom in this side thread" : "Message to Dom"}</label>

@@ -24,9 +24,6 @@ PDF_MEMORY = 1024 * 1024 * 1024  # the child's address space, where the system e
 CSV_ROWS = 20_000
 EXTENSIONS = {"png": (".png",), "jpeg": (".jpg", ".jpeg"), "pdf": (".pdf",), "csv": (".csv",)}
 IMAGES = {"png": "PNG", "jpeg": "JPEG"}  # what a page may post
-UPLOAD_IMAGES = {**IMAGES, "webp": "WEBP"}  # what a viewer may upload
-FORMATS = UPLOAD_IMAGES
-UPLOAD_EXTENSIONS = {"png": ".png", "jpeg": ".jpg", "webp": ".webp", "pdf": ".pdf"}
 _STEM = re.compile(r"[^A-Za-z0-9 _-]+")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _FORMULA = re.compile(r"[=+@\t\r-]")  # a spreadsheet would run a cell that starts so
@@ -60,38 +57,36 @@ def sniff(data: bytes) -> str | None:
     return "csv" if text.strip() and not _CONTROL.search(text) else None
 
 
-def clean_image(data: bytes, kind: str, *, scale: bool = False) -> bytes:
+def clean_image(data: bytes, kind: str) -> bytes:
     """The image's pixels, upright, in a new file of the same format. Past MAX_SIDE a side, or more than MAX_RATIO
-    times as long as wide, it is refused, or with `scale` shrunk to MAX_SIDE. ValueError for anything else."""
+    times as long as wide, it is refused. ValueError for anything else."""
     try:
         with Image.open(io.BytesIO(data)) as image:
-            if image.format != FORMATS[kind]:
+            if image.format != IMAGES[kind]:
                 raise Refused("The image isn't what it looks like.")
             width, height = image.size  # read from the header, before any pixels are decoded
             if width <= 0 or height <= 0 or width * height > MAX_PIXELS:
                 raise Refused("The image is too large.")
-            if not scale and (width > MAX_SIDE or height > MAX_SIDE):
+            if width > MAX_SIDE or height > MAX_SIDE:
                 raise Refused(f"Images can be at most {MAX_SIDE} px a side.")
-            if not scale and max(width, height) > MAX_RATIO * min(width, height):
+            if max(width, height) > MAX_RATIO * min(width, height):
                 raise Refused(f"Images can be at most {MAX_RATIO} times as long as they are wide.")
             image.load()
             alpha = kind != "jpeg" and (image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info)
             upright = ImageOps.exif_transpose(image)  # a phone photo's orientation, before its EXIF goes
             pixels = upright.convert("RGBA" if alpha else "RGB")
-            if scale:
-                pixels.thumbnail((MAX_SIDE, MAX_SIDE))
     except Refused:
         raise
     except Exception as error:  # Pillow raises many kinds for a broken file; none of their words reach the viewer
         raise ValueError("The image couldn't be read.") from error
     pixels.info = {}  # nothing of the original's metadata goes into the new file
     out = io.BytesIO()
-    pixels.save(out, FORMATS[kind], **({"quality": 90} if kind != "png" else {}))
+    pixels.save(out, IMAGES[kind], **({"quality": 90} if kind != "png" else {}))
     return out.getvalue()
 
 
-def clean_pdf(data: bytes, *, text: bool = True) -> tuple[bytes, str]:
-    """A PDF rebuilt from its pages alone, and (with `text`) all its page text. Nothing else of the original goes
+def clean_pdf(data: bytes) -> tuple[bytes, str]:
+    """A PDF rebuilt from its pages alone, and all its page text. Nothing else of the original goes
     along: no document info or XMP, no embedded files, no forms, annotations or links, no document or page actions
     (JavaScript, OpenAction, AA). It is read in a child process with no secrets in its environment, killed after
     PDF_SECONDS: pypdf's text extraction can be made to run for hours by a few KB, and would hold Dom's own process.
@@ -99,7 +94,7 @@ def clean_pdf(data: bytes, *, text: bool = True) -> tuple[bytes, str]:
     root = str(Path(__file__).resolve().parents[2])
     code = f"import sys; sys.path.insert(0, {root!r}); from dom.plugins.page_media import _pdf_child; _pdf_child()"
     try:
-        done = subprocess.run([sys.executable, "-I", "-c", code, "text" if text else "plain", str(PDF_SECONDS)],
+        done = subprocess.run([sys.executable, "-I", "-c", code, str(PDF_SECONDS)],
                               input=data, capture_output=True, timeout=PDF_SECONDS, env={}, cwd="/")
     except subprocess.TimeoutExpired:
         raise ValueError("The PDF took too long to read.") from None
@@ -116,21 +111,21 @@ def _pdf_child() -> None:
     """The child's side of clean_pdf: the PDF on stdin; K, its size and bytes, then its text, or R and why not."""
     import resource
 
-    seconds = int(sys.argv[2])
+    seconds = int(sys.argv[1])
     for limit, value in ((resource.RLIMIT_CPU, seconds), (resource.RLIMIT_AS, PDF_MEMORY)):
         try:
             resource.setrlimit(limit, (value, value))
         except (ValueError, OSError):  # macOS doesn't enforce an address-space limit; the timeout still holds
             pass
     try:
-        clean, text = _rebuild_pdf(sys.stdin.buffer.read(), sys.argv[1] == "text")
+        clean, text = _rebuild_pdf(sys.stdin.buffer.read())
     except Refused as error:
         sys.stdout.buffer.write(b"R" + str(error).encode())
         return
     sys.stdout.buffer.write(b"K" + len(clean).to_bytes(8, "big") + clean + text.encode("utf-8", "replace"))
 
 
-def _rebuild_pdf(data: bytes, with_text: bool) -> tuple[bytes, str]:
+def _rebuild_pdf(data: bytes) -> tuple[bytes, str]:
     import logging
 
     from pypdf import PdfReader, PdfWriter
@@ -147,8 +142,7 @@ def _rebuild_pdf(data: bytes, with_text: bool) -> tuple[bytes, str]:
         for key in ("/Annots", "/AA", "/Metadata", "/PieceInfo"):  # off the source page, so add_page copies none of it
             if key in page:
                 del page[key]
-        if with_text:
-            text.append(page.extract_text() or "")
+        text.append(page.extract_text() or "")
         writer.add_page(page)
     writer.compress_identical_objects(remove_duplicates=False, remove_unreferenced=True)
     out = io.BytesIO()
@@ -199,17 +193,3 @@ def prepare_send(data: bytes, name: str) -> Media:
         return Media(kind, named, clean_image(data, kind), "")
     clean, text = clean_pdf(data) if kind == "pdf" else clean_csv(data)
     return Media(kind, named, clean, text)
-
-
-def prepare_upload(data: bytes) -> Media:
-    """A viewer's upload: JPEG, PNG or WebP (re-encoded without metadata, scaled down to MAX_SIDE) or a PDF (rebuilt
-    from its pages). ValueError otherwise. Its text is never kept: an upload goes only to the page, never to Dom, his
-    model or the plugin."""
-    kind = sniff(data)
-    if kind == "csv" or kind is None:
-        kind = "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None
-    if kind is None:
-        raise ValueError("Only JPEG, PNG or WebP images and PDFs can be uploaded.")
-    if kind == "pdf":
-        return Media(kind, "upload.pdf", clean_pdf(data, text=False)[0], "")  # its text is never used: not read
-    return Media(kind, "upload" + UPLOAD_EXTENSIONS[kind], clean_image(data, kind, scale=True), "")

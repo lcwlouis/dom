@@ -101,19 +101,20 @@
     editing = false;
   }
 
+  const form = () => ({
+    base_url: baseUrl.trim(),
+    model: model.trim() || "whisper-1",
+    language: language.trim(),
+    api_key_env: apiKeyEnv.trim(),
+  });
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!view || !changed) return;
     saving = true;
     clearTest();
     try {
-      const saved = await send<SttView>("/api/media/stt", {
-        revision,
-        base_url: baseUrl.trim(),
-        model: model.trim() || "whisper-1",
-        language: language.trim(),
-        api_key_env: apiKeyEnv.trim(),
-      });
+      const saved = await send<SttView>("/api/media/stt", { revision, ...form() });
       revision = saved.revision;
       sync(saved);
       editing = false;
@@ -132,12 +133,7 @@
     testing = true;
     testResult = null;
     try {
-      const answer = await send<TestResult>("/api/media/stt/test", {
-        base_url: baseUrl.trim(),
-        model: model.trim() || "whisper-1",
-        language: language.trim(),
-        api_key_env: apiKeyEnv.trim(),
-      }, { quiet: true, reads: true });
+      const answer = await send<TestResult>("/api/media/stt/test", form(), { quiet: true, reads: true });
       if (ticket !== testTicket) return;
       testResult = answer;
     } catch (error) {

@@ -13,19 +13,13 @@ from dom import effort, model_lists, room_style, think_more, turn_log
 from dom.jev import JevClient
 from dom.style import Share
 from dom.triage import Triage, triage_follow_up, triage_online
+from test_adaptive_effort import _jev_with
 
 QUICK = "quick answer"
 MORE = "one more thing I should have said"
 
 
 # --- Jev's choice (§3.6) ---------------------------------------------------------------------------------------------
-
-
-def _jev(answers, seen):
-    def respond(request):
-        seen.append(json.loads(request.content))
-        return httpx.Response(200, json={"answers": answers})
-    return respond
 
 
 @pytest.mark.parametrize(("answer", "thinks_more"), [
@@ -42,7 +36,7 @@ def _jev(answers, seen):
 async def test_the_fourth_choice_is_offered_only_with_think_more_on(answer, thinks_more):
     seen = []
     answers = {"effort": {"type": "choice", **answer}}
-    async with httpx.AsyncClient(transport=httpx.MockTransport(_jev(answers, seen))) as http:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_jev_with(answers, seen))) as http:
         jev = JevClient(http, "k", "~typesafe/jev-latest")
         verdict = await triage_online(jev, "card", "<w/>", think_more=True)
         off = await triage_online(jev, "card", "<w/>")
@@ -72,7 +66,7 @@ async def test_jev_gates_a_group_follow_up():
     unsure = {"follow_up": {"type": "choice", "choice": "adds", "confidence": 0.5}}
     results = []
     for answers in (adds, nothing, unsure, {}):
-        async with httpx.AsyncClient(transport=httpx.MockTransport(_jev(answers, seen))) as http:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_jev_with(answers, seen))) as http:
             results.append(await triage_follow_up(JevClient(http, "k", "~typesafe/jev-latest"), "card", "<w/>", [MORE]))
     assert results == [0.8, None, None, None]
     assert MORE in seen[0]["state"]
@@ -327,14 +321,6 @@ def test_at_most_four_runs_an_hour_in_a_chat():
     assert dispatch.spawned == 4
 
 
-# --- review fixes ----------------------------------------------------------------------------------------------------
-
-
-async def _owner_events(app):
-    from tghelpers import OWNER
-    return [row.text for row in await app.store.get_recent_chat_window(OWNER) if row.role == "event"]
-
-
 async def _chat_events(app, chat_id):
     return [row.text for row in await app.store.get_recent_chat_window(chat_id) if row.role == "event"]
 
@@ -342,12 +328,12 @@ async def _chat_events(app, chat_id):
 @pytest.mark.parametrize(("chat", "text"), [("owner", "hello"), ("friend", "hello"), ("group", "@dombot hello")])
 async def test_a_second_look_with_no_usable_answer_sends_nothing(make_app, chat, text):
     from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
-    from tghelpers import GROUP
+    from tghelpers import GROUP, OWNER
 
     app, sent, _, deep, traces, _ = await _run(make_app, chat=chat, text=text, second=PROSE)
     assert deep and sent == [QUICK]  # never "Sorry, I couldn't put a reply together"
     assert NO_ANSWER_NOTICE not in sent and FRIEND_NO_ANSWER_LINE not in sent
-    assert not any("no usable final answer" in event for event in await _owner_events(app))
+    assert not any("no usable final answer" in event for event in await _chat_events(app, OWNER))
     assert GROUP not in app.dispatch._group_no_answer_at and await app.store.get_group_no_answer_at(GROUP) is None
     assert _think_trace(traces)[0].outcome == "Nothing to add"
 

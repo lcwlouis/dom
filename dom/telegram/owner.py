@@ -146,20 +146,19 @@ def _table(header: list[str], rows: list[list[str]]) -> list[str]:
     return [_row(header), "|" + "---|" * len(header), *map(_row, rows)]
 
 
-async def send_view(bot, chat_id: int, view: View, *, sleep=None):
+async def send_view(bot, chat_id: int, view: View, *, sleep):
     """Send `view` as a rich message; if Telegram refuses rich messages, send its plain text with the same keyboard.
     Returns the sent message."""
-    kw = {"sleep": sleep} if sleep is not None else {}
     try:
         return await retry_telegram(
             lambda: bot.send_rich_message(
                 chat_id=chat_id, rich_message=InputRichMessage(markdown=view.markdown), reply_markup=view.markup,
             ),
-            **kw,
+            sleep=sleep,
         )
     except TelegramBadRequest as error:
         log.warning("rich message refused, sending plain text instead: %s", error)
-        return await send_text(bot, chat_id, view.plain, reply_markup=view.markup, literal=True, **kw)
+        return await send_text(bot, chat_id, view.plain, reply_markup=view.markup, literal=True, sleep=sleep)
 
 
 async def show_view(app: App, chat_id: int, view: View) -> None:
@@ -170,11 +169,10 @@ async def show_view(app: App, chat_id: int, view: View) -> None:
     await record_command_reply_if_active(app.bot, chat_id, view.plain)
 
 
-async def delete_message(bot, chat_id: int, message_id: int, *, sleep=None) -> None:
+async def delete_message(bot, chat_id: int, message_id: int, *, sleep) -> None:
     """Remove an old owner message. Rich messages cannot be edited in place, so a change means delete and send anew."""
-    kw = {"sleep": sleep} if sleep is not None else {}
     try:
-        await retry_telegram(lambda: bot.delete_message(chat_id, message_id), **kw)
+        await retry_telegram(lambda: bot.delete_message(chat_id, message_id), sleep=sleep)
     except TelegramBadRequest:  # already deleted by the owner
         log.info("the message was already gone")
 
@@ -567,11 +565,10 @@ async def show_own_work(app: App) -> None:
                     text=f"Delete {number}",
                     callback_data=f"own:del:{row['public_id']}:{stamp_token(row['announced_at'])}",
                 )])
-        if buttons:
-            buttons.append([CLOSE_BUTTON])
+        buttons.append([CLOSE_BUTTON])
         await _send(
             app, "\n\n".join(lines), literal=True,
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
         )
 
 
@@ -733,15 +730,19 @@ async def delete_skill(app: App, name: str, expected_hash: str) -> tuple[bool, s
         return False, STALE_MESSAGE
     public = app.home.scoped(allow_private=False)
 
+    def _check() -> tuple[object, str]:
+        """The skill's folder and live hash while it is still the version the owner saw. The caller holds SKILL_LOCK."""
+        folder = public._regular_path(f"skills/{name}")
+        if not folder.exists() or not folder.is_dir():
+            raise FileNotFoundError(f"Skill {name} not found.")
+        live = skills.skill_hash(public, name)
+        if not hash_matches(live, expected_hash):
+            raise _StaleSkill
+        return folder, live
+
     def inspect() -> tuple[object, str]:
         with skills.SKILL_LOCK:
-            folder = public._regular_path(f"skills/{name}")
-            if not folder.exists() or not folder.is_dir():
-                raise FileNotFoundError(f"Skill {name} not found.")
-            live = skills.skill_hash(public, name)
-            if not hash_matches(live, expected_hash):
-                raise _StaleSkill
-            return folder, live
+            return _check()
 
     try:
         folder, live_hash = await asyncio.to_thread(inspect)
@@ -772,12 +773,7 @@ async def delete_skill(app: App, name: str, expected_hash: str) -> tuple[bool, s
     def prepare() -> None:
         # Runs inside store._tx() (lock order: store._lock -> SKILL_LOCK, matching decide_proposal).
         with skills.SKILL_LOCK:
-            current_folder = public._regular_path(f"skills/{name}")
-            if not current_folder.exists() or not current_folder.is_dir():
-                raise FileNotFoundError(f"Skill {name} not found.")
-            live = skills.skill_hash(public, name)
-            if not hash_matches(live, expected_hash):
-                raise _StaleSkill
+            _check()
             archive.move_in()
 
     def rollback_files() -> None:
@@ -992,11 +988,10 @@ async def show_plugins(app: App) -> None:
                 text=f"Delete {name}", callback_data=f"plugin:del:{name}:{row['hash'][:16]}",
             ))
             buttons.append(row_buttons)
-        if buttons:
-            buttons.append([CLOSE_BUTTON])
+        buttons.append([CLOSE_BUTTON])
         await _send(
             app, "\n".join(lines),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
         )
 
 
@@ -1430,17 +1425,15 @@ def watch_update(app: App) -> None:
 
     async def send(text: str) -> None:
         state = release.read_state(app.home.root)
-        if state and state.get("ok") is True and isinstance(state.get("tag"), str):
-            tag = state["tag"]
-            section = release.installed_notes(tag)
-            await app.store.record_owner_event_once(f"release-notes:{tag}", section)
+        ok = bool(state and state.get("ok") is True)
+        tag = state.get("tag") if ok else None
+        if isinstance(tag, str):
+            await app.store.record_owner_event_once(f"release-notes:{tag}", release.installed_notes(tag))
+            title = f"Updated to {tag}"
         else:
             await record_event(app, text[:250])
-        ok = bool(state and state.get("ok") is True)
-        await send_notice(
-            app, app.owner_id, f"Updated to {state['tag']}" if ok and isinstance(state.get("tag"), str) else
-            ("Update finished" if ok else "Update failed"), sentences(text),
-        )
+            title = "Update finished" if ok else "Update failed"
+        await send_notice(app, app.owner_id, title, sentences(text))
 
     task = asyncio.create_task(release.deliver_result(app.home.root, send, sleep=asyncio.sleep))
     _update_reports.add(task)

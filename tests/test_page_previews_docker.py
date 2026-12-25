@@ -124,11 +124,10 @@ NS = " ".join(f'xmlns:{key}="{value}"' for key, value in {
 
 def open_document(kind: str, body: str, *, scripts: str = "", extra: dict | None = None) -> bytes:
     mime = f"application/vnd.oasis.opendocument.{kind}"
-    holder = "text" if kind == "text" else "spreadsheet"
     parts = {
         "mimetype": mime,
         "content.xml": f'<?xml version="1.0"?><office:document-content {NS} office:version="1.2">{scripts}'
-                       f"<office:body><office:{holder}>{body}</office:{holder}></office:body></office:document-content>",
+                       f"<office:body><office:{kind}>{body}</office:{kind}></office:body></office:document-content>",
         **(extra or {}),
     }
     entries = "".join(f'<manifest:file-entry manifest:full-path="{name}" manifest:media-type="text/xml"/>'

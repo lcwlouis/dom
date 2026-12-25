@@ -131,7 +131,6 @@ async def test_the_dashboard_switch_and_schedule_apply_live(make_app, browser):
     app = make_app()
     (app.home.root / "config.toml").write_text('owner_id = 111\n[models.chat]\nbase_url = "https://llm.test/v1"\nmodel = "m"\n')
     async with browser(app) as client:
-        headers = {"Origin": "https://dom.test"}
         from test_web_auth import ORIGIN
 
         headers = {"Origin": ORIGIN}
@@ -489,7 +488,8 @@ async def test_the_calendar_is_included_only_while_calendar_read_is_on(make_app,
     await app.assistant.tick(app.dispatch.now())  # no reminders, but a calendar entry is worth a message
     assert "Dentist" in plan_request(app)
 
-    off = await ready(make_app, PLAN)
+    off = await ready(make_app, PLAN)  # shares the home with `app`: drop its claim so the tick is not skipped as sent
+    await off.store.kv_delete("assistant:morning:2026-01-01")
     available_off = {"calendar_read": False}
 
     async def switched_off(name):
@@ -578,7 +578,6 @@ async def test_a_friend_or_group_prompt_never_carries_assistant_content(make_app
         await app.store.set_chat_auth_status(chat_id, "approved")
         await app.dispatch.presence.go_online(chat_id, parse_habits(""))
         await handlers.handle_message(app, tg(chat_id, sender, "hi dom", msg_id=40 + abs(chat_id) % 7))
-    from tghelpers import drain_dispatch
 
     await drain_dispatch(app.dispatch)
     for request in app.script.requests:
@@ -680,7 +679,7 @@ async def test_a_reply_in_another_chat_never_marks_anything(make_app):
 
 async def test_a_real_owner_turn_marks_what_its_delivered_reply_raised(make_app):
     from dom.telegram import handlers
-    from tghelpers import drain_dispatch, tg
+    from tghelpers import tg
 
     raised = json.dumps({"no_response": False, "react": None, "bubbles": [{"text": "psst, soon thing is due later"}]})
     app = await ready(make_app, raised)
@@ -701,7 +700,7 @@ async def test_the_follow_through_block_is_off_with_the_mode(make_app):
 
 async def test_the_block_reaches_the_owner_dm_turn_after_the_window(make_app):
     from dom.telegram import handlers
-    from tghelpers import FINAL, drain_dispatch, tg
+    from tghelpers import FINAL, tg
 
     app = await ready(make_app, FINAL)
     await remind(app, "Soon thing", hours=5)
@@ -799,11 +798,9 @@ async def test_a_spring_forward_morning_counts_its_window_in_real_time(make_app)
     assert len(sent(app)) == 1
 
     late = await london(make_app, at=datetime(2026, 3, 29, 4, 35, tzinfo=timezone.utc), morning="01:30")
-    late.dispatch.now.at = datetime(2026, 3, 29, 4, 35, tzinfo=timezone.utc)
     await late.store.kv_delete("assistant:morning:2026-03-29")
-    before = len(sent(late))
     await late.assistant.tick(late.dispatch.now())
-    assert len(sent(late)) == before and (await last(late))["state"] == "late"
+    assert sent(late) == [] and (await last(late))["state"] == "late"
 
 
 async def test_a_fall_back_morning_uses_the_first_01_30_and_sends_once(make_app):
@@ -817,9 +814,8 @@ async def test_a_fall_back_morning_uses_the_first_01_30_and_sends_once(make_app)
 
     late = await london(make_app, at=datetime(2026, 10, 25, 3, 35, tzinfo=timezone.utc), morning="01:30")
     await late.store.kv_delete("assistant:morning:2026-10-25")
-    before = len(sent(late))
     await late.assistant.tick(late.dispatch.now())  # 3h05 after the first 01:30; by the wall it would be only 2h05
-    assert len(sent(late)) == before and (await last(late))["state"] == "late"
+    assert sent(late) == [] and (await last(late))["state"] == "late"
 
 
 async def test_a_late_wrap_up_covers_the_day_it_was_claimed_for(make_app, monkeypatch):
@@ -1019,7 +1015,7 @@ async def test_a_plan_and_an_owner_turn_never_compose_at_once(make_app):
     import asyncio
 
     from dom.telegram import handlers
-    from tghelpers import drain_dispatch, tg
+    from tghelpers import tg
 
     reply = json.dumps({"no_response": False, "react": None, "bubbles": [{"text": "hey, here"}]})
     app = await ready(make_app, PLAN, reply, PLAN)

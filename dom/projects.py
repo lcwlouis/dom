@@ -440,31 +440,24 @@ def scratch(home: Path) -> Path:
 def _move(home: Path, source: tuple[str, ...], target: tuple[str, ...], name: str) -> None:
     """Rename `name` from one folder of the projects folder to another, by directory descriptors (no link followed,
     no name replaced)."""
-    root = os.open(projects_dir(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    opened = []
+    src = _open_dir(home, source)
     try:
-        def walk(parts: tuple[str, ...]) -> int:
-            fd = root
-            for part in parts:
-                fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                opened.append(fd)
-            return fd
-
-        src, dst = walk(source), walk(target)
-        info = os.stat(name, dir_fd=src, follow_symlinks=False)
-        if not stat.S_ISDIR(info.st_mode):
-            raise ProjectError(f"project {name} is not a folder")
+        dst = _open_dir(home, target)
         try:
-            os.stat(name, dir_fd=dst, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise ProjectError(f"project {name} could not be moved: something is already there")
-        os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)
+            info = os.stat(name, dir_fd=src, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                raise ProjectError(f"project {name} is not a folder")
+            try:
+                os.stat(name, dir_fd=dst, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise ProjectError(f"project {name} could not be moved: something is already there")
+            os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)
+        finally:
+            os.close(dst)
     finally:
-        for fd in reversed(opened):
-            os.close(fd)
-        os.close(root)
+        os.close(src)
 
 
 def _open_dir(home: Path, parts: tuple[str, ...]) -> int:

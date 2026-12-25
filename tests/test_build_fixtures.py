@@ -29,7 +29,7 @@ from dom.desktop.worker import DesktopWorker
 from dom.plugins import built
 from dom.plugins.manifest import validate_plugin
 from dom.plugins.runner import exchange
-from test_desktop_worker import Model, adopt, call, task_row
+from test_desktop_worker import Model, Sandbox, adopt, call, task_row
 from tghelpers import OWNER
 
 FIXTURES = Path(__file__).parent / "fixtures" / "builds"
@@ -162,7 +162,7 @@ class LocalPlugins:
             return exchange(process, line, snapshot.manifest.timeout_seconds, structured=structured, **options)
 
 
-class LocalBox:
+class LocalBox(Sandbox):
     """A desktop sandbox whose shell and Python run here, with the projects folder at `projects_mount`."""
 
     projects_mounted = True
@@ -173,7 +173,6 @@ class LocalBox:
     def __init__(self, mount: Path):
         self.projects_mount = str(mount)
         self.visited: list[str] = []
-        self.uploaded: dict[str, bytes] = {}
         self.url = None
         self.stops = 0
         self.helper_runs = 0
@@ -228,15 +227,6 @@ class LocalBox:
         self.state = "ready"
         return self
 
-    def in_use(self):
-        return nullcontext()
-
-    def touch(self):
-        pass
-
-    def redact(self, text):
-        return text
-
     async def run_python(self, code):
         def run():
             done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=110)
@@ -267,7 +257,6 @@ class LocalBox:
         return {}
 
     async def upload_file(self, path, data):
-        self.uploaded[path] = data
         return {}
 
     async def navigate(self, url):

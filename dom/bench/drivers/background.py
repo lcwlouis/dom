@@ -31,7 +31,7 @@ from pathlib import Path
 from time import monotonic
 
 from dom import journal_archive, news, reflection, selftest
-from dom.bench.drivers import register_driver
+from dom.bench.drivers import register_driver, seed_entry
 from dom.bench.stubs import StubJev, stub_search
 from dom.mind import CODE_ASK
 from dom.memory import db
@@ -115,21 +115,18 @@ async def report(world) -> None:
     await app.dispatch.report_desktop_task(row)
 
 
-async def _journal(world) -> dict:
-    before = _note_lines(world.app.home.root)
-    await reflection.run(world.app)
-    return _added(world, before)
-
-
-async def _archive(world) -> dict:
-    before = _note_lines(world.app.home.root)
-    await journal_archive.run(world.app)
-    return _added(world, before)
+def _filing(job):
+    """An entry that runs `job` and answers with the note lines it added."""
+    async def entry(world) -> dict:
+        before = _note_lines(world.app.home.root)
+        await job(world.app)
+        return _added(world, before)
+    return entry
 
 
 @register_driver("reflection")
 async def reflect(world) -> dict:
-    return await _entry(world, {"journal": _journal, "archive": _archive})
+    return await seed_entry(world, {"journal": _filing(reflection.run), "archive": _filing(journal_archive.run)})(world)
 
 
 async def _noticings(world) -> dict:
@@ -166,7 +163,7 @@ async def _reword(world) -> dict:
 
 @register_driver("night")
 async def night(world) -> dict:
-    return await _entry(world, {"noticings": _noticings, "plan": _plan, "news": _news, "reword": _reword})
+    return await seed_entry(world, {"noticings": _noticings, "plan": _plan, "news": _news, "reword": _reword})(world)
 
 
 @register_driver("soul_chat")
@@ -200,11 +197,4 @@ async def _draft_skill(world) -> dict:
 
 @register_driver("draft")
 async def draft(world) -> dict:
-    return await _entry(world, {"job": _draft_job, "skill": _draft_skill})
-
-
-async def _entry(world, entries: dict) -> dict:
-    entry = entries.get(world.case.seed.get("entry"))
-    if entry is None:
-        raise ValueError(f"{world.case.id}: seed.entry is one of {', '.join(entries)}")
-    return await entry(world)
+    return await seed_entry(world, {"job": _draft_job, "skill": _draft_skill})(world)

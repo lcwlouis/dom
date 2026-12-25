@@ -270,9 +270,6 @@ async def test_positive_int_and_store_methods_reject_booleans(tmp_path):
         task_id = await store.enqueue_desktop_task(OWNER, "Bool check")
         assert task_id is not None
 
-        for flag in (True, False):
-            with pytest.raises(ValueError, match="invalid inspect_events task_id"):
-                inspect_events._require_positive_int(flag, "task_id")
         with pytest.raises(ValueError, match="invalid inspect_events task_id"):
             await inspect_events.record(
                 store, chat_id=OWNER, task_id=True, attempt=1,
@@ -309,6 +306,23 @@ async def test_bump_desktop_task_attempt_helper(tmp_path):
         store.close()
 
 
+def stub_build(monkeypatch, worker, project):
+    """Give the worker's build lifecycle a fixed build that opens, returns and closes without doing anything."""
+
+    async def open_build(*args):
+        return project
+
+    async def close_build(*args):
+        return ()
+
+    async def return_build(*args):
+        pass
+
+    monkeypatch.setattr(worker, "_open_build", open_build)
+    monkeypatch.setattr(worker, "_close_build", close_build)
+    monkeypatch.setattr(worker, "_return_build", return_build)
+
+
 @pytest.mark.parametrize(("exit_code", "outcome"), [(0, "ok"), (1, "failed")])
 async def test_worker_test_result_changes_inspection_summary(make_app, monkeypatch, exit_code, outcome):
     import asyncio
@@ -330,21 +344,10 @@ async def test_worker_test_result_changes_inspection_summary(make_app, monkeypat
     )
     project = build.Build("owner", "fixture", "build_test", projects.Manifest("fixture", "synthetic", test="synthetic tests"), "public")
 
-    async def open_build(*args):
-        return project
-
-    async def close_build(*args):
-        return ()
-
-    async def return_build(*args):
-        pass
-
     async def helper(*args):
         return {"exit": exit_code, "timed_out": False, "seconds": 0, "tail": "raw test output marker"}
 
-    monkeypatch.setattr(worker, "_open_build", open_build)
-    monkeypatch.setattr(worker, "_close_build", close_build)
-    monkeypatch.setattr(worker, "_return_build", return_build)
+    stub_build(monkeypatch, worker, project)
     monkeypatch.setattr(build, "helper", helper)
 
     task_id = await worker.enqueue(OWNER, "Build the fixture")
@@ -375,21 +378,10 @@ async def test_build_fix_round_records_new_attempt_and_preserves_old_checks(make
     project = build.Build("owner", "fixture", "build_test", projects.Manifest("fixture", "synthetic", test="synthetic tests"), "public")
     exits = iter((1, 0))
 
-    async def open_build(*args):
-        return project
-
-    async def close_build(*args):
-        return ()
-
-    async def return_build(*args):
-        pass
-
     async def helper(*args):
         return {"exit": next(exits), "timed_out": False, "seconds": 0, "tail": "raw test output marker"}
 
-    monkeypatch.setattr(worker, "_open_build", open_build)
-    monkeypatch.setattr(worker, "_close_build", close_build)
-    monkeypatch.setattr(worker, "_return_build", return_build)
+    stub_build(monkeypatch, worker, project)
     monkeypatch.setattr(build, "helper", helper)
 
     task_id = await worker.enqueue(OWNER, "Build the fixture")
@@ -446,12 +438,6 @@ async def test_headless_build_records_worker_observations_without_browser_tools(
         limits={"minutes": 1, "steps": 5}, policy=settings.policy(),
     )
 
-    async def open_build(*args):
-        return project
-
-    async def close_build(*args):
-        return ()
-
     async def no_op(*args, **kwargs):
         pass
 
@@ -464,9 +450,7 @@ async def test_headless_build_records_worker_observations_without_browser_tools(
     async def network(*args, **kwargs):
         return {}
 
-    monkeypatch.setattr(worker, "_open_build", open_build)
-    monkeypatch.setattr(worker, "_close_build", close_build)
-    monkeypatch.setattr(worker, "_return_build", no_op)
+    stub_build(monkeypatch, worker, project)
     monkeypatch.setattr(subscription, "open_sandbox", no_op)
     monkeypatch.setattr(subscription, "launch", lambda *args: ())
     monkeypatch.setattr(subscription, "drive", drive)

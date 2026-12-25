@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -98,7 +98,6 @@ class DeletionArchive:
     event_at: str
     rows: dict[str, Any]
     sources: list[Path]
-    _moved: list[tuple[Path, Path]] = field(default_factory=list)
 
     def _manifest_payload(self) -> dict[str, Any]:
         return {
@@ -133,29 +132,22 @@ class DeletionArchive:
                     continue
                 if src.is_symlink():
                     raise ValueError(f"Refusing to archive symlink: {src.name}")
-                dst = files_dir / str(idx)
-                os.replace(src, dst)
-                self._moved.append((src, dst))
+                os.replace(src, files_dir / str(idx))
         except BaseException:
-            self._restore_moved()
+            self._restore()
             raise
 
-    def _restore_moved(self) -> None:
-        for src, dst in reversed(self._moved):
-            if dst.exists() and not src.exists():
-                src.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(dst, src)
-        self._moved.clear()
-
-    def rollback(self) -> None:
-        """Move any archived files back to their original paths and remove this pending archive."""
-        self._restore_moved()
-        # Also restore anything recorded in sources that ended up on disk (e.g. if called twice).
-        for idx, src in enumerate(self.sources):
+    def _restore(self) -> None:
+        """Move every archived file whose source path is empty back there."""
+        for idx, src in reversed(list(enumerate(self.sources))):
             dst = self.folder / "files" / str(idx)
             if dst.exists() and not src.exists():
                 src.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(dst, src)
+
+    def rollback(self) -> None:
+        """Move any archived files back to their original paths and remove this pending archive."""
+        self._restore()  # it raises before anything is removed, so a file that can't go back stays archived
         shutil.rmtree(self.folder, ignore_errors=True)
 
     def commit(self) -> None:
@@ -196,25 +188,32 @@ def stage_deletion(
     return archive
 
 
+def _manifest(folder: Path) -> dict | None:
+    """A deletion folder's manifest, or None when it is missing, unreadable or not an object."""
+    path = folder / MANIFEST_FILE
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _archive_time(folder: Path) -> datetime:
-    manifest_path = folder / MANIFEST_FILE
-    if manifest_path.is_file():
+    data = _manifest(folder)
+    if data is not None and isinstance(data.get("deleted_at"), str):
         try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and isinstance(data.get("deleted_at"), str):
-                dt = datetime.fromisoformat(data["deleted_at"])
-                return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-        except (OSError, ValueError):
+            dt = datetime.fromisoformat(data["deleted_at"])
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
             pass
     return datetime.fromtimestamp(folder.stat().st_mtime, tz=timezone.utc)
 
 
 def _read_state(folder: Path) -> str:
-    state_path = folder / STATE_FILE
-    if not state_path.is_file():
-        return ""
     try:
-        return state_path.read_text(encoding="utf-8").strip()
+        return (folder / STATE_FILE).read_text(encoding="utf-8").strip()
     except OSError:
         return ""
 
@@ -260,15 +259,7 @@ async def recover_deletions(home: Path, store: Store, *, now: datetime | None = 
                 continue
             if _read_state(folder) == "committed":
                 continue
-            manifest_path = folder / MANIFEST_FILE
-            manifest = None
-            if manifest_path.is_file():
-                try:
-                    loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        manifest = loaded
-                except (OSError, ValueError):
-                    manifest = None
+            manifest = _manifest(folder)
             if manifest is None:
                 files_dir = folder / "files"
                 if not files_dir.exists() or not any(files_dir.iterdir()):

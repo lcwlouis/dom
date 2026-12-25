@@ -520,7 +520,11 @@ async def test_path_cannot_override_a_bound_edit_or_bypass_a_stale_refusal(make_
 
 
 @pytest.mark.parametrize("request_text", ["What's in notes.md?", "Show me notes.md, don't edit it.",
-                                          "Summarise notes.md without changing anything."])
+                                          "Summarise notes.md without changing anything.",
+                                          "In notes.md, tell me what would happen if you change Saturday to gallery.",
+                                          "Would it be better to edit notes.md to say museum?",
+                                          "If it rains, change notes.md to say museum.",
+                                          "Does notes.md say 'change Saturday to gallery'?"])
 async def test_read_only_filename_is_not_an_edit_request(make_app, request_text):
     app, tree = await started(make_app)
     model = Model(do(READ), content_only(), content_only(path="notes.md"), reply(said("it's a trip plan.")))
@@ -651,19 +655,6 @@ async def test_copy_never_replaces_a_new_destination_arriving_while_staging(make
     await ask(app, model, "Read notes.md and save it as copy.md")
     assert on_disk(tree, "copy.md") == "another version" and on_disk(tree) == BEFORE
     assert tool_result(model.requests[2]).startswith("error:") and not leftovers(tree)
-
-
-@pytest.mark.parametrize("text", [
-    "In notes.md, tell me what would happen if you change Saturday to gallery.",
-    "Would it be better to edit notes.md to say museum?",
-    "If it rains, change notes.md to say museum.",
-    "Does notes.md say 'change Saturday to gallery'?",
-])
-async def test_hypothetical_or_quoted_changes_are_read_only(make_app, text):
-    app, tree = await started(make_app)
-    model = Model(do(READ), content_only(), reply(said("please clarify.")))
-    await ask(app, model, text)
-    assert on_disk(tree) == BEFORE and not offered(model.requests[1])
 
 
 @pytest.mark.parametrize("reason", ["exists", "new_collision", "withdrawn", "duplicate_name", "staged", "size", "quota"])

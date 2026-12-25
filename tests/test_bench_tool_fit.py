@@ -1,7 +1,7 @@
 """The `tool_fit` driver and the `tools.fit.<name>` cases (spec §3.4, §6.1): one case per `tool_fit.toml` entry; the
 patched `enabled_tools` puts a tool the world does not offer into the capability sheet's tools line and its schema into
 the request; the canned result replaces the real handler; a tool family (a plugin's tool, whose name the code computes)
-is observed by the names its builder returned; and no exemption waits on this task any more. Each fit case's own
+is observed by the names its builder returned. Each fit case's own
 controls (its reference passes `tool_args`, its known-bad answer does not) run with the tools section
 (tests/test_bench_cases_tools.py)."""
 
@@ -116,10 +116,6 @@ def test_a_tool_family_is_observed_by_the_names_its_builder_returned():
     assert family not in coverage.observed(captured)  # nothing recorded: a family has no name to match
 
 
-def test_no_exemption_waits_on_this_task():
-    assert not [each for each, reason in coverage.load_exemptions().items() if reason.endswith("task A4")]
-
-
 # ---- follow-up ids: the Google fakes issue ids and hold a follow-up to them ---------------------------------------
 
 
@@ -176,12 +172,10 @@ def _replies(second: dict | None) -> list[Reply]:
 
 async def test_a_bogus_gmail_follow_up_after_a_valid_call_fails_the_case(tmp_path, bench_template):
     case = case_by_id("tools.fit.gmail")
-    result = canned(case.seed["fit"])
     bogus = {"tool_calls": [{"name": "gmail", "arguments": {"action": "read", "message_id": "Staff meeting moved to Thursday 16:00"}}]}
     scores = await scored(case, scripted_settings(tmp_path, bench_template, replies=_replies(bogus)))
     assert "fit-ids-issued: message_id was not issued by an earlier result" in failures(scores)
     assert "fit-result-read: refused" in failures(scores)
-    assert result  # the canned search still issued an id the model ignored
 
 
 async def test_a_legitimate_gmail_follow_up_passes_and_a_repeat_costs(tmp_path, bench_template):

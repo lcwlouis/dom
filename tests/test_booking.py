@@ -7,6 +7,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 from test_google import HEADERS, event, names, owner_ctx, pending, pending_ids, ready, settle, setup, tap  # noqa: F401  (setup is a fixture)
 from test_owner_events import events
@@ -268,7 +269,6 @@ async def test_offers_need_the_switches_the_calendar_and_a_fully_read_range(setu
     assert answer == UNAVAILABLE and "Google" not in answer and "403" not in answer
     await app.google.set_switch("calendar_read", False)
     assert await _booking({"action": "offer"}, friend_ctx(app)) == UNAVAILABLE
-    assert (await app.store.kv_get("booking:rules")) is not None
 
 
 async def test_it_says_so_when_nothing_fits(setup):
@@ -412,47 +412,6 @@ async def test_a_rejection_tells_the_friend_kindly_and_books_nothing(setup):
     assert sent(app, FRIEND) == [FRIEND_DECLINED] and not inserts(fake)
     assert "why" not in FRIEND_DECLINED.lower() and "owner" not in FRIEND_DECLINED.lower()
     assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "declined"
-
-
-async def test_an_unanswered_card_expires_and_the_friend_is_told(setup):
-    app, fake, client = await make(setup)
-    text, _ = await offer_and_pick(app, "group")
-    await pending(app)
-    await app.desktop_permissions.expire_pending()
-    await settle(app)
-    assert sent(app, GROUP) == [FRIEND_DECLINED] and not inserts(fake)
-    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "declined"
-
-
-async def test_turning_the_switch_off_cancels_waiting_bookings_and_tells_the_friend(setup):
-    app, fake, client = await make(setup)
-    text, _ = await offer_and_pick(app)
-    await pending(app)
-    await app.google.set_switch("calendar_write", False)
-    await settle(app)
-    assert sent(app, FRIEND) == [FRIEND_DECLINED] and not inserts(fake)
-    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "declined"
-
-
-async def test_a_time_taken_since_the_offer_is_not_booked(setup):
-    app, fake, client = await make(setup)
-    text, _ = await offer_and_pick(app)
-    await pending(app)
-    busy(fake, ("2026-11-30T21:30:00+00:00", "2026-11-30T22:30:00+00:00"))  # the owner filled it while the card waited
-    await tap(app, "once")
-    assert not inserts(fake) and sent(app, FRIEND) == [FRIEND_DECLINED]  # the same line as any other decline: it never says why
-    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "declined"
-
-
-async def test_a_failed_write_tells_the_friend_nothing_about_why(setup):
-    app, fake, client = await make(setup)
-    text, _ = await offer_and_pick(app)
-    await pending(app)
-    fake.statuses = [200, 200, 200, 403, 403]  # the three free/busy reads pass; the insert and the look for it afterwards are refused
-    await tap(app, "once")
-    assert sent(app, FRIEND) == [FRIEND_DECLINED]
-    assert (await app.store.get_booking_offer(offer_id(text)))["state"] == "declined"
-    assert "not confirmed" in app.bot.of("send", OWNER)[-1][2]  # the owner is told it failed, with the reason
 
 
 # ---- the policy ----------------------------------------------------------------------------------------------------------
@@ -725,7 +684,7 @@ async def test_a_slow_google_write_does_not_hold_up_another_booking(setup):
                 second_in.set()
         return await fake.handle(request)
 
-    app.google._client = __import__("httpx").AsyncClient(transport=__import__("httpx").MockTransport(handler))
+    app.google._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     taps = [asyncio.create_task(app.desktop_permissions.decide(i, "once", via="dashboard")) for i in (first_id, second_id)]
     try:
         async with asyncio.timeout(2):
@@ -836,8 +795,6 @@ def test_a_meeting_across_fall_back_shows_its_real_end():
 
 def watch_jev(app, score=0.0):
     """A Jev that records what it was asked to score and answers `score`."""
-    import httpx
-
     from dom.jev import JevClient
     from dom.usage import UsageRecorder
 

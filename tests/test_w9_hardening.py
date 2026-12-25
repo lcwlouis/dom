@@ -6,7 +6,6 @@ import asyncio
 import json
 import re
 import sqlite3
-from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,7 +15,6 @@ from pydantic import ValidationError
 
 from dom.config import StudioFallback, load_config, validate_config
 from dom.home import init_home
-from dom.llm import ChatClient
 from dom.store import Store
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, TARGET_VERSION, _split_statements, migrate_database
 from dom.studio.cloud import VIDEO_JOB, CloudStudio
@@ -25,6 +23,16 @@ from dom.web.studio_settings import SHARED_KEY, probe
 from test_web_auth import ORIGIN
 
 JSON = {"Origin": ORIGIN, "Content-Type": "application/json"}
+VIDEO_PROVIDER = StudioFallback(
+    provider="openrouter_video", model="heygen/heygen-avatar-6-turbo",
+    api_key_env="OPENROUTER_MEDIA_API_KEY", data_policy="no_training",
+)
+VIDEO_ENTRY = {
+    "avatar": "heygen/heygen-avatar-6-turbo",
+    "inputs": ["image", "audio"],
+    "supported_resolutions": ["480p"],
+    "pricing_skus": {"per_second_usd": 0.2},
+}
 
 
 # ---- 4a. Media key whose VALUE equals a chat key's value ----------------------------
@@ -106,16 +114,6 @@ async def test_concurrent_video_submits_reserve_estimate_under_lock(tmp_path):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         cloud = CloudStudio(http, usage)
-        provider = StudioFallback(
-            provider="openrouter_video", model="heygen/heygen-avatar-6-turbo",
-            api_key_env="OPENROUTER_MEDIA_API_KEY", data_policy="no_training",
-        )
-        entry = {
-            "avatar": "heygen/heygen-avatar-6-turbo",
-            "inputs": ["image", "audio"],
-            "supported_resolutions": ["480p"],
-            "pricing_skus": {"per_second_usd": 0.2},
-        }
         plan = {"resolution": "480p"}
         cap = 0.8
 
@@ -125,7 +123,7 @@ async def test_concurrent_video_submits_reserve_estimate_under_lock(tmp_path):
 
         async def run_one():
             try:
-                return await cloud._video(provider, 2, allowed, "media-key", entry, plan, b"wav", 3.0, [])
+                return await cloud._video(VIDEO_PROVIDER, 2, allowed, "media-key", VIDEO_ENTRY, plan, b"wav", 3.0, [])
             except Exception as exc:
                 return exc
 
@@ -154,19 +152,9 @@ async def test_failed_video_submit_releases_reserved_estimate(tmp_path):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         cloud = CloudStudio(http, usage)
-        provider = StudioFallback(
-            provider="openrouter_video", model="heygen/heygen-avatar-6-turbo",
-            api_key_env="OPENROUTER_MEDIA_API_KEY", data_policy="no_training",
-        )
-        entry = {
-            "avatar": "heygen/heygen-avatar-6-turbo",
-            "inputs": ["image", "audio"],
-            "supported_resolutions": ["480p"],
-            "pricing_skus": {"per_second_usd": 0.2},
-        }
         with pytest.raises(httpx.HTTPStatusError):
             await cloud._video(
-                provider, 2, lambda: asyncio.sleep(0, result=True), "media-key", entry, {"resolution": "480p"}, b"wav", 3.0, [],
+                VIDEO_PROVIDER, 2, lambda: asyncio.sleep(0, result=True), "media-key", VIDEO_ENTRY, {"resolution": "480p"}, b"wav", 3.0, [],
             )
         _, spent = await usage.today(usage.now().tzinfo)
         assert spent == 0.0

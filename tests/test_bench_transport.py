@@ -5,28 +5,18 @@ scripted replies, and notes which Dom function made each call. Offline: the "liv
 import asyncio
 import inspect
 import json
-from dataclasses import dataclass
 
 import httpx
 import pytest
 
 from dom import llm, turn_log
+from dom.bench.cases import Reply
 from dom.bench.transport import BenchTransport, RouteViolation
 from dom.config import ModelEndpoint
 from dom.llm import ChatClient
 
 HOME = "home:8080"  # a single-label host is on the owner's own network, so the chat call streams
 MESSAGES = [{"role": "user", "content": "yo"}]
-
-
-@dataclass
-class Reply:  # the fields of dom.bench.cases.Reply the transport reads
-    content: str | None = None
-    tool_calls: list | None = None
-    stream: bool = False
-    delays_ms: list | None = None
-    status: int | None = None
-    body: object = None
 
 
 def chunk(delta=None, finish=None):

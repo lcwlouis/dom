@@ -141,8 +141,8 @@ def test_the_cache_holds_new_facts_for_the_turn_note_and_reloads_on_removal(make
     cache, now = PromptCache(), BASE
     first = snapshot(cache, store, "group", GROUP, [FRIEND], now, app.home)
     msg = human(store, GROUP, FRIEND, "we also like board games")
-    new = add(store, "group", "GROUP-NEW likes board games", source_chat=str(GROUP), actor="memory_pass",
-              message_ids=[msg])
+    add(store, "group", "GROUP-NEW likes board games", source_chat=str(GROUP), actor="memory_pass",
+        message_ids=[msg])
     second = snapshot(cache, store, "group", GROUP, [FRIEND], now + timedelta(minutes=5), app.home)
     assert second.notes_blocks == first.notes_blocks  # held: the prefix bytes stay
     assert "GROUP-NEW" in second.changed_block(timezone.utc)
@@ -158,7 +158,6 @@ def test_the_cache_holds_new_facts_for_the_turn_note_and_reloads_on_removal(make
     tx(store, lambda conn: engine.open_unit(conn, "auto_demote", "x").set_layer(shared, "warm"))
     fourth = snapshot(cache, store, "group", GROUP, [FRIEND], now + timedelta(minutes=15), app.home)
     assert "SHARED-HOT" not in fourth.memory_text
-    assert new
 
 
 def test_recall_finds_unloaded_facts_by_word_and_respects_the_floor(store):
@@ -169,8 +168,7 @@ def test_recall_finds_unloaded_facts_by_word_and_respects_the_floor(store):
     loaded = view(store, "owner_dm", OWNER, [OWNER]).loaded
     add(store, "friend", "FRIEND-OSLO-PLANS flat hunting in Oslo", override="any")
     found = tx(store, lambda conn: recall.recall(conn, OWNER, "owner_dm", OWNER, [OWNER], ["how is oslo going"], loaded))
-    assert [f["text"] for f in found][:1] == ["FRIEND-OSLO-PLANS flat hunting in Oslo"] or any(
-        "Oslo" in f["text"] for f in found)
+    assert "FRIEND-OSLO-PLANS flat hunting in Oslo" in [f["text"] for f in found]
 
 
 def test_recall_ignores_fts_syntax_in_messages(store):
@@ -350,8 +348,6 @@ async def test_a_reminder_uses_layered_memory_not_the_old_notes(make_app):
 async def test_a_reminder_never_loads_the_old_notes_into_the_shared_prompt_cache(make_app, monkeypatch):
     """The prompt cache's notes snapshot is shared with every chat's turn (and the Context page): with layered memory a
     reminder must not refill it with the frozen MEMORY.md, so its legacy view is never read."""
-    from tghelpers import OWNER
-
     app = await layered_app(make_app, {"memory/MEMORY.md": "- OLD-MEMORY-LINE\n"})
     read: list[str] = []
     cache = app.dispatch.prompt_cache

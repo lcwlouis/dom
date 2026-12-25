@@ -18,7 +18,6 @@
   import Eye from "@lucide/svelte/icons/eye";
   import PenLine from "@lucide/svelte/icons/pen-line";
   import Upload from "@lucide/svelte/icons/upload";
-  import X from "@lucide/svelte/icons/x";
   import Hourglass from "@lucide/svelte/icons/hourglass";
   import NotebookPen from "@lucide/svelte/icons/notebook-pen";
   import { onMount, tick, untrack } from "svelte";
@@ -51,7 +50,6 @@
   import PageTabs from "$lib/components/PageTabs.svelte";
   import StatusNote from "$lib/components/StatusNote.svelte";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
-  import { Badge } from "$lib/components/ui/badge";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
   import { Label } from "$lib/components/ui/label";

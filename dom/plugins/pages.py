@@ -1,6 +1,6 @@
 """Plugin pages (plugins-as-builds spec §7): the page a plugin declares, as the document its sandboxed frame shows.
 
-Upload-enabled pages are entirely Dom templates with no frame or plugin code. A custom page is up to 5 files under page/ (manifest.PAGE_TYPES), reviewed and hashed with the plugin's code. Dom shows it
+Upload-enabled pages are entirely Dom templates with no frame or plugin code. A custom page is up to 5 files under page/ (HTML, CSS, JavaScript or SVG), reviewed and hashed with the plugin's code. Dom shows it
 in a frame that has no network, no storage, no popups and no navigation:
 
 - The frame is an `<iframe sandbox="allow-scripts">` without `allow-same-origin`, so its origin is opaque.

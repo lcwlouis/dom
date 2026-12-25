@@ -298,7 +298,6 @@ async def test_a_held_reply_releases_attention_before_its_owner_notice_completes
 async def test_only_supersedes_while_queued_for_the_token_are_free_restarts(setup_dispatch, queued, cancels):
     from dom.dispatch import TurnAttempt
     from dom.telegram.convert import to_incoming
-    from tghelpers import tg
 
     app, dispatch, clock = await setup_dispatch(FakeJev(done=1))
     sleeper = asyncio.create_task(asyncio.sleep(10))
@@ -321,7 +320,6 @@ async def test_restarts_in_one_forum_topic_do_not_count_against_another(setup_di
     """`_interrupted` is per topic (E60): two restarts in topic 9 leave topic 7's restart budget untouched."""
     from dom.dispatch import TurnAttempt
     from dom.telegram.convert import to_incoming
-    from tghelpers import tg
 
     app, dispatch, clock = await setup_dispatch(FakeJev(done=1))
     sleeper = asyncio.create_task(asyncio.sleep(10))

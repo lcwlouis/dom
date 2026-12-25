@@ -138,9 +138,6 @@ async def test_one_spammer_is_one_bucket_and_needs_a_second_sender(make_app):
         await record_from(app, FRIEND, now - timedelta(hours=hour))
     assert sum(await app.store.hourly_message_counts(now=now)) == 2 + 73
 
-    counts = await app.store.hourly_message_counts(now=now)
-    assert sum(counts) >= 50 and len(counts) == 24
-
 
 async def test_a_spammer_in_the_sleep_window_does_not_move_it(make_app):
     from dom import habits

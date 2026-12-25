@@ -14,7 +14,7 @@ from datetime import date as Date, datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
 
 from dom import projects, skills
 from dom.briefs import list_briefs, markdown_blocks
@@ -28,7 +28,7 @@ from dom.desktop.receipts import shown_status
 from dom.desktop.worker import ACTIVE as DESKTOP_ACTIVE
 from dom.web.desktop import _context, _lane, resume_handoff, run_computer_action
 from dom.web.model_settings import _input
-from dom.web.shared import PublicRef, _own_work, _reminders, _skills, linked_ref, owner_app, own_work_file, ref_key
+from dom.web.shared import PublicRef, Strict, _own_work, _reminders, _skills, linked_ref, own_work_file, owner_app, ref_key
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -43,10 +43,6 @@ MAX_BULK = 100
 MAX_REMINDER_TEXT = 1000
 MIN_KEY = 16  # a form's own random key; anything shorter could collide with another submit
 SHOWN_RESULT = 4000  # a task's result and error are short by construction; this only bounds a hostile row
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class Computer(Strict):
@@ -571,9 +567,8 @@ async def bulk_reminders(request: Request) -> dict:
             failed.append(f"Reminder #{ref}: {message}" if update.action == "reinstate" else message)
     done = len(stamps) - len(failed)
     verb = {"cancel": "Cancelled", "delete": "Deleted", "reinstate": "Reinstated"}[update.action]
-    message = f"{verb} {done} of {len(stamps)} reminders." + (" " + " ".join(failed) if failed else "")
-    if not failed:
-        message = f"{verb} {done} reminder{'' if done == 1 else 's'}."
+    message = (f"{verb} {done} of {len(stamps)} reminders. " + " ".join(failed) if failed
+               else f"{verb} {done} reminder{'' if done == 1 else 's'}.")
     return {"ok": not failed, "message": message, **await _reminder_rows(app)}
 
 

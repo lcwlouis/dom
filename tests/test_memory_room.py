@@ -123,20 +123,7 @@ def test_an_approved_edit_and_the_owners_save_make_room_the_same_way(tmp_path):
 def test_a_crash_midway_leaves_the_line_in_one_place_once_settled(tmp_path, monkeypatch, fail_on):
     home = private_home(tmp_path)
     first = line(0)
-    put(home, NOTE, "\n".join(line(n) for n in range(14)))
-    home.dates.replace({notes.seen_key(NOTE, notes.fact_text(first)): OLD.isoformat()})
-    real = Home._write_regular
-    target = notes.former_rel(NOTE) if fail_on == "former" else NOTE
-
-    def crash(self, rel, content):
-        if rel == target:
-            raise KeyboardInterrupt("power cut")
-        real(self, rel, content)
-
-    monkeypatch.setattr(Home, "_write_regular", crash)
-    with pytest.raises(KeyboardInterrupt):
-        home.memory_write(NOTE, "add", "Planted a lemon tree", today=TODAY, owner_side=True)
-    monkeypatch.setattr(Home, "_write_regular", real)
+    interrupted(home, monkeypatch, at=fail_on)
     assert (tmp_path / notes.pending_rel(NOTE)).exists()
 
     assert home.settle_changes() == 1  # at start-up
@@ -148,19 +135,7 @@ def test_a_crash_midway_leaves_the_line_in_one_place_once_settled(tmp_path, monk
 
 def test_a_note_edited_by_hand_after_a_crash_keeps_the_edit_and_every_line(tmp_path, monkeypatch):
     home = private_home(tmp_path)
-    put(home, NOTE, "\n".join(line(n) for n in range(14)))
-    home.dates.replace({notes.seen_key(NOTE, notes.fact_text(line(0))): OLD.isoformat()})
-    real = Home._write_regular
-
-    def crash(self, rel, content):
-        if rel == NOTE:
-            raise KeyboardInterrupt
-        real(self, rel, content)
-
-    monkeypatch.setattr(Home, "_write_regular", crash)
-    with pytest.raises(KeyboardInterrupt):
-        home.memory_write(NOTE, "add", "Planted a lemon tree", today=TODAY, owner_side=True)
-    monkeypatch.setattr(Home, "_write_regular", real)
+    interrupted(home, monkeypatch, at="note")
     put(home, NOTE, "- Typed by hand while Dom was down")
     # The next write settles first: the hand edit stands, the archive keeps the moved line and the line only the change
     # held, the note waits for the owner's look, and the write goes on.
@@ -303,8 +278,7 @@ async def test_the_doctor_shares_first_seen_days_with_the_write_path(make_app):
     put(app.home, NOTE, "- Has a lemon tree\n")
     await app.memory_doctor.run()
     assert app.home.scoped(allow_private=True).dates.first_seen(NOTE, "- Has a lemon tree") is not None
-    fresh = type(app.home)(app.home.root, dates=type(app.home.dates)())
-    app.home.dates = fresh.dates
+    app.home.dates = type(app.home.dates)()
     await app.memory_doctor.share_dates()  # at start-up, from the stored record
     assert app.home.dates.first_seen(NOTE, "- Has a lemon tree") is not None
 

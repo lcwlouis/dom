@@ -135,10 +135,6 @@ class BackupRef(BaseModel):
     index: int = Field(ge=0, le=64)
 
 
-class BackupTest(BackupRef):
-    pass
-
-
 class BackupListRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: str = Field(pattern=REVISION)
@@ -425,9 +421,7 @@ async def probe(app: App, config, backup: StudioFallback) -> TestResult:
                 return TestResult(ok=False, latency_ms=round((monotonic() - start) * 1000),
                                   error=f"OpenRouter doesn't list that model for {kind}. Pick one from the list.")
             reply = "The key works and OpenRouter lists the model."
-    except (KeyPairing, VideoUnsupported) as exc:
-        error = str(exc)
-    except model_lists.ListUnavailable as exc:
+    except (KeyPairing, VideoUnsupported, model_lists.ListUnavailable) as exc:
         error = str(exc)
     except (TimeoutError, httpx.TimeoutException):
         error = "Provider test timed out."
@@ -515,7 +509,7 @@ async def move_backup(request: Request) -> ModelSettings:
 @router.post(PREFIX + "/test")
 async def test_backup(request: Request) -> TestResult:
     app = owner_app(request)
-    ref = await _input(request, BackupTest)
+    ref = await _input(request, BackupRef)
     snapshot = await asyncio.to_thread(_snapshot, app.config.home)
     _check_revision(snapshot, ref.revision)
     backups = _chain(snapshot, ref.chain)

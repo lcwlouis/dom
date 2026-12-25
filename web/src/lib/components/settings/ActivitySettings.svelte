@@ -7,7 +7,7 @@
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Radio from "@lucide/svelte/icons/radio";
   import { onMount, untrack } from "svelte";
-  import { ApiError, getJSON, send, type ActivitiesData, type PacMode, type PacSettings } from "$lib/api";
+  import { ApiError, getJSON, send, type ActivitiesData, type ShadowMode, type PacSettings } from "$lib/api";
   import { MODE } from "$lib/components/activities/pac";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import Segmented from "$lib/components/kit/Segmented.svelte";
@@ -44,11 +44,16 @@
     shell.carried = shell.carried || settings.mode !== "off";
   }
 
+  // A read or a save also says whether there is history, which settles whether the card is carried.
+  function takeAll(page: ActivitiesData) {
+    take(page.settings);
+    shell.carried = page.has_history || page.settings.mode !== "off";
+  }
+
   async function load() {
     try {
       const page = await getJSON<ActivitiesData>("/api/memory/activities");
-      take(page.settings);
-      shell.carried = page.has_history || page.settings.mode !== "off";
+      takeAll(page);
       failed = "";
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
@@ -73,8 +78,7 @@
     saving = true;
     try {
       const answer = await send<ActivitiesData & { message: string }>("/api/memory/activities/settings", { revision: saved.revision, ...form });
-      take(answer.settings);
-      shell.carried = answer.has_history || answer.settings.mode !== "off";
+      takeAll(answer);
       revision = answer.settings.revision;
       toast.show("ok", `Activity sharing: ${MODE[answer.settings.mode].label.toLowerCase()}.`);
     } catch (error) {
@@ -114,7 +118,7 @@
   }
 
   const modeOptions = $derived(
-    (["off", "shadow", "on"] as PacMode[]).map((mode) => ({
+    (["off", "shadow", "on"] as ShadowMode[]).map((mode) => ({
       value: mode,
       label: MODE[mode].label,
       icon: MODE[mode].icon,

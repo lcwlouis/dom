@@ -6,7 +6,6 @@
   window.__navIdle = () => pending;
 
   let currentPage = 1;
-  let clicks = 0;
   let domRevision = 0;
 
   const statusEl = document.getElementById("page-status");
@@ -30,7 +29,6 @@
   }
 
   prevBtn.addEventListener("click", function () {
-    clicks += 1;
     if (currentPage > 1) {
       currentPage -= 1;
     }
@@ -38,7 +36,6 @@
   });
 
   nextBtn.addEventListener("click", function () {
-    clicks += 1;
     if (mode === "looping_next") {
       currentPage = currentPage >= 3 ? 1 : currentPage + 1;
     } else {
@@ -52,7 +49,6 @@
     return {
       mode: mode,
       page: currentPage,
-      clicks: clicks,
       dom_revision: domRevision,
       rows: rows.map(function (r) { return r.id; }),
       target_present: Boolean(target),

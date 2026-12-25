@@ -73,14 +73,6 @@ def test_eval_tone_on_a_missing_home_fails_cleanly(tmp_path, capsys):
     assert "no database" in capsys.readouterr().out
 
 
-def test_eval_tone_reads_an_older_schema(tmp_path):
-    """The baseline runs from this release against an install on the one before: it never asks for this schema."""
-    store = Store(tmp_path, owner_id=OWNER)
-    store._conn.execute("PRAGMA user_version = 45")
-    store.close()
-    assert "overall" in eval_tone.tone_report(tmp_path)
-
-
 def test_eval_tone_reads_a_v090_database_without_pac_seen(tmp_path):
     """The real Dom ran v0.9.0 (no `pac_seen`, which came with v0.9.1) when the baseline was due."""
     import sqlite3

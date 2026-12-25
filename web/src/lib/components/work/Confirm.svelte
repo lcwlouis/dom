@@ -4,7 +4,7 @@
 
   const look = useLookScope();
 
-  // The confirm dialog every destructive Work action goes through. `onconfirm` runs first, while the caller still holds what is being confirmed.
+  // The confirm dialog every destructive Work action goes through (and the chat info's). `onconfirm` runs first, while the caller still holds what is being confirmed.
   let {
     open = $bindable(false),
     title,
@@ -13,11 +13,15 @@
     action,
     onconfirm,
     destructive = true,
-  }: { open: boolean; title: string; description: string; keep: string; action: string; onconfirm: () => void; destructive?: boolean } = $props();
+    sized = true,
+  }: {
+    open: boolean; title: string; description: string; keep: string; action: string; onconfirm: () => void; destructive?: boolean;
+    sized?: boolean; // false keeps the dialog's own size in the new look too
+  } = $props();
 </script>
 
 <AlertDialog.Root bind:open>
-  <AlertDialog.Content class={look() === "new" ? "max-h-[calc(100dvh-1.5rem)] overflow-y-auto [overflow-wrap:anywhere] [&_button]:min-h-11" : undefined}>
+  <AlertDialog.Content class={sized && look() === "new" ? "max-h-[calc(100dvh-1.5rem)] overflow-y-auto [overflow-wrap:anywhere] [&_button]:min-h-11" : undefined}>
     <AlertDialog.Header>
       <AlertDialog.Title>{title}</AlertDialog.Title>
       <AlertDialog.Description>{description}</AlertDialog.Description>

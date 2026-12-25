@@ -63,10 +63,7 @@ def file_items(
         if not secret:  # a secret's words are kept nowhere, not even as done: requeue leaves it out by itself
             done.add(_key(text))
     for key, value in ((staged_key, _dump_staged([])), (done_key, json.dumps(sorted(done)))):
-        conn.execute(
-            "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
-            "value = excluded.value, updated_at = excluded.updated_at", (key, value, db.now()),
-        )
+        db.set_kv(conn, key, value)
     engine.drop_if_empty(unit)
     return {"filed": filed, "refused": refused, "scheduled": scheduled}
 

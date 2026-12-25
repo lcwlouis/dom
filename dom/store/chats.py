@@ -18,6 +18,7 @@ from dom.store.store import (
     _CHAT_AUTH_COLUMNS,
     _CHAT_AUTH_STATUSES,
     _PRESENCE_COLUMNS,
+    UNDO_SENT_SOURCE,
 )
 from dom.store.store import (
     _now_here as _now,
@@ -25,6 +26,16 @@ from dom.store.store import (
 
 log = logging.getLogger("dom.store")
 _LISTED_CHAT = "c.authorization_status = 'approved' AND c.reachable = 1 AND c.hidden = 0"
+# The `last_activity` and `peer_name` columns of a chat listing over `chats c`.
+_ACTIVITY_AND_PEER = (
+    "COALESCE((SELECT MAX(created_at) FROM messages m WHERE m.chat_id = c.chat_id), c.updated_at) "
+    "AS last_activity, "
+    "COALESCE((SELECT sender_name FROM messages m WHERE m.chat_id = c.chat_id AND m.is_bot = 0 "
+    "AND m.sender_name != '' ORDER BY m.id DESC LIMIT 1), "
+    # a DM they never wrote in yet (or whose messages are gone) is still theirs: never called by its number
+    "(SELECT NULLIF(p.display_name, '') FROM people_identities p "
+    "WHERE CAST(c.chat_id AS INTEGER) > 0 AND p.telegram_user_id = CAST(c.chat_id AS INTEGER))) AS peer_name"
+)
 
 
 @dataclass(frozen=True)
@@ -37,8 +48,8 @@ class _Move:
 
 _SPECIAL = "moved by its own code in _migrate_chat"
 _LOG = "a record of what happened there: stays with the old id"
-_HISTORY = "the old chat's messages and cursors stay on the old id (read through chat_id_aliases)"
-_DERIVED = "a derived index, rebuilt from its sources; searches read it through chat_id_aliases"
+_HISTORY = "the old chat's messages and cursors stay on the old id (read through _chat_id_aliases)"
+_DERIVED = "a derived index, rebuilt from its sources; searches read it through _chat_id_aliases"
 _NOT_A_CHAT = "not a chat id"
 
 # Every column that holds a chat id or a `chat:<id>` key, and what a group -> supergroup upgrade does with it: a
@@ -142,10 +153,6 @@ class ChatsMixin:
                 return current
             seen.add(nxt)
             current = nxt
-
-    async def chat_id_aliases(self, chat_id: int | str) -> set[str]:
-        """A chat's id and every older id that migrated to it (a group that became a supergroup)."""
-        return await self._run(self._chat_id_aliases, str(chat_id))
 
     def _chat_id_aliases(self, chat_id: str) -> set[str]:
         """Return `chat_id` plus any old chat ids that migrated to it (for read-only history search)."""
@@ -349,11 +356,7 @@ class ChatsMixin:
         conn.execute("UPDATE chats SET pac_on = 0 WHERE chat_id = ?", (old_id,))
         conn.execute("UPDATE OR REPLACE pac_slots SET target = ? WHERE target = ?", (new_key, old_key))
         conn.execute("UPDATE OR REPLACE pac_levels SET audience = ? WHERE audience = ?", (new_key, old_key))
-        for row in conn.execute(
-            "SELECT proposal_id FROM pac_evidence WHERE chat_id = ? AND proposal_id IS NOT NULL", (int(old_id),),
-        ).fetchall():
-            conn.execute("UPDATE proposals SET status = 'rejected', decided_at = ? WHERE id = ? AND status = 'pending'",
-                         (now, row[0]))
+        control.dismiss_learning_cards(conn, int(old_id), now)
         conn.execute("UPDATE OR REPLACE pac_evidence SET chat_id = ?, proposal_id = NULL WHERE chat_id = ?",
                      (int(new_id), int(old_id)))
         conn.execute("UPDATE OR REPLACE pac_card_state SET chat_id = ? WHERE chat_id = ?", (int(new_id), int(old_id)))
@@ -585,13 +588,7 @@ class ChatsMixin:
         rows = [dict(row) for row in self._conn.execute(
             "SELECT c.chat_id, c.chat_type, c.authorization_status, c.title, c.unreachable_reason, "
             "c.unreachable_at, c.hidden, "
-            "COALESCE((SELECT MAX(created_at) FROM messages m WHERE m.chat_id = c.chat_id), c.updated_at) "
-            "AS last_activity, "
-            "COALESCE((SELECT sender_name FROM messages m WHERE m.chat_id = c.chat_id AND m.is_bot = 0 "
-            "AND m.sender_name != '' ORDER BY m.id DESC LIMIT 1), "
-            # a DM they never wrote in yet (or whose messages are gone) is still theirs: never called by its number
-            "(SELECT NULLIF(p.display_name, '') FROM people_identities p "
-            "WHERE CAST(c.chat_id AS INTEGER) > 0 AND p.telegram_user_id = CAST(c.chat_id AS INTEGER))) AS peer_name "
+            f"{_ACTIVITY_AND_PEER} "
             f"FROM chats c WHERE {where}"
         )]
         for row in rows:
@@ -646,7 +643,8 @@ class ChatsMixin:
             chats = ",".join("?" * len(aliases))
             conn.execute(f"DELETE FROM plugin_chat_storage WHERE chat_id IN ({chats})", aliases)
             conn.execute(f"DELETE FROM plugin_shares WHERE chat_id IN ({chats})", aliases)
-            conn.execute(f"DELETE FROM plugin_uploads WHERE chat_id IN ({chats})", aliases)  # files: uploads.sweep
+            uploaded = conn.execute(
+                f"DELETE FROM plugin_uploads WHERE chat_id IN ({chats}) RETURNING *", aliases).fetchall()
             # Activity sharing: the chat's heard rows and their reply links go; masked replies stay masked (PAC §8).
             ids = [int(a) for a in aliases if re.fullmatch(r"-?\d+", a)]
             if ids:
@@ -671,19 +669,20 @@ class ChatsMixin:
                     "(SELECT 1 FROM pac_heard h WHERE h.history_id = pac_history.id)",
                 )
             if delete_history:
-                marks = ",".join("?" * len(aliases))
-                self.drop_knowledge_messages(conn, f"chat_id IN ({marks})", tuple(aliases))
-                conn.execute(f"DELETE FROM messages WHERE chat_id IN ({marks})", aliases)
-                conn.execute(f"DELETE FROM side_threads WHERE chat_id IN ({marks})", aliases)
+                self.drop_knowledge_messages(conn, f"chat_id IN ({chats})", tuple(aliases))
+                conn.execute(f"DELETE FROM messages WHERE chat_id IN ({chats})", aliases)
+                conn.execute(f"DELETE FROM side_threads WHERE chat_id IN ({chats})", aliases)
                 if ids:  # what Dom carried from the chat or into it, with its text; an undo card keeps how it ended
                     self._forget_cross_chat(conn, ids)
                 # Its upgrades go, but an old group's record of the supergroup it became stays while that supergroup
                 # does: a late update or owner command on the old id still resolves through it.
                 conn.execute(
-                    f"DELETE FROM chat_migrations WHERE new_chat_id IN ({marks}) OR (old_chat_id IN ({marks}) "
+                    f"DELETE FROM chat_migrations WHERE new_chat_id IN ({chats}) OR (old_chat_id IN ({chats}) "
                     "AND NOT EXISTS (SELECT 1 FROM chats WHERE chat_id = chat_migrations.new_chat_id))",  # not NOT IN: a NULL id would keep it
                     (*aliases, *aliases),
                 )
+            # Last in the transaction: a file that won't go rolls the whole forget back, to be tried again.
+            uploads.unlink(self.home, uploaded)
         if delete_history:
             for alias in aliases:
                 if re.fullmatch(r"-?\d+", alias):
@@ -692,8 +691,6 @@ class ChatsMixin:
 
     @staticmethod
     def _forget_cross_chat(conn, ids: list[int]) -> None:
-        from dom.store.store import UNDO_SENT_SOURCE
-
         marks = ",".join("?" * len(ids))
         where = f"(c.source_chat_id IN ({marks}) OR c.target_chat_id IN ({marks}))"
         # One still on its way ends as dropped, without its words, so whatever is sending it finds it over.
@@ -776,13 +773,7 @@ class ChatsMixin:
         columns = ", ".join(f"c.{name}" for name in _PRESENCE_COLUMNS)
         chats = [dict(row) for row in self._conn.execute(
             f"SELECT c.chat_id, c.title, c.chat_type, c.may_pass_on, {columns}, "
-            "COALESCE((SELECT MAX(created_at) FROM messages m WHERE m.chat_id = c.chat_id), c.updated_at) "
-            "AS last_activity, "
-            "COALESCE((SELECT sender_name FROM messages m WHERE m.chat_id = c.chat_id AND m.is_bot = 0 "
-            "AND m.sender_name != '' ORDER BY m.id DESC LIMIT 1), "
-            # a DM they never wrote in yet (or whose messages are gone) is still theirs: never called by its number
-            "(SELECT NULLIF(p.display_name, '') FROM people_identities p "
-            "WHERE CAST(c.chat_id AS INTEGER) > 0 AND p.telegram_user_id = CAST(c.chat_id AS INTEGER))) AS peer_name "
+            f"{_ACTIVITY_AND_PEER} "
             f"FROM chats c WHERE {_LISTED_CHAT}"
         )]
         chats.sort(key=lambda chat: chat["last_activity"] or "", reverse=True)

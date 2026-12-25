@@ -5,10 +5,7 @@ function entry(name: string, kind = "file") {
 }
 
 async function files(page: Page) {
-  await page.addInitScript(() => {
-    localStorage.setItem("dom-look", "new");
-    localStorage.setItem("dom-sidebar", "collapsed");
-  });
+  await page.addInitScript(() => localStorage.setItem("dom-sidebar", "collapsed"));
   const contents: Record<string, ReturnType<typeof entry>[]> = {
     "": [entry("inbox", "dir"), entry("shared", "dir"), entry("project-notes.md"), entry("rates.csv")],
     inbox: [entry("June", "dir"), entry("schedule.py")],

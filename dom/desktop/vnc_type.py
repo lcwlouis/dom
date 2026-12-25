@@ -187,7 +187,6 @@ async def vnc_type_text(
     *,
     clear: bool = True,
     submit: bool = False,
-    timeout: float = 10.0,
 ) -> None:
     """Inject keystrokes into the sandbox browser strictly over `/websockify` RFB KeyEvents.
 
@@ -198,13 +197,13 @@ async def vnc_type_text(
     frames = encode_typing_frames(text, clear=clear, submit=submit)
     try:
         with _silence_websockets_logging():
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(10):
                 async with connect_vnc(
                     ws_url,
                     additional_headers=client.auth_headers(),
                     subprotocols=["binary"],
                     proxy=None,
-                    open_timeout=timeout,
+                    open_timeout=10,
                     close_timeout=2,
                     logger=_SILENT_WS_LOGGER,
                 ) as ws:

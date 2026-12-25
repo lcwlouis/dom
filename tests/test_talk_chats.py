@@ -20,10 +20,11 @@ FRIEND_DM = 2002
 LONG = "We could meet at the station at six and then walk over to the market for dinner, unless it rains again tonight, " * 2
 
 
-async def _record(app, chat_id: int, text: str, msg_id: int, role: str = "user", sender: str = "Alex") -> None:
+async def _record(app, chat_id: int, text: str, msg_id: int, role: str = "user", sender: str = "Alex",
+                  media_json: str | None = None) -> None:
     await app.store.record_new_message(StoredMessage(
         chat_id=str(chat_id), role=role, text=text, msg_id=msg_id, is_bot=role == "assistant", sender_name=sender,
-        created_at=app.dispatch.now().isoformat(), visibility_scope=app.store.visibility_for(chat_id),
+        created_at=app.dispatch.now().isoformat(), visibility_scope=app.store.visibility_for(chat_id), media_json=media_json,
     ))
 
 
@@ -63,11 +64,8 @@ async def test_another_chat_reads_one_line_per_message_with_who_wrote_it(chats, 
 
 async def test_another_chats_media_shows_only_its_kind(chats, browser):
     app, _ = chats
-    await app.store.record_new_message(StoredMessage(
-        chat_id=str(GROUP), role="user", text="", msg_id=3, sender_name="Alex", created_at=app.dispatch.now().isoformat(),
-        visibility_scope=app.store.visibility_for(GROUP),
-        media_json='{"kind": "photo", "file_id": "x", "description": "A private-looking photo description"}',
-    ))
+    await _record(app, GROUP, "", 3,
+                  media_json='{"kind": "photo", "file_id": "x", "description": "A private-looking photo description"}')
     async with browser(app) as client:
         page = (await client.get(f"/api/talk?chat={GROUP}", headers=SAME_SITE)).json()
     assert page["messages"][-1]["media"] == {"kind": "photo", "url": None, "description": None, "emoji": None}
@@ -78,11 +76,8 @@ async def test_doms_generated_media_in_another_chat_shows_only_its_kind(chats, b
     Talk and on Chats, only what kind of media it was shows."""
     app, _ = chats
     for msg_id, kind in ((3, "voice"), (4, "video_note"), (5, "photo")):
-        await app.store.record_new_message(StoredMessage(
-            chat_id=str(GROUP), role="assistant", text=f"[{kind}] The surprise is at the lake on Sunday", msg_id=msg_id,
-            is_bot=True, created_at=app.dispatch.now().isoformat(), visibility_scope=app.store.visibility_for(GROUP),
-            media_json=f'{{"kind": "{kind}", "file": "media/{msg_id}.bin"}}',
-        ))
+        await _record(app, GROUP, f"[{kind}] The surprise is at the lake on Sunday", msg_id, role="assistant",
+                      media_json=f'{{"kind": "{kind}", "file": "media/{msg_id}.bin"}}')
     async with browser(app) as client:
         talk = (await client.get(f"/api/talk?chat={GROUP}", headers=SAME_SITE)).json()["messages"][-3:]
         lines = (await client.get(f"/api/chats/{GROUP}/messages", headers=SAME_SITE)).json()["messages"][:3]
@@ -98,11 +93,8 @@ async def test_doms_generated_media_in_another_chat_shows_only_its_kind(chats, b
 async def test_home_recent_replies_show_only_the_kind_of_media_dom_made_in_another_chat(chats, browser):
     """Home's landing card is the last place a voice note's script could show for another chat."""
     app, _ = chats
-    await app.store.record_new_message(StoredMessage(
-        chat_id=str(GROUP), role="assistant", text="[voice] The surprise is at the lake on Sunday", msg_id=6,
-        is_bot=True, created_at=app.dispatch.now().isoformat(), visibility_scope=app.store.visibility_for(GROUP),
-        media_json='{"kind": "voice", "file": "media/6.bin"}',
-    ))
+    await _record(app, GROUP, "[voice] The surprise is at the lake on Sunday", 6, role="assistant",
+                  media_json='{"kind": "voice", "file": "media/6.bin"}')
     async with browser(app) as client:
         replies = (await client.get("/api/home", headers=SAME_SITE)).json()["recent"]
     assert [r["text"] for r in replies if r["chat"] == "Weekend crew"] == ["[voice]"]

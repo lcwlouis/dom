@@ -490,10 +490,10 @@ def _studio_change(fields: dict, config: Config) -> _Change:
     if "base_url" in fields:
         base_url = fields["base_url"]
         try:
-            StudioConfig(base_url=base_url if isinstance(base_url, str) else None)  # the config's own origin check
+            checked = StudioConfig(base_url=base_url if isinstance(base_url, str) else None)  # the config's own check
         except ValidationError:
             raise _refuse(STUDIO_ORIGIN_RULE) from None
-        change.values[("studio", "base_url")] = StudioConfig(base_url=base_url).base_url
+        change.values[("studio", "base_url")] = checked.base_url
     if "token" in fields:
         change.env[config.studio.token_env] = _secret_value(fields, "token")
     return change

@@ -6,6 +6,7 @@ from __future__ import annotations
 import socket
 from datetime import datetime
 from io import BytesIO
+import re
 from types import SimpleNamespace
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -172,8 +173,6 @@ def _tracked(document):
     (lambda: b"not a document", {"P2": "x"}, "could not open"),
 ])
 async def test_a_word_fill_that_would_damage_is_refused(make_app, data, cells, why):
-    import re
-
     app = make_app()
     home = put(app, "a.docx", data())
     answer = await files(app, fill("a.docx", cells))

@@ -8,10 +8,9 @@ import pytest
 from dom import model_lists
 from dom.config import load_config
 from dom.llm import ChatClient
-from test_web_model_settings import API, BACKUP, ORIGIN_HEADER, SECRET, START, _save, dashboard  # noqa: F401, F811  (the fixture)
+from test_web_model_settings import API, BACKUP, ORIGIN_HEADER, PRIMARY, SECRET, START, _save, dashboard  # noqa: F401, F811  (the fixture)
 
 PROVIDERS = "/api/providers"
-CHAT = {"base_url": "http://localhost:8000/v1", "model": "chat-model"}  # START's chat primary
 ROUTES = [PROVIDERS + path for path in ("/save", "/remove", "/test", "/models")]
 OPENROUTER_MODELS = {"data": [
     {"id": "acme/thinker", "name": "Acme: Thinker", "supported_parameters": ["tools", "reasoning"]},
@@ -204,19 +203,19 @@ async def test_reasoning_effort_is_checked_against_the_fetched_list(dashboard):
 
     async with _mock(app, handler), browser() as client:
         # Before any list is fetched, a known effort name is accepted and a made-up one is not.
-        assert (await _save(client, "chat", CHAT, [dict(backup, model="acme/plain", reasoning_effort="high")])).status_code == 200
-        bad = await _save(client, "chat", CHAT, [dict(backup, model="acme/plain", reasoning_effort="turbo")])
+        assert (await _save(client, "chat", PRIMARY, [dict(backup, model="acme/plain", reasoning_effort="high")])).status_code == 200
+        bad = await _save(client, "chat", PRIMARY, [dict(backup, model="acme/plain", reasoning_effort="turbo")])
         assert bad.status_code == 422 and bad.json()["errors"][0]["index"] == 1
         name = next(item["name"] for item in (await client.get(API)).json()["providers"] if item["base_url"] == backup["base_url"])
         assert (await _post(client, "/models", name=name)).status_code == 200
-        bad = await _save(client, "chat", CHAT, [dict(backup, model="acme/plain", reasoning_effort="low")])
+        bad = await _save(client, "chat", PRIMARY, [dict(backup, model="acme/plain", reasoning_effort="low")])
         assert bad.status_code == 422 and "doesn't take a reasoning effort" in bad.json()["detail"]
-        bad = await _save(client, "chat", CHAT, [dict(backup, model="acme/deep", reasoning_effort="medium")])
+        bad = await _save(client, "chat", PRIMARY, [dict(backup, model="acme/deep", reasoning_effort="medium")])
         assert bad.status_code == 422 and "low, high, xhigh" in bad.json()["detail"]
-        good = await _save(client, "chat", CHAT, [dict(backup, model="acme/deep", reasoning_effort="xhigh")])
+        good = await _save(client, "chat", PRIMARY, [dict(backup, model="acme/deep", reasoning_effort="xhigh")])
         assert good.status_code == 200, good.text
-        assert (await _save(client, "chat", CHAT, [dict(backup, model="acme/thinker", reasoning_effort="high")])).status_code == 200
-        assert (await _save(client, "chat", CHAT, [dict(backup, model="acme/plain")])).status_code == 200
+        assert (await _save(client, "chat", PRIMARY, [dict(backup, model="acme/thinker", reasoning_effort="high")])).status_code == 200
+        assert (await _save(client, "chat", PRIMARY, [dict(backup, model="acme/plain")])).status_code == 200
     assert load_config(path.parent).providers("chat")[1].reasoning_effort is None
 
 
@@ -230,10 +229,9 @@ async def test_move_up_swaps_primary_and_first_fallback_without_testing(dashboar
         return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
 
     async with _mock(app, handler), browser() as client:
-        primary = {"base_url": "http://localhost:8000/v1", "model": "chat-model"}
-        assert (await _save(client, "chat", primary, [other])).status_code == 200
+        assert (await _save(client, "chat", PRIMARY, [other])).status_code == 200
         seen.clear()
-        moved = await _save(client, "chat", other, [primary])
+        moved = await _save(client, "chat", other, [PRIMARY])
         assert moved.status_code == 200, moved.text
         assert moved.json()["roles"]["chat"]["primary"]["model"] == "other-model"
     assert seen == []
@@ -545,7 +543,7 @@ async def test_a_provider_move_tests_every_changed_slot_with_its_effort(dashboar
 
     lab = {"base_url": "https://lab.example.test/v1"}
     async with _mock(app, handler), browser() as client:
-        saved = await _save(client, "chat", CHAT, [dict(lab, model="acme/a", reasoning_effort="high"), dict(lab, model="acme/b")])
+        saved = await _save(client, "chat", PRIMARY, [dict(lab, model="acme/a", reasoning_effort="high"), dict(lab, model="acme/b")])
         assert saved.status_code == 200, saved.text
         name = next(item["name"] for item in saved.json()["providers"] if item["base_url"] == lab["base_url"])
         before = path.read_text()
@@ -621,8 +619,8 @@ async def test_a_role_save_error_never_quotes_a_cached_effort_label_holding_a_se
     leaky = model_lists.ListedModel(id="acme/leaky", name="Leaky", reasoning=True, efforts=("low", f"x{SECRET}"))
     await model_lists.remember(app.store, backup["base_url"], backup["api_key_env"], (leaky,))
     async with browser() as client:
-        bad = await _save(client, "fallback", dict(backup, model="acme/leaky", reasoning_effort="turbo"))
-    assert bad.status_code == 422
+        bad = await _save(client, "chat", PRIMARY, [dict(backup, model="acme/leaky", reasoning_effort="turbo")])
+    assert bad.status_code == 422 and bad.json()["errors"][0]["index"] == 1
     assert SECRET not in bad.text
 
 
@@ -751,7 +749,7 @@ async def test_a_hand_edited_preset_pairing_loads_and_saves_refuse_with_a_messag
             result = await _save(client, role, slot)
             assert result.status_code == 422 and "OPENAI_API_KEY belongs to OpenAI" in result.json()["detail"]
         # replacing the slot that carries the pairing is the way out
-        fixed = await _save(client, "chat", CHAT, [dict(BACKUP, api_key_env="PROXY_KEY")])
+        fixed = await _save(client, "chat", PRIMARY, [dict(BACKUP, api_key_env="PROXY_KEY")])
         assert fixed.status_code == 200, fixed.text
 
 

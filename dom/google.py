@@ -95,10 +95,7 @@ SWITCH_ACTIONS: dict[str, tuple[str, ...]] = {
     "gmail_drafts": ("gmail_draft",),
     "drive_files": ("doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update"),
 }
-ALL_GOOGLE_ACTIONS = (
-    "calendar_create", "calendar_add", "calendar_move", "calendar_delete", "gmail_draft", "booking_confirm",
-    "doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update",
-)
+ALL_GOOGLE_ACTIONS = tuple(action for actions in SWITCH_ACTIONS.values() for action in actions)
 _deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("dom_google_deadline", default=None)
 NAMESPACE, TOKEN_KEY, CALENDARS_KEY = "google", "oauth", "calendars"
 UNKNOWN_ACCOUNT = "unknown"  # a connection made before the account's id was kept

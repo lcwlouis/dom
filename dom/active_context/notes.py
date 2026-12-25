@@ -19,9 +19,9 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from dom.active_context import control, db, render
+from dom.active_context.plan import Applied
 
 if TYPE_CHECKING:
-    from dom.active_context.plan import Applied
     from dom.active_context.service import ActiveContext
 
 log = logging.getLogger(__name__)
@@ -182,17 +182,15 @@ class Notes:
             keyboard.append([_button(f"Turn on {title[:20]}", f"pac:on:{chat}") for chat, title in skipped[:2]])
         body.extend(self._later)
         self._later.clear()
-        undo = [_button("Undo" if len(events) == 1 else f"Undo {index + 1}", f"pac:undo:{event}")
-                for index, event in enumerate(events[-3:])]
-        controls = [*undo]
+        controls = [_button("Undo" if len(events) == 1 else f"Undo {index + 1}", f"pac:undo:{event}")
+                    for index, event in enumerate(events[-3:])]
         if not st["paused"]:
             if mode == "on":
                 controls.append(_button("Too much", "pac:much"))
             controls.append(_button("Pause sharing", "pac:pause"))
         else:
             controls.append(_button("Resume", "pac:resume"))
-        if controls:
-            keyboard.append(controls[:4])
+        keyboard.append(controls[:4])
         refs = await self.app.store.pac_read(db.unsent_pending) if mode == "on" else []
         await self._send("\n".join(body), keyboard, refs=[(chat, pos, item["token"]) for chat, pos, item in refs],
                          revealing=revealing or bool(refs), events=events, note=True)
@@ -452,8 +450,6 @@ class Notes:
 
     async def _after(self, result: control.Result) -> None:
         if result.ok and result.ctx is not None:
-            from dom.active_context.plan import Applied
-
             applied = Applied(events=result.events, lines=result.lines, ctx=result.ctx)
             await self.ac.after_commit(applied)
 

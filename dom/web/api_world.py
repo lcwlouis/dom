@@ -16,24 +16,21 @@ needs the dashboard's auth, a same-origin Origin and a JSON body, and a photo is
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import json
 import logging
-from datetime import date
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom import notes, world_change
 from dom.home import WORLD, content_version, limit_for
 from dom.memory import migrate, service
+from dom.owner_time import owner_today
 from dom.place_photos import MAX_UPLOAD, PhotoError, slugify
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import entity_labels, owner_app
+from dom.web.shared import Strict, entity_labels, file_bytes, owner_app
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -42,10 +39,6 @@ GUARDED_PREFIX = f"{PREFIX}/places/"
 JSON_POSTS = {f"{PREFIX}/place", f"{PREFIX}/photo", f"{PREFIX}/photo/remove"}
 MAX_PHOTO_BODY = MAX_UPLOAD * 4 // 3 + 4096  # the picture as base64 with JSON around it
 NOTE_CHARS = 300
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class NewPlace(Strict):
@@ -60,10 +53,6 @@ class Photo(Strict):
 
 class PhotoRef(Strict):
     slug: str = Field(max_length=64)
-
-
-def _today(app) -> date:
-    return app.dispatch.now().astimezone(ZoneInfo(app.config.timezone)).date()
 
 
 async def _own(app) -> frozenset[str] | None:
@@ -138,7 +127,7 @@ async def add_place(request: Request) -> dict:
         raise HTTPException(409, "There is already a place with that name.")
     # Tagged `{any}` and linked to itself: the owner chose to write it down, so every chat that hears of the place may know it.
     text = f"- {note} {{any}} {{entities place:{slug}}}"
-    result = await asyncio.to_thread(home.save_memory, rel, text, content_version(""), today=_today(app))
+    result = await asyncio.to_thread(home.save_memory, rel, text, content_version(""), today=owner_today(app))
     if not result.ok:
         raise HTTPException(422 if result.over_limit else 409, result.error)
     if await service.ready(app):  # his, or the next start files the note as the owner's page
@@ -169,10 +158,7 @@ async def set_photo(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, Photo, MAX_PHOTO_BODY)
     slug = await _existing(app, update.slug)
-    try:
-        raw = base64.b64decode(update.data, validate=True)
-    except (binascii.Error, ValueError):
-        raise HTTPException(422, "Couldn't read that file. Choose it again.") from None
+    raw = file_bytes(update.data)
     try:
         await app.place_photos.save(slug, raw)
     except PhotoError as exc:

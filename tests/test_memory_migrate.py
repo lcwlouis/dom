@@ -39,9 +39,7 @@ NOTES = {
 @pytest.fixture
 def home(tmp_path):
     for rel, text in NOTES.items():
-        path = tmp_path / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        write(tmp_path, rel, text)
     os.chmod(tmp_path / "private/USER.md", 0o600)
     return tmp_path
 
@@ -223,8 +221,7 @@ async def test_the_first_start_with_layered_memory_moves_the_notes_once(make_app
     from dom.memory import service
 
     for rel, text in NOTES.items():
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text, encoding="utf-8")
+        write(tmp_path, rel, text)
     app = make_app()
     await service.start(app)  # off by default: nothing moves
     assert not migrate.migrated(app.store._conn)
@@ -419,8 +416,6 @@ def test_a_note_waiting_for_the_owners_look_stops_the_move(home, store):
 
 
 def test_notes_written_after_the_move_are_caught_up_once_and_a_forgotten_fact_stays_forgotten(home, store):
-    from dom.memory import engine
-
     run(home, store)
     gone = by_text(store)["Likes cats"]["id"]
     with store._tx() as tx:
@@ -441,8 +436,6 @@ def test_forget_also_scrubs_the_old_notes_and_their_backup(home, store):
     fact = by_text(store)["Moving to Oslo"]
     with store._tx() as tx:
         wordings = migrate.wordings_for(tx, fact["id"])
-        from dom.memory import engine
-
         engine.forget_fact(tx, fact["id"])
     migrate.scrub_notes(home, wordings)
     for path in (home / "memory/people/42.md", home / first["backup"] / "memory/people/42.md"):

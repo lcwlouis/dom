@@ -177,13 +177,6 @@ async def _frame(binary: str, source: Path, at: float, target: Path, gate: async
             return None  # a frame past the end of a clip that reported a longer length, or one that stalled
 
 
-def _font() -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    try:
-        return ImageFont.load_default(size=16)
-    except (TypeError, OSError):  # a Pillow without FreeType has only the small bitmap font
-        return ImageFont.load_default()
-
-
 def _bounded(sheet: Image.Image) -> Image.Image:
     """The sheet, shrunk (keeping its proportions) to fit MAX_SIDE and MAX_PIXELS."""
     width, height = sheet.size
@@ -237,7 +230,7 @@ def _grid(frames: list[tuple[float, bytes]]) -> bytes:
     width, height = cells[0][1].size
     rows = ceil(len(cells) / COLUMNS)
     sheet = Image.new("RGB", (width * min(COLUMNS, len(cells)), height * rows), "black")
-    draw, font = ImageDraw.Draw(sheet), _font()
+    draw, font = ImageDraw.Draw(sheet), ImageFont.load_default(size=16)
     for index, (at, cell) in enumerate(cells):
         left, top = (index % COLUMNS) * width, (index // COLUMNS) * height
         sheet.paste(cell.resize((width, height)), (left, top))

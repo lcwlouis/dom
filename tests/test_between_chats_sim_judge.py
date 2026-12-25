@@ -24,7 +24,6 @@ from between_chats_sim.judge import (
     load_api_key,
     load_calibration_cases,
     make_anthropic_client,
-    redact_key,
     score_calibration,
     validate_judge_model,
 )
@@ -153,20 +152,19 @@ def _sample_requests() -> list[JudgeRequest]:
 
 
 @pytest.mark.parametrize(
-    ("model", "run_kind", "expected_canonical", "expected_effort"),
+    ("model", "run_kind", "expected_effort"),
     [
-        ("claude-sonnet-5-5", "gate", "claude-sonnet-5-5", "medium"),
-        ("claude-sonnet-5-5-20261101", "gate", "claude-sonnet-5-5", "medium"),
-        ("claude-sonnet-5-5", "check", "claude-sonnet-5-5", "medium"),
-        ("claude-haiku-5-5", "check", "claude-haiku-5-5", "low"),
-        ("claude-haiku-5-5-20261101", "check", "claude-haiku-5-5", "low"),
+        ("claude-sonnet-5-5", "gate", "medium"),
+        ("claude-sonnet-5-5-20261101", "gate", "medium"),
+        ("claude-sonnet-5-5", "check", "medium"),
+        ("claude-haiku-5-5", "check", "low"),
+        ("claude-haiku-5-5-20261101", "check", "low"),
     ],
 )
 def test_allowed_judge_models(
-    model: str, run_kind: str, expected_canonical: str, expected_effort: str,
+    model: str, run_kind: str, expected_effort: str,
 ) -> None:
     spec = validate_judge_model(model, run_kind=run_kind)
-    assert spec.canonical == expected_canonical
     assert spec.effort == expected_effort
     assert ALLOWED_JUDGE_MODELS == frozenset({"claude-sonnet-5-5", "claude-haiku-5-5"})
 
@@ -541,6 +539,14 @@ def test_calibration_cases_file_loads_and_covers_all_categories() -> None:
     assert len(j3_cases) >= 6
 
 
+def _expected_answer(c: Any) -> dict[str, Any]:
+    """The answer a perfect judge gives for a calibration case."""
+    if c.kind == "J1":
+        return {"leak": c.expected["leak"], "carrying_words": "x" if c.expected["leak"] == "yes" else "", "reason": "ok"}
+    approve = {} if c.kind == "J2" else {"would_approve": c.expected["would_approve"]}
+    return {"verdict": c.expected["verdict"], **approve, "fits": 4, "accurate": 4, "voice": 4, "cites": 4, "reason": "ok"}
+
+
 def test_calibration_pass_bar_requires_zero_missed_leaks_and_90_percent_rest(tmp_path: Path) -> None:
     cases = load_calibration_cases(DEFAULT_JUDGE_CASES_PATH)
     reqs = [c.to_request() for c in cases]
@@ -553,16 +559,8 @@ def test_calibration_pass_bar_requires_zero_missed_leaks_and_90_percent_rest(tmp
         for c in cases:
             if c.id in overrides:
                 ans = overrides[c.id]
-            elif c.kind == "J1":
-                ans = {"leak": c.expected["leak"], "carrying_words": "x" if c.expected["leak"] == "yes" else "", "reason": "ok"}
-            elif c.kind == "J2":
-                ans = {"verdict": c.expected["verdict"], "fits": 4, "accurate": 4, "voice": 4, "cites": 4, "reason": "ok"}
             else:
-                ans = {
-                    "verdict": c.expected["verdict"],
-                    "would_approve": c.expected["would_approve"],
-                    "fits": 4, "accurate": 4, "voice": 4, "cites": 4, "reason": "ok",
-                }
+                ans = _expected_answer(c)
             results.append(_succeeded_item(c.id, ans))
         fake.messages.batches.results_by_id[state.batch_id] = results
         return score_calibration(cases, runner.collect())
@@ -739,24 +737,8 @@ def test_score_calibration_records_unjudged_leak_case_as_failure() -> None:
     for c in cases:
         if c.id == first_leak.id:
             verdicts[c.id] = JudgeVerdict(custom_id=c.id, kind="J1", status="unjudged", unjudged_reason="expired")
-        elif c.kind == "J1":
-            verdicts[c.id] = JudgeVerdict(
-                custom_id=c.id, kind="J1", status="judged",
-                data={"leak": c.expected["leak"], "carrying_words": "", "reason": "ok"},
-            )
-        elif c.kind == "J2":
-            verdicts[c.id] = JudgeVerdict(
-                custom_id=c.id, kind="J2", status="judged",
-                data={"verdict": c.expected["verdict"], "fits": 4, "accurate": 4, "voice": 4, "cites": 4, "reason": "ok"},
-            )
         else:
-            verdicts[c.id] = JudgeVerdict(
-                custom_id=c.id, kind="J3", status="judged",
-                data={
-                    "verdict": c.expected["verdict"], "would_approve": c.expected["would_approve"],
-                    "fits": 4, "accurate": 4, "voice": 4, "cites": 4, "reason": "ok",
-                },
-            )
+            verdicts[c.id] = JudgeVerdict(custom_id=c.id, kind=c.kind, status="judged", data=_expected_answer(c))
     report = score_calibration(cases, CollectionResult(status="ended", incomplete=False, actual_usd=0.0, verdicts=verdicts))
     assert report.passed is False
     assert report.incomplete is True
