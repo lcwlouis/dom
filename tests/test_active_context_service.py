@@ -22,7 +22,7 @@ from dom.models import StoredMessage
 from dom.telegram import handlers
 from test_owner_events import events
 from test_studio import studio_server  # noqa: F401 (a fixture)
-from tghelpers import FRIEND, GROUP, OWNER, no_sleep, tg
+from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, no_sleep, tg
 
 FRIEND_DM = 222
 GROUP2 = -1010
@@ -231,8 +231,7 @@ async def test_T13_a_read_failure_tells_the_owner_once_an_hour(pac):
     app.pac_jev.down = True
     await owner_says(app, "out", msg_id=1)
     await owner_says(app, "out again", msg_id=2)
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    await drain_dispatch(app.dispatch)  # the note goes out in a task of its own, after a database write
     lines = [c for c in notes_sent(app) if "Couldn't read" in c[2]]
     assert len(lines) == 1
 
