@@ -870,8 +870,7 @@ class Reminders:
                 if (layered := await memory_prompt.owner_context(app)) is not None:
                     mem_text, notes_blocks = layered
                 else:
-                    prompt_cache = getattr(app.dispatch, "prompt_cache", None)
-                    mem_text = await prompt_cache.memory_text(app.home, app.dispatch.now()) if prompt_cache is not None else None
+                    mem_text = await app.dispatch.prompt_cache.memory_text(app.home, app.dispatch.now())
                     notes_blocks = None
                 messages = await asyncio.to_thread(
                     build_messages,

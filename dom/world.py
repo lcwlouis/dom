@@ -275,7 +275,6 @@ class World:
             self._holidays_fetching = False
 
     async def _refresh_weather(self) -> None:
-        """Fetch the forecast if the cache is due."""
         config = self._config()
         now = self._now()
         if not config.configured or self._fetching:
@@ -381,8 +380,7 @@ def sheet_block(home: Home, scope: Scope, chat_id: int, window: Sequence, now: d
         lines.append(f"- {escape(text)}")
     if slots:
         lines.append("right now, by your routine: " + "; ".join(escape(slot.body[:200]) for slot in slots[:SLOT_LINES]))
-        for place in _places(home, slots, chat_id, owner_dm):
-            lines.append(place)
+        lines.extend(_places(home, slots, chat_id, owner_dm))
     if hint := _variety(list(choices), slots, window, clock):
         lines.append(hint)
     return "\n".join(lines)

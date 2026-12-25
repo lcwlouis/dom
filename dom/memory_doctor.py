@@ -827,10 +827,7 @@ class MemoryDoctor:
         memory_import = self.app.memory_import
         if not await memory_import.is_downtime() or await memory_import.ready():
             return  # only in downtime, and after the organizer: its new lines are what most needs a look
-        try:
-            await self.run()
-        except Exception:
-            log.exception("the memory doctor's run failed")
+        await self._run_logged()
 
     def run_now(self) -> bool:
         """The owner's Run now: a run starts at once, in the background. False when one is already running."""
@@ -1719,10 +1716,8 @@ class MemoryDoctor:
     async def summary(self, *, include_archives: bool = True) -> dict[str, Any]:
         """The Memory page's and Today's health line. With layered memory ready the notes are frozen copies and facts
         don't live in them, so how full a note is says nothing: no note is reported full."""
-        from dom.memory import service
-
         state = await self._state()
-        sized = not await service.ready(self.app)
+        sized = not await self._layered()
         pending = [row for row in await self.app.proposals.pending() if row["source"] == SOURCE]
         questions = await self.app.store.doctor_findings(("question", "asked"))
         return {

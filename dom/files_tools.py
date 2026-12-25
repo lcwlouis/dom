@@ -216,8 +216,7 @@ async def _files(args: dict, ctx: TurnCtx) -> str:
             listing = await asyncio.to_thread(tree.list, path)
             return f"{DATA_NOTE}\n{untrusted(json.dumps(listing, ensure_ascii=False), limit=_FENCED_LIMIT)}"
         if action == "read":
-            offset = args.get("offset", 0)
-            offset = offset if isinstance(offset, int) else 0
+            offset = args.get("offset", 0)  # both readers below treat anything but an int as 0
             seen = None
             if isinstance(path, str) and PurePosixPath(path).suffix.lower() in TEXT_SUFFIXES and ctx.answers_owner_request():
                 result, seen = await asyncio.to_thread(tree.observe_text, path, offset)
@@ -327,8 +326,7 @@ def _in_shared(path: object) -> bool:
 
 
 async def _noted(app: App, checkpoint: dict) -> None:
-    if TURN_EFFECT.get() is not None:
-        await app.store.checkpoint_effect("files", checkpoint)
+    await app.store.checkpoint_effect("files", checkpoint)
 
 
 def _how_to_fill(app: App, suffix: str, result: dict) -> str:

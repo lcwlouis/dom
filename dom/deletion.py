@@ -210,11 +210,8 @@ def _archive_time(folder: Path) -> datetime:
 
 
 def _read_state(folder: Path) -> str:
-    state_path = folder / STATE_FILE
-    if not state_path.is_file():
-        return ""
     try:
-        return state_path.read_text(encoding="utf-8").strip()
+        return (folder / STATE_FILE).read_text(encoding="utf-8").strip()
     except OSError:
         return ""
 

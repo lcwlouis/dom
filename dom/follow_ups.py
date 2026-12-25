@@ -46,7 +46,8 @@ from dom.actions import Actions
 from dom.models import Scope
 from dom.telegram import executor
 from dom.notice import send_notice
-from dom.openers import GROUP_QUIET_PERIOD, LAST_MESSAGE, QUIET_PERIOD, SENT_COUNT, STARTED, _timestamp as _stamp
+from dom.openers import GROUP_QUIET_PERIOD, LAST_MESSAGE, QUIET_PERIOD, SENT_COUNT, STARTED
+from dom.owner_time import aware
 from dom.started import UNCHECKED
 from dom.presence import read_habits
 from dom.store.store import CrossChatFull
@@ -600,7 +601,7 @@ class FollowUps:
         if verdict.reask and await store.kv_get(reasked):
             verdict = Verdict(False, f"{verdict.why}; asked again once already", care=verdict.care)
         elif verdict.reask:  # look once more, never past its expiry, and keep it no longer (review of #386)
-            due = min(at + LATER, _stamp(item["expires_at"]))
+            due = min(at + LATER, aware(item["expires_at"]))
             await store.kv_set(reasked, due.isoformat())  # lateness counts from here (`_late`)
             await store.settle_follow_up(item["id"], at, state="open", why=verdict.why, due_at=due)
             return None
@@ -608,7 +609,7 @@ class FollowUps:
             due = at + LATER
             await store.settle_follow_up(
                 item["id"], at, state="open", why=verdict.why, due_at=due,
-                expires_at=min(due + STAYS_OPEN, _stamp(item["created_at"]) + MAX_AHEAD + STAYS_OPEN),
+                expires_at=min(due + STAYS_OPEN, aware(item["created_at"]) + MAX_AHEAD + STAYS_OPEN),
             )
             return None
         message = await store.get_message(message_chat(item), item["source_msg_id"])
@@ -685,10 +686,10 @@ class FollowUps:
         for a moment. A block (quiet hours, a busy chat, the day's budget) is not lateness: a blocked item waits until
         it expires (§3.3). Never the due time a failure or an unanswered question pushed back, or a long outage would
         keep it on time."""
-        planned = _stamp(item["expires_at"]) - STAYS_OPEN
+        planned = aware(item["expires_at"]) - STAYS_OPEN
         if again := await self.store.kv_get(f"{REASKED}:{item['id']}"):
-            planned = max(planned, _stamp(again))
-        waited = _stamp(item["waited_at"]) if item.get("waited_at") else planned
+            planned = max(planned, aware(again))
+        waited = aware(item["waited_at"]) if item.get("waited_at") else planned
         return at - max(planned, waited) > LATE
 
     async def _current(self, item: dict) -> dict | None:
@@ -700,14 +701,14 @@ class FollowUps:
             why = LATE_WHY
             await self.store.settle_follow_up(item["id"], at, state="dropped", why=why, drop_reason=why)
             return None
-        if (await self.store.person_message_times(item["target_chat_id"], _stamp(item["updated_at"]), 1)
+        if (await self.store.person_message_times(item["target_chat_id"], aware(item["updated_at"]), 1)
                 or await self._rated_since(item)):
             return await self._decide(item)
         return item
 
     async def _rated_since(self, item: dict) -> bool:
         """Whether the owner turned a topic down where it goes since it was decided (Not this)."""
-        return bool(await self.app.started.turned_down(item["target_chat_id"], _stamp(item["updated_at"])))
+        return bool(await self.app.started.turned_down(item["target_chat_id"], aware(item["updated_at"])))
 
     async def _send(self, item: dict) -> str | None:
         """Compose and send the follow-up in its chat, as an opener with a reason: Dom's own words, a reply to the
@@ -969,7 +970,7 @@ class FollowUps:
             return "quiet hours"
         latest = await store.latest_chat_message(chat)
         quiet = GROUP_QUIET_PERIOD if target_scope(item) == "group" else QUIET_PERIOD
-        if latest is not None and at - _stamp(latest[1]) < quiet:
+        if latest is not None and at - aware(latest[1]) < quiet:
             return "the chat is not quiet yet"
         if (await store.get_unread(chat))[0] > 0:
             return "there are unread messages"
@@ -991,7 +992,7 @@ class FollowUps:
         if item["said_by"] is not None and await store.follow_ups_done(at - PER_PERSON, shadow=shadow, person=item["said_by"]):
             return "he checked back with them in the last 3 days"
         times = await store.person_message_times(chat, at - ACTIVE_HOURS_SPAN)
-        if len(times) >= ACTIVE_HOURS_HISTORY and local.hour not in {_stamp(t).astimezone(self.tz).hour for t in times}:
+        if len(times) >= ACTIVE_HOURS_HISTORY and local.hour not in {aware(t).astimezone(self.tz).hour for t in times}:
             return "nobody writes in this chat at this hour"
         return None
 
@@ -1019,7 +1020,7 @@ class FollowUps:
         if private:
             where += PRIVATE_WHERE
             # What they said to Dom there since: "I already told you how it went" closes it too.
-            there = await store.messages_since(target, _stamp(message.created_at), 20)
+            there = await store.messages_since(target, aware(message.created_at), 20)
             dm = store.format_chat_window_xml(str(target), there, self.tz, mask=mask) if there else "(nothing yet)"
         else:
             dm = None

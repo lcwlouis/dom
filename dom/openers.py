@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from random import Random
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
@@ -18,6 +18,7 @@ from dom.goals import checkin_opener_note
 from dom.jev import JevUnavailable, confident
 from dom.models import Scope, StoredMessage
 from dom.noticings import card_markup, format_card
+from dom.owner_time import aware
 from dom.presence import Habits, read_habits
 from dom.secrets import redact_secrets
 from dom.social import opener_cue, unanswered_opener
@@ -73,11 +74,6 @@ SUBSTANCE = {
         ),
     },
 }
-
-def _timestamp(value: str) -> datetime:
-    instant = datetime.fromisoformat(value)
-    return instant if instant.tzinfo else instant.replace(tzinfo=timezone.utc)
-
 
 class Openers:
     def __init__(self, app: App, rng: Random):
@@ -233,12 +229,12 @@ class Openers:
             if not owner_dm and await self._budget_spent(now):
                 return
             previous = await store.kv_get(attempt_key)
-            if previous is not None and now - _timestamp(previous) < ATTEMPT_SPACING:
+            if previous is not None and now - aware(previous) < ATTEMPT_SPACING:
                 return
             latest = await store.latest_chat_message(chat_id)
             if latest is None and not owner_dm:
                 return
-            if latest and now - _timestamp(latest[1]) < quiet:
+            if latest and now - aware(latest[1]) < quiet:
                 return
             last_opener = await store.kv_get(message_key) if latest else None
             if latest and str(latest[0]) == last_opener:
@@ -377,8 +373,6 @@ class Openers:
             day = self._day(dispatch.now())
             sent = await self._sent_today(day, count_key)
             if not self._still_on(chat_id, scope) or sent >= app.config.openers.max_per_day:
-                return
-            if owner_dm and not app.config.openers.enabled:  # turned off since: a composed opener needs them on
                 return
             if not owner_dm and await self._budget_spent(dispatch.now()):
                 return
@@ -546,7 +540,7 @@ class Openers:
         try:
             await dispatch.cross_chat.file_opener(
                 chat_id, title, text, scope=scope, anchor_msg_id=latest[0],
-                quiet_hours=int((now - _timestamp(latest[1])).total_seconds() // 3600), leak_check=leak, tally=tally,
+                quiet_hours=int((now - aware(latest[1])).total_seconds() // 3600), leak_check=leak, tally=tally,
             )
         except ValueError as error:  # CrossChatFull too: nothing filed, nothing sent
             turn_log.outcome(f"Opener card not filed: {error}")

@@ -32,8 +32,8 @@ ModelRole = Literal["chat", "media", "drafting", "search", "escalation", "embedd
 # Roles edited by Settings → Models: every routed role. Embedding serves meaning search (dom/knowledge.py). The backup
 # chat role of earlier versions ([models.fallback]) is read as chat's own fallbacks by fold_legacy_fallback, which
 # Config's `models` validator runs on every load and the dashboard's writer (dom.web.model_settings.set_role) on save.
-MODEL_ROLES = ("chat", "media", "drafting", "search", "escalation", "embedding")
-MODEL_ROUTE_ROLES = get_args(ModelRole)
+MODEL_ROLES = get_args(ModelRole)
+MODEL_ROUTE_ROLES = MODEL_ROLES
 # Endpoints that may list fallbacks: every routed role, and triage (the Decisions API), which tries its own in order.
 FALLBACK_ROLES = (*MODEL_ROUTE_ROLES, "triage")
 
@@ -511,7 +511,6 @@ def validate_local_stt_url(value: str) -> str:
         return ""
     if any(char.isspace() or ord(char) < 32 or char in "\\?#" for char in clean):
         raise ValueError(STT_URL_RULE)
-    from urllib.parse import urlsplit
     from dom.usage import on_own_network, unroutable_address
 
     try:

@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape
 
 from pydantic import ValidationError
 
-from dom.actions import MAX_BUBBLE_CHARS, MAX_BUBBLES, Actions, Bubble, fake_media, utf16_len
+from dom.actions import MAX_BUBBLES, TELEGRAM_TEXT_LIMIT, Actions, Bubble, fake_media, utf16_len
 from dom.jev import JevClient, JevUnavailable
 from dom.models import Scope
 from dom.telegram.format import format_text
@@ -20,7 +20,7 @@ from dom.telegram.format import format_text
 # low as 0.76, so that bar is lower; a reply meant for one person scored "yes" at 0.98-1.00.
 MIN_CONFIDENCE = 0.8  # for `ready` and `meta`
 PRIVATE_CONFIDENCE = 0.7  # for a "no" on `private`, in groups
-MAX_TEXT = MAX_BUBBLES * MAX_BUBBLE_CHARS
+MAX_TEXT = MAX_BUBBLES * TELEGRAM_TEXT_LIMIT
 _KEYS = (*Actions.model_fields, *Bubble.model_fields)
 _REASONING = re.compile(r"</?\s*(?:think(?:ing)?|reasoning|scratchpad)\b", re.IGNORECASE)
 _JSON_BITS = re.compile(r'"\s*:\s*["\[{\d-]|\{\s*"|"\s*[\]}]')
@@ -203,7 +203,7 @@ async def rescue(jev: JevClient, state: str, text: object, scope: Scope, names: 
     else:
         breaks = _even(text, paragraphs if len(paragraphs) >= count - 1 else every, count)
         parts = _bubbles(text, breaks)
-        if any(utf16_len(part) > MAX_BUBBLE_CHARS for part in parts):
+        if any(utf16_len(part) > TELEGRAM_TEXT_LIMIT for part in parts):
             return None
     parts = [part for part in parts if not fake_media(part)]  # rescued prose may still imitate a media message
     if not parts:

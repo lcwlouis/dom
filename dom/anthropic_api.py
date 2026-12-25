@@ -370,10 +370,6 @@ def build_request(
 TRUNCATED_STOP_REASONS = frozenset(("max_tokens", "refusal", "model_context_window_exceeded"))
 
 
-def _is_truncated_stop_reason(reason: object) -> bool:
-    return isinstance(reason, str) and reason.strip().lower() in TRUNCATED_STOP_REASONS
-
-
 def parse_response(payload: dict[str, Any], model: str = "") -> dict[str, Any]:
     """Convert an Anthropic `/v1/messages` response into an OpenAI-style assistant message dict.
 
@@ -404,7 +400,7 @@ def parse_response(payload: dict[str, Any], model: str = "") -> dict[str, Any]:
                     },
                 })
     stop_reason = payload.get("stop_reason")
-    if has_tool_use and _is_truncated_stop_reason(stop_reason):
+    if has_tool_use and isinstance(stop_reason, str) and stop_reason.strip().lower() in TRUNCATED_STOP_REASONS:
         raise TruncatedToolCallsError(f"truncated tool call response (stop_reason={stop_reason})")
     message: dict[str, Any] = {"role": "assistant", "content": "\n".join(texts) if texts else None}
     if tool_calls:

@@ -22,7 +22,7 @@ from dom.config import KnowledgeConfig
 from dom.embedding import EmbeddingProvider, EmbeddingRouter
 from dom.home import Home, has_room
 from dom.store import Store
-from dom.store.store import recency_weight
+from dom.store.store import _fts_phrase_query, recency_weight
 from dom.usage import ModelCallSkipped, model_request
 
 log = logging.getLogger("dom.knowledge")
@@ -69,11 +69,7 @@ class KnowledgeHit:
     @property
     def match(self) -> str:
         """How far to trust the hit: strong, good or weak (see STRONG_SCORE)."""
-        return match_label(self.score, self.both)
-
-
-def match_label(score: float, both: bool = True) -> str:
-    return "strong" if score >= STRONG_SCORE and both else "good" if score >= GOOD_SCORE else "weak"
+        return "strong" if self.score >= STRONG_SCORE and self.both else "good" if self.score >= GOOD_SCORE else "weak"
 
 
 def _hash(text: str) -> str:
@@ -95,10 +91,6 @@ def _cosine_distance(left: tuple[float, ...], right: tuple[float, ...]) -> float
     left_norm = sum(a * a for a in left) ** 0.5
     right_norm = sum(b * b for b in right) ** 0.5
     return 1.0 if not left_norm or not right_norm else 1.0 - dot / (left_norm * right_norm)
-
-
-def _fts_query(query: str) -> str:
-    return " ".join('"' + token.replace('"', '""') + '"' for token in query.split()[:12] if token)
 
 
 def _file_entity(rel: str) -> str | None:
@@ -383,12 +375,9 @@ class KnowledgeIndex:
             edited_ids = [row[0] for row in conn.execute(
                 "SELECT message_id FROM knowledge_dirty_messages ORDER BY message_id LIMIT ?", (SYNC_CHUNK,),
             )]
-            edited = []
-            for chunk in range(0, len(edited_ids), 500):
-                part = edited_ids[chunk:chunk + 500]
-                edited += conn.execute(
-                    f"SELECT {columns} FROM messages WHERE id IN ({','.join('?' * len(part))})", part,
-                ).fetchall()
+            edited = conn.execute(
+                f"SELECT {columns} FROM messages WHERE id IN ({','.join('?' * len(edited_ids))})", edited_ids,
+            ).fetchall()
             removed = False
             for row in [*edited, *fresh]:
                 if conn.execute("DELETE FROM knowledge_facts WHERE message_id = ?", (row["id"],)).rowcount:
@@ -483,15 +472,14 @@ class KnowledgeIndex:
             return []
         chat, people = str(requester_chat_id), tuple(participants)
         if mode == "entity":
-            hits = await self.store._run(self._entity_search, query, chat, owner, people, limit)
-            return self._by_score(hits)
+            return await self.store._run(self._entity_search, query, chat, owner, people, limit)
         keyword = await self.store._run(self._keyword_rows, query, chat, owner, people, MAX_RESULTS)
         if mode != "meaning" or self.router is None:
-            return self._by_score(self._hits(keyword))[:limit]
+            return self._hits(keyword)[:limit]
         semantic = await self._meaning_rows(query, chat, owner, people, _requester(requester_chat_id, self.chat_id))
         if not semantic:
             log.info("meaning search fell back to keywords")
-            return self._by_score(self._hits(keyword))[:limit]
+            return self._hits(keyword)[:limit]
         return self._blend(keyword, semantic, limit)
 
     async def meaning_ready(self) -> bool:
@@ -501,11 +489,6 @@ class KnowledgeIndex:
             return False
         providers = [(provider.model_key, provider.endpoint.model) for provider in self.router.providers]
         return any([await self.store._run(self._servable, key, model) for key, model in providers])
-
-    @staticmethod
-    def _by_score(hits: list[KnowledgeHit]) -> list[KnowledgeHit]:
-        """Best first, strictly by score; hits of equal score keep the order they came in."""
-        return sorted(hits, key=lambda hit: hit.score, reverse=True)
 
     async def _meaning_rows(
         self, query: str, chat_id: str, owner: bool, people: tuple[int, ...], requester: int | None,
@@ -611,7 +594,7 @@ class KnowledgeIndex:
     def _keyword_rows(
         self, query: str, chat_id: str, owner: bool, people: tuple[int, ...], limit: int,
     ) -> list[dict[str, Any]]:
-        match = _fts_query(query)
+        match = _fts_phrase_query(" ".join(query.split()[:12]))
         if not match:
             return []
         scope, scope_params = self._scope(owner, chat_id, people)
@@ -620,7 +603,8 @@ class KnowledgeIndex:
             "JOIN knowledge_facts k ON k.id = knowledge_facts_fts.rowid "
             f"WHERE knowledge_facts_fts MATCH ? AND {scope} ORDER BY bm25 LIMIT ?", [match, *scope_params, limit],
         ).fetchall()
-        # bm25 is negative and smaller is better: turn it into a 0..1 relevance, 1.0 for the best hit of this search
+        # bm25 is negative and smaller is better: turn it into a 0..1 relevance, 1.0 for the best hit of this search.
+        # The SQL order makes these hits best-first; `search` does not sort them again.
         rows = self._fresh(rows, chat_id, owner, people)
         relevance = [max(0.0, -float(row["bm25"])) for row in rows]
         best = max(relevance, default=0.0)
@@ -633,8 +617,6 @@ class KnowledgeIndex:
         self, model_key: str, model_id: str, vector: tuple[float, ...], chat_id: str, owner: bool,
         people: tuple[int, ...], limit: int,
     ) -> list[dict[str, Any]]:
-        if not self.store.vec_ok:
-            return []
         state = self.store._conn.execute(
             "SELECT stale FROM embedding_indexes WHERE model_key = ?", (model_key,),
         ).fetchone()
@@ -713,7 +695,7 @@ class KnowledgeIndex:
     def _hits(rows: list[dict[str, Any]]) -> list[KnowledgeHit]:
         return [KnowledgeHit(
             row["text"], row["file"], row["source_chat"], row["at"], row["entities"], float(row.get("score", 0.0)),
-            row.get("message_id"), memory_fact_id=row.get("memory_fact_id"),
+            row.get("message_id"), row.get("both", False), row.get("memory_fact_id"),
         ) for row in rows]
 
     def _blend(
@@ -745,11 +727,10 @@ class KnowledgeIndex:
                 pass
         kept = [fact_id for fact_id in by_id if scores[fact_id] >= self.config.min_score]
         ranked = sorted(kept, key=lambda fact_id: scores[fact_id], reverse=True)[:limit]
-        return [KnowledgeHit(
-            by_id[fact_id]["text"], by_id[fact_id]["file"], by_id[fact_id]["source_chat"],
-            by_id[fact_id]["at"], by_id[fact_id]["entities"], scores[fact_id], by_id[fact_id].get("message_id"),
-            fact_id in by_words and fact_id in by_meaning, by_id[fact_id].get("memory_fact_id"),
-        ) for fact_id in ranked]
+        return self._hits([
+            {**by_id[fact_id], "score": scores[fact_id], "both": fact_id in by_words and fact_id in by_meaning}
+            for fact_id in ranked
+        ])
 
     # ---- embedding lifecycle ---------------------------------------------
 
@@ -956,12 +937,12 @@ class KnowledgeIndex:
             f"SELECT COUNT(*) FROM (SELECT DISTINCT k.content_hash FROM knowledge_facts k WHERE {_LIVE})"
         ).fetchone()[0]
 
-    def _done(self, model_key: str, model_id: str | None = None) -> int:
+    def _done(self, model_key: str, model_id: str) -> int:
         """Distinct texts this model has a vector for."""
-        extra, params = ("", (model_key,)) if model_id is None else (" AND v.model_id = ?", (model_key, model_id))
         return self.store._conn.execute(
-            f"SELECT COUNT(*) FROM knowledge_vectors v WHERE v.model_key = ?{extra} AND EXISTS "
-            f"(SELECT 1 FROM knowledge_facts k WHERE k.content_hash = v.content_hash AND {_LIVE})", params,
+            "SELECT COUNT(*) FROM knowledge_vectors v WHERE v.model_key = ? AND v.model_id = ? AND EXISTS "
+            f"(SELECT 1 FROM knowledge_facts k WHERE k.content_hash = v.content_hash AND {_LIVE})",
+            (model_key, model_id),
         ).fetchone()[0]
 
     def _start_state(self, provider: EmbeddingProvider) -> bool:

@@ -22,7 +22,6 @@ class EmbeddingBatch:
     model_key: str
     model_id: str
     vectors: tuple[tuple[float, ...], ...]
-    fallback: bool = False
 
 
 class EmbeddingProvider:
@@ -80,7 +79,7 @@ class EmbeddingProvider:
         vectors = tuple(_vector(row.get("embedding") if isinstance(row, dict) else None) for row in ordered)
         if len({len(vector) for vector in vectors}) != 1:
             raise ValueError("embedding provider returned inconsistent vector dimensions")
-        return EmbeddingBatch(self.model_key, self.endpoint.model, vectors, fallback)
+        return EmbeddingBatch(self.model_key, self.endpoint.model, vectors)
 
 
 def _vector(value: object) -> tuple[float, ...]:
@@ -112,8 +111,6 @@ class EmbeddingRouter:
                 raise
             except (httpx.HTTPError, MissingProviderKey, ValueError) as exc:
                 last = exc
-        if last is None:
-            raise RuntimeError("no embedding provider is configured")
         raise last
 
 

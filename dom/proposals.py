@@ -103,7 +103,7 @@ def settled_outcome(row: dict) -> str:
     if row["kind"] == "memory_edit" and row["status"] == "expired":
         return CLOSED.get(_body(row).get("closed"), row["status"])
     if row["kind"] == "reminder" and row["status"] == "rejected":
-        if (json.loads(row.get("body_json") or "{}") or {}).get("became_job"):
+        if _body(row).get("became_job"):
             return "Became a job card"
     if row["source"] == CARD_AFTER_UNDO_SOURCE:
         return f"Became a card, then {row['status']}"
@@ -112,7 +112,7 @@ def settled_outcome(row: dict) -> str:
             return "Cancelled"
         status, reason = row.get("send_status"), row.get("send_drop_reason")
         if status is None:  # its message row was pruned: the outcome was kept in the proposal's body
-            kept = (json.loads(row.get("body_json") or "{}") or {}).get("send_outcome") or {}
+            kept = _body(row).get("send_outcome") or {}
             status, reason = kept.get("status"), kept.get("drop_reason")
         if status == "sent":
             return "Sent with undo"
@@ -1070,14 +1070,15 @@ class Proposals:
         kind, revision = row["kind"], row["revision"]
         if kind == "plugin":  # which of its saved secrets are not set yet, as of now
             row, = await self._current([row])
-        path = plugin_review_path(json.loads(row["body_json"])) if kind == "plugin" else f"/app/waiting?proposal={row['public_id']}"
+        body = json.loads(row["body_json"])  # read after the refresh, so a plugin's secrets are as of now
+        path = plugin_review_path(body) if kind == "plugin" else f"/app/waiting?proposal={row['public_id']}"
         link = link_button(app.config, path, REVIEW_LABEL)
         # Cards are what the owner approves, so they show the exact text, link destinations included.
         shape: dict = {"literal": True}
         text = None
         if full or link is None or kind not in NOTICE_KINDS:
             if kind == "memory_edit":  # a plain block, then the diff as a block Telegram clients colour
-                text, start = memory_edit_card(row["title"], json.loads(row["body_json"]))
+                text, start = memory_edit_card(row["title"], body)
                 shape["code"] = (start, "diff")
             else:
                 text = summary(row)
@@ -1085,29 +1086,29 @@ class Proposals:
                 text = None
         if text is None:
             label = PROPOSAL_KINDS.get(kind, kind)
-            if kind == "reminder" and needs_review(json.loads(row["body_json"])):
+            if kind == "reminder" and needs_review(body):
                 label = "Held: this reads like an instruction for Dom, so it was not sent"
-            body = json.loads(row["body_json"]) if kind == "plugin" else {}
+            secrets = body if kind == "plugin" else {}
             sent = await send_notice(
-                app, app.owner_id, f"Proposal: {shorten(row['title'], 250)}", [label, *secret_lines(body)],
-                path=path, label=REVIEW_LABEL, disable_notification=True, buttons=secret_buttons(body, row["public_id"]),
+                app, app.owner_id, f"Proposal: {shorten(row['title'], 250)}", [label, *secret_lines(secrets)],
+                path=path, label=REVIEW_LABEL, disable_notification=True, buttons=secret_buttons(secrets, row["public_id"]),
             )
             if isinstance(message_id := getattr(sent, "message_id", None), int):
                 await app.store.update_proposal_cards(CARDS_KEY, {str(row["id"]): [message_id]})
             return
         keyboard = [buttons(row["public_id"], revision)]
-        if kind == "reminder" and json.loads(row["body_json"])["unavailable"]:
+        if kind == "reminder" and body["unavailable"]:
             keyboard = [[InlineKeyboardButton(text="Dismiss", callback_data=f"prop:no:{row['public_id']}:{revision}")]]
-        elif kind == "reminder" and needs_review(json.loads(row["body_json"])):
+        elif kind == "reminder" and needs_review(body):
             keyboard = self._held_keyboard(row["public_id"], revision)
         elif kind == "job":
-            keyboard = self._job_keyboard(json.loads(row["body_json"]), row["public_id"], revision)
-        elif kind == "cross_chat" and (body := json.loads(row["body_json"])).get("mind_id") is not None:
+            keyboard = self._job_keyboard(body, row["public_id"], revision)
+        elif kind == "cross_chat" and body.get("mind_id") is not None:
             from dom.cross_chat import DONT_BUTTON  # something Dom carries between chats: the owner can teach him
 
             keyboard.append([InlineKeyboardButton(text="Don't do that", callback_data=DONT_BUTTON.format(body["item_id"]))])
         if kind == "plugin":  # its link goes first: a plugin is approved only after its review there
-            if save := secret_buttons(json.loads(row["body_json"]), row["public_id"]):
+            if save := secret_buttons(body, row["public_id"]):
                 keyboard.append(save)
             if link is not None:
                 keyboard.insert(0, [link])
@@ -1125,7 +1126,6 @@ class Proposals:
         if isinstance(message_id, int):
             await app.store.update_proposal_cards(CARDS_KEY, {str(row["id"]): [message_id]})
         if kind == "skill":
-            body = json.loads(row["body_json"])
             from dom.telegram.executor import retry_telegram
 
             document = BufferedInputFile(body["new"].encode(), filename=f"{body['name']}.md")
@@ -1593,9 +1593,8 @@ class Proposals:
             try:
                 memory_correction.recheck(conn, self.app, body)
                 apply_memory_edit(self.app.config, self.app.home, body)
-            except NoteUnreadable as error:  # the same edit may pass in a moment
-                raise Refused(str(error)) from None
-            except NoteFull as error:  # the owner can make room and approve the same card again
+            # The card stays pending: the same edit may pass in a moment, or once the owner makes room.
+            except (NoteUnreadable, NoteFull) as error:
                 raise Refused(str(error)) from None
             except ValueError as error:
                 raise Unapplicable(str(error)) from None

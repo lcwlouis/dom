@@ -237,11 +237,9 @@ class Modalities:
         await self.store.kv_delete(_probe_key(endpoint.base_url, endpoint.model))
         self.forget(endpoint)
 
-    async def remember_probe(
-        self, endpoint: ProviderEndpoint, image: bool, *, audio: bool = False, video: bool = False,
-    ) -> None:
+    async def remember_probe(self, endpoint: ProviderEndpoint, image: bool) -> None:
         stamp = self._wall().isoformat()
-        payload = {"image": image, "audio": audio, "video": video, "at": stamp}
+        payload = {"image": image, "at": stamp}
         await self.store.kv_set(_probe_key(endpoint.base_url, endpoint.model), json.dumps(payload))
         self.forget(endpoint)
 

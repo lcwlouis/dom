@@ -192,8 +192,6 @@ class QueueWaits:
     debounce_until: datetime | None
     media_ms: int | None = None
     lock_ms: int | None = None
-    through: int | None = None
-    thread_id: int | None = None
     early: bool = False  # Jev's verdict ended the debounce, so the wait since the first message was Jev's triage
     migrated_reply: _MigratedReply | None = None
     migrated_notices: list[str] = field(default_factory=list)
@@ -1091,13 +1089,12 @@ class Dispatcher:
         if msg.media and msg.media.get("kind") == "document":
             # A document is saved to the workspace, not described: no model call, and it waits like any media, so
             # the reply sees where the file is.
-            task = self._spawn(self._land_document(msg))
-            self._media_tasks.setdefault(msg.chat_id, set()).add(task)
-            task.add_done_callback(lambda done: self._clear_media_task(msg.chat_id, done))
-            return
-        trace = turn_log.TurnTrace()
-        self._arrival_media.setdefault(msg.chat_id, {})[msg.msg_id] = trace
-        task = self._spawn(self._describe_media(msg, trace))
+            work = self._land_document(msg)
+        else:
+            trace = turn_log.TurnTrace()
+            self._arrival_media.setdefault(msg.chat_id, {})[msg.msg_id] = trace
+            work = self._describe_media(msg, trace)
+        task = self._spawn(work)
         self._media_tasks.setdefault(msg.chat_id, set()).add(task)
         task.add_done_callback(lambda done: self._clear_media_task(msg.chat_id, done))
 
@@ -2017,13 +2014,11 @@ class Dispatcher:
             raise
 
     async def _guarded_dispatch(
-        self, chat_id: int, habits: Habits, waits: QueueWaits, **kwargs: bool,
+        self, chat_id: int, habits: Habits, waits: QueueWaits, *, background: bool = False, catch_up: bool = False,
     ) -> None:
         """Run a dispatch (per unread forum topic when applicable); a topic or chat whose turns keep failing is
         given up on instead of retried forever."""
         store = self.app.store
-        background = bool(kwargs.get("background", False))
-        catch_up = bool(kwargs.get("catch_up", False))
         state, until = await self.presence.state(chat_id, habits)
         if state == "asleep" and (
             background or chat_id != self.app.owner_id or (
@@ -2062,8 +2057,6 @@ class Dispatcher:
         for idx, (topic_thread_id, topic_count, topic_newest) in enumerate(unread_topics):
             pending_catch_up = await store.is_catch_up_pending(chat_id, topic_thread_id)
             topic_catch_up = batch_catch_up or pending_catch_up
-            waits.through = topic_newest.msg_id
-            waits.thread_id = topic_thread_id
             fkey = (chat_id, 0 if topic_thread_id is None else topic_thread_id)
             try:
                 with model_request("triage", chat_id, partial(self.model_allowed, chat_id)):
@@ -2990,7 +2983,6 @@ class Dispatcher:
                 if use_arrival:
                     triage = arrival.verdict
                 else:
-                    triage = None
                     try:
                         triage = await triage_offline(self.jev, await self._persona_card(), self._triage_xml(chat_id, window))
                     except JevUnavailable:
@@ -3002,7 +2994,6 @@ class Dispatcher:
             if use_arrival:
                 triage = arrival.verdict
             else:
-                triage = None
                 try:
                     triage = await triage_online(
                         self.jev, await self._persona_card(), self._triage_xml(chat_id, window), owner_dm=scope == "owner_dm",
@@ -3875,13 +3866,12 @@ class Dispatcher:
             + (f"{unchecked}." if unchecked else "it looked like it exposed private information."),
         )
 
-    async def _screen_unavailable(self, chat_id: int, text: str, why: str) -> bool:
+    async def _screen_unavailable(self, chat_id: int, text: str, why: str) -> None:
         """A reply composed with this chat's activity lines whose check can't run is held, never sent unchecked, and
-        counts as a screen miss (PAC §6.4). Always True: hold it."""
+        counts as a screen miss (PAC §6.4)."""
         log.warning("reply in chat %s held: composed with activity lines and %s", chat_id, why)
         turn_log.event("leak_check", score=None, held=True, text=text, note=f"activity lines unscreened: {why}")
         await self.app.active_context.screen_miss()
-        return True
 
     async def desktop_handoff(
         self, task_id: int, steps: int, chat_id: int, reason: str, host: str | None = None,
@@ -4456,8 +4446,7 @@ class Dispatcher:
             recalled, uses = await memory_recall.block_for_turn(
                 app, chat_id, scope, participants, [item.text for item in unread], layered,
             )
-            if attempt is not None:  # counted when this turn's reply reaches the chat (`_counts_uses`)
-                attempt.memory_uses = uses
+            attempt.memory_uses = uses  # counted when this turn's reply reaches the chat (`_counts_uses`)
             if recalled:
                 note += f"\n{recalled}"
             if (check := await memory_recall.check_for_turn(app, chat_id, scope, layered)) is not None:

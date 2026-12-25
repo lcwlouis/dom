@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 
 from dom import notes
-from dom.home import WORLD, Home, PrivateAccessError, limit_for
+from dom.home import WORLD, Home, limit_for
+from dom.world import _read
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -45,10 +46,7 @@ def _marker(home: Home) -> tuple[date, str] | None:
     marker that can't be read counts as a change on the day the file was last written, so a damaged file never
     reopens the week."""
     path = home.root / MARKER
-    try:
-        raw = home.scoped(allow_private=False).read(MARKER)
-    except (OSError, ValueError, PrivateAccessError):
-        raw = ""
+    raw = _read(home, MARKER)
     if not raw and not path.is_file():
         return None
     try:
@@ -79,11 +77,7 @@ async def due(app: App, today: date) -> bool:
 def context(home: Home) -> str:
     """The sheet as the reflection reads it, in a `<world>` element: the lines no chat owns (so a line the owner tagged to
     one chat stays out), with their marks, so the model can see which lines are pinned."""
-    try:
-        text = home.scoped(allow_private=False).read(WORLD)
-    except (OSError, PrivateAccessError, ValueError):
-        text = ""
-    shown = notes.limit_to_chat(text, None).strip()
+    shown = notes.limit_to_chat(_read(home, WORLD), None).strip()
     return f'<world limit="{limit_for(WORLD)}">\n{escape(shown)}\n</world>'
 
 
@@ -92,11 +86,7 @@ def _scoped(home: Home) -> list[frozenset[str]]:
     read in every chat, so a change about the same thing as one of them could carry it out of its chat."""
     found = []
     for rel in ("memory/MEMORY.md", WORLD):
-        try:
-            text = home.scoped(allow_private=False).read(rel)
-        except (OSError, PrivateAccessError, ValueError):
-            continue
-        for raw in text.split("\n"):
+        for raw in _read(home, rel).split("\n"):
             line = notes.parse_line(raw)
             if line.source not in (None, notes.ANY) and (words := notes.topic_words(line.body)):
                 found.append(words)

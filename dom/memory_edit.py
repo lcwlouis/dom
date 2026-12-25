@@ -524,8 +524,6 @@ def _touched(old: str, new: str) -> tuple[set[str], set[str]]:
 def same_lines(first: dict, second: dict) -> bool:
     """Whether two memory edit bodies change the same line of the same note (or both write the same new line); for
     edits to layered memory's facts, the same fact (or both add the same words to one page)."""
-    from dom.memory.edits import is_fact_edit
-
     if is_fact_edit(first) or is_fact_edit(second):
         if not (is_fact_edit(first) and is_fact_edit(second)):
             return False

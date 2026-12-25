@@ -208,11 +208,6 @@ def stale(report: Report, now: datetime | None = None) -> bool:
         return True
 
 
-def when(at: str, config: Config) -> str:
-    """A stored UTC time as the owner reads it: "Wed 9 Dec 02:02"."""
-    return doctor.local_stamp(at, config)
-
-
 def names(results: Iterable[Result]) -> str:
     return ", ".join(result.name for result in results)
 
@@ -221,7 +216,7 @@ def headline(report: Report, config: Config) -> str:
     """One line for Setup and `dom doctor`: when it ran and how it went."""
     total = len(report.results)
     ran = sum(result.status != "skip" for result in report.results)
-    stamp = f"Self-test {when(report.at, config)}"
+    stamp = f"Self-test {doctor.local_stamp(report.at, config)}"
     if failed := report.failed():
         return f"{stamp}: {len(failed)} of {ran} checks failed."
     skipped = f", {total - ran} skipped" if total > ran else ""
@@ -253,7 +248,6 @@ class Tally(UsageRecorder):
         self.refused = 0  # paid requests held back by the cap
         self.store = inner.store if inner is not None else None
         self.now = inner.now if inner is not None else (lambda: datetime.now(timezone.utc))
-        self._unpriced: set[str] = set()
 
     async def record(self, kind, model, host, usage, chat_id=None, fallback=False, estimated=False):
         cost = (usage or {}).get("cost") if isinstance(usage, dict) else None
@@ -736,7 +730,6 @@ async def run(
                     results += await _execute(rig, canary)
                     reached = ""
         except TimeoutError:
-            note = ""
             ids = [canary.id for canary in CANARIES]
             for canary in CANARIES[ids.index(reached) if reached in ids else len(ids):]:
                 results.append(Result(canary.id, canary.group, canary.name, "skip", "the run's time cap was reached"))
@@ -897,7 +890,7 @@ def turn_note(app: App) -> str:
         if last is not None and (failed := last.failed()):
             lines = "\n".join(f"- {escape(result.name)}: {escape(shorten(result.detail, 120))}" for result in failed[:6])
             note = (
-                f"<self_test>\nYour nightly self-test ({escape(when(last.at, app.config))}) found these broken. Don't promise "
+                f"<self_test>\nYour nightly self-test ({escape(doctor.local_stamp(last.at, app.config))}) found these broken. Don't promise "
                 f"anything that depends on them; say so plainly if asked.\n{lines}\n{escape(_working_line(last))}\n</self_test>"
             )
             at = last.at

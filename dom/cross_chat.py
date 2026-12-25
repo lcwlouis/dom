@@ -1040,7 +1040,6 @@ class CrossChat:
                 log.exception("could not show the owner pending send %s", row["id"])
             finally:
                 self._sending = False
-        message_id = message_id if isinstance(message_id, int) else None
         await self.store.set_cross_chat_preview(row["id"], message_id, self.now().isoformat())
 
     async def settle_previews(self) -> None:

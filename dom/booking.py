@@ -166,13 +166,6 @@ def parse_rules(args: dict, previous: Rules) -> Rules:
     return Rules(windows, notice, ahead, invite)
 
 
-def _rules_from_json(raw: Any) -> Rules:
-    try:
-        return parse_rules(raw, Rules()) if isinstance(raw, dict) else Rules()
-    except ValueError:  # a record that no longer validates books nothing
-        return Rules()
-
-
 # ---- slots -----------------------------------------------------------------------------------------------------------
 
 
@@ -282,9 +275,12 @@ class Booking:
 
     async def rules(self) -> Rules:
         raw = await self.app.store.kv_get(KEY)
+        if not raw:
+            return Rules()
         try:
-            return _rules_from_json(json.loads(raw)) if raw else Rules()
-        except ValueError:
+            data = json.loads(raw)
+            return parse_rules(data, Rules()) if isinstance(data, dict) else Rules()
+        except ValueError:  # a record that no longer parses or validates books nothing
             return Rules()
 
     async def set_rules(self, args: dict) -> Rules:
@@ -392,7 +388,6 @@ class Booking:
             nonlocal counter_proposed
             matched = find_slots(rules, busy, held, now=now, minutes=minutes, zone=zone, after=after, before=before)
             if matched or (after is None and before is None):
-                counter_proposed = False
                 return matched
             fallback = find_slots(rules, busy, held, now=now, minutes=minutes, zone=zone)
             counter_proposed = bool(fallback)

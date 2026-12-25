@@ -189,8 +189,7 @@ async def _checkup(args: dict, ctx: TurnCtx) -> str:
     if missing:
         answer["checks_missing"] = missing
     if hidden := sum(row.pac_seen != 0 for row in rows):
-        active = getattr(app, "active_context", None)
-        pointer = "; carried_history shows what was heard" if active is not None and active.history_offered() else ""
+        pointer = "; carried_history shows what was heard" if app.active_context.history_offered() else ""
         answer["left_out"] = f"{hidden} messages said under a status of his{pointer}."
     answer["next"] = _NEXT
     return json.dumps(answer, ensure_ascii=False)

@@ -169,7 +169,7 @@ class MediaDescriber:
                 return await self._describe(kind, media, request, prompt)
 
     async def describe_sticker(
-        self, media: dict, *, context: str = "", request: RequestContext | None = None,
+        self, media: dict, *, context: str = "",
     ) -> str | None:
         """One short line about a sticker of the owner's sets. `context` (dom.stickers) is what is known beside the
         picture: the set's title, the owner's names, notes about the same words."""
@@ -177,7 +177,7 @@ class MediaDescriber:
         if context:
             prompt += f"\n\n{STICKER_CONTEXT_LEAD}\n{context}"
         async with self._one_at_a_time:
-            return await self._describe("sticker", media, request or nullcontext(), prompt, propagate_skip=True)
+            return await self._describe("sticker", media, nullcontext(), prompt, propagate_skip=True)
 
     async def sees_images(self) -> bool:
         """Whether a picture can be described now: by the media route, or by a chat model known to take images."""
@@ -221,11 +221,7 @@ class MediaDescriber:
                 return await self._describe_inside(
                     kind, part_type, mime, data, prompt, propagate_skip=propagate_skip, model_turn=model_turn,
                 )
-        except PermanentMediaSkip:
-            if propagate_skip:
-                raise
-            return None
-        except ModelCallSkipped:
+        except (PermanentMediaSkip, ModelCallSkipped):
             if propagate_skip:
                 raise
             return None

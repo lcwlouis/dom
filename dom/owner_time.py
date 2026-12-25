@@ -6,13 +6,19 @@ config are the only inputs. New code uses these; the older `ZoneInfo(config.time
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
     from dom.config import Config
+
+
+def aware(value: str) -> datetime:
+    """A stored ISO-8601 stamp as an aware time: one with no zone is UTC. Raises ValueError for anything else."""
+    instant = datetime.fromisoformat(value)
+    return instant if instant.tzinfo else instant.replace(tzinfo=timezone.utc)
 
 
 def owner_zone(config: Config) -> ZoneInfo:

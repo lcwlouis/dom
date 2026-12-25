@@ -19,7 +19,6 @@ from dom.usage import UsageRecorder, check_model_allowed, provider_address
 CONNECT_TIMEOUT_SECONDS = 3
 SEARCH_TIMEOUT_SECONDS = 8  # fast fail-over on the reply path for JSON search APIs
 OPENROUTER_TIMEOUT_SECONDS = 15  # OpenRouter web runs search plus LLM synthesis
-TIMEOUT_SECONDS = OPENROUTER_TIMEOUT_SECONDS
 CHAIN_DEADLINE_SECONDS = 20  # the whole provider chain, so a dead chain cannot hold a reply for each provider's timeout
 MIN_ATTEMPT_SECONDS = 1
 MAX_RESULT = 2000

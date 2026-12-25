@@ -364,8 +364,6 @@ class OpenAI(Adapter):
     """api.openai.com. Its list names no capabilities, but its reasoning families (o-series, gpt-5 and later) take a
     reasoning effort and `max_completion_tokens`, while its other models refuse `reasoning_effort`."""
 
-    name = "openai"
-    capabilities = Capabilities("per_model")
     _REASONING = re.compile(r"^(?:o\d|gpt-(?:[5-9]|\d{2,}))", re.IGNORECASE)
     # OpenAI documents these as Responses API models (the -pro line, Codex, deep research, computer use): they answer
     # /chat/completions with an error, so offering them or their reasoning efforts would only fail at the first call.
@@ -391,7 +389,6 @@ class OpenAI(Adapter):
 
 class OpenRouter(Adapter):
     name = kind = "openrouter"
-    capabilities = Capabilities("per_model")
     _DROP_MESSAGE_KEYS = frozenset((*PRIVATE_MESSAGE_KEYS, "reasoning_content"))
 
     def request(self, base_url, model, effort, wire, tools, api_key, max_tokens) -> WireRequest:
@@ -450,7 +447,6 @@ class Anthropic(Adapter):
     """The native Messages API (dom.anthropic_api holds the message and tool conversion)."""
 
     name = kind = "anthropic"
-    capabilities = Capabilities("per_model")
     list_path = "/models?limit=1000"  # a page holds 20 models unless asked for more
 
     def request(self, base_url, model, effort, wire, tools, api_key, max_tokens) -> WireRequest:

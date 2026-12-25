@@ -271,6 +271,9 @@ class Stickers:
         return list(dict.fromkeys(sets))
 
     def _load_descriptions(self) -> None:
+        """Read the saved descriptions once; later calls do nothing."""
+        if self._descriptions_loaded:
+            return
         self._descriptions_loaded = True
         try:
             raw = self.home.read(DESCRIPTIONS_FILE)
@@ -382,8 +385,7 @@ class Stickers:
             self._loaded = {name: self._loaded[name] for name in names if name in self._loaded}
             self._rebuild_index()
             self._prune_previews(names)
-            if not self._descriptions_loaded:
-                self._load_descriptions()
+            self._load_descriptions()
 
     def _preview_rel(self, name: str) -> str:
         return f"{PREVIEW_DIR}/{_preview_filename(name)}"
@@ -501,8 +503,7 @@ class Stickers:
         loaded = self._loaded.get(name)
         now = self._now()
         rows = None
-        if not self._descriptions_loaded:
-            self._load_descriptions()
+        self._load_descriptions()
         if loaded is None:
             missing = self._retry_at.get(name, now) <= now
         else:
@@ -591,8 +592,7 @@ class Stickers:
         return offered + [item for loaded in opened for item in loaded.stickers if item.key not in seen]
 
     def _pending(self) -> list[StickerItem]:
-        if not self._descriptions_loaded:
-            self._load_descriptions()
+        self._load_descriptions()
         now = self._now()
         if self._describer_retry_at is not None and self._describer_retry_at > now:
             return []
@@ -778,8 +778,7 @@ class Stickers:
             names = self._names()
         await self._refresh(names)
         async with self._lock:
-            if not self._descriptions_loaded:
-                self._load_descriptions()
+            self._load_descriptions()
             removed = False
             for item in self._described_candidates():
                 if self._descriptions.pop(item.key, None) is not None:
@@ -803,8 +802,7 @@ class Stickers:
         async with self._lock:
             if set_name not in self._names()[:MAX_SETS]:
                 raise ValueError("That sticker set isn't listed.")
-            if not self._descriptions_loaded:
-                self._load_descriptions()
+            self._load_descriptions()
             sets, stickers = dict(self._set_labels), dict(self._sticker_labels)
             if index is None:
                 table, key = sets, set_name
@@ -868,8 +866,7 @@ class Stickers:
         """Sticker choices: every loaded sticker of an emoji under the emoji itself, and each described one of an emoji
         with several stickers also alone under the emoji plus its number (📚2), which is how Dom picks the one whose
         description he read."""
-        if not self._descriptions_loaded:
-            self._load_descriptions()
+        self._load_descriptions()
         result: dict[str, list[str]] = {}
         for emoji, items in self._variants.items():
             result[emoji] = [item.file_id for item in items]
@@ -882,8 +879,7 @@ class Stickers:
     def known_description(self, file_id: str | None = None, unique_id: str | None = None) -> str | None:
         """What Dom knows of a sticker from his own sets (the owner's name for it, else its description), so a sticker
         sent or received carries it without a model call; None for one he hasn't described or doesn't have."""
-        if not self._descriptions_loaded:
-            self._load_descriptions()
+        self._load_descriptions()
         for items in self._variants.values():
             for item in items:
                 if (unique_id and item.key == unique_id) or (file_id and item.file_id == file_id):
@@ -913,8 +909,7 @@ class Stickers:
 
     def turn_note(self, about: str = "") -> str:
         """The stickers on offer: every emoji and a few descriptions, with how many more an emoji holds beside them."""
-        if not self._descriptions_loaded:
-            self._load_descriptions()
+        self._load_descriptions()
         emojis = list(self._variants)[:MAX_EMOJI]
         if not emojis:
             return ""

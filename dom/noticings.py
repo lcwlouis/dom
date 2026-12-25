@@ -36,7 +36,7 @@ from dom import fact_match, interests, notes, plugin_pitches, projects, reflecti
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
-from dom.owner_time import day_label
+from dom.owner_time import aware, day_label
 from dom.style import DASHES
 from dom.home import Home, PrivateAccessError
 from dom.jobs import Unfinished
@@ -332,11 +332,6 @@ def _plain_title(title: str) -> str:
     return " ".join(re.findall(r"\w+", title.casefold()))
 
 
-def _instant(stamp: str) -> datetime:
-    at = datetime.fromisoformat(stamp)
-    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
-
-
 def _over(card: dict, now: datetime, today: date, tz: ZoneInfo, goal_status: dict[str, str]) -> str | None:
     """Why a waiting card is over (`Noticings.tidy`), or None while it still matters."""
     try:
@@ -344,7 +339,7 @@ def _over(card: dict, now: datetime, today: date, tz: ZoneInfo, goal_status: dic
     except ValueError:
         payload = {}
     payload = payload if isinstance(payload, dict) else {}
-    made = _instant(card["created_at"])
+    made = aware(card["created_at"])
     if card["action_kind"] == "reminder" and isinstance(when := payload.get("when"), str):
         try:
             at = datetime.fromisoformat(when)
@@ -790,9 +785,6 @@ class Noticings:
         line = interests.card_topic(await asyncio.to_thread(interests.read, home), day, _used_topics(cards))
         if line is None:
             return
-        for card in cards:  # an older card that never went out is past its days: settle it, so none pile up
-            if card["status"] == "pending" and not card["sent_as_opener_at"]:
-                await app.store.decide_noticing(card["id"], "shadow", "Never sent", now.isoformat())
         await app.store.create_noticings(day.isoformat(), [{
             "kind": "idea", "title": line.text, "body": interests.card_body(line), "action_kind": "chat",
             "action_payload_json": json.dumps({"source": line.source}), "source_kind": "memory",
@@ -845,7 +837,7 @@ class Noticings:
         since = (now_local - CLOSED_NEWS).astimezone(timezone.utc)
         closed = [
             goal for goal in await app.store.list_goals(limit=200)
-            if goal["status"] in ("dropped", "done") and goal.get("closed_at") and _instant(goal["closed_at"]) >= since
+            if goal["status"] in ("dropped", "done") and goal.get("closed_at") and aware(goal["closed_at"]) >= since
         ]
 
         approved_groups: dict[str, tuple[str, set[int]]] = {}

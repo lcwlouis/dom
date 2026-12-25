@@ -161,9 +161,7 @@ def read(data: bytes, wanted: int) -> int:
             size += len(text) + 2
             if size > wanted:
                 break
-    except MemoryError:
-        return 5
-    except Exception:
+    except Exception:  # MemoryError too
         return 5
     text = "\n\n".join(out).strip()
     if listed:

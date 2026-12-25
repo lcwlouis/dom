@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from dom import notes
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.models import Scope
-from dom.owner_time import day_label
+from dom.owner_time import aware, day_label
 
 if TYPE_CHECKING:
     from dom.contextual import Change
@@ -42,11 +42,6 @@ MAX_ACTIVE = 50
 MAX_TEXT = 400
 MAX_NOTE = 300
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def _timestamp(value: str) -> datetime:
-    instant = datetime.fromisoformat(value)
-    return instant if instant.tzinfo else instant.replace(tzinfo=timezone.utc)
 
 
 def clean_text(value: object, limit: int = MAX_TEXT) -> str:
@@ -109,7 +104,7 @@ def next_checkin(goal: dict) -> datetime | None:
     ref = goal.get("last_checkin_at") or goal.get("created_at")
     if goal.get("status") == "active" and interval and ref:
         try:
-            return _timestamp(ref) + interval
+            return aware(ref) + interval
         except ValueError:
             pass
     return None
@@ -127,8 +122,7 @@ def due_for_checkin(goals: list[dict], now: datetime) -> dict | None:
             eligible.append((overdue_ratio, -int(goal["id"]), goal))
     if not eligible:
         return None
-    eligible.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return eligible[0][2]
+    return max(eligible, key=lambda item: (item[0], item[1]))[2]
 
 
 def checkin_opener_note(goal: dict) -> str:

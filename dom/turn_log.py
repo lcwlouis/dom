@@ -14,12 +14,11 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
-from sys import float_info
 from time import monotonic, time
 from typing import TYPE_CHECKING, Any
 
 from dom.secrets import active_redactions, redact_secrets
-from dom.usage import ModelCallSkipped, response_usage, token_counts
+from dom.usage import ModelCallSkipped, known_cost, response_usage, token_counts
 
 if TYPE_CHECKING:
     from datetime import datetime, timedelta
@@ -84,10 +83,6 @@ class ModelCall:
         details = usage.get("completion_tokens_details")
         reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
         self.reasoning_tokens = reasoning if type(reasoning) is int and reasoning >= 0 else None
-
-
-def known_cost(value: object) -> float | None:
-    return float(value) if type(value) in (int, float) and 0 <= value <= float_info.max else None
 
 
 # Higher-priority work claims overlapping wall time first. A tool's nested model calls

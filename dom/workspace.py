@@ -22,7 +22,6 @@ import logging
 import os
 import re
 import stat
-import sys
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -649,12 +648,11 @@ async def _pdf_text(data: bytes, wanted: int) -> str:
     code, out = await _in_worker(PDF_WORKER, ("read", str(wanted)), data, "Reading that PDF took too long, so I stopped.")
     if code == 0:
         return out.decode("utf-8", errors="replace")
-    if code == 3:
-        raise WorkspaceError("That PDF has no text I can read (it may be scanned pages).")
     if code == 4:
         raise WorkspaceError("That PDF is password-protected.")
-    log.warning("could not read a PDF (the reader ended with %s)", code)
-    raise WorkspaceError("I could not read the text of that PDF.")
+    raise _refusal(
+        code, out, "That PDF has no text I can read (it may be scanned pages).", "I could not read the text of that PDF.",
+    )
 
 
 async def _made(script: Path, mode: str, data: bytes, broken: str) -> tuple[bytes, dict]:

@@ -581,10 +581,6 @@ class TraceStore:
 
         return await self._run(read)
 
-    async def turn(self, turn_id: int) -> list[dict]:
-        data = await self.turn_json(turn_id)
-        return await asyncio.to_thread(lambda: json.loads(data)["parts"]) if data is not None else []
-
     async def traced(self, turn_ids: Iterable[int]) -> set[int]:
         ids = [int(turn_id) for turn_id in turn_ids][:500]
         if not ids:

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from xml.sax.saxutils import escape
 
 from dom import window
+from dom.active_context.db import iso
 from dom.store.store import _xml_attr
 
 if TYPE_CHECKING:
@@ -115,10 +116,6 @@ def anchor_title(store: Store, chat_id: int, anchor: StoredMessage | None) -> st
 
 # ---- the side_threads table (migration 0064): free functions over the store's connection ----------------------------
 
-def _iso(at: datetime) -> str:
-    return at.astimezone(timezone.utc).isoformat()
-
-
 def _create(
     conn: sqlite3.Connection, chat_id: str, title: str, origin: str, anchor_msg_id: int | None, thread_id: int | None,
     now: datetime,
@@ -135,7 +132,7 @@ def _create(
     conn.execute(
         "INSERT OR IGNORE INTO side_threads (chat_id, thread_id, kind, anchor_msg_id, title, origin, created_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (chat_id, thread_id, kind, anchor_msg_id, title, origin, _iso(now)),
+        (chat_id, thread_id, kind, anchor_msg_id, title, origin, iso(now)),
     )
     return _row(conn, chat_id, thread_id)
 
@@ -250,7 +247,7 @@ async def newest_message(store: Store, chat_id: int, thread_id: int) -> int | No
 
 
 async def set_summary(store: Store, chat_id: int, thread_id: int, summary: str, at: datetime) -> bool:
-    return await store.pac_tx(_set_summary, str(chat_id), thread_id, summary, _iso(at))
+    return await store.pac_tx(_set_summary, str(chat_id), thread_id, summary, iso(at))
 
 
 def _line(message: StoredMessage) -> str:
@@ -304,9 +301,9 @@ async def thread_note(store: Store, thread: SideThread) -> ThreadNote:
 
 async def main_note(store: Store, chat_id: int, now: datetime) -> str:
     """For a turn in the main chat: the side threads here with a recent line about where they stand, or nothing."""
-    since = _iso(now - timedelta(days=SUMMARY_DAYS))
+    since = iso(now - timedelta(days=SUMMARY_DAYS))
     if (floor := await window.fresh_floor(store, chat_id)) is not None:  # nothing from before a fresh start
-        since = max(since, _iso(datetime.fromisoformat(floor[1])))
+        since = max(since, iso(datetime.fromisoformat(floor[1])))
     rows = await store.pac_read(_summaries, str(chat_id), since, SUMMARIES)
     if not rows:
         return ""

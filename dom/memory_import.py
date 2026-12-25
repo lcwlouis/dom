@@ -53,9 +53,6 @@ FAILURE_BACKOFF_KEY = "import:organizer-backoff"
 # Once per release that changes how facts are routed, the queue is looked at again by itself (`MemoryImport._rejudge`).
 # REJUDGE_KEY holds the release whose look ran, so it runs once per upgrade, never in a loop.
 REJUDGE_KEY = "import:rejudged"
-# 0.9.5: place, project and goal notes make room, so facts held for one may file now. 0.9.21: a failed organizer call no
-# longer charges its facts an attempt, and a retry is told why the last try failed, so facts stuck at MAX_ATTEMPTS
-# (mostly by failed calls) get a fresh try too.
 REJUDGE_VERSION = "0.9.21"
 REJUDGE_PROGRESS_KEY = "import:rejudging"  # v0.9.1's re-judge cut short kept its progress here; cleared by the next look
 _REJUDGED = ("disputed", "confirmed", "retried")  # what the report keeps of it, for the notice
@@ -1695,20 +1692,16 @@ class MemoryImport:
             seen.update(_existing_keys(home.read(rel)))
         return seen
 
-    async def _rejected(self) -> list[str]:
-        """The facts the owner rejected from earlier imports. Matched by the same normalisation as the duplicate check;
-        a fact the organizer later reworded or moved into an entity note can't be matched, so it is not tracked here."""
-        return await self.app.store.rejected_import_facts()
-
     async def _parse(self, text: str) -> ParsedFacts:
         """Classify an export against what Dom has and what the owner turned down. Call it under `_lock`, so a
         concurrent import cannot slip the same facts in between."""
-        return parse_facts(text, existing=await self._known(), rejected=await self._rejected())
+        existing = await self._known()
+        # A rejected fact the organizer later reworded or moved into an entity note can't be matched.
+        rejected = await self.app.store.rejected_import_facts()
+        return parse_facts(text, existing=existing, rejected=rejected)
 
     async def preview(self, text: str) -> ParsedFacts:
-        """What `run` would file for this export, without filing anything: the dashboard shows it before the import.
-        Checking a new fact against the notes it disagrees with (asking the owner back) belongs here and in `run`, beside
-        the duplicate check, so the preview and the import always classify the same way."""
+        """What `run` would file for this export, without filing anything: the dashboard shows it before the import."""
         async with self._lock:
             return await self._parse(text)
 

@@ -42,7 +42,7 @@ TELL_WITHIN = timedelta(hours=24)  # an older cut-off change goes to the owner's
 MAX_TELL_ATTEMPTS = 2  # the telling message, and one more try: then the owner hears it among his events
 _VERB = {("remind", "create"): ("set", "setting"), ("remind", "update"): ("moved", "moving"),
          ("remind", "cancel"): ("cancelled", "cancelling")}
-_INFINITIVE = {"set": "set", "moved": "move", "cancelled": "cancel"}
+_INFINITIVE = {"create": "set", "update": "move", "cancel": "cancel"}
 
 Kind = Literal["done", "not_done", "unclear"]
 
@@ -248,12 +248,11 @@ async def _message(app, effect: dict) -> Outcome:
 async def _reminder(app, effect: dict) -> Outcome:
     action = effect["action"]
     args = json.loads(effect["arguments"] or "{}")
-    past, _ = _VERB["remind", action]
     subject = _named(args.get("text") or effect["before"].get("text"))
     made = receipt_for(app, effect)
     if made is None:  # no reminder write committed under this change, whatever the tool said
-        return Outcome("not_done", f"couldn't {_INFINITIVE[past]} {subject}." if effect["result"] is not None
-                       else f"didn't get to {_INFINITIVE[past]} {subject}.")
+        return Outcome("not_done", f"couldn't {_INFINITIVE[action]} {subject}." if effect["result"] is not None
+                       else f"didn't get to {_INFINITIVE[action]} {subject}.")
     then = effect["object"]
     line = _receipt_line(made)
     now = await app.store.get_reminder(app.owner_id, effect["object_id"])

@@ -29,16 +29,6 @@ _UNREACHABLE_PHRASES = (
 _SCANS: dict[int, asyncio.Task] = {}
 
 
-def _is_group(chat: dict) -> bool:
-    chat_type = chat.get("chat_type") or ""
-    if chat_type in ("group", "supergroup"):
-        return True
-    try:
-        return int(chat["chat_id"]) < 0
-    except (TypeError, ValueError):
-        return False
-
-
 def _unreachable_reason(exc: Exception) -> str | None:
     """Return a short reason string if `exc` means the current bot can no longer reach the chat, else None."""
     if isinstance(exc, TelegramNotFound):
@@ -64,7 +54,7 @@ async def _probe_once(app: App, chat: dict) -> tuple[bool | None, str]:
     """Check one chat against Telegram. Returns (True, '') when reachable, (False, reason) when unreachable,
     or (None, '') on a transient error (leave current state unchanged)."""
     chat_id = int(chat["chat_id"])
-    group = _is_group(chat)
+    group = chat.get("chat_type") in ("group", "supergroup") or chat_id < 0
     for attempt in range(2):
         try:
             if group and app.bot_id is not None:

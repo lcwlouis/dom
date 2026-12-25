@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from dom import interests, projects, selfwork, world_change
 from dom.memory import known
-from dom.owner_time import NIGHT_ENDS
+from dom.owner_time import NIGHT_ENDS, aware
 from dom.agent import unfence
 from dom.desktop.receipts import LINK
 from dom.home import Home, PrivateAccessError
@@ -107,11 +107,6 @@ def _entries(home: Home, private: bool = False) -> list[str]:
         return home.journal_entries(private=private)
     except (PrivateAccessError, ValueError):
         return []
-
-
-def _instant(value: str) -> datetime:
-    instant = datetime.fromisoformat(value)
-    return instant if instant.tzinfo else instant.replace(tzinfo=timezone.utc)
 
 
 def _feeling(text: str) -> str:
@@ -306,7 +301,7 @@ async def _readings(app: App, rows: list[dict], tag: str, intro: str) -> tuple[s
     for row in rows:
         takeaway = " ".join(sentences(LINK.sub("[link removed]", row["result"]), limit=READING_CHARS))
         text = f"{row['goal']}: {takeaway}"
-        if reason := await app.self_work.query_refusal(text, _instant(row["announced_at"])):
+        if reason := await app.self_work.query_refusal(text, aware(row["announced_at"])):
             log.info("left a self-directed result out of the journal: %s", reason)
             continue
         lines.append(f"- [reading:{row['public_id']}] {escape(text)}")
@@ -327,7 +322,7 @@ async def _builds(app: App, rows: list[dict]) -> str:
         if receipt is None:
             continue
         takeaway = " ".join(sentences(LINK.sub("[link removed]", row["result"]), limit=READING_CHARS))
-        if reason := await app.self_work.query_refusal(f"{row['goal']}: {takeaway}", _instant(row["announced_at"])):
+        if reason := await app.self_work.query_refusal(f"{row['goal']}: {takeaway}", aware(row["announced_at"])):
             log.info("left a build night out of the journal: %s", reason)
             continue
         goal = row["goal"].rstrip(".!? ")
@@ -355,7 +350,7 @@ async def _own_reading(app: App) -> list[dict]:
 async def _last_reading(app: App, since: datetime) -> tuple[str, set[str]]:
     """What Dom read, and built, on his own since the last run. A build night is no reading an interest can cite, so
     its ids are not returned."""
-    rows = [row for row in await _own_work(app) if _instant(row["finished_at"]) > since][:selfwork.MAX_TASKS]
+    rows = [row for row in await _own_work(app) if aware(row["finished_at"]) > since][:selfwork.MAX_TASKS]
     reading, ids = await _readings(
         app, [row for row in rows if not selfwork.is_build(row)], "last_night_reading",
         "Your own reading; unchecked web summaries.",
@@ -366,7 +361,7 @@ async def _last_reading(app: App, since: datetime) -> tuple[str, set[str]]:
 
 async def _past_reading(app: App, before: datetime) -> tuple[str, set[str]]:
     """Dom's own reading from before the last run, offered once, on the night his interests note starts (#211 B)."""
-    rows = [row for row in await _own_reading(app) if _instant(row["finished_at"]) <= before]
+    rows = [row for row in await _own_reading(app) if aware(row["finished_at"]) <= before]
     return await _readings(
         app, rows[:interests.PAST_READING], "your_past_reading", "Your own earlier reading; unchecked web summaries.",
     )
@@ -505,7 +500,7 @@ async def run(app: App) -> None:
         return
     # Reflect on everything since the previous run; a window is only closed once both halves are done.
     previous = await app.store.kv_get(LAST_END_KEY)
-    start = _instant(previous) if previous else now - timedelta(hours=24)
+    start = aware(previous) if previous else now - timedelta(hours=24)
     public = app.home.scoped(allow_private=False)
     _, soul = public.soul()
     await _public(app, public, owner, day, start, now, soul)

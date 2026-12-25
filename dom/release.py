@@ -514,8 +514,6 @@ def _deploy(layout, home, repo_url, tag, expect, sync, backup, systemctl, health
     try:
         advertised = _advertised(repo_url).get(tag)
         commit = _fetch(layout, repo_url, tag, advertised) if advertised else None
-    except DeployError as exc:
-        return Result(False, str(exc))
     except (OSError, subprocess.SubprocessError):
         return Result(False, f"Could not fetch release tags from {repo_url}.")
     if commit is None:
