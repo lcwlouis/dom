@@ -15,9 +15,10 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
-from xml.sax.saxutils import escape, quoteattr
+from xml.sax.saxutils import escape
 
 from dom import window
+from dom.store.store import _xml_attr
 
 if TYPE_CHECKING:
     from dom.models import StoredMessage
@@ -255,7 +256,7 @@ async def set_summary(store: Store, chat_id: int, thread_id: int, summary: str, 
 def _line(message: StoredMessage) -> str:
     who = "you" if message.role == "assistant" else (message.sender_name or message.sender_handle or "someone")
     return (
-        f"  <msg id={quoteattr(str(message.msg_id or ''))} from={quoteattr(who)}>"
+        f"  <msg id={_xml_attr(str(message.msg_id or ''))} from={_xml_attr(who)}>"
         f"{escape(_one_line(message.text, LINE_CHARS))}</msg>"
     )
 
@@ -280,7 +281,7 @@ async def thread_note(store: Store, thread: SideThread) -> ThreadNote:
     )
     # A thread started before a fresh start goes unnamed: its name is its anchor's start.
     stale = anchor is not None and (anchor.id or 0) < first
-    named = "" if stale else f" {quoteattr(thread.title)}"
+    named = "" if stale else f" {_xml_attr(thread.title)}"
     lines = [
         f"This is a side thread here,{named}: a short conversation off the main chat, with its own history (the chat "
         "window). Answer in it, about it. The main chat's latest lines and the message it started from are below, "
@@ -310,7 +311,7 @@ async def main_note(store: Store, chat_id: int, now: datetime) -> str:
     if not rows:
         return ""
     items = [
-        f"- {quoteattr(row['title'])}"
+        f"- {_xml_attr(row['title'])}"
         + (f" (from message {row['anchor_msg_id']})" if row["anchor_msg_id"] is not None else "")
         + f": {escape(_one_line(row['summary'], SUMMARY_CHARS))}"
         for row in rows

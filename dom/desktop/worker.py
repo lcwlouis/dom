@@ -498,11 +498,10 @@ def _still_held(container: str, sandbox: str | None) -> str:
     """For the owner: a held staging folder the sweep could not release, and what releases it."""
     if sandbox is not None:
         return (f"The {container} desktop stays held: the Docker sandbox {sandbox} that may still mount its project is "
-                f"still there. Remove it (sbx rm --force {sandbox}), then restart Dom or delete "
-                f"projects/{projects.HELD}/{container}.")
+                f"still there. Remove it (sbx rm --force {sandbox}), then restart Dom.")
     return (f"The {container} desktop stays held: a build's Docker sandbox ({subscription.NAME_PREFIX}…) is still "
             "listed and Dom cannot tell whether its project is mounted in it. Remove the ones no build is using (sbx ls, "
-            f"then sbx rm --force <name>), then restart Dom or delete projects/{projects.HELD}/{container}.")
+            "then sbx rm --force <name>), then restart Dom.")
 
 
 def _staging_containers(home) -> list[str]:

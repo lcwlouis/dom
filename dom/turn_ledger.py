@@ -296,7 +296,7 @@ class TurnLedger:
         summaries a reply is checked against (dom.projects.about) give them."""
         return [
             {"project": item.facts.get("project"), "plugin_name": item.facts.get("plugin_name"),
-             "state": projects.HELD if item.facts.get("held_task") else projects.NOT_STARTED}
+             "state": projects.BUILD_HELD if item.facts.get("held_task") else projects.NOT_STARTED}
             for item in reversed(self.entries)
             if item.tool == "start_desktop_task" and ("project" in item.facts or "plugin_name" in item.facts)
             and (item.facts.get("held_task") or item.outcome == "refused")
@@ -1008,7 +1008,7 @@ RECENT_FAILURE = timedelta(minutes=30)  # a build that ended short of done this 
 def _in_flight(running: list[dict], receipts: list[dict], now: datetime) -> bool:
     """Whether a build is something the owner may be asking after without naming it: one waiting on its start card,
     one running, or one that ended short of done in the last half hour. An older receipt is not."""
-    if running or any(item.get("state") == projects.HELD for item in receipts):
+    if running or any(item.get("state") == projects.BUILD_HELD for item in receipts):
         return True
     for item in receipts:
         if "state" in item or item.get("outcome") == "done" or not item.get("at"):
@@ -2007,7 +2007,7 @@ def _approvable(ledger: TurnLedger, ctx, text: str) -> bool:
     """Whether the build `text` is about has something the owner can approve: its start card, or its plugin's card."""
     _, receipts = _build_receipts(ctx, ledger)
     picked = projects.about(text, receipts)
-    return bool(picked) and (picked[0].get("state") == projects.HELD or picked[0].get("review") is True)
+    return bool(picked) and (picked[0].get("state") == projects.BUILD_HELD or picked[0].get("review") is True)
 
 
 _ABOUT_A_BUILD_CARD = re.compile(r"\b(?:plugins?|builds?)\b", re.I)

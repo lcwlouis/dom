@@ -349,7 +349,7 @@ async def delete_job(request: Request) -> dict:
     remove = await _input(request, JobRevision)
     ok, message = await app.scheduled.delete(remove.id, remove.expected)
     if not ok:
-        raise HTTPException(404 if "not found" in message.lower() else 409, message)
+        raise HTTPException(404 if message == "Job not found." else 409, message)
     return {"ok": True, "message": message, **await _jobs_page(app)}
 
 

@@ -106,10 +106,12 @@ def _switch_fields(ctx: Context, _values: Values) -> list[Field]:
 def _checked(ctx: Context, values: Values) -> JobsConfig:
     if values.get("enabled") not in ("yes", "no"):
         raise SetupError("Choose On or Off for scheduled jobs.")
+    day_usd = _limit(values["day_usd"], "the daily budget")
+    run_usd = _limit(values["run_usd"], "one run")
     try:
         return JobsConfig(
-            enabled=values["enabled"] == "yes", day_usd=_limit(values["day_usd"], "the daily budget"),
-            run_usd=_limit(values["run_usd"], "one run"), active_limit=ctx.config.jobs.active_limit,
+            enabled=values["enabled"] == "yes", day_usd=day_usd, run_usd=run_usd,
+            active_limit=ctx.config.jobs.active_limit,
         )
     except ValueError:
         raise SetupError("Enter amounts of 0 or more, or unlimited.") from None
