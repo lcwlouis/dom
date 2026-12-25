@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fetching";
 import type { Permissions } from "../src/lib/api";
 
 // The three between-chats controls. Every save is answered here, so the shared preview server is never written to.

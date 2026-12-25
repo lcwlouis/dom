@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fetching";
 import type { DeskData } from "../src/lib/api";
 
 const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");

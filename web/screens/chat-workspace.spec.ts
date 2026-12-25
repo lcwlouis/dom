@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
+import { expect, test } from "./fetching";
 import { watch } from "./preview";
 
 // Chat in the new look (ChatWorkspace.svelte), against the preview's fictional Dom: the owner's DM, the group

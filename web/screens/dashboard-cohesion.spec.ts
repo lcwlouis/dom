@@ -1,4 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+import { expect, test } from "./fetching";
 
 // When simulating an empty queue, keep the shell and the page on the same snapshot.
 async function quietShell(page: Page) {

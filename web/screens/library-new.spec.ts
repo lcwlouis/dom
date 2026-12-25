@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fetching";
 import { LAYERED_PORT } from "./preview";
 
 const layered = `http://127.0.0.1:${LAYERED_PORT}/app/memory`;

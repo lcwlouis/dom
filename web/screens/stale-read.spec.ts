@@ -326,6 +326,7 @@ test("a read with its own signal, aborted as its page closes, holds up no other 
   await expect.poll(() => first).toBe(false);
   await page.evaluate(() => { history.pushState({}, "", "/app/chats"); dispatchEvent(new PopStateEvent("popstate")); });
   await expect(page.locator("#vibe-title")).toBeVisible();
+  await page.unrouteAll({ behavior: "ignoreErrors" }); // the unanswered read never ends by itself
 });
 
 test("signing out forgets the remembered reads and reads nothing more, without the expired screen", async ({ page }) => {

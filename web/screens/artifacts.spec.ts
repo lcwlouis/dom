@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { expect, test } from "./fetching";
 import { PREVIEW_PORT } from "./preview";
 
 const id = "a".repeat(32);

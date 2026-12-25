@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fetching";
 import type { Permissions } from "../src/lib/api";
 
 const permissions = "/app/system?section=permissions";

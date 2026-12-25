@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fetching";
 import type { WaitingCard, WaitingData } from "../src/lib/api";
 import { axe } from "./axe";
 

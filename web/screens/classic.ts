@@ -1,4 +1,4 @@
-import { test as base } from "@playwright/test";
+import { test as base } from "./fetching";
 
 // Keep exercising the original dashboard and its existing visual baselines after the default changed.
 export const test = base.extend({
