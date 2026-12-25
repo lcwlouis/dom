@@ -1,7 +1,7 @@
 name: CI
 
 # A branch with an open pull request runs once, as the pull request. Pushes run only on main, so a merge is still checked,
-# unless its pull request passed with exactly the same files (already-tested).
+# unless its pull request's run tested exactly the same files (already-tested).
 # A release tag is a main commit that has already passed here plus one commit holding the dashboard build, so tag pushes
 # do not run CI (the Dashboard app workflow checks that commit).
 on:
@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 jobs:
-  # A merge often holds exactly the files its pull request passed with; testing them again finds nothing new. The jobs that
+  # A merge often holds exactly the files its pull request's run tested; testing them again finds nothing new. The jobs that
   # need this one skip then. Any doubt runs them all. The checks job always runs: it also saves the package
   # cache that pull requests read from main.
   already-tested:
@@ -38,7 +38,7 @@ jobs:
       - id: look
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/already_tested.sh ci.yml >> "$GITHUB_OUTPUT"
+        run: python3 scripts/already_tested.py ci.yml >> "$GITHUB_OUTPUT"
 
   plugin-image-arm64:
     needs: already-tested
@@ -65,6 +65,10 @@ jobs:
       - run: uv sync --locked
       - run: uv run python scripts/check_public.py
       - run: uv run python scripts/check_docs_links.py
+      # What scripts/already_tested.py reads after the merge: github.sha is the trial merge this run checked out.
+      - name: "Tested pull request #${{ github.event.pull_request.number }} as merge ${{ github.sha }}"
+        if: github.event_name == 'pull_request'
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
   tests:
     needs: already-tested

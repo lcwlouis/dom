@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 jobs:
-  # A merge often holds exactly the files its pull request passed with; testing them again finds nothing new. The jobs that
+  # A merge often holds exactly the files its pull request's run tested; testing them again finds nothing new. The jobs that
   # need this one skip then. Any doubt runs them all. The build job always runs: it also saves the package
   # cache that pull requests read from main.
   already-tested:
@@ -40,7 +40,7 @@ jobs:
       - id: look
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/already_tested.sh dashboard-app.yml >> "$GITHUB_OUTPUT"
+        run: python3 scripts/already_tested.py dashboard-app.yml >> "$GITHUB_OUTPUT"
 
   build:
     runs-on: ubuntu-latest
@@ -66,6 +66,10 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
       - run: npm test
+      # What scripts/already_tested.py reads after the merge: github.sha is the trial merge this run checked out.
+      - name: "Tested pull request #${{ github.event.pull_request.number }} as merge ${{ github.sha }}"
+        if: github.event_name == 'pull_request'
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - run: npm run build
       - name: A release tag's build matches its sources and is all its last commit changes
         if: startsWith(github.ref, 'refs/tags/v')
