@@ -718,3 +718,10 @@ def test_a_child_still_running_when_its_turn_is_replaced_joins_the_replacing_tur
         turn_log.set_sink(None)
     assert [trace.label for trace in handed] == ["turn", "studio"]
     assert tracer.encode(handed[1], Secrets())["turn_id"] == 77
+
+
+async def test_the_export_of_a_turn_with_no_trace_is_not_found(traced, browser):
+    app, _ = traced()
+    async with browser(app) as client:
+        response = await client.get("/api/traces/turn/99/export", headers=SAME_SITE)
+        assert response.status_code == 404 and "No trace for that turn" in response.text
