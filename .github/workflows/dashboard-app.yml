@@ -11,7 +11,7 @@ on:
     tags: ["v*.*.*"]
   pull_request:
 
-# A newer push to a pull request stops the run it replaces; main keeps every run.
+# A newer push to a pull request stops the run it replaces; runs on main are never cancelled.
 concurrency:
   group: dashboard-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -20,6 +20,28 @@ permissions:
   contents: read
 
 jobs:
+  # A merge often holds exactly the files its pull request's run tested; testing them again finds nothing new. The jobs that
+  # need this one skip then. Any doubt runs them all. The build job always runs: it also saves the package
+  # cache that pull requests read from main.
+  already-tested:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      same: ${{ steps.look.outputs.same }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/already_tested.py dashboard-app.yml >> "$GITHUB_OUTPUT"
+
   build:
     runs-on: ubuntu-latest
     container:
@@ -44,6 +66,10 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
       - run: npm test
+      # What scripts/already_tested.py reads after the merge: github.sha is the trial merge this run checked out.
+      - name: "Tested pull request #${{ github.event.pull_request.number }} as merge ${{ github.sha }}"
+        if: github.event_name == 'pull_request'
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - run: npm run build
       - name: A release tag's build matches its sources and is all its last commit changes
         if: startsWith(github.ref, 'refs/tags/v')
@@ -68,7 +94,8 @@ jobs:
   # builds the dashboard itself, in seconds, so none waits for the build job. A release tag skips them: they passed on
   # the release commit, and the build job proves the tag adds nothing but a build that matches it.
   screens:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.same != 'true' && !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:

@@ -1,6 +1,7 @@
 name: CI
 
-# A branch with an open pull request runs once, as the pull request. Pushes run only on main, so a merge is still checked.
+# A branch with an open pull request runs once, as the pull request. Pushes run only on main, so a merge is still checked,
+# unless its pull request's run tested exactly the same files (already-tested).
 # A release tag is a main commit that has already passed here plus one commit holding the dashboard build, so tag pushes
 # do not run CI (the Dashboard app workflow checks that commit).
 on:
@@ -8,7 +9,7 @@ on:
     branches: [main]
   pull_request:
 
-# A newer push to a pull request stops the run it replaces; main keeps every run.
+# A newer push to a pull request stops the run it replaces; runs on main are never cancelled.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -17,7 +18,31 @@ permissions:
   contents: read
 
 jobs:
+  # A merge often holds exactly the files its pull request's run tested; testing them again finds nothing new. The jobs that
+  # need this one skip then. Any doubt runs them all. The checks job always runs: it also saves the package
+  # cache that pull requests read from main.
+  already-tested:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      same: ${{ steps.look.outputs.same }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/already_tested.py ci.yml >> "$GITHUB_OUTPUT"
+
   plugin-image-arm64:
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.same != 'true' }}
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -40,8 +65,14 @@ jobs:
       - run: uv sync --locked
       - run: uv run python scripts/check_public.py
       - run: uv run python scripts/check_docs_links.py
+      # What scripts/already_tested.py reads after the merge: github.sha is the trial merge this run checked out.
+      - name: "Tested pull request #${{ github.event.pull_request.number }} as merge ${{ github.sha }}"
+        if: github.event_name == 'pull_request'
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
   tests:
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.same != 'true' }}
     name: tests (${{ matrix.part }}/10)
     runs-on: ubuntu-latest
     # A hung test fails the job instead of holding it for GitHub's 6-hour limit.
@@ -89,6 +120,8 @@ jobs:
         run: uv run pytest -q -n 5 --no-loadscope-reorder --durations=15
 
   plugin-sandbox:
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.same != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -141,6 +174,8 @@ jobs:
           test -z "$(docker ps -aq --filter label=dom.plugin)" || { echo "a plugin container was left behind"; exit 1; }
 
   page-previews:
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.same != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -173,6 +208,8 @@ jobs:
           test -z "$(docker ps -aq --filter label=dom.pages.run=test)" || { echo "a page preview container was left behind"; exit 1; }
 
   studio:
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.same != 'true' }}
     runs-on: ubuntu-latest
     defaults:
       run:
