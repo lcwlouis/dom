@@ -2944,6 +2944,31 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("settings: a schedule saved right after the switch isn't refused over a slow or late read", async ({ page }) => {
+    const problems = await watch(page);
+    await page.goto("/app/system");
+    await page.getByRole("tab", { name: "What Dom may do" }).click();
+    const card = page.getByRole("region", { name: "Assistant schedule" });
+    await expect(card.getByLabel("Morning plan")).toBeVisible();
+    // Reads the switch causes come back late, the first one last.
+    const waits = [1200, 600];
+    await page.route("**/api/assistant", async (route) => {
+      const response = await route.fetch();
+      await new Promise((done) => setTimeout(done, waits.shift() ?? 0));
+      await route.fulfill({ response });
+    });
+    const mode = page.getByRole("switch", { name: "Assistant mode" });
+    const was = await mode.getAttribute("aria-checked");
+    await mode.click();
+    await expect(page.getByRole("status").filter({ hasText: "Assistant mode:" })).toBeVisible();
+    await card.getByLabel("Morning plan").fill(was === "true" ? "06:45" : "06:50");
+    const saved = page.waitForResponse("**/api/assistant/schedule");
+    await card.getByRole("button", { name: "Save schedule" }).click();
+    expect((await saved).status()).toBe(200);
+    await expect(page.getByRole("status").filter({ hasText: "Assistant schedule saved." })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
   test("settings: What Dom may do narrows by search and keeps its sections", async ({ page }) => {
     const problems = await watch(page);
     await page.goto("/app/system");
