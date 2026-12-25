@@ -47,7 +47,7 @@ from dom.models import IncomingMessage, StoredMessage
 from dom.presence import Presence
 from dom.reminders import MAX_ACTIVE as MAX_REMINDERS
 from dom.search import SearchClient, SearchRouter
-from dom.store.store import Store
+from dom.store.store import Store, migrate_database
 from dom.telegram import handlers
 from dom.usage import UsageRecorder
 
@@ -106,7 +106,8 @@ def chat_id_of(cast: Cast, key: str) -> int:
 
 def make_template(root: Path, cast: Cast) -> Path:
     """A fresh home with the cast's notes, made once and copied by every world: `SOUL.md`, the private notes, the shared
-    memory and habits, and a note for each person and group."""
+    memory and habits, a note for each person and group, and an empty database at the current version, so no world has to
+    run every migration again."""
     root = Path(root)
     init_home(root, cast.timezone)
     files = {
@@ -127,6 +128,7 @@ def make_template(root: Path, cast: Cast) -> Path:
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text.strip() + "\n")
+    migrate_database(root / "state.db")
     return root
 
 
