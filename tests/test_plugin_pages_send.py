@@ -378,3 +378,37 @@ def test_an_image_pillow_cant_read_says_so_plainly(monkeypatch):
     monkeypatch.setattr(Image.Image, "load", broken)
     with pytest.raises(ValueError, match="^The image couldn't be read.$"):
         page_media.clean_image(data, "png")
+
+
+def test_csv_negative_formulas_are_neutralised_while_plain_numbers_stay():
+    import csv
+
+    from dom.plugins import page_media
+
+    raw = b'expr,plain\n-2+3,-3\n-1*2,-3.14\n-1-2,-.5\n-.,-0\n"-1\n",ok\n'
+    media = page_media.prepare_send(raw, "export.csv")
+    rows = list(csv.reader(io.StringIO(media.data.decode("utf-8"))))
+    assert rows[0] == ["expr", "plain"]
+    assert rows[1] == ["'-2+3", "-3"]
+    assert rows[2] == ["'-1*2", "-3.14"]
+    assert rows[3] == ["'-1-2", "-.5"]
+    assert rows[4] == ["'-.", "-0"]
+    assert rows[5] == ["'-1\n", "ok"]
+
+
+def test_csv_leading_bom_cannot_hide_first_cell_formula():
+    import csv
+
+    from dom.plugins import page_media
+
+    media = page_media.prepare_send(b"\xef\xbb\xbf=1+1,ok\n", "report.csv")
+    assert media.data == b"'=1+1,ok\n"
+
+    double_bom = page_media.prepare_send(b"\xef\xbb\xbf\xef\xbb\xbf-2+3,ok\n", "report.csv")
+    assert double_bom.data == b"'-2+3,ok\n"
+
+    quoted_bom = page_media.prepare_send(b'a,"\xef\xbb\xbf=1+1"\n', "report.csv")
+    rows = list(csv.reader(io.StringIO(quoted_bom.data.decode("utf-8"))))
+    assert rows == [["a", "'\ufeff=1+1"]]
+
+    assert page_media.sniff(b"\xef\xbb\xbf") is None

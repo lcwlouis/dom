@@ -21,7 +21,9 @@ from dom.guard import check_local_private_text
 from dom.models import IncomingMessage
 from dom.plugins import secrets as plugin_secrets
 from dom.plugins.manifest import PanelManifest, Plugin
-from dom.plugins.runner import PluginBusy, PluginError, PluginsUnavailable
+from dom.plugins.runner import (
+    PluginBusy, PluginError, PluginProcessError, PluginProtocolError, PluginTimeout, PluginsUnavailable,
+)
 from dom.presence import read_habits
 from dom.skills import _visible
 from dom.telegram import gate
@@ -67,6 +69,14 @@ async def _note_failure(app: App, chat_id: int, what: str, error: Exception) -> 
         why = ", because it tried to save a file"
     elif isinstance(error, PluginsUnavailable) or str(error) == "sandbox unavailable":
         why = ", because the plugin sandbox was unavailable"
+    elif isinstance(error, PluginTimeout):
+        why = ", because the plugin timed out"
+    elif isinstance(error, PluginProcessError):
+        why = ", because the plugin crashed"
+    elif isinstance(error, PluginProtocolError):
+        why = ", because the plugin returned invalid data"
+    elif isinstance(error, PluginError):
+        why = ", because the plugin reported an error"
     elif isinstance(error, ValueError):
         why = ", because the plugin returned invalid data"
     elif type(error).__name__.startswith("Telegram"):

@@ -321,7 +321,10 @@ class SearchClient:
         if self.usage is not None:
             await self.usage.record_response(response, "search", self.usage_model, self.address, fallback=fallback)
         response.raise_for_status()
-        message = response.json()["choices"][0]["message"]
+        choices = response.json()["choices"]
+        if not isinstance(choices, list) or not choices:
+            raise ValueError("search response has no choices")
+        message = choices[0]["message"]
         answer = message["content"]
         if not isinstance(answer, str):
             raise ValueError("search response has no answer text")

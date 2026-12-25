@@ -122,6 +122,18 @@ class PluginError(ValueError):
     """The plugin did not complete the requested operation."""
 
 
+class PluginTimeout(PluginError):
+    """The sandbox did not finish before the deadline."""
+
+
+class PluginProcessError(PluginError):
+    """The sandbox process exited unsuccessfully."""
+
+
+class PluginProtocolError(PluginError):
+    """The sandbox did not return a valid protocol response."""
+
+
 def for_log(text: str) -> str:
     """`text` without the saved secrets of the call running now, if it holds any."""
     scrub = _SCRUB.get()
@@ -163,11 +175,11 @@ def parse_output(data: bytes, *, structured: bool = False) -> str | dict:
     if len(data) > MAX_OUTPUT:
         raise PluginError("Plugin output exceeded 16 KB.")
     if not data.endswith(b"\n") or b"\n" in data[:-1]:
-        raise PluginError("Invalid plugin protocol response.")
+        raise PluginProtocolError("Invalid plugin protocol response.")
     try:
         result = json.loads(data.decode("utf-8"))
     except (ValueError, RecursionError):
-        raise PluginError("Invalid plugin protocol response.") from None
+        raise PluginProtocolError("Invalid plugin protocol response.") from None
     if isinstance(result, dict) and result.get("ok") is True and set(result) == {"ok", "result"}:
         if structured and isinstance(result["result"], dict):
             return result["result"]
@@ -176,7 +188,7 @@ def parse_output(data: bytes, *, structured: bool = False) -> str | dict:
     if isinstance(result, dict) and result.get("ok") is False and set(result) == {"ok", "error"}:
         if isinstance(result["error"], str):
             raise PluginError(result["error"].encode("utf-8", "replace").decode("utf-8") or "Plugin reported an error.")
-    raise PluginError("Invalid plugin protocol response.")
+    raise PluginProtocolError("Invalid plugin protocol response.")
 
 
 def _invalid_json_constant(value: str) -> None:
@@ -243,18 +255,18 @@ def exchange(
                                 raise PluginError("Plugin storage exceeded 64 KB.")
                             raise PluginError("Plugin output exceeded 16 KB.")
         if process.wait(timeout=max(0, deadline - monotonic())) != 0:
-            raise PluginError("Plugin process failed.")
+            raise PluginProcessError("Plugin process failed.")
         if save_storage is not None:
             first, separator, stored = bytes(output).partition(b"\n")
             result = parse_output(first + separator, structured=structured)
             if stored:
                 if not stored.endswith(b"\n") or b"\n" in stored[:-1]:
-                    raise PluginError("Invalid plugin storage response.")
+                    raise PluginProtocolError("Invalid plugin storage response.")
                 save_storage(_storage_json(stored[:-1]))
             return result
         return parse_output(bytes(output), structured=structured)
     except subprocess.TimeoutExpired:
-        raise PluginError("Plugin timed out.") from None
+        raise PluginTimeout("Plugin timed out.") from None
     finally:
         if process.poll() is None:
             try:
@@ -510,6 +522,8 @@ class PluginRunner:
                             snapshot, {**request, "storage": json.loads(value) if value is not None else None},
                             False, structured="panel" in request, save_storage=save,
                         )
+                    except PluginError:
+                        raise
                     except ValueError as error:
                         raise PluginError(str(error)) from None
                 except OSError:

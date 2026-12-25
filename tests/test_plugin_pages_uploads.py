@@ -538,7 +538,8 @@ def count(op, key, revision, values):
     rows = data["records"]
     if key:
         row = next(row for row in rows if row["id"] == key)
-        assert row["revision"] == revision
+        if row["revision"] != revision:
+            return json.dumps({"message": "revision conflict", **CONFLICT_ROWS})
     else:
         row = {"id": str(len(rows) + 1)}
         rows.insert(0, row)
@@ -587,8 +588,8 @@ with tempfile.TemporaryDirectory() as work:
             return shell, found
 
         a, found = open_page(first)
-        def settle():
-            h.settle(cdp, [found], calls)
+        def settle(watcher=found):
+            h.settle(cdp, [watcher], calls)
 
         def enter(supply, price):
             a('''
@@ -619,7 +620,8 @@ with tempfile.TemporaryDirectory() as work:
         confirm()
 
         def assert_list(shell, amounts, total):
-            assert shell("document.querySelector('#dom-list-total').textContent") == 'List total (price): ' + total + ' units'
+            shown_total = shell("document.querySelector('#dom-list-total').textContent")
+            assert shown_total == 'List total (price): ' + total + ' units', shown_total
             rows = shell("[...document.querySelectorAll('article')].map(row => row.innerText)")
             assert len(rows) == 2
             for row, name, amount in zip(rows, ['Clamp', 'Gasket'], amounts):
@@ -627,13 +629,42 @@ with tempfile.TemporaryDirectory() as work:
                 assert 'Total:' not in row  # a list_total page totals the list, not each record
 
         assert_list(a, ['1.65', '4.20'], '5.85')
-        a("document.querySelectorAll('article button')[1].click()")
-        assert a("document.querySelector('[name=price]').value") == '4.20'
-        a("document.querySelector('[name=price]').value = '4.45'; document.querySelector('#dom-save').click()")
+        edit = "document.querySelectorAll('article button')[1].click()"
+        price = "document.querySelector('[name=price]')"
+        a(edit)
+        assert a(price + ".value") == '4.20'
+        b, peer = open_page(second)
+        b(edit)
+        b(price + ".value = '4.50'; document.querySelector('#dom-save').click()")
+        b("document.querySelector('#dom-confirm').click()")
+        settle(peer)
+        status = "document.querySelector('#dom-status').textContent"
+        assert b(status) == 'Saved.', (
+            b(status), b("document.querySelector('#dom-notice').textContent"),
+            b("document.body.innerText"),
+        )
+        assert_list(b, ['1.65', '4.50'], '6.15')
+
+        a(price + ".value = '4.45'; document.querySelector('#dom-save').click()")
+        confirm()
+        message = a(status)
+        assert 'revision conflict' in message and 'Edit' in message, message
+        assert a(price + ".value") == '4.45'
+        assert a("document.querySelectorAll('article h3')[1].textContent").endswith('revision 2')
+        a("document.querySelector('#dom-save').click()")
+        assert not a("document.querySelector('#dom-sheet').open")
+        assert 'Edit' in a(status) and a(price + ".value") == '4.45'
+
+        a(edit)
+        assert a(price + ".value") == '4.50'
+        a(price + ".value = '4.45'; document.querySelector('#dom-save').click()")
         assert 'price: 4.45 units' in a("document.querySelector('#dom-summary').textContent")
         confirm()
         assert_list(a, ['1.65', '4.45'], '6.10')
-        for ticket in (second, reopened, dashboard):
+        b("document.querySelector('#dom-refresh').click()")
+        settle(peer)
+        assert_list(b, ['1.65', '4.45'], '6.10')
+        for ticket in (reopened, dashboard):
             viewer, _ = open_page(ticket)
             assert_list(viewer, ['1.65', '4.45'], '6.10')
             if ticket == dashboard:
@@ -646,7 +677,8 @@ with tempfile.TemporaryDirectory() as work:
 """
 
 
-async def test_money_list_in_real_shared_template(make_app, monkeypatch, working_browser):
+@pytest.mark.parametrize("conflict_shape", ["with_records", "bare"])
+async def test_money_list_in_real_shared_template(make_app, monkeypatch, working_browser, conflict_shape):
     import asyncio
     import socket
     import sys
@@ -659,8 +691,10 @@ async def test_money_list_in_real_shared_template(make_app, monkeypatch, working
     members, _ = sharing(app)
     members[GROUP].add(SECOND)
     members[OTHER] = {FRIEND}
+    conflict_rows = '{"records": rows}' if conflict_shape == "with_records" else '{}'
+    plugin = MONEY_PLUGIN.replace("CONFLICT_ROWS", conflict_rows)
     with monkeypatch.context() as approving:
-        row, _ = await approved(app, approving, MONEY_LIST, {"main.py": MONEY_PLUGIN})
+        row, _ = await approved(app, approving, MONEY_LIST, {"main.py": plugin})
     runner = LocalPlugins()
     monkeypatch.setattr(app.plugin_runner, "self_test", runner.self_test)
     operations = []
@@ -708,7 +742,7 @@ async def test_money_list_in_real_shared_template(make_app, monkeypatch, working
                 proc = await asyncio.create_subprocess_exec(
                     sys.executable, "-c", MONEY_BROWSER, BROWSER, state.origin, *tickets)
                 try:
-                    assert await proc.wait() == 0
+                    assert await proc.wait() == 0, operations
                 finally:
                     if proc.returncode is None:
                         proc.kill()
@@ -717,13 +751,16 @@ async def test_money_list_in_real_shared_template(make_app, monkeypatch, working
             server.should_exit = True
             await task
 
-    first, retry, newer, edit = operations
+    first, retry, newer, peer_edit, conflict, edit = operations
     assert first == retry and first["values"] == ["Gasket", "420", "910"]
     assert newer["values"] == ["Clamp", "165", "910"]
-    assert edit["values"] == ["Gasket", "445", "910"] and edit["revision"] == 1
+    assert peer_edit["values"] == ["Gasket", "450", "910"] and peer_edit["revision"] == 1
+    assert conflict["values"] == edit["values"] == ["Gasket", "445", "910"]
+    assert conflict["revision"] == 1 and edit["revision"] == 2
+    assert conflict["op"] != edit["op"]
     persisted = json.loads(app.store.read_plugin_storage("tally", row["hash"], chat=GROUP))
-    assert [item["revision"] for item in persisted["records"]] == [1, 2]
-    assert len(persisted["ops"]) == 3 and app.store.read_plugin_storage("tally", row["hash"], chat=OTHER) is None
+    assert [item["revision"] for item in persisted["records"]] == [1, 3]
+    assert len(persisted["ops"]) == 4 and app.store.read_plugin_storage("tally", row["hash"], chat=OTHER) is None
 
 
 async def test_unsupported_files_do_not_use_the_successful_upload_allowance(make_app, monkeypatch):

@@ -207,7 +207,10 @@ SCRIPT = r"""(() => {
     byId("body").scrollTop = 0;
     confirm.focus();
   }
+  const staleEdit = "This edit has a revision conflict. Copy any draft values you want to keep, " +
+    "then select Edit on the current record or choose New record.";
   byId("save").onclick = () => {
+    if (editing?.stale) { status.textContent = staleEdit; return; }
     const values = checkedValues(main);
     if (values) { begin(false); reviewValues(values); }
   };
@@ -260,11 +263,16 @@ SCRIPT = r"""(() => {
       snapshot = {...snapshot, retry:true};
       const answer = await api(config.call, {...body, confirmation:grant.confirmation});
       let data = config.read ? JSON.parse(answer.result) : {};
-      if (config.read && data.message === "revision conflict" && !data.records) {
-        // Fetch the current rows without submitting the stale draft a second time.
+      if (config.read && data.message === "revision conflict") {
         pending = null;
-        const current = await api(config.call, {tool:config.read, args:{}});
-        data = {...JSON.parse(current.result), message:data.message};
+        if (!local && editing) editing.stale = true;
+        if (!data.records) {
+          // The server invalidated the old bindings. Fetch the current rows before offering Edit again.
+          rows.replaceChildren();
+          byId("list-total").hidden = true;
+          const current = await api(config.call, {tool:config.read, args:{}});
+          data = {...JSON.parse(current.result), message:data.message};
+        }
       }
       if (config.read) show(data);
       pending = null;
@@ -275,10 +283,14 @@ SCRIPT = r"""(() => {
       if (!data.message) {
         if (!local) reset();
         status.textContent = "Saved.";
+      } else if (editing?.stale) {
+        status.textContent = staleEdit;
       }
     } catch {
       if (local) { notice.textContent = "Could not verify save. Confirm again to retry."; return; }
-      status.textContent = "Save not confirmed. Press Save again to retry.";
+      status.textContent = editing?.stale
+        ? "This edit has a revision conflict. Refresh to load the current records."
+        : "Save not confirmed. Press Save again to retry.";
     } finally {
       busy = back.disabled = confirm.disabled = cancel.disabled = false;
     }

@@ -342,3 +342,25 @@ def test_busy_sandbox_is_refused_instead_of_queued(monkeypatch, tmp_path):
     with runner._PROCESS:
         with pytest.raises(PluginError, match="plugin busy, try again"):
             PluginRunner(home=tmp_path).run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash)
+
+
+async def test_storage_plugin_preserves_plugins_unavailable(monkeypatch, tmp_path):
+    from dom.store.store import Store
+
+    folder = write_plugin(tmp_path, MANIFEST.replace('version = "1"', 'version = "1"\nstorage = true'))
+    plugin = read_plugin(folder)
+    store = Store(tmp_path / "home", owner_id=1)
+    try:
+        await store.stage_plugins([(plugin.manifest.name, plugin.hash, '{"storage": true}')])
+        await store.set_plugin_status(plugin.manifest.name, plugin.hash, "approved")
+        instance = PluginRunner(home=tmp_path / "home", store=store)
+        monkeypatch.setattr(instance, "self_test", lambda: True)
+
+        def lost_image(*args, **kwargs):
+            raise PluginsUnavailable("The plugin image is missing; Dom fetches it again on the next call.")
+
+        monkeypatch.setattr(instance, "_execute_locked", lost_image)
+        with pytest.raises(PluginsUnavailable, match="plugin image is missing"):
+            instance.run(folder, "length", {}, plugin.manifest, approved_hash=plugin.hash)
+    finally:
+        store.close()
