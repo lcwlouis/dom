@@ -119,6 +119,20 @@ test.describe("layered memory", () => {
     await expect(page.getByText("Check weekend times too.")).toHaveCount(0);
   });
 
+  const partialForget = {
+    unit: 1, failed_files: ["private/USER.md"],
+    message: "Removed from memory. Could not clean up private/USER.md.",
+  };
+
+  test("Forget from a fact drawer reports incomplete note cleanup", async ({ page }) => {
+    await page.route("**/api/memory/layered/forget", (route) => route.fulfill({ json: partialForget }));
+    await alexPage(page);
+    await page.getByRole("button", { name: /Has a grey cat/ }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Forget…" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Forget", exact: true }).click();
+    await expect(page.getByText(partialForget.message, { exact: true })).toBeVisible();
+  });
+
   test("a request to forget is one card, forgotten or kept in place", async ({ page }) => {
     const card = { id: 91, kind: "forget_ask", kind_label: "Asked to forget", state: "needs_owner", text: "Has a grey cat called Pixel",
       reason: "Alex asked Dom to forget this. It didn't come only from them, so it's your call.", created_at: "2026-11-21T09:00:00+00:00",
@@ -127,7 +141,7 @@ test.describe("layered memory", () => {
     await page.route("**/api/memory/layered/inbox", async (route) => {
       if (route.request().method() === "POST") {
         sent = route.request().postDataJSON();
-        return route.fulfill({ json: { unit: 1 } });
+        return route.fulfill({ json: partialForget });
       }
       return route.fulfill({ json: { pages: [], items: sent ? [] : [card] } });
     });
@@ -137,6 +151,7 @@ test.describe("layered memory", () => {
     await expect(page.getByRole("button", { name: /^Asked to forget\s*1$/ })).toBeVisible();
     await forget.getByRole("button", { name: "Forget for good" }).click();
     await expect(forget).toHaveCount(0);
+    await expect(page.getByText(partialForget.message, { exact: true })).toBeVisible();
     expect(sent).toMatchObject({ id: 91, action: "forget" });
   });
 
