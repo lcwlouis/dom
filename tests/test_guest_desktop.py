@@ -148,6 +148,14 @@ async def guest_task(app):
     return rows[0]
 
 
+async def thinking(app):
+    """Wait for the task's first model call. A cancel before it would leave that reply to the report that follows, which
+    waits it out."""
+    async with asyncio.timeout(2):
+        while not app.client.requests:
+            await asyncio.sleep(0.001)
+
+
 async def finished(app, task_id, status="done"):
     row = None
     try:
@@ -565,6 +573,7 @@ async def test_a_guest_container_is_removed_however_the_task_ends(make_app, endi
         while (box := app.boxes.get(GUEST)) is None or box.starts < 1:  # a fast ending can pass "ready" unseen
             await asyncio.sleep(0.001)
     if ending == "cancel":
+        await thinking(app)
         assert await app.desktop_worker.cancel(OWNER, task_id)
         await finished(app, task_id, "cancelled")
     else:
@@ -622,13 +631,11 @@ async def test_a_guest_task_stops_an_idle_owner_container_instead_of_waiting_out
 
 
 async def test_an_owner_task_is_refused_while_a_guest_task_has_the_desktop(make_app):
-    app = guest_app(make_app, lambda: asyncio.sleep(30))
+    app = guest_app(make_app, lambda: asyncio.sleep(30), SAY)
     await approve(app)
     fleet = app.desktop_worker
     task_id = await fleet.enqueue_guest(BRIEF, GROUP, "Book club", "Sam")
-    async with asyncio.timeout(2):
-        while app.boxes.get(GUEST) is None or app.boxes[GUEST].status() != "ready":
-            await asyncio.sleep(0.001)
+    await thinking(app)
     with pytest.raises(ValueError, match="task for a chat"):
         await fleet.enqueue(OWNER, "my own errand")
     assert await fleet.cancel(OWNER, task_id)
