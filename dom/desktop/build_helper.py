@@ -451,22 +451,33 @@ def edit(req):
     try:
         if os.path.getsize(target) > EDIT_BYTES:
             return {"error": f"path {req['path']} is larger than {EDIT_BYTES // 1_000_000} MB; edit_file changes smaller files (use write_file)"}
-        with open(target, encoding="utf-8") as handle:
+        with open(target, encoding="utf-8", newline="") as handle:
             text = handle.read()
     except FileNotFoundError:
         return {"error": f"path {req['path']} does not exist; write_file makes a new file"}
     except (UnicodeDecodeError, IsADirectoryError, PermissionError):
         return {"error": f"path {req['path']} is not a text file edit_file can change"}
-    count = text.count(req["old"])
-    if count == 0:
+    newline = re.compile(r"\r\n|\r|\n")
+    # Match newline spellings without splitting a CRLF pair.
+    pattern = r"(?:\r\n|\r(?!\n)|(?<!\r)\n)".join(map(re.escape, newline.split(req["old"])))
+    matches = re.finditer(pattern, text)
+    match = next(matches, None)
+    if match is None:
         return {"error": f"old_text was not found in {req['path']}; read the file and copy the exact text, spaces and line breaks included"}
+    count = 1 + sum(1 for _ in matches)
     if count > 1:
         return {"error": f"old_text matches {count} places in {req['path']}; add nearby lines so it matches once"}
-    updated = text.replace(req["old"], req["new"], 1)
-    with open(target, "w", encoding="utf-8") as handle:
+    matched_endings = newline.findall(match[0])
+    # Keep the matched endings in order. Use a nearby ending for new lines.
+    nearby = newline.search(text, match.end()) or newline.search(text)
+    fallback = matched_endings[-1] if matched_endings else (nearby[0] if nearby else "\n")
+    endings = iter(matched_endings)
+    replacement = newline.sub(lambda _: next(endings, fallback), req["new"])
+    updated = text[:match.start()] + replacement + text[match.end():]
+    with open(target, "w", encoding="utf-8", newline="") as handle:
         handle.write(updated)
     return {"path": os.path.relpath(target, os.path.realpath(req["root"])),
-            "lines": updated.count("\n") - text.count("\n")}
+            "lines": len(newline.findall(updated)) - len(newline.findall(text))}
 
 
 def search(req):

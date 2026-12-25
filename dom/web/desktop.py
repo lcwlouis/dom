@@ -236,7 +236,7 @@ async def resume_handoff(app, task_id: int, steps: int) -> tuple[str, object]:
     resumed = await app.desktop_worker.resume(app.owner_id, task_id, steps)
     message = "Task resumed." if resumed else "The handoff has already ended."
     # The task id says which container; show that one.
-    task = next((row for row in await app.store.desktop_tasks(app.owner_id) if row["id"] == task_id), None)
+    task = await app.store.get_desktop_task(app.owner_id, task_id)
     lane = app.desktop_worker.lanes.get(task["container"]) if task is not None else None
     return message, lane or _lane(app, "")
 

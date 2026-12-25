@@ -694,10 +694,7 @@ class DesktopPermissions:
                 request_id, action, site, detail, request.token, container, lines, dashboard_only, quiet,
             )
             if not sent:
-                row = await app.store.decide_desktop_permission_request(request_id, "expired", "timeout", self._now())
-                if row:
-                    await self._settle_card(row.get("card_message_id"), "Expired")
-                return "expired"
+                return await self._expire_or_committed(request_id)
             if (current := await app.store.get_desktop_permission_request(request_id)) and current["status"] != "pending":
                 # decided (cancelled) while the card was going out: settle the card that just arrived
                 await self._settle_card(current.get("card_message_id"), _SETTLED_LABELS.get(current["status"], "Cancelled"))

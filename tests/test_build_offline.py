@@ -366,7 +366,7 @@ async def test_a_container_that_cannot_be_removed_stays_cut_and_is_reported(make
     assert receipt["offline"]["removed"] is False and box.net == "cut"  # never put back
     assert box.exec_runs == 1  # what still touched /projects was reaped before the project moved out
     assert any("could not remove the default desktop container" in event["text"] for event in await events(app))
-    assert "cut off from the internet, and runs nothing" in str(app.bot.calls)
+    assert "Dom starts no new tasks in it" in str(app.bot.calls)
     assert any("could not be removed after the build" in line for line in projects.receipt_lines(receipt))
 
 

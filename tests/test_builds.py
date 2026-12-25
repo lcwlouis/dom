@@ -842,7 +842,7 @@ async def test_every_build_ends_by_removing_its_container_and_reaps_one_that_sta
 
     worker.sandbox.exec_helper = unsure
 
-    async def build_once(name):
+    async def build_once(name, *, returned):
         projects.prepare(app.home.root, projects.build_spec({"project": name, "why": "Charts", "test_command": "true"}))
         projects.check_out(app.home.root, "default", "owner", name)
         snapshot = {"kind": "owner", "name": name, "checks": "build_test", "manifest": {}, "created": False}
@@ -850,13 +850,17 @@ async def test_every_build_ends_by_removing_its_container_and_reaps_one_that_sta
         build = building.Build("owner", name, "build_test", projects.Manifest(name, "y", "true"), "d1",
                                container="default", home=app.home.root)
         await worker._return_build(Unsure(), task_id, build)
-        assert json.loads((await task_row(app, task_id))["build_end_json"])["tests"] == {}
-        assert (app.home.root / "projects" / "owner" / name).is_dir()  # back, and recorded only once it was
+        end = (await task_row(app, task_id))["build_end_json"]
+        assert (app.home.root / "projects" / "owner" / name).is_dir() is returned
+        if returned:
+            assert json.loads(end)["tests"] == {}
+        else:
+            assert end is None
         await app.store.update_desktop_task(task_id, OWNER, ("queued",), "done")  # one queued task at a time
 
-    await build_once("tides")
+    await build_once("tides", returned=True)
     assert stopped == [True] and not reaped  # removed: nothing of the build is left to reap
-    await build_once("charts")
+    await build_once("charts", returned=False)
     assert len(stopped) == 2 and len(reaped) == 1  # not removed: what still touches /projects is killed first
     assert "could not remove the default desktop container" in str(app.bot.calls)
 

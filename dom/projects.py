@@ -1607,7 +1607,7 @@ def sandbox_unproven(receipt: dict) -> bool:
 
 def quarantine(home: Path, container: str, kind: str, name: str) -> bool:
     """Move a staged project into projects/.quarantine/ instead of back home, when something may still be writing to
-    it (an engine B sandbox that could not be removed still mounts it). Whether it moved. Never raises."""
+    it. Whether it moved. Never raises."""
     try:
         _quarantine(home, (BUILDING, container, kind), name, container)
     except (OSError, ProjectError) as error:
@@ -1625,9 +1625,9 @@ _SANDBOX = re.compile(r"[a-z0-9][a-z0-9.-]{0,127}")
 
 
 def hold(home: Path, container: str, why: str, sandbox: str | None = None) -> bool:
-    """Mark a container's staging folder held: a project in it may still be mounted by an engine B sandbox that could
-    not be removed, and could not be quarantined either. `sandbox` is that sandbox's name, recorded in the marker so
-    that only its absence releases the hold (`release`). Nothing clears or builds in that folder until then, or until
+    """Mark a staging folder held when a sandbox may still be using its project and quarantine failed.
+    The marker records the sandbox name. The subscription sandbox sweep releases holds for its own sandboxes
+    when it verifies they are gone. Nothing clears or builds in that folder until then, or until
     the owner deletes the marker. Whether it was written. ProjectError for a container name `stage` would refuse;
     otherwise never raises."""
     _check_container(container)
@@ -1689,11 +1689,9 @@ def held(home: Path, container: str) -> str | None:
 
 
 def release(home: Path, listed: Collection[str], family: str) -> tuple[list[str], list[tuple[str, str | None]]]:
-    """Clear each hold (`hold`) whose sandbox is gone, given the machine's sandboxes as `sbx ls` listed them after a
-    sweep: a marker naming its sandbox is cleared once that name is not listed; one naming none (written before names
-    were recorded) only once no sandbox of the `family` (any Dom's builds) is listed. The containers released, and
-    those kept with the sandbox each waits on (None: unnamed). Both hold directories and their markers are opened without
-    following a link. Never raises."""
+    """Release subscription holds in either marker directory after a sweep confirms the sandbox is gone.
+    Unnamed holds wait until the entire family is gone. Other container families keep their markers.
+    Only report a staging folder as released once neither directory holds it."""
     cleared: set[str] = set()
     kept: set[tuple[str, str | None]] = set()
     present = set(listed)
@@ -1713,6 +1711,8 @@ def release(home: Path, listed: Collection[str], family: str) -> tuple[list[str]
                     lines = []
                 sandbox = next((line[len(SANDBOX_LINE):].strip() for line in lines[1:]
                                 if line.startswith(SANDBOX_LINE)), None)
+                if sandbox is not None and not sandbox.startswith(family):
+                    continue  # This sweep cannot verify other kinds of containers.
                 if (sandbox in present) if sandbox is not None else any_build:
                     kept.add((name, sandbox))
                     continue
@@ -2169,6 +2169,8 @@ CHECK_ERRORS = {
     "checks": "the checks stopped before they finished.",
     "runner": "Dom could not start its check container on this computer.",
     "sandbox": "the build's sandbox could not be removed, so its project was quarantined instead of checked.",
+    "desktop_cleanup": "Dom could not confirm that the desktop stopped using the project. The project stayed out "
+    "of its home folder and was not checked.",
 }
 
 

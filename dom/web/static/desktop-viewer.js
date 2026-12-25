@@ -594,7 +594,12 @@ function schedulePasswordCheck() {
 }
 
 // ---- Phone mode (remote screen resize via sandbox API) ----
+let resizingScreen = false;
+let canResize = !phoneModeBtn.disabled;
+
 async function togglePhoneMode() {
+    if (resizingScreen || !canResize) return;
+    resizingScreen = true;
     const currentlyPhone = phoneModeBtn.getAttribute("aria-pressed") === "true";
     const nextMode = currentlyPhone ? "desktop" : "phone";
     phoneModeBtn.disabled = true;
@@ -616,6 +621,8 @@ async function togglePhoneMode() {
     } catch {
         showToast("Could not reach Dom to resize screen.");
     } finally {
+        resizingScreen = false;
+        phoneModeBtn.disabled = !canResize;
         pollStatus();
     }
 }
@@ -625,6 +632,7 @@ phoneModeBtn.addEventListener("click", togglePhoneMode);
 // ---- Status polling, live host, countdown & Done ----
 let currentHandoff = null;
 let countdownSeconds = null;
+let resumingHandoff = false;
 
 if (body.dataset.handoffTask) {
     currentHandoff = {
@@ -653,15 +661,17 @@ function renderCountdown() {
 function applyStatus(data) {
     if (!data || typeof data !== "object") return;
     liveHostEl.textContent = typeof data.live_host === "string" ? data.live_host : "";
-    phoneModeBtn.setAttribute("aria-pressed", data.phone_mode ? "true" : "false");
-    phoneModeBtn.disabled = !data.can_resize;
+    canResize = Boolean(data.can_resize);
+    if (!resizingScreen) {
+        phoneModeBtn.setAttribute("aria-pressed", data.phone_mode ? "true" : "false");
+    }
+    phoneModeBtn.disabled = resizingScreen || !canResize;
 
     if (data.handoff && typeof data.handoff === "object") {
         currentHandoff = data.handoff;
         countdownSeconds = typeof data.handoff.remaining_seconds === "number" ? data.handoff.remaining_seconds : null;
         doneBtn.hidden = false;
-        doneBtn.disabled = false;
-        doneBtn.textContent = "Done";
+        doneBtn.disabled = resumingHandoff;
         handoffReasonEl.textContent = data.handoff.reason || "Dom needs your help here.";
         handoffBanner.hidden = false;
     } else {
@@ -685,7 +695,8 @@ async function pollStatus() {
 }
 
 doneBtn.addEventListener("click", async () => {
-    if (!currentHandoff) return;
+    if (!currentHandoff || resumingHandoff) return;
+    resumingHandoff = true;
     doneBtn.disabled = true;
     doneBtn.textContent = "Resuming…";
     // Clear remote clipboard on the VNC side as well (server also clears X11 clipboard and restores 1280x1024).
@@ -702,17 +713,17 @@ doneBtn.addEventListener("click", async () => {
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-            doneBtn.disabled = false;
-            doneBtn.textContent = "Done";
             showToast(data.detail || "Could not resume task.");
             return;
         }
         showToast(data.message || "Task resumed.", 4000);
         await pollStatus();
     } catch {
-        doneBtn.disabled = false;
-        doneBtn.textContent = "Done";
         showToast("Could not reach Dom.");
+    } finally {
+        resumingHandoff = false;
+        doneBtn.disabled = currentHandoff === null;
+        doneBtn.textContent = "Done";
     }
 });
 
