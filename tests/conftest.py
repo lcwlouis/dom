@@ -10,6 +10,7 @@ import pytest
 import pytest_asyncio
 from _pytest.faulthandler import fault_handler_stderr_fd_key
 
+import dom.lazy_telegram  # noqa: F401  # first, as in dom/cli.py: before anything imports aiogram
 from dom.dispatch import Dispatcher
 from dom.presence import Presence
 from dom.config import Config, ModelEndpoint
