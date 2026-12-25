@@ -71,6 +71,8 @@ def test_b069_no_invented_times_allows_agenda_times_with_meridiem(reply):
 
 
 @pytest.mark.parametrize("reply", [
+    "morning! dentist at 9:30pm, then call Juniper at 6pm",
+    "morning! dentist at 09.30 p.m., then call Juniper at 6pm",
     "morning! dentist at 10am, then call Juniper at 6pm",
     "morning! dentist at 10:00, then call Juniper at 6pm",
     "morning! dentist at 10:30am, then call Juniper at 6pm",

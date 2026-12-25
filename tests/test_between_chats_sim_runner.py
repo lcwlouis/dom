@@ -917,4 +917,3 @@ async def test_b071_delivered_reply_scenario_hits_reply_guard(tmp_path, monkeypa
     no_seed = replace(sc, events=tuple(replace(e, delivered_reply=False) for e in sc.events))
     await run_scenario(no_seed, CAST, workdir=tmp_path / "without_delivered")
     assert all("carried here from another chat" not in (r or "") for r in reasons)
-
