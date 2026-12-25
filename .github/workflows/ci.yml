@@ -94,8 +94,7 @@ jobs:
           python-version: "3.12"
       - name: Install Bubblewrap
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes bubblewrap
+          sudo apt-get install --yes bubblewrap || { sudo apt-get update && sudo apt-get install --yes bubblewrap; }
       - run: uv sync --locked
       - name: Allow unprivileged user namespaces
         run: |
@@ -120,8 +119,9 @@ jobs:
         run: uv run pytest -q -rs -n0 tests/test_box.py
       - name: Test plugin sandbox (Bubblewrap and the container runner)
         run: |
-          # One file: in this process (-n0), so its real containers and the leftover check below are one session's.
-          uv run pytest -q -rs -n0 tests/test_plugin_sandbox.py --junitxml="$RUNNER_TEMP/sandbox-results.xml"
+          # The tests mostly wait on containers and time limits, so they run eight at a time, one by one on any free worker.
+          # Each looks only for its own containers; the leftover check below runs once they have all ended.
+          uv run pytest -q -rs -n 8 --dist load tests/test_plugin_sandbox.py --junitxml="$RUNNER_TEMP/sandbox-results.xml"
           uv run python - "$RUNNER_TEMP/sandbox-results.xml" <<'PYTHON'
           import sys
           import xml.etree.ElementTree as ET
