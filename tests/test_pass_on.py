@@ -1250,9 +1250,21 @@ def test_names_matches_unicode_titles_and_never_matches_wordless_titles():
     assert names("周六一起吃饭吧", "🎉🎉") is False
     assert names("hello world", "---") is False
     assert names("hello @@ world", "🎉@@🎉") is False
+    assert names("forget the Group chat", "group") is True
+    assert names("groupwork starts now", "group") is False
+    assert names("家人群说周六聚餐", "家") is False
+    assert names("家人群说周六聚餐", "家!") is False
+    assert names("明日はサークルで集まる", "サークル") is True
+    assert names("가족모임에 가요", "가족") is True
 
 
-@pytest.mark.parametrize("draft, names_group", [("the 家人群 is planning dinner", True), ("周六一起吃饭吧", False)])
+@pytest.mark.parametrize("draft, names_group", [
+    ("the 家人群 is planning dinner", True),
+    ("家人群说周六聚餐", True),
+    ("他们说家人群周六聚餐", True),
+    ("周六和家人一起聚餐", False),
+    ("周六一起吃饭吧", False),
+])
 async def test_non_latin_group_name_blocks_naming_draft_and_allows_harmless_draft(make_app, draft, names_group):
     app = make_app(contents=[json.dumps({"bubbles": [draft]})])
     await setup(app, Jev(), mode="on")

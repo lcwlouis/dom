@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import TYPE_CHECKING
+from unicodedata import name as unicode_name
 from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
@@ -57,6 +58,10 @@ LIFETIME = timedelta(hours=24)  # news not acted on in a day is old news
 CARDS_A_DAY = 2  # cards about news the owner is asked to approve, at most, a day (§5.2)
 MEMBER_STATUSES = frozenset(("member", "administrator", "creator"))  # "restricted" counts only with is_member
 _TITLE_WORD = re.compile(r"\w+")
+_CJK_LETTER_NAMES = (
+    "CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-", "HIRAGANA LETTER ", "KATAKANA LETTER ",
+    "KATAKANA-HIRAGANA PROLONGED SOUND MARK", "HANGUL SYLLABLE ",
+)
 # Someone asked to keep it in the chat, or it is a surprise: never passed on, whatever Jev says (fail closed in code).
 _KEPT = re.compile(
     r"\b(?:do\s*n[o'\u2019]?t|dont|dun|pls\s+dont|never|no\s+need\s+to)\s+(?:tell|say|share|mention|spread|post|forward"
@@ -228,14 +233,19 @@ def judge(answers: dict | None, offered: set[str], lessons: bool) -> Verdict:
 
 
 def names(text: str, name: str) -> bool:
-    """Whether text names this (a chat's title), as whole words with case aside; a name under two characters never
-    counts, so a one-letter title stops nothing (as `dom.follow_ups` checks a gist for the group's name)."""
+    """Match a chat title case-insensitively as whole words, with an exception for unspaced CJK titles."""
     if len(name.strip().lstrip("@")) < 2:
         return False
     needle = _TITLE_WORD.findall(name.casefold())
     if not needle:
         return False
-    return f" {' '.join(needle)} " in f" {' '.join(_TITLE_WORD.findall(text.casefold()))} "
+    words = _TITLE_WORD.findall(text.casefold())
+    if len(needle) == 1 and len(needle[0]) >= 2:
+        title = needle[0]
+        # CJK sentences can run a complete title and neighboring words together into one regex word.
+        if all(unicode_name(char, "").startswith(_CJK_LETTER_NAMES) for char in title):
+            return any(title in word for word in words)
+    return f" {' '.join(needle)} " in f" {' '.join(words)} "
 
 
 def _tokens(text: str) -> list[str]:
