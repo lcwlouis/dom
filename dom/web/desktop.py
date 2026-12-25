@@ -136,18 +136,13 @@ async def _context(app, lane, message: str = "") -> dict:
             "state": state_label,
             "tone": state_tone,
             "task": other_task,
-            "brief": brief,
-            "error": other_error,
             "detail": brief or (_truncate(other_error) if other_error else ""),
             "selected": other is lane,
-            "q": _query(other.name, fleet.default),
         })
     hosts = [{
         "name": host.config.name,
-        "mode": host.config.mode,
         "running": sum(1 for item in fleet.lanes.values() if item.host is host and item.status() in ("starting", "ready", "stopping")),
         "max_containers": host.config.max_containers,
-        "memory_floor_mb": host.config.memory_floor_mb,
         "memory_floor": _memory_label(host.config.memory_floor_mb) if host.config.memory_floor_mb else "",
     } for host in fleet.hosts]
     return {
@@ -166,14 +161,6 @@ async def _context(app, lane, message: str = "") -> dict:
         "hosts": hosts,
         "history": history,
     }
-
-
-
-
-
-
-
-
 
 
 async def _change_computer(app, sandbox, action: str) -> str:
@@ -239,8 +226,6 @@ async def resume_handoff(app, task_id: int, steps: int) -> tuple[str, object]:
     task = await app.store.get_desktop_task(app.owner_id, task_id)
     lane = app.desktop_worker.lanes.get(task["container"]) if task is not None else None
     return message, lane or _lane(app, "")
-
-
 
 
 async def _json_body(request: Request, max_bytes: int = _JSON_BODY_LIMIT) -> dict:
@@ -315,8 +300,6 @@ async def vnc_viewer(request: Request, container: str = ""):
         container=lane.name if lane is not None else "",
         q=q,
         back_url=back_url,
-        status=status,
-        resolution=resolution,
         phone_mode=resolution == PHONE_RESOLUTION,
         can_resize=lane.worker.can_resize_screen() if lane is not None else False,
         handoff=handoff,

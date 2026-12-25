@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 from collections import defaultdict
@@ -16,11 +18,12 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
 from fastapi.responses import Response
-from pydantic import AfterValidator, BeforeValidator, StringConstraints
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, StringConstraints
 
 from dom import memory_import, notes, projects, proposals, selfwork, skills, traits, turn_log
 from dom.agent import unfence
 from dom.memory import service as memory_service
+from dom.plugins.trial import test_run_detail
 from dom.style import scrub_dashes
 from dom.home import LOCAL, WORLD, MAX_SOUL, MAX_SOUL_EDIT, content_version, limit_for
 from dom.proposals import settled_outcome, soul_edit_problem, world_edit_problem
@@ -53,6 +56,18 @@ def _in_range(value: str) -> str:
 PublicRef = Annotated[
     str, BeforeValidator(_as_text), StringConstraints(pattern=r"^([a-z][0-9a-f]{15}|[1-9][0-9]{0,18})$"), AfterValidator(_in_range),
 ]
+class Strict(BaseModel):
+    """A request body that refuses fields it doesn't know."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class StrictTypes(Strict):
+    """One that also refuses to coerce a value's type."""
+
+    model_config = ConfigDict(strict=True)
+
+
 # The revision a decision brings back: the one the page showed with the item (dom/review.py).
 ReviewRef = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 KINDS = {
@@ -89,17 +104,11 @@ SOUL_INSTRUCTIONS = (
 )
 
 
-
-
-
-
 def owner_app(request: Request) -> App:
     app = request.app.state.dom
     if app.owner_id is None:
         raise HTTPException(409, "Claim Dom in Telegram first.")
     return app
-
-
 
 
 async def _bounded_stream(request: Request, max_bytes: int) -> AsyncIterator[bytes]:
@@ -111,6 +120,12 @@ async def _bounded_stream(request: Request, max_bytes: int) -> AsyncIterator[byt
         yield chunk
 
 
+def file_bytes(data: str) -> bytes:
+    """The bytes of a file a request body carries as base64."""
+    try:
+        return base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(422, "Couldn't read that file. Choose it again.") from None
 
 
 def _title(chat: dict, owner_id: int | None) -> str:
@@ -159,20 +174,6 @@ async def _chats(app: App, *, habits: Habits | None = None) -> dict:
     }
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def presence_line(chats: list[dict], now: datetime) -> tuple[Literal["online", "asleep", "offline"], str, str]:
     """Dom's presence across his chats, as the day dial and the new Home show it: state, title and detail."""
     online = next((row for row in chats if row["state"] == "online"), None)
@@ -183,8 +184,6 @@ def presence_line(chats: list[dict], now: datetime) -> tuple[Literal["online", "
         soonest = min(sleeping, key=lambda row: row["until"])
         return "asleep", "Asleep", f"until {soonest['when']}"
     return "offline", "Offline", f"Local time {now:%H:%M}"
-
-
 
 
 def _import_key(row: dict) -> tuple[str, str] | None:
@@ -512,28 +511,6 @@ async def _turns(app: App, chat: str = "") -> dict:
     }
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 async def decide_import_batch(
     app: App, proposal_ref: str, decision: str, selected_refs: list[str], revisions: dict[str, str],
 ) -> tuple[str, bool, list[str]]:
@@ -568,23 +545,16 @@ async def decide_import_batch(
     return message, settled, changed
 
 
-async def _plugin_panels(app: App) -> list[tuple[str, object]]:
-    return [(plugin.manifest.name, declared) for plugin, declared in await app.plugins.panel_entries()]
+def trial_view(result: dict | None) -> dict | None:
+    if not result:
+        return None
+    return {
+        "label": result["label"], "elapsed_ms": result["elapsed_ms"],
+        "failed": bool(result["error"]), "detail": test_run_detail(result),
+    }
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-async def _own_work(app: App, message: str = "", focus: int | None = None) -> dict:
+async def _own_work(app: App, focus: int | None = None) -> dict:
     """Self-directed work (W13): the planned, running and finished tasks, and the network guard's last check.
     `focus` is a task a link names: an older one than the list holds is added at its end."""
     tz = ZoneInfo(app.config.timezone)
@@ -609,18 +579,12 @@ async def _own_work(app: App, message: str = "", focus: int | None = None) -> di
         except (ValueError, KeyError, TypeError):
             guard = None
     return {
-        "rows": rows, "guard": guard, "message": message, "settings": app.config.self_work,
+        "rows": rows, "guard": guard, "settings": app.config.self_work,
         "active": app.self_work.active(), "upcoming": any(row["status"] in ("planned", "running") for row in rows),
     }
 
 
-
-
-
-
-
-
-async def _reminders(app: App, message: str = "", focus: int | None = None, limit: int = 50) -> dict:
+async def _reminders(app: App, focus: int | None = None, limit: int = 50) -> dict:
     """The reminders the page lists, active first (`limit` in all). `focus` is one a link names: an older one than the
     list holds is added."""
     tz = ZoneInfo(app.config.timezone)
@@ -633,20 +597,12 @@ async def _reminders(app: App, message: str = "", focus: int | None = None, limi
         "due_local": f"{datetime.fromisoformat(row['due_at']).astimezone(tz):%Y-%m-%d %H:%M}",
         "due_at_local": datetime.fromisoformat(row["due_at"]).astimezone(tz).isoformat(),
     } for row in listed]
-    return {"rows": rows, "message": message}
+    return {"rows": rows}
 
 
-
-
-
-
-
-
-async def _skills(app: App, message: str = "") -> dict:
+async def _skills(app: App) -> dict:
     rows = await asyncio.to_thread(skills.skills_inventory, app.home)
-    return {"rows": rows, "message": message}
-
-
+    return {"rows": rows}
 
 
 async def ref_key(app: App, kind: str, ref: str | None) -> int | None:
@@ -692,12 +648,6 @@ async def own_work_file(request: Request, ref: str, name: str):
         return Response(data, media_type="application/gzip",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
     return Response(data, media_type="image/png")
-
-
-
-
-
-
 
 
 MEMORY = "memory/MEMORY.md"
@@ -821,16 +771,10 @@ async def _memory_file(app: App, file: str) -> dict:
     except (OSError, ValueError):
         raise HTTPException(404, "Memory file unavailable.") from None
     return {
-        "sections": sections, "file": file, "label": labels[file], "readonly": file == HABITS or file in archived,
+        "file": file, "label": labels[file], "readonly": file == HABITS or file in archived,
         "limit": MAX_SOUL if file == SOUL else limit_for(file),
         "content": content, "version": content_version(content), "entities": await entity_labels(app, content),
     }
-
-
-
-
-
-
 
 
 class OwnerError(Exception):
@@ -991,6 +935,3 @@ async def run_memory_import(app: App, service: str, filename: str | None, raw: b
     message = memory_import.summary(service, parsed)
     await owner.record_event(app, message)
     return message, parsed
-
-
-

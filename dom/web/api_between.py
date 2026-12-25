@@ -9,14 +9,14 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom import started
 from dom.mind import CODE_ASK, describe_rule
 from dom.store.store import UNSEND_WINDOW
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import owner_app
+from dom.web.shared import Strict, StrictTypes, owner_app
 
 router = APIRouter()
 PREFIX = "/api/between-chats"
@@ -26,24 +26,20 @@ ID = Field(gt=0, lt=2**63)
 PAGE = 100  # rows per page of the log
 
 
-class Unsend(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class Unsend(Strict):
     id: int = ID  # the delivery's number
 
 
-class RemoveRule(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class RemoveRule(Strict):
     id: int = ID
 
 
-class PassOn(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+class PassOn(StrictTypes):
     chat_id: int = Field(gt=-(2**63), lt=2**63)
     on: bool
 
 
-class RateStarted(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class RateStarted(Strict):
     id: int = ID
     verdict: Literal["good", "not_this"] | None  # None takes it back
 

@@ -12,13 +12,13 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom import interests, reflection
 from dom.memory import dashboard, engine, service
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import owner_app
+from dom.web.shared import Strict, owner_app
 
 router = APIRouter()
 PREFIX = "/api/memory/layered"
@@ -37,10 +37,6 @@ REFUSALS = {
     "two_accounts": "These are two different Telegram accounts, so two people.",
     "already_there": "This page already says that.",
 }
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class FactAction(Strict):
@@ -115,33 +111,29 @@ async def _call(app, fn, *args, write: bool = False):
         raise _refused(refused) from None
 
 
-def _owner(app) -> int:
-    return int(app.config.owner_id)
-
-
 @router.get(PREFIX)
 async def overview(request: Request, library: bool = False) -> dict:
     app = await _ready(request)
-    return await _call(app, dashboard.overview, _owner(app), app.config.memory.always_in_mind_tokens, library)
+    return await _call(app, dashboard.overview, app.owner_id, app.config.memory.always_in_mind_tokens, library)
 
 
 @router.get(PREFIX + "/page")
 async def page(request: Request, id: int) -> dict:
     app = await _ready(request)
-    return await _call(app, dashboard.page, _owner(app), id)
+    return await _call(app, dashboard.page, app.owner_id, id)
 
 
 @router.get(PREFIX + "/fact")
 async def fact(request: Request, id: int) -> dict:
     app = await _ready(request)
-    return await _call(app, dashboard.fact_detail, _owner(app), id)
+    return await _call(app, dashboard.fact_detail, app.owner_id, id)
 
 
 @router.post(PREFIX + "/fact")
 async def act(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, FactAction, 8192)
-    unit = await _call(app, dashboard.act, _owner(app), body.id, body.action, body.value, app.config, body.version, write=True)
+    unit = await _call(app, dashboard.act, app.owner_id, body.id, body.action, body.value, app.config, body.version, write=True)
     await owner.record_event(app, "Changed a memory fact in the dashboard")
     return {"unit": unit}
 
@@ -150,7 +142,7 @@ async def act(request: Request) -> dict:
 async def set_page(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, PageDefault, 1024)
-    unit = await _call(app, dashboard.set_page_default, _owner(app), body.id, body.default_visibility, app.config,
+    unit = await _call(app, dashboard.set_page_default, app.owner_id, body.id, body.default_visibility, app.config,
                        write=True)
     await owner.record_event(app, "Changed who can see a memory page in the dashboard")
     return {"unit": unit}
@@ -160,7 +152,7 @@ async def set_page(request: Request) -> dict:
 async def add_fact(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, PageAdd, 4096)
-    unit = await _call(app, dashboard.add_fact, _owner(app), body.id, body.text, body.layer, app.config, write=True)
+    unit = await _call(app, dashboard.add_fact, app.owner_id, body.id, body.text, body.layer, app.config, write=True)
     await owner.record_event(app, "Added a memory fact in the dashboard")
     return {"unit": unit, "message": "Added."}
 
@@ -169,7 +161,7 @@ async def add_fact(request: Request) -> dict:
 async def merge_pages(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, PageMerge, 1024)
-    unit, kept = await _call(app, dashboard.merge_pages, _owner(app), body.id, body.other, write=True)
+    unit, kept = await _call(app, dashboard.merge_pages, app.owner_id, body.id, body.other, write=True)
     await owner.record_event(app, "Merged two memory pages in the dashboard")
     return {"unit": unit, "page": kept, "message": "Merged."}
 
@@ -200,7 +192,7 @@ async def forget(request: Request) -> dict:
 async def undo(request: Request) -> dict:
     app = await _ready(request)
     body = await _input(request, Undo, 256 * 1024)
-    unit = await _call(app, dashboard.undo, body.unit, body.partial, body.expected, _owner(app), app.config, write=True)
+    unit = await _call(app, dashboard.undo, body.unit, body.partial, body.expected, app.owner_id, app.config, write=True)
     await owner.record_event(app, "Undid a memory change in the dashboard")
     return {"unit": unit, "message": "Undone."}
 
@@ -218,7 +210,7 @@ async def keep(request: Request) -> dict:
 @router.get(PREFIX + "/inbox")
 async def inbox(request: Request) -> dict:
     app = await _ready(request)
-    return await _call(app, dashboard.inbox, _owner(app))
+    return await _call(app, dashboard.inbox, app.owner_id)
 
 
 @router.post(PREFIX + "/inbox")
@@ -232,7 +224,7 @@ async def answer(request: Request) -> dict:
             raise _refused(refused) from None
         result = _forget_result(unit, failed_files)
     else:
-        unit = await _call(app, dashboard.resolve, _owner(app), body.id, body.action, body.page, app.dispatch.now(),
+        unit = await _call(app, dashboard.resolve, app.owner_id, body.id, body.action, body.page, app.dispatch.now(),
                            write=True)
         result = {"unit": unit}
     await owner.record_event(app, "Answered a memory Inbox card in the dashboard")
@@ -276,7 +268,7 @@ async def dom_action(request: Request) -> dict[str, Any]:
         proposed = words(body.text)
         if not proposed or any(proposed == words(reflection.shown(entry)["entry"]) for entry in journal):
             raise HTTPException(422, "Write a fact about yourself in your own words.")
-        unit = await _call(app, dashboard.copy_to_owner, _owner(app), body.text.strip(), app.config, write=True)
+        unit = await _call(app, dashboard.copy_to_owner, app.owner_id, body.text.strip(), app.config, write=True)
         await owner.record_event(app, "Copied a line from Dom's journal to your memory page")
         return {"unit": unit, "message": "Copied to your page."}
     raise HTTPException(422, "Nothing to do.")

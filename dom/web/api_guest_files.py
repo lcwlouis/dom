@@ -10,30 +10,26 @@ picture is served inline as a PNG, or as a download; never as anything a browser
 from __future__ import annotations
 
 import asyncio
-import logging
 from datetime import datetime, timezone
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom import notice
 from dom.desktop import guest_files
 from dom.desktop.guest_files import GuestFileError
 from dom.web.model_settings import _input
-from dom.web.shared import owner_app
+from dom.web.shared import Strict, owner_app
 
-log = logging.getLogger(__name__)
 router = APIRouter()
 PREFIX = "/api/guest-files"
 GUARDED_PREFIX = PREFIX + "/"
 JSON_POSTS = {f"{PREFIX}/delete"}
 
 
-class Remove(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class Remove(Strict):
     token: str = Field(pattern=f"^{guest_files.TOKEN.pattern}$")
     name: str | None = Field(default=None, max_length=200)  # one picture; omitted: the whole task's
 

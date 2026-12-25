@@ -22,7 +22,7 @@ from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom import context_view, lifecycle, projects
 from dom.plugins import pages, secrets as plugin_secrets, surfaces, uploads
@@ -32,7 +32,7 @@ from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
 from dom.scheduled import shown_detail
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import _plugin_panels, _title, _turns, _usage, owner_app
+from dom.web.shared import Strict, _title, _turns, _usage, owner_app, trial_view
 
 router = APIRouter()
 PREFIX = "/api/system"
@@ -50,10 +50,6 @@ MODEL_CALL_KEYS = (
     "kind", "model", "host", "fallback", "duration_ms", "status", "input_tokens", "output_tokens", "cached_tokens",
     "gap_ms", "between_tokens", "first_byte_ms", "deadline", "system_hash", "tools_hash", "user_hash", "user_prefix_hash",
 )
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class Review(Strict):
@@ -87,15 +83,6 @@ def _name(name: str) -> str:
     return name
 
 
-def _trial(result: dict | None) -> dict | None:
-    if not result:
-        return None
-    return {
-        "label": result["label"], "elapsed_ms": result["elapsed_ms"],
-        "failed": bool(result["error"]), "detail": test_run_detail(result),
-    }
-
-
 # --- plugins ----------------------------------------------------------------------------------------------------
 
 
@@ -104,7 +91,7 @@ async def _plugins(app) -> dict:
     return {
         "plugins": [{
             "name": row["name"], "status": row["status"], "ended": row["ended"], "hash": row["hash"], "available": row["available"],
-            "network": row["network"], "storage": row["storage"], "test_run": _trial(row["test_run"]),
+            "network": row["network"], "storage": row["storage"], "test_run": trial_view(row["test_run"]),
             "page": isinstance(row.get("page"), dict) and "owner_dm" in (row["page"].get("scopes") or []),
             "group_page": isinstance(row.get("page"), dict) and "group" in (row["page"].get("scopes") or []),
             "uploads": upload_bytes.get(row["name"], 0),
@@ -114,7 +101,8 @@ async def _plugins(app) -> dict:
             "id": row["id"], "plugin": row["plugin"], "scope": row["scope"], "expires_at": row["expires_at"],
             "chat": "Your DM" if row["scope"] == "owner_dm" else (row["chat_title"] or f"Chat {row['chat_id']}"),
         } for row in await app.store.live_plugin_shares(datetime.now(timezone.utc).isoformat())],
-        "panels": [{"plugin": name, "id": panel.id, "title": panel.title} for name, panel in await _plugin_panels(app)],
+        "panels": [{"plugin": plugin.manifest.name, "id": panel.id, "title": panel.title}
+                   for plugin, panel in await app.plugins.panel_entries()],
         "notices": {"network": NETWORK_NOTICE, "storage": STORAGE_NOTICE},
     }
 
@@ -137,7 +125,7 @@ async def _review(app, name: str, digest: str) -> dict:
         "secret_network": SECRET_NETWORK_NOTICE if manifest.network and manifest.secrets else None,
         "hash": review["plugin"].hash, "network": manifest.network, "storage": manifest.storage,
         "surfaces_changed": review["surfaces_changed"], "reviewed": review["reviewed"],
-        "test_run": _trial(review["test_run"]),
+        "test_run": trial_view(review["test_run"]),
         "tools": [{"name": tool.name, "scopes": list(tool.scopes)} for tool in manifest.tools],
         "commands": [{"name": item.name, "description": item.description, "scopes": list(item.scopes)} for item in manifest.commands],
         "panels": [{"id": panel.id, "title": panel.title} for panel in manifest.panels],
@@ -169,7 +157,7 @@ def _live(found: dict | None) -> dict:
     """A network plugin's live checks (spec §4): Approve waits for one that passed; at most LIVE_TRIES per version."""
     found = found or {"tries": 0}
     return {"tries": found["tries"], "left": max(0, LIVE_TRIES - found["tries"]), "passed": found.get("passed") is True,
-            "result": _trial(found.get("result"))}
+            "result": trial_view(found.get("result"))}
 
 
 def _build(found: dict | None) -> dict | None:

@@ -36,14 +36,14 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom.booking import DAYS, MAX_AHEAD_DAYS, MAX_NOTICE_HOURS, MAX_WINDOWS
 from dom.google_files import confirm_picked, overview
 from dom.google_tools import calendar_rows
 from dom.google import BINDING_COOKIE, CALLBACK_PATH, SETTINGS_PATH, GoogleError, InvalidCallback
 from dom.web.model_settings import _input
-from dom.web.shared import owner_app
+from dom.web.shared import Strict, owner_app
 
 log = logging.getLogger("dom.web")
 router = APIRouter()
@@ -52,30 +52,26 @@ JSON_POSTS = {f"{PREFIX}/connect", f"{PREFIX}/disconnect", f"{PREFIX}/switch", f
 SwitchId = Literal["calendar_read", "calendar_write", "gmail_read", "gmail_drafts", "drive_files", "contacts_read"]
 
 
-class Empty(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class Empty(Strict):
+    pass
 
 
-class ConnectInput(BaseModel):
+class ConnectInput(Strict):
     """`also`: the switches whose scopes this connect should ask for besides the base ones ("Reconnect to allow Files")."""
 
-    model_config = ConfigDict(extra="forbid")
     also: list[SwitchId] = Field(default_factory=list, max_length=6)
 
 
-class SwitchInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class SwitchInput(Strict):
     id: SwitchId
     on: bool
 
 
-class PickedInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class PickedInput(Strict):
     ids: list[str] = Field(min_length=1, max_length=10)
 
 
-class CalendarInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class CalendarInput(Strict):
     id: str = Field(min_length=1, max_length=256)
 
 
@@ -187,15 +183,13 @@ async def files_picked(request: Request) -> dict:
         raise HTTPException(409, str(exc)) from None
 
 
-class WindowInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class WindowInput(Strict):
     days: list[Literal[DAYS]] = Field(min_length=1, max_length=7)  # type: ignore[valid-type]
     start: str = Field(max_length=5)
     end: str = Field(max_length=5)
 
 
-class BookingInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class BookingInput(Strict):
     windows: list[WindowInput] = Field(max_length=MAX_WINDOWS)
     notice_hours: int = Field(ge=0, le=MAX_NOTICE_HOURS)
     ahead_days: int = Field(ge=1, le=MAX_AHEAD_DAYS)

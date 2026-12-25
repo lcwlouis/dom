@@ -8,13 +8,8 @@
   <script type="module" src="/static/desktop-viewer.js"></script>
 </head>
 <body
-  data-container="{{ container }}"
   data-query="{{ q }}"
   data-back-url="{{ back_url }}"
-  data-status="{{ status }}"
-  data-resolution="{{ resolution }}"
-  data-phone-mode="{{ 'true' if phone_mode else 'false' }}"
-  data-can-resize="{{ 'true' if can_resize else 'false' }}"
   {% if handoff %}
   data-handoff-task="{{ handoff.task_id }}"
   data-handoff-steps="{{ handoff.steps }}"
@@ -24,7 +19,6 @@
   <header id="topbar">
     <div class="bar-group bar-left">
       <a id="back-link" class="chip" href="{{ back_url }}" aria-label="Back to Dashboard">←<span class="back-text"> Dashboard</span></a>
-      <a id="open-full" class="chip" href="/desktop/vnc/index.html{{ q }}" target="_top" hidden>Full page</a>
       <span class="conn" aria-live="polite">
         <span id="state-dot" class="dot" data-state="connecting" aria-hidden="true"></span>
         <span id="state">Connecting</span>

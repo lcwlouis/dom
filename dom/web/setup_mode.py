@@ -35,7 +35,7 @@ from dom.onboarding.engine import SetupError
 from dom.onboarding.steps.credentials import TELEGRAM, prepare_home
 from dom.onboarding.steps.dashboard import default_port
 from dom.onboarding.steps.models import OPENROUTER
-from dom.web.app import SECURITY_HEADERS, loopback_hosts
+from dom.web.app import SECURITY_HEADERS, _serve, loopback_hosts
 from dom.web.auth import fetch_site_ok, same_origin
 from dom.web.login import MemorySessions, cookie_name, mint_code
 from dom.web.login_page import LOGIN_POSTS, PUBLIC_GETS, PUBLIC_POSTS, login_router, read_body
@@ -274,13 +274,6 @@ def self_signed(address: str, folder: Path) -> tuple[Path, Path, str]:
 def _open(open_browser: Callable[[str], object], url: str) -> None:
     with contextlib.suppress(Exception):
         open_browser(url)
-
-
-async def _serve(server: uvicorn.Server, listener) -> None:
-    try:
-        await server.serve(sockets=[listener])
-    except SystemExit as exit_:  # uvicorn calls sys.exit when it fails to start; that must not end the process
-        raise RuntimeError(f"uvicorn exited with status {exit_.code}") from None
 
 
 async def run(

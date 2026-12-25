@@ -54,12 +54,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from dom import guard
-from dom.plugins import page_media, pages, uploads
+from dom.plugins import built, page_media, pages, uploads
 from dom.plugins.manifest import Plugin
 from dom.plugins.tools import run_tool
 from dom.plugins.trial import LINK_PUNCTUATION
 from dom.tools import TurnCtx
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
+from dom.web.app import DashboardServer as PagesServer, _serve
 
 log = logging.getLogger(__name__)
 
@@ -100,7 +101,6 @@ SHARE_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 MEMBER_STATUSES = {"creator", "administrator", "member"}
 CHAT_TYPES = {"owner_dm": {"sender", "private"}, "friend_dm": {"sender", "private"}, "group": {"group", "supergroup"}}
 CALL_BODY_BYTES = 8192
-CALL_RESULT = 16 * 1024
 MAX_PENDING = 500  # tickets, frames and sessions each: the oldest go first
 HEADERS = {
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
@@ -379,8 +379,7 @@ class Pages:
         except Exception as error:  # Telegram can't say: not a member, for now
             log.warning("plugin pages: could not check a member of chat %s: %s", chat, type(error).__name__)
             return False
-        status = str(getattr(member, "status", ""))
-        status = getattr(getattr(member, "status", None), "value", status)
+        status = getattr(raw := getattr(member, "status", ""), "value", raw)
         if status in MEMBER_STATUSES or (status == "restricted" and getattr(member, "is_member", False) is True):
             self.members[(chat, user)] = self.clock() + MEMBER_SECONDS
             return True
@@ -717,7 +716,7 @@ class Pages:
                       store=app.store, owner_id=app.owner_id, app=app)
         kind, text = await run_tool(app, plugin, tool, args if isinstance(args, dict) else None, ctx)
         if kind == "ok":
-            result = text[:CALL_RESULT]
+            result = text[:built.CALL_RESULT]
             if page.uploads:
                 result = session.confirmation.present(page, result)
             return 200, {"ok": True, "result": result}
@@ -880,13 +879,6 @@ def create_pages_app(pages_state: Pages) -> FastAPI:
     return web
 
 
-class PagesServer(uvicorn.Server):
-    def capture_signals(self):  # Telegram polling owns the signals in the shared process
-        from contextlib import nullcontext
-
-        return nullcontext()
-
-
 def _report_exit(dom, server: PagesServer, task) -> None:
     dom.pages = None  # nothing hands out links to a listener that is gone
     if task.cancelled():
@@ -951,13 +943,7 @@ async def _serving(dom):
         return
     dom.pages = state
     with bound as listener:
-        async def serve() -> None:
-            try:
-                await server.serve(sockets=[listener])
-            except SystemExit as exit_:
-                raise RuntimeError(f"uvicorn exited with status {exit_.code}") from None
-
-        task = asyncio.create_task(serve())
+        task = asyncio.create_task(_serve(server, listener))
         task.add_done_callback(partial(_report_exit, dom, server))
         try:
             yield

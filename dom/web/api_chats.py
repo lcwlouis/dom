@@ -16,7 +16,7 @@ import logging
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from dom import tracer, traits
 from dom.plugins import uploads
@@ -29,7 +29,7 @@ from dom.web.api import _line, _local, _when, chat_summary
 from dom.web.api_talk import _media, _message_turns
 from dom.web.chat_photos import ChatPhotos
 from dom.web.model_settings import _input
-from dom.web.shared import WHO, _chats, _title, owner_app, presence_rows
+from dom.web.shared import WHO, StrictTypes, _chats, _title, owner_app, presence_rows
 from dom.web.studio_settings import MediaStanding, media_standing
 
 router = APIRouter()
@@ -44,64 +44,59 @@ JSON_POSTS = {
     "/api/chats/reachability", "/api/chats/hide", "/api/chats/forget", "/api/chats/fresh", "/api/chats/check-back",
     "/api/stickers", "/api/stickers/refresh", "/api/stickers/name", "/api/presets/classic-moods",
 }
-ChatId = int
 
 
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)  # no coercion: true is not a slider value
-
-
-class ChatAction(Strict):
-    chat_id: ChatId
+class ChatAction(StrictTypes):
+    chat_id: int
     action: Literal["wake", "sleep", "leave"]
 
 
-class PresetUpdate(Strict):
-    chat_id: ChatId | Literal["all"]
+class PresetUpdate(StrictTypes):
+    chat_id: int | Literal["all"]
     preset: str = Field(max_length=64)  # "" clears it; "auto" is for everywhere only
 
 
-class TraitsUpdate(Strict):
-    chat_id: ChatId
+class TraitsUpdate(StrictTypes):
+    chat_id: int
     traits: dict[str, int | float] = Field(min_length=1, max_length=len(NAMES))
 
 
-class TraitsReset(Strict):
-    chat_id: ChatId
+class TraitsReset(StrictTypes):
+    chat_id: int
 
 
-class FreshStart(Strict):
-    chat_id: ChatId
+class FreshStart(StrictTypes):
+    chat_id: int
     undo: bool = False
 
 
-class StickerChange(Strict):
+class StickerChange(StrictTypes):
     action: Literal["add", "remove"]
     name: str = Field(min_length=1, max_length=200)
 
 
-class StickerName(Strict):
+class StickerName(StrictTypes):
     set: str = Field(min_length=1, max_length=64)
     index: int | None = None  # a sticker of the set by its place, as the set's detail lists them; none names the set
     name: str = Field(max_length=200)  # blank clears it; Dom's code checks its own, shorter limit
 
 
-class Nothing(Strict):
+class Nothing(StrictTypes):
     pass
 
 
-class CheckBack(Strict):
-    chat_id: ChatId
+class CheckBack(StrictTypes):
+    chat_id: int
     on: bool
 
 
-class ChatHide(Strict):
-    chat_id: ChatId
+class ChatHide(StrictTypes):
+    chat_id: int
     hidden: bool = True
 
 
-class ChatForget(Strict):
-    chat_id: ChatId
+class ChatForget(StrictTypes):
+    chat_id: int
     delete_history: bool = False
     confirm: bool = False
 

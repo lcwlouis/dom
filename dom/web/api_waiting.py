@@ -12,11 +12,11 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import Field, ValidationError
 
 from dom.desktop import inspect_events
 from dom.plugins.manifest import NETWORK_NOTICE
-from dom.plugins.trial import STORAGE_NOTICE, test_run_detail
+from dom.plugins.trial import STORAGE_NOTICE
 from dom.presence import read_habits
 from dom.proposals import (
     APPROVE_ALL_KINDS,
@@ -32,7 +32,7 @@ from dom.reminders import reminder_proposal_view
 from dom.scheduled import in_sleep_hours, schedule_label
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import WHO, PublicRef, ReviewRef, _proposals, decide_import_batch, linked_ref, owner_app, ref_key, source_label
+from dom.web.shared import WHO, PublicRef, ReviewRef, Strict, _proposals, decide_import_batch, linked_ref, owner_app, ref_key, source_label, trial_view
 
 router = APIRouter()
 PREFIX = "/api/waiting"
@@ -40,15 +40,10 @@ JSON_POSTS = {
     f"{PREFIX}/decide", f"{PREFIX}/approve-all", f"{PREFIX}/chat", f"{PREFIX}/import", f"{PREFIX}/delete", f"{PREFIX}/cancel-send",
     f"{PREFIX}/job/edit", f"{PREFIX}/job/preview", f"{PREFIX}/reminder/to-job",
 }
-ID = Field(gt=0, lt=2**63)  # a pending send's number (not a proposal's: proposals are named by public ids)
 KINDS = (
     "soul_edit", "skill", "plugin", "memory_fact", "memory_edit", "lan_address", "cross_chat", "chat_approval",
     "activity_draft", "activity_level", "reminder", "desktop_task", "job",
 )
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class Filtered(Strict):
@@ -80,7 +75,7 @@ class ImportDecision(Filtered):
 
 
 class CancelSend(Filtered):
-    id: int = ID  # the pending send's number (not its proposal's)
+    id: int = Field(gt=0, lt=2**63)  # the pending send's number (not its proposal's: those are public ids)
 
 
 class Delete(Filtered):
@@ -97,21 +92,8 @@ class JobEdit(Filtered):
     at: str = Field(max_length=16)
 
 
-class JobPreview(Filtered):
+class JobCard(Filtered):
     id: PublicRef
-
-
-class ReminderToJob(Filtered):
-    id: PublicRef
-
-
-def _trial(result: dict | None) -> dict | None:
-    if not result:
-        return None
-    return {
-        "label": result["label"], "elapsed_ms": result["elapsed_ms"],
-        "failed": bool(result["error"]), "detail": test_run_detail(result),
-    }
 
 
 def _card(app, row: dict, *, sleep_start, sleep_end) -> dict:
@@ -128,7 +110,7 @@ def _card(app, row: dict, *, sleep_start, sleep_end) -> dict:
     elif kind == "plugin":
         card |= {
             "description": body["description"], "network": bool(body.get("network")), "storage": bool(body.get("storage")),
-            "test_run": _trial(body.get("test_run")), "review": row["review_path"],
+            "test_run": trial_view(body.get("test_run")), "review": row["review_path"],
         }
     elif kind == "lan_address":
         card |= {
@@ -201,15 +183,10 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
     active_builds: list[dict] = []
     if not kind and not source and app.owner_id is not None:
         raw_perms = await app.store.pending_desktop_permission_requests() if desktop_permissions else []
-        task_ids = {row["task_id"] for row in raw_perms if row.get("task_id")}
-        tasks_by_id: dict[int, dict] = {}
-        for tid in task_ids:
-            task_row = await app.store.get_desktop_task(app.owner_id, tid)
-            if task_row is not None:
-                tasks_by_id[tid] = task_row
-        perm_task_map = {row["id"]: tasks_by_id.get(row["task_id"]) for row in raw_perms if row.get("task_id")}
+        task_ids = {row["id"]: row["task_id"] for row in raw_perms if row.get("task_id")}
         for perm in desktop_permissions:
-            task_row = perm_task_map.get(perm["id"])
+            task_id = task_ids.get(perm["id"])
+            task_row = await app.store.get_desktop_task(app.owner_id, task_id) if task_id else None
             if task_row is not None:
                 perm["task"] = {
                     "id": task_row["public_id"],
@@ -374,7 +351,7 @@ async def edit_job(request: Request) -> dict:
 async def preview_job(request: Request) -> dict:
     """Run a non-delivering preview of a pending job card and attach its result and cost."""
     app = owner_app(request)
-    update = await _input(request, JobPreview)
+    update = await _input(request, JobCard)
     key = await ref_key(app, "p", update.id)
     try:
         result = await app.proposals.preview_job(key)
@@ -396,7 +373,7 @@ async def preview_job(request: Request) -> dict:
 async def reminder_to_job(request: Request) -> dict:
     """Convert a pending imported reminder card into a pending job card (the fact stays filed in notes)."""
     app = owner_app(request)
-    update = await _input(request, ReminderToJob)
+    update = await _input(request, JobCard)
     key = await ref_key(app, "p", update.id)
     try:
         job_id, title = await app.proposals.convert_reminder_to_job(key)

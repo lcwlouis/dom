@@ -524,11 +524,6 @@ def _check_revision(current: Snapshot, revision: str) -> None:
         raise HTTPException(409, "Configuration changed. Reload settings and try again.")
 
 
-def chain(config: Config, role: SettingsRole) -> tuple[ProviderEndpoint, ...]:
-    """A role's saved endpoints in order; triage always has a primary (the starter default when unset)."""
-    return config.providers(role)
-
-
 def _dump_slot(role: SettingsRole, provider: ProviderEndpoint) -> dict:
     data = provider.model_dump(exclude_none=True, exclude={"fallbacks"})
     if role == "search" and search_provider_kind(provider) != "openrouter":
@@ -680,7 +675,7 @@ def _save(current: Snapshot, update: ModelUpdate) -> Snapshot:
     saved = validated(current, document)
     # Starter defaults (e.g. OpenRouter search's default api_key_env) are filled in by validated();
     # re-check role types against the effective chain so an omitted key cannot land on a decisions provider.
-    _check_role_types(saved.config, update.role, list(chain(saved.config, update.role)))
+    _check_role_types(saved.config, update.role, list(saved.config.providers(update.role)))
     return saved
 
 
@@ -732,17 +727,13 @@ def _provider_view(config: Config, endpoint: ProviderEndpoint, *, role: str = ""
     variable = endpoint.api_key_env or None
     if variable and (not ENV_NAME.fullmatch(variable) or _looks_like_secret(variable)):
         variable = None
-    try:
-        key_set = bool(variable and config.secret(variable))
-    except (OSError, ValueError):
-        key_set = False
     search_kind = search_provider_kind(endpoint) if role == "search" else None
     info = PROVIDER_INFO[search_kind] if search_kind else None
     return ProviderView(
         base_url=url,
         model="" if _looks_like_secret(endpoint.model) else endpoint.model,
         api_key_env=variable,
-        key_set=key_set,
+        key_set=_key_set(config, variable),
         kind="local" if host and on_own_network(host) else "cloud",
         reasoning_effort=endpoint.reasoning_effort,
         stream_draft_page=endpoint.stream_draft_page,
@@ -755,20 +746,7 @@ def _provider_view(config: Config, endpoint: ProviderEndpoint, *, role: str = ""
 
 
 def _search_provider_infos() -> list[SearchProviderInfo]:
-    return [
-        SearchProviderInfo(
-            id=info.id,
-            label=info.label,
-            default_base_url=info.default_base_url,
-            default_api_key_env=info.default_api_key_env,
-            needs_model=info.needs_model,
-            needs_key=info.needs_key,
-            data_retention=info.data_retention,
-            policy_url=info.policy_url,
-            policy_label=info.policy_label,
-        )
-        for info in (PROVIDER_INFO[name] for name in SEARCH_PROVIDERS)
-    ]
+    return [SearchProviderInfo.model_validate(PROVIDER_INFO[name], from_attributes=True) for name in SEARCH_PROVIDERS]
 
 
 def slot_kind(role: SettingsRole, endpoint: ProviderEndpoint) -> tuple[ProviderKind, ProviderType]:
@@ -815,7 +793,7 @@ def same_url(a: str, b: str) -> bool:
 def _uses(config: Config) -> Iterator[tuple[SettingsRole | StudioChain, int, ProviderEndpoint | StudioFallback]]:
     """Every slot a provider can serve: each role's chain, then each studio backup chain."""
     for role in SETTINGS_ROLES:
-        for index, endpoint in enumerate(chain(config, role)):
+        for index, endpoint in enumerate(config.providers(role)):
             yield role, index, endpoint
     for studio_chain in STUDIO_CHAINS:
         for index, backup in enumerate(getattr(config.studio, f"{studio_chain}_fallbacks")):
@@ -887,7 +865,7 @@ def _settings(app: App, snapshot: Snapshot) -> ModelSettings:
     secrets = model_lists.secret_values(config)
     roles = {}
     for role in SETTINGS_ROLES:
-        primary, *fallbacks = chain(config, role) or (None,)
+        primary, *fallbacks = config.providers(role) or (None,)
         roles[role] = RoleView(
             primary=_provider_view(config, primary, role=role) if primary else None,
             fallbacks=[_provider_view(config, provider, role=role) for provider in fallbacks],
@@ -901,7 +879,7 @@ def _settings(app: App, snapshot: Snapshot) -> ModelSettings:
             for chain in STUDIO_CHAINS
         },
         search_providers=_search_provider_infos(),
-        restart_required=any(chain(config, role) != chain(app.config, role) for role in SETTINGS_ROLES),
+        restart_required=any(config.providers(role) != app.config.providers(role) for role in SETTINGS_ROLES),
     )
 
 
@@ -985,10 +963,10 @@ async def update_models(request: Request):
     except (OSError, ValueError):
         raise HTTPException(409, "Could not save valid model settings. Check config.toml and its permissions.") from None
     # A slot already in the chain (at any position) was tested when it was added; a changed model or effort is tested.
-    existing = {_probe_tuple(update.role, provider) for provider in chain(current.config, update.role)}
+    existing = {_probe_tuple(update.role, provider) for provider in current.config.providers(update.role)}
     to_test = [
         (index, provider)
-        for index, provider in enumerate(chain(candidate.config, update.role))
+        for index, provider in enumerate(candidate.config.providers(update.role))
         if _probe_tuple(update.role, provider) not in existing
     ]
     if to_test:
@@ -1016,7 +994,7 @@ async def test_provider(request: Request) -> TestResult:
     test = await _input(request, ProviderTest)
     snapshot = _snapshot(app.config.home)
     _check_revision(snapshot, test.revision)
-    providers = chain(snapshot.config, test.role)
+    providers = snapshot.config.providers(test.role)
     if not providers and test.role == "escalation":
         providers = snapshot.config.providers("drafting")
     current = app.client.primary if isinstance(app.client, FallbackClient) else app.client
@@ -1150,12 +1128,6 @@ class PermissionView(BaseModel):
     needs: str | None = None
 
 
-class DesktopStepsView(BaseModel):
-    value: int
-    min: int = MIN_DESKTOP_STEPS
-    max: int = MAX_DESKTOP_STEPS
-
-
 class BoundedFloat(BaseModel):
     value: float
     min: float
@@ -1198,7 +1170,7 @@ class Permissions(BaseModel):
     revision: str
     items: list[PermissionView]
     actions: list[ActionLevelView] = []
-    desktop_steps: DesktopStepsView
+    desktop_steps: BoundedInt
     profile_photo_every_days: Literal[1, 7, 14, 30]
     reply_controls: ReplyControlsView
     jobs_limits: JobsLimitsView
@@ -1341,7 +1313,7 @@ def _permissions(snapshot: Snapshot, actions: Sequence[dict] = ()) -> Permission
         ))
     return Permissions(
         revision=snapshot.revision, items=items, actions=[ActionLevelView(**action) for action in actions],
-        desktop_steps=DesktopStepsView(value=config.desktop.max_steps),
+        desktop_steps=BoundedInt(value=config.desktop.max_steps, min=MIN_DESKTOP_STEPS, max=MAX_DESKTOP_STEPS),
         profile_photo_every_days=config.studio.profile_photo_every_days,
         reply_controls=ReplyControlsView(
             triage_confidence=BoundedFloat(
@@ -1573,6 +1545,14 @@ async def update_jobs_limits(request: Request) -> Permissions:
     return await _view(app, saved)
 
 
+def _edited(current: Snapshot, document: tomlkit.TOMLDocument, changes: dict) -> Snapshot:
+    """`document` with these values set, once it has validated as the home's config."""
+    for path, value in changes.items():
+        set_value(document, path, value)
+    text = tomlkit.dumps(document)
+    return Snapshot(validate_config(current.config.home, tomllib.loads(text)), text)
+
+
 async def save_values(
     app: App, revision: str, changes: dict[tuple[str, ...], bool | int | float | str | None],
     live: Callable[[Config], dict], failure: str, env: dict[str, str | None] | None = None,
@@ -1588,10 +1568,7 @@ async def save_values(
         _check_revision(current, revision)
         document = tomlkit.parse(current.text)
         plain = prepare(document, changes) if prepare is not None else changes  # `prepare` takes the paths it owns
-        for path, value in plain.items():
-            set_value(document, path, value)
-        text = tomlkit.dumps(document)
-        saved = Snapshot(validate_config(current.config.home, tomllib.loads(text)), text)
+        saved = _edited(current, document, plain)
         if env:
             set_dotenv_many(current.config.home, env)
         _write(current, saved)
@@ -1620,11 +1597,8 @@ def _save_setting(
     if check is not None:
         check(current.config)
     document = tomlkit.parse(current.text)
-    for path, setting in changes.items():
-        set_value(document, path, setting)
-    text = tomlkit.dumps(document)
     try:
-        saved = Snapshot(validate_config(current.config.home, tomllib.loads(text)), text)
+        saved = _edited(current, document, changes)
         _write(current, saved)
     except (OSError, ValueError):
         raise HTTPException(409, "Could not save the setting. Check config.toml and its permissions.") from None

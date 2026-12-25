@@ -8,7 +8,6 @@ a path can never reach another chat's folder. Reads are for same-site browsers o
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from datetime import datetime
 from time import monotonic
@@ -21,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from dom import provenance
 from dom.config import STT_ENV_PATTERN, STT_ENV_RULE, validate_local_stt_url
 from dom.media_files import MIME
+from dom.native_media import _media
 from dom.stt import SttClient
 from dom.web.model_settings import REVISION, _input, _snapshot, save_values
 from dom.web.shared import _title, owner_app
@@ -81,7 +81,7 @@ async def list_files(
 async def get_file(request: Request, chat_id: int, msg_id: int, still: bool = False) -> Response:
     app = owner_app(request)
     row = await app.store.get_message(chat_id, msg_id)
-    media = _media(row)
+    media = _media(row) if row else {}
     if still:  # the picture a video note was filmed from, only while it is kept
         data = await app.media_files.read(chat_id, str(media["still_file"])) if media.get("still_file") else None
         if row is None or row.role != "assistant" or data is None:
@@ -105,14 +105,6 @@ async def get_file(request: Request, chat_id: int, msg_id: int, still: bool = Fa
     if data is None or mime is None:
         raise HTTPException(404, "The file is no longer available.")
     return Response(data, media_type=mime, headers={"Content-Disposition": "inline", "Cache-Control": "private, no-store"})
-
-
-def _media(row) -> dict:
-    try:
-        value = json.loads(row.media_json) if row is not None and row.media_json else {}
-    except ValueError:
-        return {}
-    return value if isinstance(value, dict) else {}
 
 
 @router.get("/api/media/usage")
@@ -227,20 +219,11 @@ async def test_stt(request: Request) -> dict:
         return {"ok": False, "latency_ms": 0, "reply": "", "error": f"{body.api_key_env} is not set in .env."}
     client = SttClient(app._primary_client().http, body.base_url, body.model, key, body.language, timeout=15.0)
     started = monotonic()
+    reply = error = ""
     try:
         reply = await client.probe()
-        return {"ok": True, "latency_ms": int((monotonic() - started) * 1000), "reply": reply, "error": ""}
     except httpx.HTTPStatusError as exc:
-        return {
-            "ok": False,
-            "latency_ms": int((monotonic() - started) * 1000),
-            "reply": "",
-            "error": f"HTTP {exc.response.status_code}",
-        }
+        error = f"HTTP {exc.response.status_code}"
     except Exception as exc:
-        return {
-            "ok": False,
-            "latency_ms": int((monotonic() - started) * 1000),
-            "reply": "",
-            "error": type(exc).__name__,
-        }
+        error = type(exc).__name__
+    return {"ok": not error, "latency_ms": int((monotonic() - started) * 1000), "reply": reply, "error": error}
