@@ -150,7 +150,7 @@ async def test_prose_domain_comes_only_from_validated_provider_citations(make_ap
             "openrouter", "Test", "search.test",
             links=(
                 "javascript://evil.example/x", "http://127.0.0.1/x",
-                "https://user@invalid.test/x", "https://wrong-port.test:999/x", "https://valid.test/a",
+                "https://user@invalid.example.test/x", "https://wrong-port.test:999/x", "https://valid.test/a",
             ),
         ),
         SearchOutcome(
