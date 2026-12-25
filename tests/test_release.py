@@ -3,6 +3,7 @@
 import asyncio
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -241,6 +242,77 @@ def test_staging_failure_never_stops_the_bot(repo, layout):
     assert not result.ok and "uv sync" in result.message
     assert systemd.calls == [] and lay.app.resolve() == lay.releases / "c0ffee0"
     assert not (lay.releases / "v0.10.0").exists()
+
+
+def fake_commands(monkeypatch, sync_code=0, compile_outcome=0):
+    """Stands in for uv and compileall in `_uv_sync`; every other command (git) runs for real."""
+    real, calls = subprocess.run, []
+
+    def run(args, **kwargs):
+        if args[0] == "/usr/bin/uv":
+            calls.append(("sync", args, kwargs))
+            if sync_code:
+                raise subprocess.CalledProcessError(sync_code, args)
+            return subprocess.CompletedProcess(args, 0)
+        if args[0] == "nice":
+            calls.append(("compile", args, kwargs))
+            if isinstance(compile_outcome, BaseException):
+                raise compile_outcome
+            return subprocess.CompletedProcess(args, compile_outcome, "", "")
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(release.shutil, "which", lambda name, **kwargs: "/usr/bin/uv")
+    monkeypatch.setattr(release.subprocess, "run", run)
+    return calls
+
+
+def test_the_staged_release_is_compiled_by_its_own_python_after_the_sync(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(tmp_path / "elsewhere"))
+    calls = fake_commands(monkeypatch)
+    release._uv_sync(tmp_path)
+    assert [call[0] for call in calls] == ["sync", "compile"]
+    _, args, kwargs = calls[1]
+    assert args == ["nice", "-n", "10", str(tmp_path / ".venv/bin/python"), "-m", "compileall", "-q",
+                    str(tmp_path / "dom"), str(tmp_path / ".venv/lib")]
+    assert kwargs["cwd"] == tmp_path and kwargs["check"] is False and kwargs["capture_output"]
+    assert kwargs["timeout"] == release.COMPILE_TIMEOUT == 300
+    # Bytecode written under a prefix the service does not have would never be read.
+    assert not {"PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"} & kwargs["env"].keys()
+
+
+@pytest.mark.parametrize("outcome", [1, subprocess.TimeoutExpired("nice", 300), FileNotFoundError("nice")],
+                         ids=["non-zero", "timeout", "missing"])
+def test_a_failed_compile_is_logged_and_the_release_still_deploys(repo, layout, monkeypatch, caplog, outcome):
+    lay, home = layout
+    calls = fake_commands(monkeypatch, compile_outcome=outcome)
+    result, _ = run_deploy(lay, home, repo, FakeSystemd(lay, home), sync=release._uv_sync)
+    assert result.ok, result.message
+    assert lay.app.resolve() == lay.releases / "v0.10.0"
+    assert [call[0] for call in calls] == ["sync", "compile"]
+    assert any(record.levelname == "WARNING" and "compile" in record.getMessage() for record in caplog.records)
+
+
+def test_a_failed_sync_still_fails_the_stage_and_compiles_nothing(repo, layout, monkeypatch):
+    lay, home = layout
+    systemd = FakeSystemd(lay, home)
+    calls = fake_commands(monkeypatch, sync_code=1)
+    result, _ = run_deploy(lay, home, repo, systemd, sync=release._uv_sync)
+    assert not result.ok and "Could not stage" in result.message and "uv sync" in result.message
+    assert [call[0] for call in calls] == ["sync"] and systemd.calls == []
+
+
+def test_compiling_leaves_bytecode_for_the_app_and_its_packages(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    python = tmp_path / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(sys.executable)
+    for folder in ("dom", ".venv/lib/pkg"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "mod.py").write_text("x = 1\n")
+    release._compile(tmp_path)
+    for folder in ("dom", ".venv/lib/pkg"):
+        assert list((tmp_path / folder / "__pycache__").glob("mod.*.pyc"))
 
 
 def test_a_tag_without_the_built_dashboard_is_refused_before_the_bot_stops(repo, layout):
