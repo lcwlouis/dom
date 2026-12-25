@@ -100,8 +100,8 @@
   // One revision for the whole page: both GETs hash the same config.toml, and every save moves it.
   let revision = $state("");
   let failed = $state("");
-  // Google sends the owner back here with ?google=connected or ?google=failed: open the tab that shows it.
-  // ?section= opens one section (the Memory page links to What Dom may do); ?google, from Google's sign-in, Services.
+  // ?section= opens one section (the Memory page links to What Dom may do); ?google=connected or ?google=failed, which
+  // Google's sign-in sends the owner back with, opens Services.
   const PAGE_SECTIONS = ["models", "providers", "permissions", "services"];
   const section = $derived.by(() => {
     const params = new URLSearchParams(page.search);

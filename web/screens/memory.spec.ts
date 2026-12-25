@@ -1,7 +1,7 @@
-import AxeBuilder from "@axe-core/playwright";
 import { test } from "./classic";
 import { expect, type Page } from "@playwright/test";
 import { LAYERED_PORT } from "./preview";
+import { axe } from "./axe";
 
 // Layered memory's pages (spec §9) against tests/web_preview.py --layered: the overview, a page, a fact's drawer, the
 // Inbox and Dom's own life, on a phone and a desktop in both themes, each checked with axe. The writes run last, in
@@ -12,12 +12,6 @@ const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");
 const viewports = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
 
 test.use({ baseURL: BASE });
-
-async function axe(page: Page, include?: string) {
-  const builder = new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]);
-  const result = await (include ? builder.include(include) : builder).analyze();
-  expect(result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
-}
 
 async function alexPage(page: Page) {
   await page.goto("/app/memory");

@@ -20,7 +20,6 @@
   // so a save applies at once.
   let { revision = $bindable() }: { revision: string } = $props();
 
-  const KINDS = KIND_LABELS;
   // How readily Dom adds media on his own: the prompt's wording and a multiplier on every per-chat limit and gap
   // (halved and doubled for rarely, doubled and halved for often), never past the global daily total.
   const SPONTANEITY: { value: Spontaneity; label: string; hint: string }[] = [
@@ -210,16 +209,16 @@
   <td class={cn("py-2 pr-3 align-middle @3xl/limits:table-cell", scope === shown ? "table-cell" : "hidden")} data-scope={scope}>
     <span class="flex items-center gap-2">
       {#if row === "voice"}
-        {@render number(`limit-${scope}-voice`, name(KINDS.voice), d.voice, (n) => (d.voice = n))}{@render unit("per day")}
+        {@render number(`limit-${scope}-voice`, name(KIND_LABELS.voice), d.voice, (n) => (d.voice = n))}{@render unit("per day")}
       {:else if row === "video"}
-        {@render number(`limit-${scope}-video`, name(KINDS.video_note), d.video, (n) => (d.video = n))}
-        {@render period(name(KINDS.video_note), d.videoWeek, (w) => (d.videoWeek = w))}
+        {@render number(`limit-${scope}-video`, name(KIND_LABELS.video_note), d.video, (n) => (d.video = n))}
+        {@render period(name(KIND_LABELS.video_note), d.videoWeek, (w) => (d.videoWeek = w))}
       {:else if row === "image"}
-        {@render number(`limit-${scope}-image`, name(KINDS.photo), d.image, (n) => (d.image = n))}
-        {@render period(name(KINDS.photo), d.imageWeek, (w) => (d.imageWeek = w))}
+        {@render number(`limit-${scope}-image`, name(KIND_LABELS.photo), d.image, (n) => (d.image = n))}
+        {@render period(name(KIND_LABELS.photo), d.imageWeek, (w) => (d.imageWeek = w))}
       {:else if row === "special"}
         {#if scope === "owner_dm"}
-          {@render number(`limit-${scope}-special`, name(KINDS.special), d.special, (n) => (d.special = n))}{@render unit("per day")}
+          {@render number(`limit-${scope}-special`, name(KIND_LABELS.special), d.special, (n) => (d.special = n))}{@render unit("per day")}
         {:else}
           <span class="text-sm text-muted-foreground"><span aria-hidden="true">—</span><span class="sr-only">Only in your DM</span></span>
         {/if}
@@ -275,8 +274,6 @@
   {:else}
     {@const owner = view.owner}
     <div class="@container/limits grid gap-4">
-      <!-- Pace, proactive media and global limits: one control per row in the shape of the Settings page,
-           with explanations in (i) tooltips and one quiet status line at the bottom. -->
       <div class="divide-y rounded-xl border bg-raised/30">
         <fieldset class="grid items-center gap-x-4 gap-y-2.5 px-4 py-3.5 @3xl/limits:grid-cols-[14rem_1fr]" data-spontaneity>
           <legend class="float-left flex w-full items-center gap-1 font-medium">
@@ -370,10 +367,10 @@
               </tr>
             </thead>
             <tbody class="[&>tr]:border-border">
-              {@render row("voice", KINDS.voice)}
-              {@render row("video", KINDS.video_note)}
-              {@render row("image", KINDS.photo)}
-              {@render row("special", KINDS.special)}
+              {@render row("voice", KIND_LABELS.voice)}
+              {@render row("video", KIND_LABELS.video_note)}
+              {@render row("image", KIND_LABELS.photo)}
+              {@render row("special", KIND_LABELS.special)}
               {@render row("gap", "Gap")}
               {#if kindGaps}
                 {@render row("voiceGap", "Voice gap")}
@@ -399,7 +396,7 @@
         <ul class="grid grid-cols-2 gap-2 @3xl/limits:grid-cols-4">
           {#each owner.kinds as item (item.kind)}
             <li class={cn("grid gap-0.5 rounded-lg border bg-surface px-3 py-2 text-sm", !item.on && "text-muted-foreground")}>
-              <span class="font-medium">{KINDS[item.kind]}</span>
+              <span class="font-medium">{KIND_LABELS[item.kind]}</span>
               <span><span class="font-mono">{item.used}</span> used · <span class="font-mono">{item.left}</span> left{item.on ? "" : " (off)"}</span>
             </li>
           {/each}

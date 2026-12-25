@@ -4,7 +4,6 @@
   import CircleStop from "@lucide/svelte/icons/circle-stop";
   import Download from "@lucide/svelte/icons/download";
   import ExternalLink from "@lucide/svelte/icons/external-link";
-  import Eye from "@lucide/svelte/icons/eye";
   import Globe from "@lucide/svelte/icons/globe";
   import Monitor from "@lucide/svelte/icons/monitor";
   import ShieldAlert from "@lucide/svelte/icons/shield-alert";
@@ -18,36 +17,19 @@
   import StatusNote from "$lib/components/StatusNote.svelte";
   import GoneNote from "$lib/components/kit/GoneNote.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
-  import LookScope from "$lib/components/kit/LookScope.svelte";
-  import StatusGlyph from "$lib/components/kit/StatusGlyph.svelte";
   import StripList from "$lib/components/kit/StripList.svelte";
   import type { Status } from "$lib/components/kit/status";
   import { Badge } from "$lib/components/ui/badge";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
-  import BuildInspector from "$lib/components/work/BuildInspector.svelte";
-  import {
-    compactInspectLine,
-    formatObservationAge,
-    formatStepBudget,
-    guardDeskData,
-    isTerminalTaskStatus,
-    lifecycleLabel,
-    markDisconnected,
-    parseAttemptParam,
-    reconcileDeskSnapshot,
-    type InspectSnapshot,
-    type InspectTarget,
-    type InspectorTabId,
-  } from "$lib/components/work/build-inspector";
+  import { guardDeskData, parseAttemptParam } from "$lib/components/work/build-inspector";
   import ComputerStartup from "$lib/components/work/ComputerStartup.svelte";
   import Confirm from "$lib/components/work/Confirm.svelte";
   import { linkedId } from "$lib/deep-link";
-  import { look } from "$lib/look.svelte";
   import type { Destination, Tab } from "$lib/nav";
   import { shell } from "$lib/shell.svelte";
   import { WorkPage } from "$lib/work.svelte";
-  import { deskKey, ownKey, shortTitle, workItems, type WorkItem } from "$lib/work-items";
+  import { deskKey, ownKey, workItems, type WorkItem } from "$lib/work-items";
 
   let { destination, tab }: { destination: Destination; tab: Tab } = $props();
 
@@ -70,18 +52,11 @@
   let deleting = $state<WorkItem | null>(null);
 
   let guardedDesk = $state<DeskData | null>(desk.data);
-  let inspectTarget = $state<InspectTarget | null>(null);
-  let inspectOpen = $state(false);
-  let inspectTab = $state<InspectorTabId>("activity");
-  let inspectSnapshot = $state<InspectSnapshot | null>(null);
 
   function query() {
     const out = new URLSearchParams();
     if (container) out.set("container", container);
-    if (inspectOpen && inspectTarget) {
-      out.set("task", inspectTarget.taskId);
-      out.set("attempt", String(inspectTarget.attempt));
-    } else if (linked?.startsWith("task-") && selected === linked) {
+    if (linked?.startsWith("task-") && selected === linked) {
       out.set("task", linked.slice(5));
       if (linkedAttempt !== null) out.set("attempt", String(linkedAttempt));
     }
@@ -96,61 +71,16 @@
     if (!own.busy) own.poll(ownQuery());
   };
 
-  function openInspect(id: string, attempt: number, initialTab: InspectorTabId = "activity") {
-    const sameTarget = inspectTarget?.taskId === id && inspectTarget?.attempt === attempt;
-    if (!sameTarget) {
-      inspectTab = initialTab;
-    }
-    inspectTarget = { taskId: id, attempt };
-    inspectOpen = true;
-    let next: InspectSnapshot | null = null;
-    if (activeDesk) {
-      next = reconcileDeskSnapshot(sameTarget ? inspectSnapshot : null, activeDesk, inspectTarget);
-      if (next) inspectSnapshot = next;
-    }
-    if (!next?.inspect && !desk.busy) {
-      void desk.load(query());
-    }
-  }
-
-  function closeInspect() {
-    inspectOpen = false;
-    inspectTarget = null;
-    inspectSnapshot = null;
-    const url = new URL(location.href);
-    if (url.searchParams.has("task") || url.searchParams.has("attempt")) {
-      url.searchParams.delete("task");
-      url.searchParams.delete("attempt");
-      history.replaceState(history.state, "", url);
-    }
-  }
-
   $effect(() => {
     if (shell.expired) {
       guardedDesk = null;
-      inspectOpen = false;
-      inspectTarget = null;
-      inspectSnapshot = null;
       selected = null;
       desk.data = null;
       own.data = null;
       return;
     }
     const incoming = desk.data;
-    if (incoming) {
-      const nextDesk = guardDeskData(untrack(() => guardedDesk), incoming);
-      guardedDesk = nextDesk;
-      if (inspectTarget) {
-        const reconciled = reconcileDeskSnapshot(untrack(() => inspectSnapshot), nextDesk, inspectTarget);
-        if (reconciled) inspectSnapshot = reconciled;
-      }
-    }
-  });
-
-  $effect(() => {
-    if (desk.failed && inspectSnapshot) {
-      inspectSnapshot = markDisconnected(untrack(() => inspectSnapshot));
-    }
+    if (incoming) guardedDesk = guardDeskData(untrack(() => guardedDesk), incoming);
   });
 
   onMount(() => {
@@ -164,16 +94,6 @@
       else if (ownId && own.data?.linked) linked = ownKey(own.data.linked);
       if (items.some((item) => item.key === linked)) {
         selected = linked;
-        if (look.on && linked.startsWith("task-") && activeDesk) {
-          const resolvedId = linked.slice(5);
-          const active = activeDesk.task?.id === resolvedId ? activeDesk.task : null;
-          const hist = activeDesk.history.find((row) => row.id === resolvedId) ?? null;
-          if (active) {
-            openInspect(active.id, linkedAttempt ?? active.attempt ?? 1, "activity");
-          } else if (hist) {
-            openInspect(hist.id, linkedAttempt ?? hist.attempt ?? 1, "receipt");
-          }
-        }
       } else if (desk.data && (taskId || own.data)) {
         selected = null;
         gone = true;
@@ -190,7 +110,7 @@
 
   // Closing a linked item drops it from the address, so a reload doesn't open it again.
   $effect(() => {
-    if (selected !== null || inspectOpen || !linked) return;
+    if (selected !== null || !linked) return;
     const url = new URL(location.href);
     if (!url.searchParams.has("task") && !url.searchParams.has("own") && !url.searchParams.has("attempt")) return;
     url.searchParams.delete("task");
@@ -202,11 +122,6 @@
   const activeDesk = $derived(guardedDesk ?? desk.data);
   const items = $derived(workItems(activeDesk?.task ?? null, activeDesk?.history ?? [], own.data?.tasks ?? []));
   const statuses: Status[] = ["running", "waiting", "queued", "done", "partial", "held", "blocked", "failed", "cancelled"];
-  const deskStatusMap: Record<string, Status> = {
-    queued: "queued",
-    running: "running",
-    waiting_owner: "waiting",
-  };
 
   function choose(name: string) {
     container = name;
@@ -246,13 +161,12 @@
   }
   async function remove(item: WorkItem) {
     if (selected === item.key) selected = null;
-    if (inspectTarget?.taskId === item.task.id) closeInspect();
     if (item.kind === "desk") await desk.write("/api/work/desk/delete", { id: item.task.id, expected: item.task.created_at });
     else await own.write("/api/work/own/delete", { id: item.task.id, expected: item.task.announced_at });
   }
 </script>
 
-{#snippet mainDesk(data: DeskData, newLook: boolean)}
+{#snippet mainDesk(data: DeskData)}
   {#if desk.failed}
     <p role="alert" class="mb-4 text-sm text-coral">Couldn't refresh: {desk.failed}. Showing what Dom last said.</p>
   {/if}
@@ -325,42 +239,6 @@
           <p role="alert" class="rounded-lg border border-coral/45 bg-coral-tint p-3 text-sm break-words text-coral">{data.error}</p>
         {/if}
 
-        {#if newLook && data.task}
-          {@const activeTask = data.task}
-          {@const activeItem = items.find((i) => i.kind === "desk" && i.task.id === activeTask.id)}
-          {@const age = formatObservationAge(activeTask.inspect)}
-          <div
-            data-active-build-row=""
-            class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-surface px-4 py-3"
-          >
-            <div class="min-w-0 flex-1 grid gap-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <StatusGlyph status={deskStatusMap[activeTask.status] ?? "running"} />
-                <span class="font-medium text-foreground [overflow-wrap:anywhere]">{shortTitle(activeTask.brief)}</span>
-                <Badge variant="outline" class="font-mono text-[0.75rem]">Attempt {activeTask.attempt ?? 1}</Badge>
-              </div>
-              <p class="text-sm text-foreground [overflow-wrap:anywhere]">{compactInspectLine(activeTask)}</p>
-              <p class="text-xs text-muted-foreground tabular-nums">
-                {lifecycleLabel(activeTask.status)}{age ? ` · ${age}` : ""} · {formatStepBudget(activeTask)}
-              </p>
-            </div>
-            <div class="flex shrink-0 flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="default"
-                onclick={() => openInspect(activeTask.id, activeTask.attempt ?? 1, "activity")}
-              >
-                <Eye data-icon="inline-start" aria-hidden="true" /> Inspect
-              </Button>
-              {#if activeItem?.live}
-                <Button size="sm" variant="outline" disabled={desk.busy} onclick={() => (ending = activeItem)}>
-                  <CircleStop data-icon="inline-start" aria-hidden="true" /> Cancel task
-                </Button>
-              {/if}
-            </div>
-          </div>
-        {/if}
-
         {#if data.task?.status === "waiting_owner"}
           {@const task = data.task}
           <div class="rounded-xl border border-status-waiting/50 bg-tint p-4">
@@ -399,9 +277,7 @@
         status: item.status,
         title: item.title,
         at: item.at,
-        line: newLook && item.kind === "desk" && item.live && "inspect" in item.task
-          ? compactInspectLine(item.task)
-          : item.outcome,
+        line: item.outcome,
         chip: true,
       })}
       label="Tasks, newest first"
@@ -414,27 +290,9 @@
     >
       {#snippet actions(item)}
         {#if item.live}
-          {#if newLook && item.kind === "desk"}
-            <Button
-              size="sm"
-              variant="ghost"
-              onclick={(event) => {
-                event.stopPropagation();
-                openInspect(item.task.id, item.task.attempt ?? 1, "activity");
-              }}
-            >
-              Inspect
-            </Button>
-          {:else}
-            <span class="size-8" aria-hidden="true"></span>
-          {/if}
+          <span class="size-8" aria-hidden="true"></span>
         {:else}
           <RowMenu label={`Actions for ${nameOf(item)}`} disabled={desk.busy || own.busy}>
-            {#if newLook && item.kind === "desk"}
-              <DropdownMenu.Item onSelect={() => openInspect(item.task.id, item.task.attempt ?? 1, "receipt")}>
-                <Eye aria-hidden="true" /> View receipt
-              </DropdownMenu.Item>
-            {/if}
             <DropdownMenu.Item variant="destructive" onSelect={() => (deleting = item)}>
               <Trash aria-hidden="true" /> Delete task
             </DropdownMenu.Item>
@@ -529,20 +387,6 @@
         {/if}
 
         <div class="mt-5 flex flex-wrap gap-2">
-          {#if newLook && item.kind === "desk"}
-            <Button
-              size="sm"
-              variant="secondary"
-              onclick={() =>
-                openInspect(
-                  item.task.id,
-                  item.task.attempt ?? 1,
-                  isTerminalTaskStatus(item.task.status) ? "receipt" : "activity",
-                )}
-            >
-              <Eye data-icon="inline-start" aria-hidden="true" /> {isTerminalTaskStatus(item.task.status) ? "Open receipt" : "Inspect"}
-            </Button>
-          {/if}
           {#if item.live}
             <Button size="sm" variant="outline" disabled={desk.busy || own.busy} onclick={() => (ending = item)}>
               <CircleStop data-icon="inline-start" aria-hidden="true" /> Cancel task
@@ -570,26 +414,8 @@
   </StatusNote>
 {:else if activeDesk === null}
   <Skeleton shape="rows" count={5} />
-{:else if look.on}
-  <LookScope>
-    <div class={inspectOpen && inspectSnapshot ? "grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_24rem] xl:grid-cols-[minmax(0,1fr)_26rem]" : ""}>
-      <div class="min-w-0">
-        {@render mainDesk(activeDesk, true)}
-      </div>
-      {#if inspectOpen && inspectSnapshot}
-        <BuildInspector
-          snapshot={inspectSnapshot}
-          bind:open={inspectOpen}
-          bind:activeTab={inspectTab}
-          refreshError={desk.failed}
-          oninspect={openInspect}
-          onclose={closeInspect}
-        />
-      {/if}
-    </div>
-  </LookScope>
 {:else}
-  {@render mainDesk(activeDesk, false)}
+  {@render mainDesk(activeDesk)}
 {/if}
 
 <Confirm

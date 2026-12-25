@@ -9,8 +9,6 @@
 				secondary: "border-signal/45 bg-tint text-signal-strong",
 				destructive: "border-coral/40 bg-coral-tint text-coral",
 				outline: "border-border text-muted-foreground [a]:hover:bg-muted",
-				ghost: "hover:bg-muted hover:text-muted-foreground dark:hover:bg-muted/50",
-				link: "text-primary underline-offset-4 hover:underline",
 			},
 		},
 		defaultVariants: {

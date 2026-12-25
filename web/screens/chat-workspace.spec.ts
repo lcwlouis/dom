@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { PREVIEW_PORT as PORT } from "./preview";
+import { watch } from "./preview";
 
 // Chat in the new look (ChatWorkspace.svelte), against the preview's fictional Dom: the owner's DM, the group
 // "Weekend crew" (-4001) and the DM's side thread off "Are we still on for board games on Friday?" (thread -1).
@@ -8,19 +8,6 @@ import { PREVIEW_PORT as PORT } from "./preview";
 const PREVIEW_NOW = new Date("2026-11-22T20:30:00Z");
 const viewports = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 900 } } as const;
 const GROUP = -4001;
-const lookOn = (page: Page) => page.addInitScript(() => localStorage.setItem("dom-look", "new"));
-
-async function watch(page: Page) {
-  const problems: string[] = [];
-  page.on("console", (message) => {
-    if (/Content Security Policy|Refused to/i.test(message.text())) problems.push(message.text());
-  });
-  page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (url.host !== `127.0.0.1:${PORT}`) problems.push(`external request: ${url.origin}`);
-  });
-  return problems;
-}
 
 /** Every write the page makes to a chat, recorded; none reaches the preview unless `pass`. */
 async function writes(page: Page) {
@@ -47,7 +34,6 @@ for (const [device, viewport] of Object.entries(viewports)) {
 
       test("chat-workspace", async ({ page }) => {
         const problems = await watch(page);
-        await lookOn(page);
         await page.clock.setFixedTime(PREVIEW_NOW);
         await page.goto("/app");
         await expect(page.getByRole("heading", { level: 1, name: "Dom" })).toBeAttached();
@@ -66,7 +52,6 @@ for (const [device, viewport] of Object.entries(viewports)) {
 
       test("chat-workspace-thread", async ({ page }) => {
         const problems = await watch(page);
-        await lookOn(page);
         await page.clock.setFixedTime(PREVIEW_NOW);
         await page.goto("/app?thread=-1");
         const thread = page.getByRole("log", { name: /^Side thread/ });
@@ -89,7 +74,6 @@ test.describe("chat workspace drafts and sends", () => {
   test.use({ viewport: viewports.desktop });
 
   test("a draft in each mode stays its own across two switches, and nothing is sent", async ({ page }) => {
-    await lookOn(page);
     const sent = await writes(page);
     await page.goto("/app");
     await dmDraft(page).fill("Draft for the DM");
@@ -124,7 +108,6 @@ test.describe("chat workspace drafts and sends", () => {
   });
 
   test("a group note goes to the note route only, never the DM's send", async ({ page }) => {
-    await lookOn(page);
     const posts: { path: string; body: unknown }[] = [];
     await page.route("**/api/talk/send", async (route) => {
       posts.push({ path: "send", body: route.request().postDataJSON() });
@@ -144,7 +127,6 @@ test.describe("chat workspace drafts and sends", () => {
   });
 
   test("changing chats during a load ignores the late answer", async ({ page }) => {
-    await lookOn(page);
     let held: Route | null = null;
     await page.route(`**/api/talk?chat=${GROUP}*`, async (route) => {
       if (new URL(route.request().url()).searchParams.has("after")) return route.continue();
@@ -163,7 +145,6 @@ test.describe("chat workspace drafts and sends", () => {
   });
 
   test("a failed send keeps the draft and names where it was going", async ({ page }) => {
-    await lookOn(page);
     let calls = 0;
     await page.route("**/api/talk/send", async (route) => {
       calls += 1;
@@ -182,7 +163,6 @@ test.describe("chat workspace drafts and sends", () => {
   });
 
   test("a send whose answer was lost is never sent again by itself", async ({ page }) => {
-    await lookOn(page);
     let calls = 0;
     await page.route("**/api/talk/send", async (route) => {
       calls += 1;
@@ -200,7 +180,6 @@ test.describe("chat workspace drafts and sends", () => {
   });
 
   test("an acknowledgement clears only the text that was sent", async ({ page }) => {
-    await lookOn(page);
     let answer: () => void = () => {};
     const bodies: unknown[] = [];
     await page.route("**/api/talk/send", async (route) => {
@@ -219,7 +198,6 @@ test.describe("chat workspace drafts and sends", () => {
   });
 
   test("a side thread's anchor stays in view while its log scrolls", async ({ page }) => {
-    await lookOn(page);
     await page.route("**/api/talk?thread=-1*", async (route) => {
       const url = new URL(route.request().url());
       if (url.searchParams.has("after") || url.searchParams.has("before")) return route.continue();
@@ -243,7 +221,6 @@ test.describe("chat workspace drafts and sends", () => {
   });
 
   test("a side thread whose message is gone keeps the draft and says why", async ({ page }) => {
-    await lookOn(page);
     const sent = await writes(page);
     await page.goto("/app?side=71");
     await expect(sideDraft(page)).toBeEnabled();
@@ -262,7 +239,6 @@ test.describe("chat workspace drafts and sends", () => {
   });
 
   test("trace says only what was recorded", async ({ page }) => {
-    await lookOn(page);
     await page.goto("/app");
     const trace = page.getByRole("button", { name: "Trace" });
     await expect(trace).toHaveAttribute("aria-pressed", "false");
@@ -277,7 +253,6 @@ test.describe("chat workspace on a phone", () => {
   test.use({ viewport: viewports.phone });
 
   test("Back restores the pane before, with its draft and focus", async ({ page }) => {
-    await lookOn(page);
     const sent = await writes(page);
     await page.goto("/app");
     await dmDraft(page).fill("Phone draft");
@@ -361,7 +336,6 @@ async function checkStorage(page: Page) {
 
 for (const end of ["logout", "expiry"]) {
   test(`session cleanup after leaving Chat on ${end}`, async ({ page }) => {
-    await lookOn(page);
     await observeDrafts(page);
     await delayFile(page);
     await page.route("**/api/shell", async (route) => {
@@ -434,7 +408,6 @@ test("Classic releases a failed attachment after leaving Chat", async ({ page })
 });
 
 test("text acknowledgement preserves a later file read", async ({ page }) => {
-  await lookOn(page);
   await delayFile(page);
   const hold = Promise.withResolvers<void>();
   await page.route("**/api/talk/send", async (route) => {
@@ -453,7 +426,6 @@ test("text acknowledgement preserves a later file read", async ({ page }) => {
 
 for (const back of [false, true]) {
   test(`first side send moves the draft, switch away and back: ${back}`, async ({ page }) => {
-    await lookOn(page);
     const hold = Promise.withResolvers<void>();
     await page.route("**/api/talk/send", async (route) => {
       await hold.promise;
@@ -483,7 +455,6 @@ for (const back of [false, true]) {
 
 test("short phone moves focus and Escape works from either pane", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 568 });
-  await lookOn(page);
   await page.goto("/app");
   await expect(dmDraft(page)).toBeInViewport();
   for (const trigger of ["All chats", "Chat info"]) {
@@ -495,7 +466,6 @@ test("short phone moves focus and Escape works from either pane", async ({ page 
 });
 
 test("closing a thread preserves viewport measurements", async ({ page }) => {
-  await lookOn(page);
   await page.goto("/app?thread=-1");
   await expect(sideDraft(page)).toBeEnabled();
   await page.getByRole("button", { name: "Close the side thread" }).click();
@@ -506,7 +476,6 @@ test("closing a thread preserves viewport measurements", async ({ page }) => {
 });
 
 test("Back resets chat info", async ({ page }) => {
-  await lookOn(page);
   await page.goto("/app");
   await room(page, /^Weekend crew/).click();
   await page.getByRole("button", { name: "Chat info", exact: true }).click();
@@ -517,7 +486,6 @@ test("Back resets chat info", async ({ page }) => {
 
 test("workspace breakpoint fits long names, attachments and controls", async ({ page }) => {
   await page.setViewportSize(viewports.desktop);
-  await lookOn(page);
   await page.route("**/api/chats/list", async (route) => {
     const data = await (await route.fetch()).json();
     data.chats.find((chat: { id: number }) => chat.id === GROUP).title = "Sample".repeat(32);
@@ -547,7 +515,6 @@ test("workspace breakpoint fits long names, attachments and controls", async ({ 
 });
 
 test("stale composer focus cannot steal focus from info after a slow switch", async ({ page }) => {
-  await lookOn(page);
   await page.clock.install();
   const hold = Promise.withResolvers<void>();
   await page.route("**/api/talk?chat=-4001*", async (route) => {
@@ -566,7 +533,6 @@ test("stale composer focus cannot steal focus from info after a slow switch", as
 });
 
 test("lost first reply rereads the anchor and opens only its accepted thread", async ({page}) => {
-  await lookOn(page);
   let posts = 0;
   let key = "";
   await page.route("**/api/talk/send", async route => {
@@ -590,7 +556,6 @@ test("lost first reply rereads the anchor and opens only its accepted thread", a
 
 for (const status of [401, 403, 404]) {
   test(`polling access loss ${status} blocks a loaded composer`, async ({page}) => {
-    await lookOn(page);
     await page.goto("/app");
     await dmDraft(page).fill("Keep locally");
     await page.route("**/api/talk?*after=*", route => route.fulfill({status,json:{detail:"Unavailable"}}));
@@ -608,7 +573,6 @@ for (const status of [401, 403, 404]) {
 
 test("one attachment menu offers the photo and original file inputs", async ({page}) => {
   await page.setViewportSize(viewports.phone);
-  await lookOn(page);
   await page.goto("/app");
   const attach = page.getByRole("button", {name: "Add attachment"});
   for (const [name, id] of [["Send as photo", "talk-photo"], ["Send as original file", "talk-file"]]) {
@@ -622,7 +586,6 @@ test("one attachment menu offers the photo and original file inputs", async ({pa
 });
 
 test("initial layout changes keep the latest message in view until the owner scrolls up", async ({ page }) => {
-  await lookOn(page);
   await page.setViewportSize({ width: 390, height: 640 });
   await page.goto("/app");
   const log = page.getByRole("log", { name: "Conversation with Dom" });

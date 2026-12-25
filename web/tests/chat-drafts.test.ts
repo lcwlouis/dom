@@ -30,14 +30,13 @@ describe("draftKey", () => {
       draftKey({ ...side, anchor: null, thread: 71 }),
       draftKey({ ...dm, owner: OWNER + 1 }),
       draftKey({ ...groupNote, purpose: "message" }),
-      draftKey({ ...groupNote, topic: 5 }),
       draftKey({ owner: OWNER, chat: SAMPLE_CHAT, purpose: "note" }),
     ]);
-    assert.equal(keys.size, 8);
+    assert.equal(keys.size, 7);
   });
 
   it("is the same for the same destination", () => {
-    assert.equal(draftKey({ ...dm }), draftKey({ ...dm, thread: null, anchor: undefined, topic: null }));
+    assert.equal(draftKey({ ...dm }), draftKey({ ...dm, thread: null, anchor: undefined }));
   });
 });
 

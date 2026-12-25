@@ -145,8 +145,8 @@ export function searchHref(text: string, meaning: boolean): string {
 
 // A design reference, reachable only by its address: not in the navigation.
 export const gallery = { label: "Component library", href: "/app/gallery", icon: Layers };
-/** The redesign's kit (slice A), on its own view of the gallery so the library's own screens stay as they were. The
- * "New look" switch lives there until the design checkpoint signs it off. */
+/** The redesign's kit, on its own view of the gallery so the library's own screens stay as they were. The "New look"
+ * switch lives there. */
 export const galleryNewLook = { label: "New look kit", href: "/app/gallery?view=new-look" };
 
 /** The tabs a destination shows now (a tab with `shown` only while it says yes). */

@@ -14,18 +14,13 @@
     label,
     options,
     value = $bindable(""),
-    placeholder = "Type to filter",
     onchange,
-    compact = false,
     class: className,
   }: {
     label: string;
     options: PickerOption[];
     value?: string;
-    placeholder?: string;
     onchange?: (value: string) => void;
-    /** Fit the room the field is given (a bar on a phone) instead of keeping its usual minimum width. */
-    compact?: boolean;
     class?: string;
   } = $props();
 
@@ -65,12 +60,12 @@
     }}
   >
     <div
-      class="flex h-9 w-full items-center {compact ? 'min-w-0' : 'min-w-56'} rounded-[0.65rem] border border-input bg-surface pr-1 transition-colors duration-(--motion-quick) focus-within:border-signal/70 hover:border-signal/50"
+      class="flex h-9 w-full items-center min-w-56 rounded-[0.65rem] border border-input bg-surface pr-1 transition-colors duration-(--motion-quick) focus-within:border-signal/70 hover:border-signal/50"
     >
       <Combobox.Input
         id={`${uid}-input`}
         class="h-full min-w-0 flex-1 bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-muted-foreground"
-        {placeholder}
+        placeholder="Type to filter"
         onclick={(event) => {
           // A click on the field opens the list, with the current choice selected so typing replaces it.
           if (open) return;

@@ -79,8 +79,6 @@
     } else gone = true;
   }
 
-  const tone = (row: Reminder) => (row.status === "active" ? (row.undeliverable ? "destructive" : "secondary") : "outline");
-  const label = (row: Reminder) => (row.status !== "active" ? row.status : row.undeliverable ? "undeliverable" : "active");
   const rows = $derived(page.data?.reminders ?? []);
   const hidden = $derived(Math.max(0, (page.data?.total ?? rows.length) - rows.length));
   // Ended ones newest first, by when they were due.
@@ -162,7 +160,7 @@
               <p class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
                 <time datetime={row.due_at ?? row.due}>{dueLabel(row)}</time>
                 {#if row.importance !== "normal" || row.repeat}<span>{[row.importance !== "normal" ? row.importance : "", row.repeat].filter(Boolean).join(", ")}</span>{/if}
-                {#if row.undeliverable}<Badge variant={tone(row)}>{label(row)}</Badge>{/if}
+                {#if row.undeliverable}<Badge variant={row.status === "active" ? "destructive" : "outline"}>{row.status === "active" ? "undeliverable" : row.status}</Badge>{/if}
               </p>
             </div>
             <RowMenu label={`Actions for reminder ${row.text}`} disabled={page.busy || creating}>

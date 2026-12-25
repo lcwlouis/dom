@@ -7,7 +7,7 @@
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Radio from "@lucide/svelte/icons/radio";
   import { onMount, untrack } from "svelte";
-  import { ApiError, getJSON, send, type ActivitiesData, type PacMode, type PacSettings } from "$lib/api";
+  import { ApiError, getJSON, send, type ActivitiesData, type ShadowMode, type PacSettings } from "$lib/api";
   import { MODE } from "$lib/components/activities/pac";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import Segmented from "$lib/components/kit/Segmented.svelte";
@@ -114,7 +114,7 @@
   }
 
   const modeOptions = $derived(
-    (["off", "shadow", "on"] as PacMode[]).map((mode) => ({
+    (["off", "shadow", "on"] as ShadowMode[]).map((mode) => ({
       value: mode,
       label: MODE[mode].label,
       icon: MODE[mode].icon,

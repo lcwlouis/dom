@@ -1,6 +1,6 @@
 // What the owner is writing in Chat, kept while the page is open so switching rooms and panes never loses it.
 //
-// A draft belongs to one destination: the signed-in owner, the chat, the topic, the side thread (or the message a new
+// A draft belongs to one destination: the signed-in owner, the chat, the side thread (or the message a new
 // one starts from) and what the field is for (a message to Dom, a private note in another chat, a side-thread reply).
 // Drafts live in this module's memory only, never in localStorage, sessionStorage or IndexedDB: a reload, a sign-out
 // or an expired session drops them all (`clearDrafts`).
@@ -19,8 +19,6 @@ export type Destination = {
   owner: number;
   /** The chat: the owner's DM is its own id. */
   chat: number;
-  /** A forum topic of the chat, when the thread is one. */
-  topic?: number | null;
   /** The side thread written in. */
   thread?: number | null;
   /** The message a new side thread starts from (before its first message makes it). */
@@ -41,7 +39,7 @@ const part = (value: number | null | undefined) => (value === null || value === 
 
 /** One string for a destination. Every field is part of it, so two destinations never share a draft. */
 export function draftKey(to: Destination): string {
-  return `o${to.owner}|c${to.chat}|tp${part(to.topic)}|th${part(to.thread)}|a${part(to.anchor)}|${to.purpose}`;
+  return `o${to.owner}|c${to.chat}|th${part(to.thread)}|a${part(to.anchor)}|${to.purpose}`;
 }
 
 /** The key a composer writes under. The new look knows the owner; the classic page keys by chat and side thread. */

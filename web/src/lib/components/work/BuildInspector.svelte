@@ -13,7 +13,6 @@
     refreshError = "",
     onclose,
     oninspect,
-    now,
   }: {
     snapshot: InspectSnapshot | null;
     open?: boolean;
@@ -21,7 +20,6 @@
     refreshError?: string;
     onclose?: () => void;
     oninspect: (id: string, attempt: number) => void;
-    now?: Date;
   } = $props();
 
   function openCurrentAttempt() {
@@ -72,7 +70,7 @@
           </button>
         </div>
         <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          <BuildInspectorContent {snapshot} {title} bind:activeTab {refreshError} oncurrent={openCurrentAttempt} {now} />
+          <BuildInspectorContent {snapshot} {title} bind:activeTab {refreshError} oncurrent={openCurrentAttempt} />
         </div>
       </aside>
     {/if}
@@ -86,7 +84,7 @@
       {kind}
       {title}
     >
-      <BuildInspectorContent {snapshot} {title} bind:activeTab {refreshError} oncurrent={openCurrentAttempt} {now} />
+      <BuildInspectorContent {snapshot} {title} bind:activeTab {refreshError} oncurrent={openCurrentAttempt} />
     </Inspect>
   {/if}
 {/if}

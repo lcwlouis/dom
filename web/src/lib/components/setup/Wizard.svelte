@@ -169,6 +169,7 @@
       {#if !step.available}
         <p class="text-sm">This one is set on the machine Dom runs on, so a page can never change it. Run:</p>
         <pre class="mt-2 overflow-x-auto rounded-lg border bg-raised/40 px-3 py-2 font-mono text-sm">{step.command}</pre>
+        <div class="mt-4"><Button type="button" variant="ghost" onclick={next}>{last ? finishLabel : "Next"}</Button></div>
       {:else}
         <form
           class="grid gap-4"
@@ -262,9 +263,6 @@
             {/if}
           </div>
         </form>
-      {/if}
-      {#if !step.available}
-        <div class="mt-4"><Button type="button" variant="ghost" onclick={next}>{last ? finishLabel : "Next"}</Button></div>
       {/if}
     </Card.Content>
   </Card.Root>

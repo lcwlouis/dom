@@ -317,8 +317,7 @@
     data-composer={full ? messagePurpose : "note"}
     onsubmit={(event) => {
       event.preventDefault();
-      if (full) submit();
-      else addNote();
+      retry();
     }}
   >
     {@render status()}

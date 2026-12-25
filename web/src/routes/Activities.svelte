@@ -190,7 +190,6 @@
     else void page.act("chats", { chat_id: chat.chat_id, on: false }, { done: `${chat.title} is off: it hears nothing now.` });
   }
 
-  const sortedHistory = $derived([...(page.data?.history ?? [])].sort((a, b) => b.at.localeCompare(a.at) || b.id - a.id));
 </script>
 
 {#snippet modeChip(mode: ActivitiesData["settings"]["mode"])}
@@ -683,15 +682,15 @@
 
     <!-- 10. History -->
     <section aria-labelledby="activities-history" class="min-w-0">
-      <SectionHeading id="activities-history" title="History" kicker={`${String(sortedHistory.length).padStart(2, "0")} changes · 30 days`}>
+      <SectionHeading id="activities-history" title="History" kicker={`${String(data.history.length).padStart(2, "0")} changes · 30 days`}>
         {#snippet badge()}
           <InfoGlyph label="About the history">What changed and why, in words. It holds no text of yours. For which chat heard which sentence, see Carried history.</InfoGlyph>
         {/snippet}
       </SectionHeading>
       <Card.Root class="py-0">
-        {#if sortedHistory.length}
+        {#if data.history.length}
           <ol class="divide-y">
-            {#each historyAll ? sortedHistory : sortedHistory.slice(0, 10) as event (event.id)}
+            {#each historyAll ? data.history : data.history.slice(0, 10) as event (event.id)}
               <li class="flex items-baseline gap-4 px-4 py-2.5 sm:px-5">
                 <time datetime={event.at} class="w-20 shrink-0 font-mono text-meta text-muted-foreground tabular-nums">{when(event.at, now)}</time>
                 <p class="min-w-0 text-sm break-words">{event.words.charAt(0).toUpperCase() + event.words.slice(1)}</p>
@@ -702,8 +701,8 @@
           <p class="px-5 py-4 text-sm text-muted-foreground">No changes in the last 30 days.</p>
         {/if}
         <Card.Footer class="flex-wrap gap-2 border-t py-3">
-          {#if sortedHistory.length > 10}
-            <Button size="sm" variant="outline" aria-expanded={historyAll} onclick={() => (historyAll = !historyAll)}>{historyAll ? "Show fewer" : `Show all ${sortedHistory.length}`}</Button>
+          {#if data.history.length > 10}
+            <Button size="sm" variant="outline" aria-expanded={historyAll} onclick={() => (historyAll = !historyAll)}>{historyAll ? "Show fewer" : `Show all ${data.history.length}`}</Button>
           {/if}
           {#if shell.carried}
             <a href="/app/memory/carried" class="inline-flex items-center gap-1 text-sm text-signal-strong underline underline-offset-2 hover:decoration-2">

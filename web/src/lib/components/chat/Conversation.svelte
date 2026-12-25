@@ -146,7 +146,6 @@
   let disposed = false;
 
   function merge(rows: TalkMessage[], older = false) {
-    if (!rows.length) return 0;
     const known = new Set(messages.map((row) => row.id));
     const fresh = rows.filter((row) => !known.has(row.id));
     if (!fresh.length) return 0;
@@ -193,8 +192,7 @@
     if (place !== null && loaded && scroller) scrolls.set(place, { top: scroller.scrollTop, bottom: nearBottom() });
   }
   const nearBottom = (within = 120) => !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < within;
-  async function toBottom(force = false) {
-    if (!force && !nearBottom()) return;
+  async function toBottom() {
     await tick();
     scroller?.scrollTo({ top: scroller.scrollHeight });
   }
@@ -251,7 +249,7 @@
         settleUntil = 0;
         await tick();
         if (scroller) scroller.scrollTop = mark.top;
-      } else await toBottom(true);
+      } else await toBottom();
       if (disposed || current !== page) return;
       if (openTurn !== null) document.getElementById(`turn-${openTurn}`)?.scrollIntoView({ block: "start" });
       // A wide screen opens on the conversation: the header scrolled just out of view, the card filling the screen
@@ -313,7 +311,7 @@
       typing = data.typing;
       if (wasTyping !== typing) report(traced);
       if (wasTyping && !typing) onsettled?.();
-      if ((added || data.turns?.length) && stick) await toBottom(true);
+      if ((added || data.turns?.length) && stick) await toBottom();
     } catch (error) {
       if (current === page) checkAccess(error); // Transient failures leave the next poll enabled.
     }
@@ -380,7 +378,7 @@
     await poll();
     // A DM (including commands) reports completion on the typing-to-idle transition.
     if (command && !full && !typing) onsettled?.();
-    await toBottom(true);
+    await toBottom();
   }
 
   // The conversation and, with Trace on, each turn placed where it started: after the messages it answered and
@@ -433,7 +431,7 @@
     if (wide.current) return;
     await tick();
     fit();
-    await toBottom(true);
+    await toBottom();
   }
   $effect(() => {
     const view = window.visualViewport;

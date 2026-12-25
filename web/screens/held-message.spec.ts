@@ -1,6 +1,6 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import type { WaitingCard, WaitingData } from "../src/lib/api";
+import { axe } from "./axe";
 
 type Proposal = Extract<WaitingCard, { type: "proposal" }>;
 
@@ -68,7 +68,6 @@ class FakeCrossChatWaiting {
   settled: WaitingData["settled"] = [];
   posts: { path: string; body: Record<string, unknown> }[] = [];
   effects: string[] = [];
-  reads = 0;
 
   constructor(readonly base: WaitingData) {}
 
@@ -117,33 +116,13 @@ class FakeCrossChatWaiting {
     };
   }
 
-  async install(
-    page: Page,
-    {
-      legacyNumber = "42",
-      lose = false,
-      failReads = false,
-      postStatus,
-      postOverride,
-      delivery = "queued",
-      holdRead = false,
-    }: {
-      legacyNumber?: string;
-      lose?: boolean | number;
-      failReads?: boolean;
-      postStatus?: number;
-      postOverride?: (body: { id: string; decision: string; revision?: string }) => object | null;
-      delivery?: "queued" | "pending" | "failed";
-      holdRead?: boolean;
-    } = {},
-  ) {
+  async install(page: Page, { lose = false, failReads = false }: { lose?: false | number; failReads?: boolean } = {}) {
     let heldResolve: (() => void) | null = null;
     const heldState = {
       failReads,
       lose,
-      postStatus,
-      delivery,
-      holdNextRead: holdRead,
+      delivery: "queued" as "queued" | "pending" | "failed",
+      holdNextRead: false,
       waitForHeldRead: async () => {
         if (heldResolve) {
           heldResolve();
@@ -153,7 +132,6 @@ class FakeCrossChatWaiting {
     };
 
     await page.route(/\/api\/waiting(\?.*)?$/, async (route) => {
-      this.reads++;
       if (heldState.holdNextRead) {
         heldState.holdNextRead = false;
         await new Promise<void>((resolve) => {
@@ -167,25 +145,17 @@ class FakeCrossChatWaiting {
       const id = url.searchParams.get("id");
       const kind = url.searchParams.get("kind") ?? "";
       const source = url.searchParams.get("source") ?? "";
-      const resolved = id === legacyNumber ? "p0000000000000a1" : null;
+      const resolved = id === "42" ? "p0000000000000a1" : null;
       await route.fulfill({ json: this.view(resolved, kind, source) });
     });
     await page.route("**/api/waiting/decide", async (route) => {
       const body = route.request().postDataJSON();
       this.posts.push({ path: "/api/waiting/decide", body });
-      if (heldState.postStatus) {
-        return route.fulfill({ status: heldState.postStatus, json: { detail: "Validation failed for this item." } });
-      }
-      const override = postOverride?.(body);
-      if (override) {
-        return route.fulfill({ json: { ...this.view(), ...override } });
-      }
       const answer = this.decide(body);
       if (answer.approval === "approved" && answer.delivery) {
         answer.delivery = heldState.delivery;
       }
-      if (heldState.lose === true) return route.abort("connectionreset");
-      if (typeof heldState.lose === "number") return route.fulfill({ status: heldState.lose, contentType: "text/html", body: "<h1>Bad gateway</h1>" });
+      if (heldState.lose !== false) return route.fulfill({ status: heldState.lose, contentType: "text/html", body: "<h1>Bad gateway</h1>" });
       await route.fulfill({ json: answer });
     });
 
@@ -196,11 +166,6 @@ class FakeCrossChatWaiting {
 async function createServer(page: Page): Promise<FakeCrossChatWaiting> {
   const base = await (await page.request.get("/api/waiting")).json();
   return new FakeCrossChatWaiting(base);
-}
-
-async function axe(page: Page, scope: string) {
-  const result = await new AxeBuilder({ page }).include(scope).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
-  expect(result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
 }
 
 for (const scheme of ["light", "dark"] as const) {
@@ -696,7 +661,6 @@ test.describe("phone Inspect layout (390x844)", () => {
     expect(metrics.warningBottom).toBeLessThanOrEqual(metrics.quoteTop);
     expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
     expect(metrics.footerBottom).toBeLessThanOrEqual(metrics.viewportHeight);
-    await page.screenshot({ path: "/tmp/held-message-long-390x844.png" });
   });
 });
 

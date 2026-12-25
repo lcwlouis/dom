@@ -25,14 +25,12 @@
     activeTab = $bindable<InspectorTabId>("activity"),
     refreshError = "",
     oncurrent,
-    now,
   }: {
     snapshot: InspectSnapshot;
     title: string;
     activeTab?: InspectorTabId;
     refreshError?: string;
     oncurrent: () => void;
-    now?: Date;
   } = $props();
 
   // Decode locally without making a URL, embedding a viewer or relaxing the dashboard CSP.
@@ -73,7 +71,7 @@
   const currentTab = $derived(tabs.some((t) => t.id === activeTab) ? activeTab : tabs[0].id);
   const featuredChange = $derived(currentTab === "receipt" ? changeHistory.at(-1) : undefined);
   const otherChanges = $derived(featuredChange ? changeHistory.slice(0, -1) : changeHistory);
-  const ageLabel = $derived(formatObservationAge(scopedInspect, now));
+  const ageLabel = $derived(formatObservationAge(scopedInspect));
   const headlineSentence = $derived(inspectHeadlineSentence(scopedInspect));
   const budgetSummary = $derived(formatStepBudget({ ...snapshot.budget, steps: snapshot.steps }));
 
@@ -238,7 +236,7 @@
                 </Badge>
               </div>
               <p class="text-xs text-muted-foreground">
-                {obs.outcome_label} · <time datetime={obs.at}>{moment(obs.at)}</time> ({ago(obs.at, now)})
+                {obs.outcome_label} · <time datetime={obs.at}>{moment(obs.at)}</time> ({ago(obs.at)})
               </p>
               {#if obs.reason_label}
                 <p class="text-xs font-medium text-foreground/90">Reason: {obs.reason_label}</p>

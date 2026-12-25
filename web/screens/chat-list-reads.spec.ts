@@ -99,6 +99,9 @@ for (const look of ["new", "classic"] as const) {
       await expect(header(page, "Before")).toBeVisible();
       const photos = page.locator(`img[src^="/api/chats/photo?chat_id=${GROUP}"]`);
       await expect(photos).toHaveCount(look === "new" ? 2 : 0); // the classic look has initials only
+      // The new look lists every room beside the chat: a removed one leaves that list too.
+      const roomLink = page.getByRole("navigation", { name: "Chats" }).locator(`a[href$="chat=${GROUP}"]`);
+      if (look === "new") await expect(roomLink).toHaveCount(1);
 
       await page.clock.fastForward(TICK);
       await reads.nth(2); // still has the group, and answers last
@@ -106,7 +109,9 @@ for (const look of ["new", "classic"] as const) {
       await reads.answer(3, null);
       await expect(header(page, GONE)).toBeVisible();
       await expect(photos).toHaveCount(0);
+      if (look === "new") await expect(roomLink).toHaveCount(0);
       await reads.answer(2, "Late");
+      if (look === "new") await expect(roomLink).toHaveCount(0);
 
       // A newer answer that names the group again is shown, and it comes straight after the removal.
       await page.clock.fastForward(TICK);
@@ -186,7 +191,6 @@ for (const look of ["new", "classic"] as const) {
 
 test("Try again replaces the reads still out", async ({ page }) => {
   await page.clock.install();
-  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
   const reads = await HeldReads.on(page);
   await page.goto(`/app?chat=${GROUP}`);
   const first = cut(page, await reads.nth(1));

@@ -38,7 +38,7 @@
   const REFRESH_MS = 15_000; // the orbit follows Dom's activity this closely
   let data = $state<HomeData | null>(remembered("/api/home"));
   let failed = $state("");
-  const overdue = $derived(data && !data.setup ? data.today.overdue ?? null : null);
+  const overdue = $derived(data && !data.setup ? data.today.overdue : null);
   const items = $derived(data && !data.setup ? data.surfacing ?? [] : []);
   const local = $derived(items.find(item => item.id === "coming")?.rows ?? []);
   const other = $derived(items.filter(item => item.id !== "coming"));
@@ -156,8 +156,6 @@
       <a class="flex items-center justify-between rounded-xl bg-look-attention-tint px-4 py-3 font-medium text-look-attention-ink max-lg:order-first lg:col-span-2" href="/app/work/reminders">
         {overdue} overdue <span>Review reminders →</span>
       </a>
-    {:else if overdue === null}
-      <a class="inline-flex items-center text-sm underline max-lg:order-first lg:col-span-2" href="/app/work/reminders">Check reminders</a>
     {/if}
     <!-- Each desktop column sizes its own cards. A long agenda must never stretch the empty queue. -->
     <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
@@ -356,7 +354,7 @@
         </Card.Content>
       </Card.Root>
 
-      {#if home.for_you}<ForYou data={home.for_you} onchange={load} />{/if}
+      {#if home.for_you}<ForYou data={home.for_you} />{/if}
       {/if}
       {#if readPanels}<Goals />{/if}
     </div>

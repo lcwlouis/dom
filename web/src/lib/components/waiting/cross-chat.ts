@@ -43,13 +43,14 @@ export function crossChatRowContext(card: Pick<CrossChatProposal, "text" | "labe
   return snippet ? `“${snippet}”` : cue;
 }
 
+const leakLine = (score: CrossChatProposal["leak_score"]) => (score === null || score === undefined ? "Leak check unavailable" : `Leak score ${score}/3`);
+
 function holdCue(card: Pick<CrossChatProposal, "label" | "leak_score" | "opener">): string {
   const lower = card.label.toLowerCase();
   if (card.opener) return card.opener.leak;
   if (lower.includes("outside content")) return "Outside content";
   if (lower.includes("could not send by itself")) return "Held after undo";
-  if (card.leak_score === null || card.leak_score === undefined) return "Leak check unavailable";
-  return `Leak score ${card.leak_score}/3`;
+  return leakLine(card.leak_score);
 }
 
 /** Brief one-clause hold reason for the Inspect subtitle, with no duplicated title/destination. */
@@ -101,10 +102,7 @@ export function holdReasonLines(card: Pick<CrossChatProposal, "label" | "leak_sc
   } else {
     lines.push("Held for your approval before Dom sends it to another chat.");
   }
-  const leak = card.leak_score === null || card.leak_score === undefined
-    ? "Leak check unavailable"
-    : `Leak score ${card.leak_score}/3`;
-  lines.push(leak);
+  lines.push(leakLine(card.leak_score));
   return lines;
 }
 

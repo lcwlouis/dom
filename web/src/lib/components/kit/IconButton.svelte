@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Component, Snippet } from "svelte";
+  import type { Component } from "svelte";
   import { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from "$lib/components/ui/button";
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { tipTrigger } from "$lib/utils";
@@ -13,7 +13,6 @@
     size = "icon-sm",
     side = "top",
     shortcut,
-    tip,
     class: className,
     ref = $bindable(null),
     ...rest
@@ -24,8 +23,6 @@
     size?: ButtonSize;
     side?: "top" | "right" | "bottom" | "left";
     shortcut?: string;
-    /** Richer tooltip content; the label stays the accessible name. */
-    tip?: Snippet;
     ref?: HTMLElement | null;
   } = $props();
 </script>
@@ -33,13 +30,13 @@
 <Tooltip.Root>
   <Tooltip.Trigger>
     {#snippet child({ props })}
-      <Button {...tipTrigger(props, rest, !tip)} bind:ref {variant} {size} class={className} aria-label={label} aria-keyshortcuts={shortcut}>
+      <Button {...tipTrigger(props, rest)} bind:ref {variant} {size} class={className} aria-label={label} aria-keyshortcuts={shortcut}>
         <Icon aria-hidden="true" />
       </Button>
     {/snippet}
   </Tooltip.Trigger>
   <Tooltip.Content {side}>
-    {#if tip}{@render tip()}{:else}{label}{/if}
+    {label}
     {#if shortcut}<kbd class="ml-1 font-mono opacity-70">{shortcut}</kbd>{/if}
   </Tooltip.Content>
 </Tooltip.Root>

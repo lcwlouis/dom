@@ -30,10 +30,7 @@ for (const [width, height] of [[1280, 760], [1440, 800], [768, 900], [375, 568],
     test(`dashboard layout ${width} ${scheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
-      await page.addInitScript(() => {
-        localStorage.setItem("dom-look", "new");
-        localStorage.setItem("dom-sidebar", "collapsed");
-      });
+      await page.addInitScript(() => localStorage.setItem("dom-sidebar", "collapsed"));
       await page.clock.setFixedTime(new Date("2026-11-22T20:30:00Z"));
       const capture = async (name: string) => {
         await page.evaluate(() => document.fonts.ready);
@@ -152,16 +149,16 @@ for (const [width, height] of [[1280, 760], [1440, 800], [768, 900], [375, 568],
   }
 }
 
-test("chat photos follow their room and missing photos fall back to initials", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
-  const jpeg = await page.evaluate(() => {
+/** A 32 px JPEG, as base64. */
+const sampleJpeg = (page: Page) =>
+  page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 32;
-    const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = "#427950";
-    ctx.fillRect(0, 0, 32, 32);
     return canvas.toDataURL("image/jpeg").split(",")[1];
   });
+
+test("chat photos follow their room and missing photos fall back to initials", async ({ page }) => {
+  const jpeg = await sampleJpeg(page);
   await page.route("**/api/chats/photo?*", async route => {
     const room = new URL(route.request().url()).searchParams.get("chat_id");
     await route.fulfill(room === "-4001" ? { contentType: "image/jpeg", body: Buffer.from(jpeg, "base64") } : { status: 204 });
@@ -184,7 +181,6 @@ test("chat photos follow their room and missing photos fall back to initials", a
 for (const width of [375, 1280]) {
   test(`secondary pages share the shell and keep one navigation strip at ${width}`, async ({ page }) => {
     await page.setViewportSize({width, height: width === 375 ? 568 : 760});
-    await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
     let edge: number | undefined;
     for (const path of ["/memory", "/memory?files=1", "/memory/world", "/work/briefs", "/work/files", "/work/library"]) {
       await page.goto("/app" + path);
@@ -219,7 +215,6 @@ for (const width of [375, 1280]) {
 
 test("on a short phone the task summary has its own line above Inspect and Cancel", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 568 });
-  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
   await page.goto("/app/work");
   const row = page.locator("[data-active-build-row]");
   const inspect = row.getByRole("button", { name: "Inspect" });
@@ -233,12 +228,7 @@ test("on a short phone the task summary has its own line above Inspect and Cance
 
 test("an open room refreshes removed and restored photos in both places", async ({ page }) => {
   await page.clock.install();
-  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
-  const jpeg = await page.evaluate(() => {
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 32;
-    return canvas.toDataURL("image/jpeg").split(",")[1];
-  });
+  const jpeg = await sampleJpeg(page);
   let available = true;
   await page.route("**/api/chats/photo?*", route => route.fulfill(available
     ? { contentType: "image/jpeg", body: Buffer.from(jpeg, "base64") }
@@ -265,45 +255,8 @@ test("an open room refreshes removed and restored photos in both places", async 
   await loaded(32);
 });
 
-test("a late chat list cannot restore a revoked room or its header", async ({ page }) => {
-  await page.clock.install();
-  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
-  await page.goto("/app?chat=-4001");
-  const group = page.getByRole("navigation", {name:"Chats"}).getByRole("link", {name:/^Weekend crew/});
-  const title = page.locator("[data-chat-title]");
-  await expect(group).toBeVisible();
-  await expect(title).toHaveText("Weekend crew");
-  let delayedRequest = true;
-  const delayed = Promise.withResolvers<void>();
-  const started = Promise.withResolvers<void>();
-  await page.route("**/api/chats/list", async route => {
-    const list = await (await route.fetch()).json();
-    if (delayedRequest) {
-      delayedRequest = false;
-      started.resolve();
-      await delayed.promise;
-    } else {
-      list.chats = list.chats.filter((chat: {id: number}) => chat.id !== -4001);
-    }
-    await route.fulfill({ json: list });
-  });
-  await page.clock.fastForward(15_000);
-  await started.promise;
-  await page.clock.fastForward(15_000);
-  await expect(group).toHaveCount(0);
-  await expect(title).toHaveText("This chat");
-  const oldResponse = page.waitForResponse("**/api/chats/list");
-  delayed.resolve();
-  await (await oldResponse).finished();
-  await page.clock.runFor(50);
-  await expect(group).toHaveCount(0);
-  await expect(title).toHaveText("This chat");
-  await expect(page.locator('img[src^="/api/chats/photo?chat_id=-4001"]')).toHaveCount(0);
-});
-
 test("walkthrough keeps navigation names consistent and avoids nested scrolling in task results", async ({page}) => {
   await page.setViewportSize({width:1280, height:760});
-  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
   await page.goto("/app/work/reminders");
   await expect(page.locator('main nav a[aria-current="page"]')).toHaveText("Agenda");
   await page.goto("/app/work");
@@ -326,7 +279,6 @@ test("walkthrough keeps navigation names consistent and avoids nested scrolling 
 });
 
 test("an empty Waiting page has one empty message without redundant filters", async ({page}) => {
-  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
   await quietShell(page);
   await page.route(/\/api\/waiting(\?.*)?$/, async route => {
     const view = await (await route.fetch()).json();
@@ -343,7 +295,6 @@ test("an empty Waiting page has one empty message without redundant filters", as
 for (const reducedMotion of ["no-preference", "reduce"] as const) {
   test(`loading placeholders skip the first paint and still appear on slow reads (${reducedMotion})`, async ({page}) => {
     await page.emulateMedia({reducedMotion});
-    await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
     await page.goto("/app/system");
     await expect(page.locator('[aria-controls="chat-details"]')).toBeVisible();
     let release!: () => void;
@@ -379,10 +330,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
 }
 
 test("the desktop rail gets out of the way on navigation and the canvas stays put at scroll boundaries", async ({page}) => {
-  await page.addInitScript(() => {
-    localStorage.setItem("dom-look", "new");
-    localStorage.setItem("dom-sidebar", "collapsed");
-  });
+  await page.addInitScript(() => localStorage.setItem("dom-sidebar", "collapsed"));
   await page.goto("/app/today");
   const rail = page.locator("aside").first();
   const settings = rail.getByRole("link", {name:"Settings"});

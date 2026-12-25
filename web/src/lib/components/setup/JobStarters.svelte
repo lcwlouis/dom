@@ -12,11 +12,7 @@
   let busy = $state("");
 
   onMount(async () => {
-    try {
-      data = await getJSON<JobStarters>("/api/setup/jobs");
-    } catch {
-      data = null;
-    }
+    data = await getJSON<JobStarters>("/api/setup/jobs").catch(() => null);
   });
 
   async function file(id: string) {

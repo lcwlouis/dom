@@ -12,7 +12,7 @@ import MessageSquareText from "@lucide/svelte/icons/message-square-text";
 import MousePointerClick from "@lucide/svelte/icons/mouse-pointer-click";
 import Power from "@lucide/svelte/icons/power";
 import Radio from "@lucide/svelte/icons/radio";
-import type { PacMode } from "$lib/api";
+import type { ShadowMode } from "$lib/api";
 
 /** What other chats may know (PAC): the words and glyphs Settings → Activities and Carried history share. */
 
@@ -26,7 +26,7 @@ export function familyName(family: string): string {
 export const owner = (predicate: string | null | undefined) => `The owner ${predicate ?? ""}`.trim();
 
 /** The mode as its chip: the word, a glyph and a tone, so colour is never the only cue. */
-export const MODE: Record<PacMode, { label: string; detail: string; icon: Component; tone: string }> = {
+export const MODE: Record<ShadowMode, { label: string; detail: string; icon: Component; tone: string }> = {
   off: { label: "Off", detail: "Nothing is read and no chat hears anything.", icon: CircleSlash, tone: "text-muted-foreground" },
   shadow: {
     label: "Shadow",
@@ -68,21 +68,16 @@ export function cleanPredicate(text: string): string {
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
 const weekdayClock = new Intl.DateTimeFormat("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const dayMonth = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
-const fullDay = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" });
-
-const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
 /** "21:00" today, "Mon 02:05" within a week, else "16 Nov". */
 export function when(iso: string | null | undefined, now: Date = new Date()): string {
   if (!iso) return "";
   const at = new Date(iso);
-  if (sameDay(at, now)) return clock.format(at);
+  if (at.toDateString() === now.toDateString()) return clock.format(at);
   if (Math.abs(at.getTime() - now.getTime()) < 6 * 86_400_000) return weekdayClock.format(at).replace(",", "");
   return dayMonth.format(at);
 }
 
-/** "Sun 22 Nov". */
-export const day = (iso: string) => fullDay.format(new Date(iso)).replace(",", "");
 /** "19 Nov", for a learning date (a local yyyy-mm-dd). */
 export const dateOnly = (date: string) => dayMonth.format(new Date(`${date}T12:00:00`));
 

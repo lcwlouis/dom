@@ -23,7 +23,7 @@
   // is its title alone; a tap opens what he said and "Let's do it" (hands it to Dom) or "Not now" (lets it go), one
   // card at a time. The kind and where it came from are glyphs, their words on hover or tap. The latest night shows;
   // older nights fold under "N older ideas".
-  let { data, onchange }: { data: ForYou; onchange?: () => void } = $props();
+  let { data }: { data: ForYou } = $props();
   type Item = ForYou["items"][number];
 
   let gone = $state<string[]>([]);
@@ -60,7 +60,6 @@
       const result = await send<NoticingsData & { ok: boolean; message: string; noticing: { status: string } | null }>("/api/noticings/decide", { id, decision, revision });
       if (result.noticing?.status !== "pending") gone = [...gone, id]; // a build that couldn't start yet stays
       toast.show(result.ok ? "ok" : "error", result.message || (decision === "accept" ? "Dom's on it." : "Let go."));
-      onchange?.();
     } catch {
       // the toast says why; the noticing stays
     } finally {

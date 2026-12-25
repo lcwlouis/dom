@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { test } from "./classic";
 import { expect, type Page } from "@playwright/test";
 import type { Reminder } from "../src/lib/api";
-import { PREVIEW_PORT as PORT } from "./preview";
+import { watch } from "./preview";
 
 // The Reminders page: Upcoming (with Repeating), Done and Cancelled as tabs, each row's ⋯ menu, reinstate, and the bulk
 // actions behind Select. The page's data is fixed here and every write is
@@ -53,18 +53,6 @@ const toolbar = (page: Page) => page.getByRole("toolbar", { name: "Selected remi
 async function act(page: Page, text: string, action: RegExp) {
   await item(page, text).getByRole("button", { name: /^Actions for reminder/ }).click();
   await page.getByRole("menuitem", { name: action }).click();
-}
-
-async function watch(page: Page) {
-  const problems: string[] = [];
-  page.on("console", (message) => {
-    if (/Content Security Policy|Refused to/i.test(message.text())) problems.push(message.text());
-  });
-  page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (url.host !== `127.0.0.1:${PORT}`) problems.push(`external request: ${url.origin}`);
-  });
-  return problems;
 }
 
 for (const [device, viewport] of Object.entries(viewports)) {

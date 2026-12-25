@@ -321,8 +321,7 @@
   --color-look-selected-edge: var(--selected-edge);
   --color-look-bar: var(--bar);
 
-  /* Type scale: six named steps for new components (text-caption … text-display). Older pages still use
-     Tailwind's sizes; W5 moves them over as it ports each page. */
+  /* Type scale: six named steps for new components (text-caption … text-display). */
   --text-caption: 0.75rem;
   --text-caption--line-height: 1.4;
   --text-meta: 0.8125rem;

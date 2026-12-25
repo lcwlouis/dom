@@ -166,7 +166,6 @@
   }
   /** Every sentence chats heard, once each, as rendered for each part of the day the status covered. */
   const sentences = (status: CarriedStatus) => [...new Set(status.heard.map((row) => row.sentence))];
-  const RENDERING: Record<CarriedHeard["rendering"], string> = { specific: "specific", general: "general", cover: "cover", typed: "typed" };
   const withdrawable = (status: CarriedStatus) => status.heard.some((row) => row.ended !== "withdrawn");
 
   function withdrawnWords(row: CarriedHeard): string {
@@ -305,7 +304,7 @@
                     <div class="min-w-0">
                       <p class="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span class="font-medium">{row.title}</span>
-                        <Badge variant="outline">{RENDERING[row.rendering]}</Badge>
+                        <Badge variant="outline">{row.rendering}</Badge>
                         {#if row.gated}
                           <InfoGlyph label={`${row.title} may not have heard it throughout`} icon={TriangleAlert} class="size-5 text-status-waiting">
                             May not have been heard throughout: a check was down, sharing was paused or the mode changed during it, which hides a line without ending it.

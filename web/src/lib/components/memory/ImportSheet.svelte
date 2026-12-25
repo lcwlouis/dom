@@ -23,9 +23,6 @@
   // or as a file), and check what changes before anything is filed. The check runs the server's own parser without
   // filing (POST /api/memory/import-preview), so what it shows is what the import files. Facts then wait on the
   // Memory page for review; approved ones are organized into the notes during Dom's downtime.
-  //
-  // A fact that disagrees with a note (Dom asking back which is right) is classified by the same server step as a
-  // duplicate, so it will arrive in `ImportParsed` and show in step 3 beside the skipped ones.
   let {
     open = $bindable(false),
     services,
@@ -69,15 +66,19 @@
     if (working === "checking") working = "";
   }
 
+  function reset() {
+    done = null;
+    checked = null;
+    pasted = "";
+    file = null;
+    if (fileInput) fileInput.value = "";
+  }
+
   // Closing after an import starts the next one afresh; closing before keeps what was pasted.
   $effect(() => {
     if (!open && done) {
       revision++;
-      done = null;
-      checked = null;
-      pasted = "";
-      file = null;
-      if (fileInput) fileInput.value = "";
+      reset();
     }
   });
 
@@ -283,7 +284,7 @@
   </div>
   <div class="flex flex-wrap gap-2">
     <Button onclick={onreview}>Review them</Button>
-    <Button variant="outline" onclick={() => (done = null, pasted = "", file = null, fileInput && (fileInput.value = ""))}>Import more</Button>
+    <Button variant="outline" onclick={reset}>Import more</Button>
   </div>
 {/snippet}
 

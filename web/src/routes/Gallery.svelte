@@ -67,7 +67,7 @@
   let warmth = $state(65);
   let selected = $state(true);
   let unselected = $state(false);
-  // The baseline (v0.8.4 W4): a mock Work list and Turn log on the strip list, with fixture data only. The Work
+  // A mock Work list and Turn log on the strip list, with fixture data only. The Work
   // list is long (400 tasks, 50 a page) and filters what is loaded; the Turn log hands its filter to the "server".
   const PAGE = 50;
   let tasks = $state<MockTask[]>([...seedTasks, ...olderTasks(0, PAGE - seedTasks.length)]);
@@ -121,8 +121,6 @@
     ["Meta", "text-meta", "0.8125 rem"],
     ["Caption", "text-caption", "0.75 rem"],
   ] as const;
-
-  const showToast = (tone: "ok" | "error", text: string) => toast.show(tone, text);
 </script>
 
 <PageHeader
@@ -474,7 +472,7 @@
           </AlertDialog.Header>
           <AlertDialog.Footer>
             <AlertDialog.Cancel variant="outline">Cancel</AlertDialog.Cancel>
-            <AlertDialog.Action variant="destructive-solid" onclick={() => showToast("ok", "Deleted (a demo: nothing changed)")}>Delete</AlertDialog.Action>
+            <AlertDialog.Action variant="destructive-solid" onclick={() => toast.show("ok", "Deleted (a demo: nothing changed)")}>Delete</AlertDialog.Action>
           </AlertDialog.Footer>
         </AlertDialog.Content>
       </AlertDialog.Root>
@@ -487,8 +485,8 @@
       <p class="flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm"><Check class="size-4 text-signal" aria-hidden="true" /> Changes saved</p>
       <p class="flex items-center gap-2.5 rounded-xl border border-coral/45 bg-coral-tint px-3.5 py-2.5 text-sm"><TriangleAlert class="size-4 text-coral" aria-hidden="true" /> Couldn't connect</p>
       <div class="flex flex-wrap gap-2">
-        <Button variant="secondary" size="sm" onclick={() => showToast("ok", "Changes saved")}>Show saved</Button>
-        <Button variant="ghost" size="sm" onclick={() => showToast("error", "Couldn't connect")}>Show error</Button>
+        <Button variant="secondary" size="sm" onclick={() => toast.show("ok", "Changes saved")}>Show saved</Button>
+        <Button variant="ghost" size="sm" onclick={() => toast.show("error", "Couldn't connect")}>Show error</Button>
       </div>
       <p class="kicker">Polite live region</p>
     </Card.Content>

@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
 async function backlog(page: Page, side: boolean) {
-  await page.addInitScript(() => localStorage.setItem("dom-look", "new"));
   const reads: string[] = [];
   const sent: unknown[] = [];
   let latest = 241;

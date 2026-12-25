@@ -32,9 +32,9 @@
   import { theme } from "$lib/theme.svelte";
   import { toast } from "$lib/toast.svelte";
 
-  // The redesign's kit (slice A), every control in its states, with invented data only. Nothing here is wired to Dom:
-  // every action is a demo and says so. It shows only while the "New look" switch is on; the switch lives here until
-  // the design checkpoint (A2) signs the kit off. Specimens marked hover, pressed or focus sit in a [data-force]
+  // The redesign's kit, every control in its states, with invented data only. Nothing here is wired to Dom:
+  // every action is a demo and says so. It shows only while the "New look" switch is on; the switch lives here.
+  // Specimens marked hover, pressed or focus sit in a [data-force]
   // wrapper that shows that state at rest (app.css: look-hover, look-active).
 
   // A source's typed adapter: the rows' stable public refs come from the record, never from the title or position.

@@ -30,14 +30,12 @@
     selected = false,
     disabled = false,
     variant = "divided",
-    class: className,
   }: {
     item: RowItem;
     onopen?: (item: RowItem) => void;
     selected?: boolean;
     disabled?: boolean;
     variant?: "divided" | "item";
-    class?: string;
   } = $props();
 
   const tones = {
@@ -54,7 +52,6 @@
       variant === "divided"
         ? "-mx-3 min-h-[4.5rem] w-[calc(100%+1.5rem)] rounded-xl px-3 py-3 before:inset-y-3 before:left-0 before:w-[3px] @max-[22rem]:gap-2.5"
         : "min-h-[4.125rem] rounded-xl px-3 py-2.5 before:inset-y-2.5 before:left-1 before:w-[3px]",
-      className,
     ),
   );
 </script>

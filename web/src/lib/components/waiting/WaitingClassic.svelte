@@ -1,20 +1,12 @@
 <script lang="ts">
   import Skeleton from "$lib/components/kit/Skeleton.svelte";
-  import Bell from "@lucide/svelte/icons/bell";
   import CalendarCheck from "@lucide/svelte/icons/calendar-check";
-  import CalendarClock from "@lucide/svelte/icons/calendar-clock";
   import CheckCheck from "@lucide/svelte/icons/check-check";
   import KeyRound from "@lucide/svelte/icons/key-round";
-  import Lightbulb from "@lucide/svelte/icons/lightbulb";
   import MessageSquarePlus from "@lucide/svelte/icons/message-square-plus";
   import Monitor from "@lucide/svelte/icons/monitor";
-  import Network from "@lucide/svelte/icons/network";
   import NotebookPen from "@lucide/svelte/icons/notebook-pen";
-  import Puzzle from "@lucide/svelte/icons/puzzle";
-  import Radio from "@lucide/svelte/icons/radio";
   import Send from "@lucide/svelte/icons/send";
-  import Sparkles from "@lucide/svelte/icons/sparkles";
-  import WandSparkles from "@lucide/svelte/icons/wand-sparkles";
   import ListFilter from "@lucide/svelte/icons/list-filter";
   import { Popover } from "bits-ui";
   import { onMount, tick, type Component, type Snippet } from "svelte";
@@ -37,6 +29,7 @@
   import EditGroup from "$lib/components/waiting/EditGroup.svelte";
   import ImportReview from "$lib/components/waiting/ImportReview.svelte";
   import JobDetail from "$lib/components/waiting/JobDetail.svelte";
+  import { KINDS, ICONS, MEMORY_KINDS, ACTIVITY_KINDS, googleService } from "$lib/components/waiting/kinds";
   import PendingSend from "$lib/components/waiting/PendingSend.svelte";
   import ReminderDetail from "$lib/components/waiting/ReminderDetail.svelte";
   import ReviewItem from "$lib/components/waiting/ReviewItem.svelte";
@@ -54,49 +47,6 @@
   // edge, grouped by what answering does: requests that hold up a task, strangers' chats, memory (edits and facts,
   // which Approve all covers, and imports) and the rest, which change how Dom works or act outside him and are
   // decided one at a time. Each write answers with the fresh list, so nothing shows stale.
-  const KINDS: Record<string, string> = {
-    soul_edit: "Soul edit",
-    skill: "Skill",
-    plugin: "Plugin",
-    memory_fact: "Memory fact",
-    memory_edit: "Memory edit",
-    lan_address: "LAN address",
-    cross_chat: "Message to another chat",
-    chat_approval: "Chat approval",
-    activity_draft: "New activity",
-    activity_level: "Let a chat hear more",
-    reminder: "Imported reminder",
-    desktop_task: "Desktop task",
-    job: "Scheduled job",
-  };
-  const ICONS: Record<string, Component> = {
-    soul_edit: Sparkles,
-    skill: WandSparkles,
-    plugin: Puzzle,
-    memory_fact: Lightbulb,
-    memory_edit: NotebookPen,
-    lan_address: Network,
-    cross_chat: Send,
-    activity_draft: Radio,
-    activity_level: Lightbulb,
-    reminder: Bell,
-    desktop_task: Monitor,
-    job: CalendarClock,
-  };
-  const MEMORY_KINDS = new Set(["memory_edit", "memory_fact"]);
-  // What other chats may know (PAC): each is a sentence chats would hear, so each gets its own answer and Approve all
-  // never takes one; the proposal decide route sends each through its own commit path.
-  const ACTIVITY_KINDS = new Set(["activity_draft", "activity_level"]);
-
-  /** Which Google service a pending approval belongs to, for its subtitle. */
-  function googleService(action: string): string {
-    if (action.startsWith("calendar_")) return "Google Calendar";
-    if (action.startsWith("doc_")) return "Google Docs";
-    if (action.startsWith("sheet_")) return "Google Sheets";
-    if (action === "booking_confirm") return "Booking";
-    return "Gmail";
-  }
-
   type Proposal = Extract<WaitingCard, { type: "proposal" }>;
   type Imported = Extract<WaitingCard, { type: "import" }>;
 
