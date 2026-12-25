@@ -24,7 +24,9 @@ with the dashboard. Off unless `[plugins.pages]` is enabled with an `origin`.
   check. 3 per viewer in 10 minutes, 10 per chat an hour.
 - `POST /api/confirm`: only the shell has the session header. After review it exchanges the declared submission
   for a one-use grant for /api/call. The local picker never sends a file or its metadata.
-- Legacy stored files expire separately. Template sessions cannot use any file storage or posting route.
+- The old upload routes (`/api/upload`, `/api/uploads`, `/api/upload/get`, `/api/upload/delete`, `/d/<link>`) take
+  and give nothing: they only refuse. Files stored before expire separately (dom.plugins.uploads). Template sessions
+  cannot use any file storage or posting route.
 
 Every answer is bare: a 404 or 403 says nothing about why.
 """
@@ -84,12 +86,7 @@ SEND_CHAT_SECONDS = 3600
 LEAK_TEXT = 20_000  # characters of a file's text Jev reads; the private-text check reads all of it
 MEDIA_WAITING = 4  # files waiting to be checked (one at a time) before more are turned away as busy
 HELD_NOTICES_PER_HOUR = 3  # per chat: more held posts are logged, not each told to the owner
-UPLOADS_PER_VIEWER = 5  # an hour
-UPLOAD_CHECKS_PER_VIEWER = 2 * UPLOADS_PER_VIEWER  # bound decoding work even for rejected files
-UPLOAD_BODY_BYTES = uploads.FILE_BYTES * 4 // 3 + 1024  # base64
-UPLOAD_ID = re.compile(r"[A-Za-z0-9_-]{22}")
-DOWNLOAD_SECONDS = 120
-DOWNLOAD_CSP = "sandbox; default-src 'none'"
+UPLOAD_BODY_BYTES = 5 * 1024 * 1024 * 4 // 3 + 1024  # /api/upload's limit: a 5 MB file as base64
 LIVE_SHARES_PER_CHAT = 5
 SHARE_DAYS = 7
 INIT_DATA_SECONDS = 600  # how old a Telegram sign-in may be
@@ -154,7 +151,6 @@ class Pages:
         self.windows: dict[tuple, deque] = {}  # rate limits: the times of the last minute's hits
         self.members: dict[tuple[int, int], float] = {}  # (chat, user): until when Telegram's "member" holds
         self.seen: dict[str, float] = {}  # sign-ins already used, by hash: each open needs a fresh one from Telegram
-        self.downloads: dict[str, tuple[dict, float]] = {}  # single-use PDF links: the upload's row
         self._viewer_key: bytes | None = None
         self._key_lock = asyncio.Lock()
         self._media = asyncio.Semaphore(1)  # a PDF can take seconds and hundreds of MB to read: one at a time
@@ -168,7 +164,7 @@ class Pages:
         now = self.clock()
         for table, expiry in ((self.tickets, lambda item: item.expires), (self.frames, lambda item: item[1]),
                               (self.sessions, lambda item: item.expires), (self.members, lambda item: item),
-                              (self.seen, lambda item: item), (self.downloads, lambda item: item[1])):
+                              (self.seen, lambda item: item)):
             for key in [key for key, item in table.items() if expiry(item) <= now]:
                 del table[key]
             while len(table) > MAX_PENDING:
@@ -554,131 +550,17 @@ class Pages:
         await app.store.record_owner_event(f"The {title} page posted a {media.kind.upper()} in {chat} for {who}")
         return 200, {"ok": True}
 
-    # ---- uploads: viewers' images and PDFs for a page with `uploads = true` ----------------------------------------
-
-    async def _uploading(self, token: str) -> tuple[Session | None, tuple[int, dict] | None]:
-        """The session of a live page that takes uploads, under the same call limits as its tool calls, or why not."""
+    def refuse_upload(self, token: str) -> tuple[int, dict]:
+        """Why an old upload route takes nothing, under the same call limits as a page's tool calls."""
         self._prune()
         session = self.sessions.get(token)
         if session is None:
-            return None, (404, {"ok": False, "error": "This page has expired. Open it again."})
+            return 404, {"ok": False, "error": "This page has expired. Open it again."}
         if (self._over(("viewer calls", session.plugin, session.viewer["id"]), CALLS_PER_MINUTE)
                 or self._over(("chat calls", session.chat_id), CHAT_CALLS_PER_MINUTE)
                 or self._over(("page calls",), PAGE_CALLS_PER_MINUTE)):
-            return None, (429, {"ok": False, "error": "Too many calls. Wait a minute."})
-        plugin = await self._approved(session.plugin, session.digest)
-        if (session.template or plugin is None or not plugin.manifest.page.uploads
-                or plugin.manifest.page.fields or plugin.manifest.page.read):
-            return None, (403, {"ok": False, "error": "This page takes no uploads."})
-        allowed = await self._still_allowed(session)
-        if allowed is None:
-            return None, (429, {"ok": False, "error": "Too many calls. Wait a minute."})
-        if not allowed:
-            self.sessions.pop(token, None)
-            return None, (404, {"ok": False, "error": "This page was stopped or changed. Open it again."})
-        return session, None
-
-    @staticmethod
-    def _item(row: dict, session: Session) -> dict:
-        return {"id": row["id"], "kind": row["kind"], "mine": row["viewer"] == session.viewer["id"],
-                "at": row["created_at"]}
-
-    async def _upload_row(self, session: Session, upload_id: object) -> dict | None:
-        """The upload, when it is this plugin's in this chat (and not expired)."""
-        if not isinstance(upload_id, str) or not UPLOAD_ID.fullmatch(upload_id):
-            return None
-        await uploads.expire(self.app)
-        row = await self.app.store.plugin_upload(upload_id)
-        if row is None or (row["plugin"], row["chat_id"]) != (session.plugin, str(session.chat_id)):
-            return None
-        return row
-
-    async def upload(self, token: str, data: object) -> tuple[int, dict]:
-        session, refused = await self._uploading(token)
-        if refused:
-            return refused
-        if not isinstance(data, str):
-            return 400, {"ok": False, "error": "Send a file."}
-        try:
-            raw = base64.b64decode(data, validate=True)
-        except (binascii.Error, ValueError):
-            return 400, {"ok": False, "error": "The file didn't arrive whole."}
-        too_big = (413, {"ok": False, "error": f"Files can be at most {uploads.FILE_BYTES // (1024 * 1024)} MB."})
-        if not raw:
-            return 400, {"ok": False, "error": "That file is empty. Choose another file."}
-        if len(raw) > uploads.FILE_BYTES:
-            return too_big
-        full = (413, {"ok": False, "error": f"This chat's uploads are full ({uploads.CHAT_BYTES // (1024 * 1024)} MB). "
-                                            "Delete some first."})
-        await uploads.expire(self.app)
-        held = await self.app.store.plugin_uploads(session.plugin, session.chat_id)
-        if sum(row["size"] for row in held) + len(raw) > uploads.CHAT_BYTES:  # before any decoding; save checks again
-            return full
-        viewer = (session.plugin, session.viewer["id"])
-        if self._over(("upload checks", *viewer), UPLOAD_CHECKS_PER_VIEWER, 3600):
-            return 429, {"ok": False, "error": "Too many upload attempts. Try again in an hour."}
-        try:
-            media = await self.checked(page_media.prepare_upload, raw)
-        except ValueError as error:
-            return 415, {"ok": False, "error": str(error)}
-        except BusyError:
-            return 503, {"ok": False, "busy": True, "error": "Dom is busy checking other files. Try again soon."}
-        if len(media.data) > uploads.FILE_BYTES:  # a rebuilt file can come out larger
-            return too_big
-        # A valid upload reserves a slot before saving, without racing another viewer session.
-        if self._over(("viewer uploads", *viewer), UPLOADS_PER_VIEWER, 3600):
-            return 429, {"ok": False, "error": "That's a lot of uploads. Try again in an hour."}
-        try:
-            row = await uploads.save(self.app, session.plugin, session.chat_id, session.viewer["id"], media.kind,
-                                     media.data)
-        except LookupError:
-            return 404, {"ok": False, "error": "This page was stopped or changed. Open it again."}
-        if row is None:
-            return full
-        return 200, {"ok": True, "upload": self._item(row, session)}
-
-    async def list_uploads(self, token: str) -> tuple[int, dict]:
-        session, refused = await self._uploading(token)
-        if refused:
-            return refused
-        await uploads.expire(self.app)
-        rows = await self.app.store.plugin_uploads(session.plugin, session.chat_id)
-        return 200, {"ok": True, "uploads": [self._item(row, session) for row in rows]}
-
-    async def get_upload(self, token: str, upload_id: object) -> tuple[int, dict]:
-        """An image as a `data:` URL, or a PDF as a single-use download link."""
-        session, refused = await self._uploading(token)
-        if refused:
-            return refused
-        row = await self._upload_row(session, upload_id)
-        if row is not None and row["kind"] == "pdf":
-            link = secrets.token_urlsafe(24)
-            self.downloads[link] = (row, self.clock() + DOWNLOAD_SECONDS)
-            return 200, {"ok": True, "link": f"/d/{link}"}
-        data = await uploads.read(self.app, row) if row is not None else None
-        if data is None:
-            return 404, {"ok": False, "error": "That upload is gone."}
-        encoded = base64.b64encode(data).decode("ascii")
-        return 200, {"ok": True, "data": f"data:image/{row['kind']};base64,{encoded}"}
-
-    async def delete_upload(self, token: str, upload_id: object) -> tuple[int, dict]:
-        session, refused = await self._uploading(token)
-        if refused:
-            return refused
-        row = await self._upload_row(session, upload_id)
-        if row is None or row["viewer"] != session.viewer["id"]:  # only the uploader deletes their own
-            return 404, {"ok": False, "error": "That upload is gone, or isn't yours."}
-        await uploads.delete(self.app, row)
-        return 200, {"ok": True}
-
-    async def download(self, link: str) -> bytes | None:
-        """A PDF upload's bytes for its single-use link, once."""
-        self._prune()
-        found = self.downloads.pop(link, None)
-        if found is None:
-            return None
-        row = await self.app.store.plugin_upload(found[0]["id"])  # deleted or expired since: nothing
-        return await uploads.read(self.app, row) if row is not None else None
+            return 429, {"ok": False, "error": "Too many calls. Wait a minute."}
+        return 403, {"ok": False, "error": "This page takes no uploads."}
 
     async def call(self, token: str, tool_name: object, args: object, *, confirm=False,
                    confirmation=None) -> tuple[int, dict]:
@@ -821,46 +703,20 @@ def create_pages_app(pages_state: Pages) -> FastAPI:
         return JSONResponse(answer, status_code=status)
 
     @web.post("/api/upload")
-    async def upload(request: Request) -> Response:
-        data = await json_body(request, UPLOAD_BODY_BYTES)
-        if isinstance(data, Response):
-            return data
-        status, answer = await pages_state.upload(request.headers.get("x-dom-session") or "", data.get("data"))
-        return JSONResponse(answer, status_code=status)
-
     @web.post("/api/uploads")
-    async def list_uploads(request: Request) -> Response:
-        data = await json_body(request)
-        if isinstance(data, Response):
-            return data
-        status, answer = await pages_state.list_uploads(request.headers.get("x-dom-session") or "")
-        return JSONResponse(answer, status_code=status)
-
     @web.post("/api/upload/get")
-    async def get_upload(request: Request) -> Response:
-        data = await json_body(request)
-        if isinstance(data, Response):
-            return data
-        status, answer = await pages_state.get_upload(request.headers.get("x-dom-session") or "", data.get("id"))
-        return JSONResponse(answer, status_code=status)
-
     @web.post("/api/upload/delete")
-    async def delete_upload(request: Request) -> Response:
-        data = await json_body(request)
+    async def refuse_upload(request: Request) -> Response:
+        limit = UPLOAD_BODY_BYTES if request.url.path == "/api/upload" else CALL_BODY_BYTES
+        data = await json_body(request, limit)
         if isinstance(data, Response):
             return data
-        status, answer = await pages_state.delete_upload(request.headers.get("x-dom-session") or "", data.get("id"))
+        status, answer = pages_state.refuse_upload(request.headers.get("x-dom-session") or "")
         return JSONResponse(answer, status_code=status)
 
     @web.get("/d/{link}")
-    async def download(link: str) -> Response:
-        data = await pages_state.download(link)
-        if data is None:
-            return _bare(404)
-        return Response(data, media_type="application/pdf", headers={
-            "Content-Disposition": 'attachment; filename="upload.pdf"', "Content-Security-Policy": DOWNLOAD_CSP,
-            # Telegram's own downloader may fetch it from its web client's origin; the link is secret and single-use.
-            "Cross-Origin-Resource-Policy": "cross-origin"})
+    async def download() -> Response:
+        return _bare(404)
 
     @web.post("/api/confirm")
     @web.post("/api/call")

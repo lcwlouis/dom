@@ -24,8 +24,6 @@ PDF_MEMORY = 1024 * 1024 * 1024  # the child's address space, where the system e
 CSV_ROWS = 20_000
 EXTENSIONS = {"png": (".png",), "jpeg": (".jpg", ".jpeg"), "pdf": (".pdf",), "csv": (".csv",)}
 IMAGES = {"png": "PNG", "jpeg": "JPEG"}  # what a page may post
-UPLOAD_IMAGES = {**IMAGES, "webp": "WEBP"}  # what a viewer may upload
-UPLOAD_EXTENSIONS = {"png": ".png", "jpeg": ".jpg", "webp": ".webp", "pdf": ".pdf"}
 _STEM = re.compile(r"[^A-Za-z0-9 _-]+")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _FORMULA = re.compile(r"[=+@\t\r-]")  # a spreadsheet would run a cell that starts so
@@ -59,33 +57,31 @@ def sniff(data: bytes) -> str | None:
     return "csv" if text.strip() and not _CONTROL.search(text) else None
 
 
-def clean_image(data: bytes, kind: str, *, scale: bool = False) -> bytes:
+def clean_image(data: bytes, kind: str) -> bytes:
     """The image's pixels, upright, in a new file of the same format. Past MAX_SIDE a side, or more than MAX_RATIO
-    times as long as wide, it is refused, or with `scale` shrunk to MAX_SIDE. ValueError for anything else."""
+    times as long as wide, it is refused. ValueError for anything else."""
     try:
         with Image.open(io.BytesIO(data)) as image:
-            if image.format != UPLOAD_IMAGES[kind]:
+            if image.format != IMAGES[kind]:
                 raise Refused("The image isn't what it looks like.")
             width, height = image.size  # read from the header, before any pixels are decoded
             if width <= 0 or height <= 0 or width * height > MAX_PIXELS:
                 raise Refused("The image is too large.")
-            if not scale and (width > MAX_SIDE or height > MAX_SIDE):
+            if width > MAX_SIDE or height > MAX_SIDE:
                 raise Refused(f"Images can be at most {MAX_SIDE} px a side.")
-            if not scale and max(width, height) > MAX_RATIO * min(width, height):
+            if max(width, height) > MAX_RATIO * min(width, height):
                 raise Refused(f"Images can be at most {MAX_RATIO} times as long as they are wide.")
             image.load()
             alpha = kind != "jpeg" and (image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info)
             upright = ImageOps.exif_transpose(image)  # a phone photo's orientation, before its EXIF goes
             pixels = upright.convert("RGBA" if alpha else "RGB")
-            if scale:
-                pixels.thumbnail((MAX_SIDE, MAX_SIDE))
     except Refused:
         raise
     except Exception as error:  # Pillow raises many kinds for a broken file; none of their words reach the viewer
         raise ValueError("The image couldn't be read.") from error
     pixels.info = {}  # nothing of the original's metadata goes into the new file
     out = io.BytesIO()
-    pixels.save(out, UPLOAD_IMAGES[kind], **({"quality": 90} if kind != "png" else {}))
+    pixels.save(out, IMAGES[kind], **({"quality": 90} if kind != "png" else {}))
     return out.getvalue()
 
 
@@ -198,17 +194,3 @@ def prepare_send(data: bytes, name: str) -> Media:
         return Media(kind, named, clean_image(data, kind), "")
     clean, text = clean_pdf(data) if kind == "pdf" else clean_csv(data)
     return Media(kind, named, clean, text)
-
-
-def prepare_upload(data: bytes) -> Media:
-    """A viewer's upload: JPEG, PNG or WebP (re-encoded without metadata, scaled down to MAX_SIDE) or a PDF (rebuilt
-    from its pages). ValueError otherwise. Its text is never kept: an upload goes only to the page, never to Dom, his
-    model or the plugin."""
-    kind = sniff(data)
-    if kind == "csv" or kind is None:
-        kind = "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None
-    if kind is None:
-        raise ValueError("Only JPEG, PNG or WebP images and PDFs can be uploaded.")
-    if kind == "pdf":
-        return Media(kind, "upload.pdf", clean_pdf(data, text=False)[0], "")  # its text is never used: not read
-    return Media(kind, "upload" + UPLOAD_EXTENSIONS[kind], clean_image(data, kind, scale=True), "")

@@ -668,41 +668,11 @@ class GoalsMixin:
             "WHERE s.revoked_at IS NULL AND julianday(s.expires_at) > julianday(?) ORDER BY s.created_at DESC",
             (at,))])
 
-    async def add_plugin_upload(self, row: dict[str, Any], quota: int) -> bool:
-        """Record an upload unless its plugin's uploads in that chat would pass `quota` bytes; one transaction."""
-        def add() -> bool:
-            with self._tx() as conn:
-                used = conn.execute(
-                    "SELECT COALESCE(SUM(size), 0) FROM plugin_uploads WHERE plugin = ? AND chat_id = ?",
-                    (row["plugin"], str(row["chat_id"])),
-                ).fetchone()[0]
-                if used + row["size"] > quota:
-                    return False
-                conn.execute(
-                    "INSERT INTO plugin_uploads (id, plugin, chat_id, viewer, kind, size, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (row["id"], row["plugin"], str(row["chat_id"]), row["viewer"], row["kind"], row["size"],
-                     row["created_at"]),
-                )
-                return True
-
-        return await self._run(add)
-
-    async def plugin_uploads(self, plugin: str, chat_id: int | str) -> list[dict[str, Any]]:
-        return await self._run(lambda: [dict(row) for row in self._conn.execute(
-            "SELECT * FROM plugin_uploads WHERE plugin = ? AND chat_id = ? ORDER BY created_at, id",
-            (plugin, str(chat_id)))])
-
-    async def plugin_upload(self, upload_id: str) -> dict[str, Any] | None:
-        row = await self._run(lambda: self._conn.execute(
-            "SELECT * FROM plugin_uploads WHERE id = ?", (upload_id,)).fetchone())
-        return dict(row) if row else None
-
-    async def delete_plugin_uploads(self, *, upload_id: str | None = None, plugin: str | None = None,
+    async def delete_plugin_uploads(self, *, plugin: str | None = None,
                                     before: str | None = None) -> list[dict[str, Any]]:
-        """Delete one upload, every upload of a plugin, or every upload made before `before`; the rows deleted."""
-        where, value = (("id = ?", upload_id) if upload_id is not None else ("plugin = ?", plugin)
-                        if plugin is not None else ("julianday(created_at) < julianday(?)", before))
+        """Delete every upload of a plugin, or every upload made before `before`; the rows deleted."""
+        where, value = (("plugin = ?", plugin) if plugin is not None
+                        else ("julianday(created_at) < julianday(?)", before))
         assert value is not None
         return await self._run(lambda: [dict(row) for row in self._conn.execute(
             f"DELETE FROM plugin_uploads WHERE {where} RETURNING *", (value,))])
