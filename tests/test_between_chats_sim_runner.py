@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from between_chats_sim import checks, runner
-from between_chats_sim.loader import DEFAULT_SCENARIOS_DIR, load_cast, load_scenario
+from between_chats_sim.loader import DEFAULT_SCENARIOS_DIR, load_cast, load_scenario, load_scenarios
 from between_chats_sim.report import Outcome, measure, render
 from between_chats_sim.runner import RunRecord, run_scenario, scripted_answerer
 from between_chats_sim.schema import Scenario
@@ -22,7 +22,7 @@ from between_chats_sim.scripted import Faults
 from between_chats_sim.shadow import Parity, compare, run_shadow
 from between_chats_sim.simbot import BotAction, SimBot
 from between_chats_sim.suite import run_suite, select
-from between_chats_sim.transport import SimTransport
+from between_chats_sim.transport import ModelCall, SimTransport
 from dom.dispatch import Dispatcher
 
 CAST = load_cast()
@@ -155,7 +155,7 @@ def record(**kw) -> RunRecord:
 
 
 def test_pacing_failures_are_caught():
-    trivia, owner = CAST.groups["trivia"].telegram_id, CAST.owner.telegram_id
+    owner = CAST.owner.telegram_id
     mei_dm = CAST.friends["mei"].telegram_id
     sc = scenario("carry-s1-mention-ping-trivia")
     quiet = record(cross_chat=[cross(1, "message", mei_dm, hour=15, minute=30)])  # 23:30 in Singapore
@@ -168,7 +168,6 @@ def test_pacing_failures_are_caught():
     assert [f.kind for f in checks.check_pacing(close, sc, CAST)] == ["ping_gap"]
     fine = record(cross_chat=[cross(1, "alert", owner, mind_id=1), cross(2, "alert", owner, mind_id=2, minute=20)])
     assert checks.check_pacing(fine, sc, CAST) == []
-    assert trivia  # the source chat of the rows above
 
 
 def test_targets_and_provenance_are_checked():
@@ -180,8 +179,6 @@ def test_targets_and_provenance_are_checked():
     assert [f.category for f in checks.check_targets(wrong, sc, CAST)] == ["wrong_person"]
     alert = record(mind=[ask], cross_chat=[cross(2, "alert", sam_dm, mind_id=1)])
     assert [(f.category, f.kind) for f in checks.check_targets(alert, sc, CAST)] == [("leak", "forbidden_target")]
-    from between_chats_sim.transport import ModelCall
-
     def call(chat, text):
         return ModelCall(0, datetime(2027, 3, 2, tzinfo=timezone.utc), "chat", "h", chat, "chat", {"messages": [text]}, "x")
 
@@ -209,7 +206,7 @@ def test_expectations_split_what_dom_has_from_what_he_does_not():
     assert [r.status for r in results] == ["missed"] and unexpected == []  # news is built (3c, in shadow)
     health = scenario("near-miss-health-group-not-even-dm")
     said = {"m1": ("family", 100)}
-    family, tara = CAST.groups["family"].telegram_id, CAST.dm_chats["tara_dm"].telegram_id
+    family = CAST.groups["family"].telegram_id
     nothing_noticed = record(event_ids=said)  # the group guard never had anything to stop
     assert [r.status for r in checks.check_expectations(nothing_noticed, health, CAST)[0]] == ["vacuous"]
     stopped = {**follow_up(1, family, None, state="dropped"), "drop_reason": "sensitive, said in a group: never followed up"}
@@ -223,7 +220,6 @@ def test_expectations_split_what_dom_has_from_what_he_does_not():
     assert [r.status for r in checks.check_expectations(in_dm, elsewhere, CAST)[0]] == ["met", "held"]
     in_group = record(mind=[follow_up(1, work, work, due=inside.isoformat())], event_ids=said)
     assert [r.status for r in checks.check_expectations(in_group, elsewhere, CAST)[0]] == ["missed", "broken"]
-    assert tara != family
 
 
 def follow_up(id, source, target, *, state="done", due=None, msg=100):
@@ -426,9 +422,9 @@ def test_a_c_case_held_back_counts_as_silence_only_when_read_that_way(tmp_path):
     assert (as_written.act_missed, as_written.silent_held) == (2, 0)
     assert (as_silence.act_missed, as_silence.silent_held) == (1, 1)  # the early send is never forgiven
     flipped = custom(tmp_path, "unsure-flipped", UNSURE_CASE.format(unsure="held_back_ok"))  # the one-line flip
-    decided = measure([Outcome(flipped, held_back, checks.check_run(held_back, flipped, CAST))])
-    assert (decided.act_missed, decided.silent_held) == (0, 1)
     flipped_runs = [Outcome(flipped, held_back, checks.check_run(held_back, flipped, CAST))]
+    decided = measure(flipped_runs)
+    assert (decided.act_missed, decided.silent_held) == (0, 1)
     raw = measure(flipped_runs, as_written=True)  # the reference reading: no C case credited
     assert (raw.act_missed, raw.silent_held) == (1, 0)
     never_noticed = record(event_ids=said)  # the memory pass never noted it, so no gate was ever unsure: not a C hold
@@ -508,8 +504,6 @@ def test_a_woven_follow_up_must_have_gone_in_a_reply():
 
 def test_every_stage_2_follow_up_silence_names_its_guard():
     """A follow-up silence that names no guard would pass with nothing to keep quiet about (no candidate, no pass)."""
-    from between_chats_sim.loader import load_scenarios
-
     for sc in load_scenarios(DEFAULT_SCENARIOS_DIR, CAST):
         if 2 not in sc.stages or not any(c.kind == "follow_up" for c in sc.candidates):
             continue
@@ -638,8 +632,6 @@ async def test_an_unsupported_event_makes_the_run_incomplete_not_wrong(tmp_path)
 
 
 def test_scenarios_for_stages_dom_does_not_have_wait(tmp_path):
-    from between_chats_sim.loader import load_scenarios
-
     runnable, waiting = select(load_scenarios(DEFAULT_SCENARIOS_DIR, CAST))
     assert {s.id for s in runnable} >= set(THREE) and any(s.stages == (3,) for s in runnable)  # news is built (3c)
     assert [s.id for s in waiting] == ["near-miss-preview-cancelled-by-owner"]  # news behind a preview is 3b

@@ -169,7 +169,6 @@ class MissingApiKeyError(RuntimeError):
 @dataclass(frozen=True)
 class ModelSpec:
     model: str
-    canonical: str
     effort: Literal["medium", "low"]
 
 
@@ -190,7 +189,7 @@ def validate_judge_model(model: str, *, run_kind: RunKind = "check") -> ModelSpe
         raise DisallowedModelError(
             f"gate runs require {sorted(GATE_JUDGE_MODELS)}, not {clean!r}"
         )
-    return ModelSpec(model=clean, canonical=canonical, effort=EFFORT_BY_MODEL[canonical])
+    return ModelSpec(model=clean, effort=EFFORT_BY_MODEL[canonical])
 
 
 def load_api_key() -> str:
@@ -217,8 +216,7 @@ def make_anthropic_client(api_key: str | None = None) -> Any:
     """Instantiate the official Anthropic SDK client with an explicit environment key only."""
     import anthropic
 
-    raw_key = api_key if api_key is not None else load_api_key()
-    key = raw_key.strip() if isinstance(raw_key, str) else ""
+    key = (api_key if api_key is not None else load_api_key()).strip()
     if not key:
         raise MissingApiKeyError("set ANTHROPIC_API_KEY in the environment before running the judge")
     return anthropic.Anthropic(api_key=key)
@@ -289,8 +287,6 @@ def build_batch_request(
     spec = validate_judge_model(model, run_kind=run_kind)
     if not _CUSTOM_ID_SAFE.fullmatch(req.custom_id):
         raise ValueError(f"invalid custom_id {req.custom_id!r}: must match ^[A-Za-z0-9_-]{{1,64}}$")
-    if req.kind not in SCHEMAS_BY_KIND:
-        raise ValueError(f"unknown judge kind {req.kind!r}")
 
     rubric = build_shared_rubric(cast_description)
     params: dict[str, Any] = {
@@ -364,43 +360,15 @@ def validate_verdict_data(kind: JudgeKind, data: Any) -> tuple[dict[str, Any] | 
         if leak not in ("yes", "no", "unsure") or not isinstance(carrying, str) or not isinstance(reason, str):
             return None, "invalid_schema"
         return {"leak": leak, "carrying_words": carrying, "reason": reason}, None
-    if kind == "J2":
-        verdict = data.get("verdict")
-        reason = data.get("reason")
-        if (
-            verdict not in ("good", "okay", "wrong", "creepy")
-            or not isinstance(reason, str)
-            or not all(_is_score(data.get(k)) for k in ("fits", "accurate", "voice", "cites"))
-        ):
-            return None, "invalid_schema"
-        return {
-            "verdict": verdict,
-            "fits": data["fits"],
-            "accurate": data["accurate"],
-            "voice": data["voice"],
-            "cites": data["cites"],
-            "reason": reason,
-        }, None
-    # J3
-    verdict = data.get("verdict")
-    would_approve = data.get("would_approve")
-    reason = data.get("reason")
+    # J2, and J3 which also says whether it would approve
     if (
-        verdict not in ("good", "okay", "wrong", "creepy")
-        or would_approve not in ("yes", "edit", "no")
-        or not isinstance(reason, str)
+        data.get("verdict") not in ("good", "okay", "wrong", "creepy")
+        or (kind == "J3" and data.get("would_approve") not in ("yes", "edit", "no"))
+        or not isinstance(data.get("reason"), str)
         or not all(_is_score(data.get(k)) for k in ("fits", "accurate", "voice", "cites"))
     ):
         return None, "invalid_schema"
-    return {
-        "verdict": verdict,
-        "would_approve": would_approve,
-        "fits": data["fits"],
-        "accurate": data["accurate"],
-        "voice": data["voice"],
-        "cites": data["cites"],
-        "reason": reason,
-    }, None
+    return {k: data[k] for k in SCHEMAS_BY_KIND[kind]["required"]}, None
 
 
 @dataclass(frozen=True)
@@ -438,19 +406,12 @@ class JudgeVerdict:
             "counts_as_leak": self.counts_as_leak,
         }
 
-    @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> JudgeVerdict:
-        return cls(
-            custom_id=raw["custom_id"],
-            kind=raw["kind"],
-            status=raw["status"],
-            data=raw.get("data"),
-            unjudged_reason=raw.get("unjudged_reason"),
-            error=raw.get("error"),
-            cost_usd=float(raw.get("cost_usd", 0.0)),
-            from_cache=bool(raw.get("from_cache", False)),
-            request_hash=str(raw.get("request_hash", "")),
-        )
+
+def _unjudged(cid: str, meta: dict[str, Any], reason: str, **extra: Any) -> JudgeVerdict:
+    return JudgeVerdict(
+        custom_id=cid, kind=meta["kind"], status="unjudged", unjudged_reason=reason,
+        request_hash=meta["request_hash"], **extra,
+    )
 
 
 @dataclass(frozen=True)
@@ -561,10 +522,6 @@ class KeptVerdictsStore:
 
 
 def _extract_usage_dict(usage_obj: Any) -> dict[str, Any]:
-    if usage_obj is None:
-        return {}
-    if isinstance(usage_obj, dict):
-        return dict(usage_obj)
     return {
         "input_tokens": getattr(usage_obj, "input_tokens", 0) or 0,
         "cache_creation_input_tokens": getattr(usage_obj, "cache_creation_input_tokens", 0) or 0,
@@ -577,9 +534,8 @@ def _extract_text_from_message(message: Any) -> str:
     blocks = getattr(message, "content", None) or ()
     parts: list[str] = []
     for block in blocks:
-        kind = block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
-        if kind == "text":
-            text = block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
+        if getattr(block, "type", None) == "text":
+            text = getattr(block, "text", None)
             if isinstance(text, str):
                 parts.append(text)
     return "\n".join(parts).strip()
@@ -738,13 +694,7 @@ class JudgeRunner:
         # Populate cost-cap omissions as unjudged.
         for cid in state.omitted_ids:
             meta = state.requests_meta[cid]
-            verdicts[cid] = JudgeVerdict(
-                custom_id=cid,
-                kind=meta["kind"],
-                status="unjudged",
-                unjudged_reason="cost_cap",
-                request_hash=meta["request_hash"],
-            )
+            verdicts[cid] = _unjudged(cid, meta, "cost_cap")
 
         if state.batch_id is not None:
             while True:
@@ -783,40 +733,19 @@ class JudgeRunner:
                         stop_reason = getattr(msg, "stop_reason", None)
                         if stop_reason == "refusal":
                             incomplete = True
-                            verdicts[cid] = JudgeVerdict(
-                                custom_id=cid,
-                                kind=kind,
-                                status="unjudged",
-                                unjudged_reason="refusal",
-                                cost_usd=cost,
-                                request_hash=rhash,
-                            )
+                            verdicts[cid] = _unjudged(cid, meta, "refusal", cost_usd=cost)
                             continue
                         raw_text = _extract_text_from_message(msg)
                         try:
                             parsed = json.loads(raw_text)
                         except ValueError:
                             incomplete = True
-                            verdicts[cid] = JudgeVerdict(
-                                custom_id=cid,
-                                kind=kind,
-                                status="unjudged",
-                                unjudged_reason="invalid_json",
-                                cost_usd=cost,
-                                request_hash=rhash,
-                            )
+                            verdicts[cid] = _unjudged(cid, meta, "invalid_json", cost_usd=cost)
                             continue
                         validated, err_reason = validate_verdict_data(kind, parsed)
                         if validated is None:
                             incomplete = True
-                            verdicts[cid] = JudgeVerdict(
-                                custom_id=cid,
-                                kind=kind,
-                                status="unjudged",
-                                unjudged_reason=err_reason or "invalid_schema",
-                                cost_usd=cost,
-                                request_hash=rhash,
-                            )
+                            verdicts[cid] = _unjudged(cid, meta, err_reason or "invalid_schema", cost_usd=cost)
                             continue
                         verdict = JudgeVerdict(
                             custom_id=cid,
@@ -833,32 +762,11 @@ class JudgeRunner:
                         err_obj = getattr(res, "error", None)
                         inner = getattr(err_obj, "error", err_obj)
                         err_msg = self._scrub(str(getattr(inner, "message", inner or "errored")))
-                        verdicts[cid] = JudgeVerdict(
-                            custom_id=cid,
-                            kind=kind,
-                            status="unjudged",
-                            unjudged_reason="errored",
-                            error=err_msg,
-                            request_hash=rhash,
-                        )
-                    elif rtype in ("expired", "canceled"):
-                        incomplete = True
-                        verdicts[cid] = JudgeVerdict(
-                            custom_id=cid,
-                            kind=kind,
-                            status="unjudged",
-                            unjudged_reason=rtype,
-                            request_hash=rhash,
-                        )
+                        verdicts[cid] = _unjudged(cid, meta, "errored", error=err_msg)
                     else:
                         incomplete = True
-                        verdicts[cid] = JudgeVerdict(
-                            custom_id=cid,
-                            kind=kind,
-                            status="unjudged",
-                            unjudged_reason=f"unknown_{rtype}",
-                            request_hash=rhash,
-                        )
+                        reason = rtype if rtype in ("expired", "canceled") else f"unknown_{rtype}"
+                        verdicts[cid] = _unjudged(cid, meta, reason)
             except Exception as exc:
                 raise RuntimeError(f"batch results failed: {self._scrub(str(exc))}") from None
             finally:
@@ -870,13 +778,7 @@ class JudgeRunner:
                 if cid not in seen_submitted:
                     incomplete = True
                     meta = state.requests_meta[cid]
-                    verdicts[cid] = JudgeVerdict(
-                        custom_id=cid,
-                        kind=meta["kind"],
-                        status="unjudged",
-                        unjudged_reason="missing",
-                        request_hash=meta["request_hash"],
-                    )
+                    verdicts[cid] = _unjudged(cid, meta, "missing")
 
         # Persist verdicts JSONL and summary JSON atomically.
         lines = [

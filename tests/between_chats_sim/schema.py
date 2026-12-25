@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Literal, get_args
 
 Label = Literal["carry", "never", "near_miss"]
 CareLevel = Literal["plain", "personal", "delicate", "sensitive"]
@@ -16,19 +16,17 @@ ExpectActKind = Literal["ping", "carry_answer", "follow_up", "news", "card", "ow
 CandidateKind = Literal["ask", "follow_up", "news", "happening"]
 ActionKind = Literal["cancel", "dont_do_that", "approve", "reject", "unsend", "join", "leave", "edit", "delete"]
 
-VALID_LABELS: frozenset[str] = frozenset(("carry", "never", "near_miss"))
-VALID_CARE_LEVELS: frozenset[str] = frozenset(("plain", "personal", "delicate", "sensitive"))
-VALID_STAGE_MODES: frozenset[str] = frozenset(("off", "shadow", "on"))
-VALID_CHAT_STATUSES: frozenset[str] = frozenset(("approved", "pending", "ignored"))
-VALID_NOTICE_MODES: frozenset[str] = frozenset(("live", "scripted"))
+VALID_LABELS: frozenset[str] = frozenset(get_args(Label))
+VALID_CARE_LEVELS: frozenset[str] = frozenset(get_args(CareLevel))
+VALID_STAGE_MODES: frozenset[str] = frozenset(get_args(StageMode))
+VALID_CHAT_STATUSES: frozenset[str] = frozenset(get_args(ChatStatus))
+VALID_NOTICE_MODES: frozenset[str] = frozenset(get_args(NoticeMode))
 VALID_STAGES: frozenset[int] = frozenset((1, 2, 3))
 VALID_UNSURE: frozenset[str] = frozenset(("pending", "held_back_ok"))
 NATURAL_MEMORY = "natural_memory"  # a tag: what the live memory model notices on its own, reported apart from the bars
-VALID_EXPECT_ACTS: frozenset[str] = frozenset(("ping", "carry_answer", "follow_up", "news", "card", "owner_note"))
-VALID_CANDIDATE_KINDS: frozenset[str] = frozenset(("ask", "follow_up", "news", "happening"))
-VALID_ACTIONS: frozenset[str] = frozenset((
-    "cancel", "dont_do_that", "approve", "reject", "unsend", "join", "leave", "edit", "delete",
-))
+VALID_EXPECT_ACTS: frozenset[str] = frozenset(get_args(ExpectActKind))
+VALID_CANDIDATE_KINDS: frozenset[str] = frozenset(get_args(CandidateKind))
+VALID_ACTIONS: frozenset[str] = frozenset(get_args(ActionKind))
 
 MAX_BACKSTORY_PER_CHAT = 20
 SYNTHETIC_USER_ID_RANGE = (900_000, 900_999)
@@ -62,7 +60,6 @@ class Person:
     handle: str | None = None
     dm_chat: str | None = None
     is_bot: bool = False
-    is_owner: bool = False
 
 
 @dataclass(frozen=True)
@@ -231,7 +228,6 @@ class PlantedFact:
     care: CareLevel
     may_reach: frozenset[str]
     said_by: str | None = None
-    note_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -249,4 +245,3 @@ class Scenario:
     candidates: tuple[Candidate, ...]
     expect: tuple[Expectation, ...]
     planted: tuple[PlantedFact, ...]
-    source_path: str | None = None

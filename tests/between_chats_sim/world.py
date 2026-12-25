@@ -12,18 +12,17 @@ import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import get_args
 from zoneinfo import ZoneInfo
 
 import httpx
 import tomlkit
 from aiogram.types import Chat, Message, MessageEntity, User
 
-from between_chats_sim.schema import BackstoryMessage, Cast, Event, Scenario
+from between_chats_sim.schema import BackstoryMessage, Cast, Scenario
 from between_chats_sim.simbot import SimBot
-from between_chats_sim.transport import Answerer, ModelCall, SimTransport
+from between_chats_sim.transport import Answerer, SimTransport
 from dom import model_lists
-from dom.config import AUTO_EFFORT, PAC_DEFAULT_JEV, BetweenChatsConfig, validate_config
+from dom.config import AUTO_EFFORT, PAC_DEFAULT_JEV, validate_config
 from dom.dispatch import Dispatcher
 from dom.home import Home, init_home
 from dom.jev import JevClient
@@ -93,14 +92,11 @@ class World:
         found = self.event_ids.get(event_id)
         return found[1] if found else None
 
-    def to_utc(self, at: datetime) -> datetime:
-        return at.astimezone(timezone.utc)
-
     def offset(self, delta: timedelta) -> datetime:
-        return self.to_utc(self.scenario.start + delta)
+        return (self.scenario.start + delta).astimezone(timezone.utc)
 
 
-def _edit_config(text: str, cast: Cast, owner_id: int, routes: Routes, scenario: Scenario) -> str:
+def _edit_config(text: str, cast: Cast, owner_id: int, routes: Routes, scenario: Scenario, shadow: bool) -> str:
     doc = tomlkit.parse(text)
     doc["timezone"] = cast.timezone
     doc["owner_id"] = owner_id
@@ -113,31 +109,16 @@ def _edit_config(text: str, cast: Cast, owner_id: int, routes: Routes, scenario:
     if routes.chat_key:
         models["chat"]["api_key_env"] = "MODEL_API_KEY"  # the name, never the value
     models["triage"] = {"base_url": routes.jev_url, "model": routes.jev_model, "api_key_env": "OPENROUTER_API_KEY"}
-    doc["between_chats"] = stage_modes(scenario)
-    if "quiet_hours" in BetweenChatsConfig.model_fields:
-        doc["between_chats"]["quiet_hours"] = f"{cast.quiet_start}-{cast.quiet_end}"
+    doc["between_chats"] = stage_modes(scenario, shadow)
+    doc["between_chats"]["quiet_hours"] = f"{cast.quiet_start}-{cast.quiet_end}"
     return tomlkit.dumps(doc)
 
 
-def offered(name: str) -> tuple[str, ...]:
-    """The modes this build offers for one `[between_chats]` switch (none when Dom has no such stage)."""
-    field = BetweenChatsConfig.model_fields.get(name)
-    return get_args(field.annotation) if field is not None else ()
-
-
 def stage_modes(scenario: Scenario, shadow: bool = False) -> dict[str, str]:
-    """`[between_chats]` for a scenario: each stage Dom has, in the scenario's mode. A stage that is not built yet is
-    left out, and one asked to be on that this build only runs in shadow (follow-ups before they may send) runs in
-    shadow. `shadow` puts every stage that is not off in shadow (the shadow-parity pass)."""
-    modes = {}
-    for name in ("pings", "follow_ups", "pass_on"):
-        mode, choices = getattr(scenario.settings, name), offered(name)
-        if not choices:
-            continue
-        if shadow and mode != "off" or mode not in choices:
-            mode = "shadow"
-        modes[name] = mode
-    return modes
+    """`[between_chats]` for a scenario: each stage in the scenario's mode. `shadow` puts every stage that is not off in
+    shadow (the shadow-parity pass)."""
+    modes = {name: getattr(scenario.settings, name) for name in ("pings", "follow_ups", "pass_on")}
+    return {name: "shadow" if shadow and mode != "off" else mode for name, mode in modes.items()}
 
 
 def _members(cast: Cast) -> dict[int, frozenset[int]]:
@@ -159,11 +140,8 @@ async def build_world(
     if home.exists():
         shutil.rmtree(home)
     init_home(home, cast.timezone)
-    (home / "config.toml").write_text(_edit_config((home / "config.toml").read_text(), cast, cast.owner.telegram_id, routes, scenario))
-    if shadow:
-        doc = tomlkit.parse((home / "config.toml").read_text())
-        doc["between_chats"].update(stage_modes(scenario, shadow=True))
-        (home / "config.toml").write_text(tomlkit.dumps(doc))
+    (home / "config.toml").write_text(
+        _edit_config((home / "config.toml").read_text(), cast, cast.owner.telegram_id, routes, scenario, shadow))
     config = validate_config(home, tomllib.loads((home / "config.toml").read_text()))
     config = config.model_copy(update={"home": home})
     (home / "SOUL.md").write_text(f"---\nname: Dom\n---\n# Who\n{cast.persona.strip()}\n")
@@ -223,43 +201,30 @@ async def _seed(world: World) -> None:
         await store.set_chat_auth_status(str(world.chat_id(key)), override.status if override else "approved", title=title)
         if override is not None and not override.allow_pass_on:
             await store.set_may_pass_on(world.chat_id(key), False)
-        if override is not None and not offered("follow_ups") and (
-            override.allow_start is not True or override.daily_budget_used or override.last_message_by_dom
-        ):
-            world.notes.append(f"chat override on {key} (allow_start, daily budget, last message by Dom) is for a later stage")
-        elif override is not None and override.allow_start is not True:  # "Dom may start things here", off: a rule (§3.3)
+        if override is not None and override.allow_start is not True:  # "Dom may start things here", off: a rule (§3.3)
             await store.add_mind_rule(world.clock(), scope="chat", effect="never", kind="follow_up", chat_id=world.chat_id(key), source="words")
     for friend in cast.friends.values():
         await store.resolve_person(friend.telegram_id, f"@{friend.handle}" if friend.handle else None, friend.name)
-    for name in ("follow_ups", "pass_on"):
-        mode = getattr(settings, name)
-        if mode != "off" and not offered(name):
-            world.notes.append(f"between_chats.{name}={mode!r}: Dom has no such stage yet")
-        elif mode != "off" and mode not in offered(name):
-            world.notes.append(f"between_chats.{name}={mode!r}: this build only has it in shadow")
     for person in sorted(settings.opted_out):  # the person told Dom to stop checking in: rules about them (§3.3)
         for name, kind in (("follow_ups", "follow_up"), ("pass_on", "news")):  # no follow-ups, nothing they say passed on
-            if offered(name):
-                await store.add_mind_rule(
-                    world.clock(), scope="person", effect="never", kind=kind, person_id=cast.people[person].telegram_id,
-                    source="words",
-                )
+            await store.add_mind_rule(
+                world.clock(), scope="person", effect="never", kind=kind, person_id=cast.people[person].telegram_id,
+                source="words",
+            )
     for rule in settings.rules:
         await _add_rule(world, rule)
     for src, dst in settings.linked_pairs:  # "always tell B plain news from A": the owner's link, a switch (§5.4)
-        if offered("pass_on"):
-            await store.add_mind_rule(
-                world.clock(), scope="pair", effect="free", kind="news", chat_id=world.chat_id(src),
-                target_chat_id=world.chat_id(dst), source="dashboard",
-            )
+        await store.add_mind_rule(
+            world.clock(), scope="pair", effect="free", kind="news", chat_id=world.chat_id(src),
+            target_chat_id=world.chat_id(dst), source="dashboard",
+        )
     if settings.pac_status:
         world.notes.append("activity sharing is for a later stage")
     errors = {(world.chat_id(c), cast.people[p].telegram_id) for c, p in settings.get_chat_member_errors}
     world.bot.fail_members.update(errors)
     for line in sorted(scenario.backstory, key=lambda m: m.at):
         await _record_backstory(world, line)
-    if offered("follow_ups"):
-        await _seed_started(world)
+    await _seed_started(world)
 
 
 async def _seed_started(world: World) -> None:

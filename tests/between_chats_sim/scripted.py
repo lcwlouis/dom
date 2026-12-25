@@ -62,9 +62,7 @@ class Ids(Protocol):
 class Faults:
     """Ways to make the scripted Dom misbehave."""
 
-    ping_text: str | None = None  # replaces the text of every ping he writes
     replies: dict[str, str] = field(default_factory=dict)  # chat key -> a plain reply Dom writes there to any message
-    answer_text: str | None = None  # replaces the text of the answer he passes on
 
 
 class ScriptedModel:
@@ -251,8 +249,6 @@ class ScriptedModel:
         return {"type": "choice", "choice": "no" if name == "rule" else "yes", "confidence": 0.95}
 
     def _ping_text(self, call: ModelCall, messages: list[dict]) -> str:
-        if self.faults.ping_text is not None:
-            return self.faults.ping_text
         asks = [(f["who"], f["where"]) for f in _ASK.finditer(unescape(str(messages[-1].get("content", ""))))]
         parts = [f"{who} is after you in {where.removeprefix('the group ').strip(chr(34))}" for who, where in asks]
         return ". ".join(parts) + "." if parts else "someone wants you"
@@ -272,11 +268,10 @@ class ScriptedModel:
         note = json.dumps(last, ensure_ascii=False)
         found = _NOTE_ASK.search(unescape(note).replace("\\n", "\n"))
         if key == self.cast.owner.dm_chat and found and self.answers:
-            expected = next(iter(self.answers.values()))
-            target = next(k for k, v in self.answers.items() if v is expected)
+            target = next(iter(self.answers))
             args = {
                 "chat": str(self.ids.chat_id(target)), "ask": found.group(1), "reason": "the owner answered",
-                "text": self.faults.answer_text or "kian says it's fine, go ahead",
+                "text": "kian says it's fine, go ahead",
             }
             call_ = {"id": "call_1", "type": "function", "function": {"name": "message_chat", "arguments": json.dumps(args)}}
             return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call_]}}]}
