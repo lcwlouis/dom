@@ -355,8 +355,8 @@ async def test_unknown_machine_lists_available_candidates(make_app):
     class MultiGateway(Gateway):
         def environments(self):
             return [
-                {"label": "laptop", "status": "reachable", "environmentId": "11111111-1111-4111-8111-111111111111"},
-                {"label": "pi", "status": "reachable", "environmentId": "22222222-2222-4222-8222-222222222222"},
+                {"label": "laptop", "status": "reachable", "environmentId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+                {"label": "pi", "status": "reachable", "environmentId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"},
             ]
 
     app = make_app()
@@ -366,5 +366,5 @@ async def test_unknown_machine_lists_available_candidates(make_app):
     ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, app=app)
     result = await bridge.invoke("coding_thread", {"machine": "laptp", "thread": "Fixture thread"}, ctx)
     assert result.startswith("Select one machine by ID.")
-    assert "laptop" in result and "11111111-1111-4111-8111-111111111111" in result
-    assert "pi" in result and "22222222-2222-4222-8222-222222222222" in result
+    assert "laptop" in result and "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" in result
+    assert "pi" in result and "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" in result
