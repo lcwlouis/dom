@@ -19,7 +19,6 @@ import asyncio
 import json
 import os
 import random
-import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -32,6 +31,7 @@ from statistics import median
 import httpx
 
 from dom import interests, world
+from dom.agent import _objects
 from dom.home import parse_front_matter
 from dom.jev import JevClient, JevUnavailable
 from dom.judge_client import JudgeError, SpendCapReached, mask
@@ -75,7 +75,6 @@ class Row:
 
 @dataclass(frozen=True)
 class Moment:
-    group: str
     kind: str
     index: int  # the moment's message, as an index into the group's rows
 
@@ -85,7 +84,6 @@ class Outcome:
     moment: Moment
     replies: dict[str, str] = field(default_factory=dict)  # arm -> reply text
     speaks: dict[str, bool] = field(default_factory=dict)  # arm -> whether triage lets Dom speak
-    judged: dict | None = None
 
 
 # --- The set --------------------------------------------------------------------------------------------------------
@@ -123,7 +121,7 @@ def classify(rows: Sequence[Row], i: int) -> str | None:
     return None
 
 
-def pick_moments(group: str, rows: Sequence[Row], most: int, rng: random.Random) -> list[Moment]:
+def pick_moments(rows: Sequence[Row], most: int, rng: random.Random) -> list[Moment]:
     """Up to `most` moments, drawn in turn from each kind so every kind is in, in a fixed-seed random order."""
     pools: dict[str, list[int]] = {kind: [] for kind in KINDS}
     for i in range(1, len(rows)):
@@ -136,7 +134,7 @@ def pick_moments(group: str, rows: Sequence[Row], most: int, rng: random.Random)
     while len(picked) < most and any(pools.values()):
         for kind in KINDS:
             if pools[kind] and len(picked) < most:
-                picked.append(Moment(group, kind, pools[kind].pop()))
+                picked.append(Moment(kind, pools[kind].pop()))
     return picked
 
 
@@ -350,19 +348,6 @@ def verdict_schema(count: int) -> dict:
             "required": ["fit", "out_of_place", "best"], "additionalProperties": False}
 
 
-def _first_object(text: str) -> dict | None:
-    """The first JSON object in the text, wherever it starts: bare, fenced or after a sentence."""
-    decoder = json.JSONDecoder()
-    for start in (m.start() for m in re.finditer(r"\{", text)):
-        try:
-            data, _ = decoder.raw_decode(text, start)
-        except ValueError:
-            continue
-        if isinstance(data, dict):
-            return data
-    return None
-
-
 def _numbered(value) -> dict:
     """{"1": x, ...} or [x, ...] as {1: x, ...}."""
     if isinstance(value, list):
@@ -373,7 +358,7 @@ def _numbered(value) -> dict:
 def parse_verdict(text: str, count: int) -> dict | None:
     """The judge's verdict, or None when it is unusable. Structured output should always parse; the fallbacks cover a
     model that answers in prose around the JSON, a list for `fit` or numbers as strings."""
-    data = _first_object(text)
+    data = next(_objects(text), None)  # every value found from a "{" is an object
     if data is None:
         return None
     try:
@@ -479,7 +464,7 @@ async def replay(
     all_judged: list[dict] = []
     for group, rows in sorted(groups.items()):
         outcomes = []
-        for moment in pick_moments(group, rows, per_group, rng):
+        for moment in pick_moments(rows, per_group, rng):
             outcome = Outcome(moment)
             if moment.kind in ("answered", "member", "addressed"):
                 extra = interests_note(interests_sheet, rows, moment.index)

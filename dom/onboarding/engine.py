@@ -8,7 +8,7 @@ import tomllib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal
 
 import httpx
 import tomlkit
@@ -107,19 +107,6 @@ class Context:
 
     def refresh(self) -> Context:
         return replace(self, config=load_config(self.home))
-
-
-class Step(Protocol):
-    id: str
-    module: str
-    tier: Tier
-    surfaces: frozenset[Surface]
-    notices_once: tuple[Notice, ...]
-
-    def current(self, ctx: Context) -> StepState: ...
-    def fields(self, ctx: Context, values: Values | None = None) -> list[Field]: ...
-    async def test(self, ctx: Context, values: Values, *, offline: bool = False) -> TestResult: ...
-    def apply(self, ctx: Context, values: Values) -> Changes: ...
 
 
 @dataclass(frozen=True)

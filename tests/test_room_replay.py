@@ -52,11 +52,11 @@ def test_moments_are_classified_and_picked_with_a_fixed_seed(tmp_path):
     rows = groups["g1"]
     kinds = {replay.classify(rows, i) for i in range(len(rows))}
     assert kinds == {None, "answered", "member", "quiet", "addressed"}
-    first = replay.pick_moments("g1", rows, 8, random.Random(7))
-    again = replay.pick_moments("g1", rows, 8, random.Random(7))
+    first = replay.pick_moments(rows, 8, random.Random(7))
+    again = replay.pick_moments(rows, 8, random.Random(7))
     assert first == again and len(first) == 8
     assert {m.kind for m in first} == set(replay.KINDS)  # every kind is in
-    assert len(replay.pick_moments("g1", rows, 500, random.Random(7))) < 500  # never more than there are
+    assert len(replay.pick_moments(rows, 500, random.Random(7))) < 500  # never more than there are
 
 
 def test_masking_keeps_names_but_not_links_contacts_or_handles():

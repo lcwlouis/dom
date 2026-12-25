@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from dom import doctor
 from dom.config import Config
-from dom.onboarding.engine import Context, Step, Tier
+from dom.onboarding.engine import Context, SetupStep, Tier
 from dom.onboarding.steps.basics import BASICS, PERSONA, SLEEP, SPEND
 from dom.onboarding.steps.credentials import TELEGRAM
 from dom.onboarding.steps.dashboard import DASHBOARD
@@ -21,7 +21,7 @@ class Module:
     id: str
     title: str
     tier: Tier
-    steps: tuple[Step, ...] = ()
+    steps: tuple[SetupStep, ...] = ()
     check_ids: tuple[str, ...] = ()
     card_href: str = ""
     doc_anchor: str = ""

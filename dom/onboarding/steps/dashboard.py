@@ -33,10 +33,6 @@ def default_port(web: WebConfig) -> int:
     return DEFAULT_PORT if untouched else web.port
 
 
-def _default_port(ctx: Context) -> int:
-    return ctx.own_port or default_port(ctx.config.web)
-
-
 def _state(ctx: Context) -> StepState:
     web = ctx.config.web
     # A public address without Cloudflare Access (a Tailscale Serve name) reaches it too: /setup links that address.
@@ -60,7 +56,7 @@ def _fields(ctx: Context, values: Values) -> list[Field]:
     fields = [Field("mode", "Dashboard", "choice", default, choices)]
     mode = values.get("mode", default)
     if mode in ("local", "access"):
-        fields.append(Field("port", "Dashboard port", "number", str(_default_port(ctx))))
+        fields.append(Field("port", "Dashboard port", "number", str(ctx.own_port or default_port(web))))
     if mode == "access":
         fields.extend([
             Field("team", "Cloudflare Access team", default=web.access_team, required=True),

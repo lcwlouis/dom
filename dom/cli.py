@@ -19,7 +19,7 @@ from pathlib import Path
 import httpx
 from aiogram import Bot, Dispatcher
 
-from dom import doctor, habits, journal_archive, lifecycle, reflection, release, selftest, service, setup, tracer
+from dom import doctor, habits, journal_archive, lifecycle, reflection, release, selftest, service, tracer
 from dom.backup import backup, backup_before, restore
 from dom._version import VERSION
 from dom.claim import write_claim_code
@@ -28,6 +28,7 @@ from dom.onboarding import terminal as onboarding_terminal
 from dom.onboarding.engine import SetupError
 from dom.onboarding.modules import CLI_MODULES
 from dom.onboarding.steps.credentials import prepare_home
+from dom.onboarding.steps.studio import STUDIO_PATHS
 from dom.desktop import network as desktop_network
 from dom.embedding import routed_embedding_client
 from dom.home import Home, init_home
@@ -576,7 +577,7 @@ def main(argv: list[str] | None = None) -> int:
         "--lan", dest="network_address", nargs="?", const="auto", metavar="ADDRESS",
         help="with --web: serve setup over HTTPS on one private or Tailscale address of this machine, for 30 minutes",
     )
-    setup_wizard.add_argument("--studio", choices=setup.STUDIO_PATHS, help="skip the studio path question: local, cloud or apis")
+    setup_wizard.add_argument("--studio", choices=STUDIO_PATHS, help="skip the studio path question: local, cloud or apis")
     setup_wizard.add_argument("--studio-url", default="", help="the studio's address, for local or cloud")
     link_cmd = sub.add_parser("dashboard-link", help="print a one-time sign-in link for the dashboard on this machine")
     link_cmd.add_argument("home", type=Path)

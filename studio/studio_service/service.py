@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
 import secrets
-import subprocess
 import tempfile
 import time
 
@@ -58,7 +57,7 @@ class Studio:
         }
         try:
             self.reading = await self.sample(groups)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, ValueError):
             self.reading = None
         return self.reading
 
@@ -125,11 +124,11 @@ class Studio:
         if seed is None:
             seed = secrets.randbits(32)
         worker = self.workers[kind]
+        ffmpeg = [str(self.config.ffmpeg), "-nostdin", "-v", "error", "-n"]
         if kind == "stt":
             raw_audio = path / "input.bin"
             await asyncio.to_thread(raw_audio.write_bytes, payload["audio"])
             wav = path / "audio.wav"
-            ffmpeg = [str(self.config.ffmpeg), "-nostdin", "-v", "error", "-n"]
             await encode([*ffmpeg, "-i", str(raw_audio), "-t", "600", "-ar", "16000", "-ac", "1",
                           "-c:a", "pcm_s16le", str(wav)], self.encoders)
             output = path / "transcript.txt"
@@ -146,7 +145,6 @@ class Studio:
         else:
             audio = path / "voice.wav"
             await self.workers["voice"].run({"text": payload["text"], "seed": seed, "output": str(audio)})
-            ffmpeg = [str(self.config.ffmpeg), "-nostdin", "-v", "error", "-n"]
             if kind == "voice":
                 output = path / "voice.ogg"
                 await encode([*ffmpeg, "-i", str(audio), "-c:a", "libopus", "-ar", "48000",

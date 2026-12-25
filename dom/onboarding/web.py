@@ -1,6 +1,6 @@
 """The step engine as JSON, for the browser renderer.
 
-The same `Step` objects the terminal walks. A secret field is write-only: its value comes in once, in a POST body, and
+The same `SetupStep` objects the terminal walks. A secret field is write-only: its value comes in once, in a POST body, and
 no payload here ever carries a stored or typed secret back.
 """
 
@@ -17,13 +17,13 @@ from pathlib import Path
 
 from dom import doctor
 from dom.config import load_config
-from dom.onboarding.engine import Context, Field, SetupError, Step, TestResult, Values, mark_answered, safe_text
+from dom.onboarding.engine import Context, Field, SetupError, SetupStep, TestResult, Values, mark_answered, safe_text
 from dom.onboarding.modules import FIRST_RUN_STEPS, REGISTRY
 from dom.onboarding.status import ONLINE_INTERVAL
 
 # Steps whose save is live at once (a note file, the habits file, an archive): no restart needed after them.
 TAKES_EFFECT_AT_ONCE = frozenset({"soul", "basics.sleep", "backups"})
-STEPS: dict[str, Step] = {step.id: step for module in REGISTRY.values() for step in module.steps}
+STEPS: dict[str, SetupStep] = {step.id: step for module in REGISTRY.values() for step in module.steps}
 
 
 def context(home: Path, surface: str, running_pid: Callable[[Path], int | None], *, own_port: int = 0) -> Context:
@@ -39,12 +39,12 @@ def field_json(item: Field) -> dict:
     }
 
 
-def step_json(ctx: Context, step: Step, values: Values | None = None) -> dict:
+def step_json(ctx: Context, step: SetupStep, values: Values | None = None) -> dict:
     state = step.current(ctx)
     module = REGISTRY[step.module]
     available = ctx.surface in step.surfaces
     return {
-        "id": step.id, "module": step.module, "title": getattr(step, "title", step.id), "tier": step.tier,
+        "id": step.id, "module": step.module, "title": step.title, "tier": step.tier,
         "available": available,
         # Where the step can't run, the owner is told what to run on the host instead.
         "command": "" if available else module.command,
@@ -85,8 +85,8 @@ class ProbeLimit:
     def clear(self) -> None:
         self._last.clear()
 
-    async def test(self, ctx: Context, step: Step, values: Values, *, offline: bool) -> TestResult:
-        if offline or getattr(step, "probe", None) is None:
+    async def test(self, ctx: Context, step: SetupStep, values: Values, *, offline: bool) -> TestResult:
+        if offline or step.probe is None:
             return await step.test(ctx, values, offline=offline)
         key = (str(ctx.home), step.id)
         inputs = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
@@ -100,7 +100,7 @@ class ProbeLimit:
             self._last[key] = (self._clock(), inputs, result)
             return result
 
-    def saved(self, ctx: Context, step: Step) -> None:
+    def saved(self, ctx: Context, step: SetupStep) -> None:
         """A save changed what the step would say: its answer isn't reused, and the interval keeps running."""
         key = (str(ctx.home), step.id)
         if hit := self._last.get(key):
@@ -110,7 +110,7 @@ class ProbeLimit:
 PROBES = ProbeLimit()
 
 
-def _step(step_id: object) -> Step:
+def _step(step_id: object) -> SetupStep:
     step = STEPS.get(step_id) if isinstance(step_id, str) else None
     if step is None:
         raise SetupError("Unknown setup step.")
@@ -175,7 +175,7 @@ async def run_apply(
 def missing_required(ctx: Context) -> list[str]:
     """Titles of the required steps that are not set up, for the Start step to list."""
     return [
-        getattr(step, "title", step.id) for module in REGISTRY.values() if module.tier == "required"
+        step.title for module in REGISTRY.values() if module.tier == "required"
         for step in module.steps if not step.current(ctx).configured
     ]
 

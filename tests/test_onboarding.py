@@ -17,7 +17,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from dom import cli, doctor, setup
+from dom import cli, doctor
 from dom.claim import try_claim, write_claim_code
 from dom.config import WorldConfig, _read_dotenv, load_config, save_owner
 from dom.home import init_home

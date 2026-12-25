@@ -59,7 +59,6 @@ def _backup_key(
 PNG = b"\x89PNG\r\n\x1a\n"
 MAX_PORTRAIT_BYTES = 4 * 1024 * 1024
 MAX_AUDIO_BYTES = 3 * 1024 * 1024
-# Cloud avatars use an approved portrait and Dom's voice track.
 VIDEO_POLL_SECONDS = 5
 VIDEO_NOTE_SIDE = 640  # Telegram's round video notes are square, at most 640 px
 VIDEO_NOTE_SECONDS = 59  # Telegram's limit is 60 s

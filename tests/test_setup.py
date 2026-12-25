@@ -1,13 +1,15 @@
 """`dom setup`: where the studio runs (same machine, rented cloud GPU, or external APIs only)."""
 
 import stat
-import tomllib
 
 import pytest
 
-from dom import cli, setup
+from dom import cli
 from dom.config import load_config
 from dom.home import init_home
+from dom.onboarding import terminal
+from dom.onboarding.notices import ZDR_RECOMMENDATION
+from dom.onboarding.steps.studio import _apply_studio_path
 
 TOKEN = "studio-token-value-0001"
 
@@ -19,18 +21,28 @@ def home(tmp_path):
     return root
 
 
-def toml(home):
-    return tomllib.loads((home / "config.toml").read_text())
+def apply(home, path, **kwargs):
+    return _apply_studio_path(home, path, **kwargs)[1]
 
 
-def run(home, answers, **kw):
-    said, asked = [], iter(answers)
-    code = setup.run_setup(home, ask=lambda _: next(asked), ask_secret=lambda _: next(asked), say=said.append, **kw)
+def wizard(home, answers):
+    """The live `dom setup <home> studio` flow; running out of answers ends it like Ctrl-D."""
+    said, left = [], iter(answers)
+
+    def ask(_):
+        for answer in left:
+            return answer
+        raise EOFError
+
+    code = terminal.run_setup(
+        home, module="studio", offline=True, new_claim_code=False, studio_path=None, studio_url="",
+        running_pid=lambda _: None, run_bot=None, ask=ask, ask_secret=ask, say=said.append, tty=True,
+    )
     return code, "\n".join(said)
 
 
 def test_local_path_points_at_this_machine_and_keeps_the_token_in_env(home):
-    todo = setup.apply_studio_path(home, "local", token=TOKEN)
+    todo = apply(home, "local", token=TOKEN)
     studio = load_config(home).studio
     assert studio.enabled and studio.base_url == "http://127.0.0.1:8080" and todo == []
     assert (home / ".env").read_text().endswith(f"STUDIO_TOKEN={TOKEN}\n")
@@ -41,7 +53,7 @@ def test_local_path_points_at_this_machine_and_keeps_the_token_in_env(home):
 
 
 def test_local_path_without_a_token_says_where_to_put_it(home):
-    todo = setup.apply_studio_path(home, "local", base_url="http://localhost:9000")
+    todo = apply(home, "local", base_url="http://localhost:9000")
     assert load_config(home).studio.base_url == "http://localhost:9000"
     assert todo == ["Put the studio's token in .env as STUDIO_TOKEN, then restart Dom."]
     assert not (home / ".env").exists()
@@ -51,16 +63,16 @@ def test_cloud_path_needs_a_remote_address_and_a_token(home):
     before = (home / "config.toml").read_text()
     for kwargs in ({}, {"base_url": "http://gpu.example.test:8080"}, {"token": TOKEN}):
         with pytest.raises(ValueError, match="address and its token"):
-            setup.apply_studio_path(home, "cloud", **kwargs)
+            apply(home, "cloud", **kwargs)
     assert (home / "config.toml").read_text() == before
-    setup.apply_studio_path(home, "cloud", base_url="http://gpu.example.test:8080", token=TOKEN)
+    apply(home, "cloud", base_url="http://gpu.example.test:8080", token=TOKEN)
     studio = load_config(home).studio
     assert studio.enabled and studio.base_url == "http://gpu.example.test:8080"
     assert stat.S_IMODE((home / ".env").stat().st_mode) == 0o600 and TOKEN in (home / ".env").read_text()
 
 
 def test_apis_only_path_turns_the_studio_off_and_sets_cloud_backups(home):
-    todo = setup.apply_studio_path(home, "apis")
+    todo = apply(home, "apis")
     config = load_config(home)
     studio = config.studio
     assert not studio.enabled and studio.base_url == "" and studio.voice and studio.images
@@ -76,7 +88,7 @@ def test_apis_path_keeps_backups_the_owner_already_chose(home):
         (home / "config.toml").read_text()
         + '\n[[studio.voice_fallbacks]]\nprovider = "openrouter_tts"\nmodel = "my/voice-model"\napi_key_env = "MY_MEDIA_KEY"\n'
     )
-    setup.apply_studio_path(home, "apis")
+    apply(home, "apis")
     studio = load_config(home).studio
     assert [b.model for b in studio.voice_fallbacks] == ["my/voice-model"]
     assert [b.model for b in studio.image_fallbacks] == ["google/gemini-2.5-flash-image"]
@@ -85,38 +97,11 @@ def test_apis_path_keeps_backups_the_owner_already_chose(home):
 def test_a_bad_address_changes_nothing(home):
     before = (home / "config.toml").read_text()
     with pytest.raises(ValueError):
-        setup.apply_studio_path(home, "local", base_url="studio.example.test/v1", token=TOKEN)
+        apply(home, "local", base_url="studio.example.test/v1", token=TOKEN)
     assert (home / "config.toml").read_text() == before and not (home / ".env").exists()
     with pytest.raises(ValueError):
-        setup.apply_studio_path(home, "local", base_url="http://localhost:9000", token="two words")
+        apply(home, "local", base_url="http://localhost:9000", token="two words")
     assert (home / "config.toml").read_text() == before and not (home / ".env").exists()
-
-
-def test_the_wizard_shows_the_zdr_recommendation_once_as_text_and_asks_where_the_studio_runs(home):
-    code, said = run(home, ["2", "http://gpu.example.test:8080", TOKEN])
-    assert code == 0
-    assert said.count(setup.ZDR_RECOMMENDATION) == 1
-    assert "warning" not in said.lower()
-    assert "On this machine" in said and "rented cloud GPU" in said and "external APIs only" in said
-    assert setup.STUDIO_NOTE_TAILSCALE in said and "Tailscale" in said
-    assert load_config(home).studio.base_url == "http://gpu.example.test:8080" and TOKEN not in said
-
-
-@pytest.mark.parametrize(("answer", "enabled"), [("1", True), ("3", False), ("", False)])
-def test_the_wizard_offers_three_paths_and_defaults_to_external_apis(home, answer, enabled):
-    answers = [answer, "", ""] if answer == "1" else [answer]
-    code, said = run(home, answers)
-    assert code == 0 and load_config(home).studio.enabled is enabled
-    if answer == "1":
-        assert load_config(home).studio.base_url == "http://127.0.0.1:8080"
-        assert "Next: Put the studio's token in .env" in said
-
-
-def test_the_wizard_refuses_a_choice_it_does_not_offer_and_reports_a_failed_write(home):
-    code, said = run(home, ["9"])
-    assert code == 1 and "Choose 1, 2 or 3" in said and not toml(home)["studio"]["enabled"]
-    code, said = run(home, ["2", "http://gpu.example.test:8080", ""])
-    assert code == 1 and "address and its token" in said
 
 
 def test_the_cli_takes_flags_and_skips_the_questions(home, monkeypatch, capsys):
@@ -124,26 +109,26 @@ def test_the_cli_takes_flags_and_skips_the_questions(home, monkeypatch, capsys):
     monkeypatch.setattr("getpass.getpass", lambda _="": "")
     assert cli.main(["setup", str(home), "--studio", "apis"]) == 0
     assert not load_config(home).studio.enabled and load_config(home).studio.voice_fallbacks
-    assert capsys.readouterr().out.count(setup.ZDR_RECOMMENDATION) == 1
+    assert capsys.readouterr().out.count(ZDR_RECOMMENDATION) == 1
     assert cli.main(["setup", str(home), "--studio", "local", "--studio-url", "http://localhost:9000"]) == 0
     assert load_config(home).studio.base_url == "http://localhost:9000"
 
 
 def test_the_wizard_asks_before_replacing_studio_settings_and_keeps_them_when_declined(home):
     # Review of #84: setup rewrote an existing studio configuration without asking.
-    assert run(home, ["2", "http://gpu.example.test:8080", TOKEN])[0] == 0
+    apply(home, "cloud", base_url="http://gpu.example.test:8080", token=TOKEN)
     before = (home / "config.toml").read_text()
-    code, said = run(home, ["3", "n"])
-    assert code == 0 and "Left the studio settings as they were." in said
+    code, said = wizard(home, ["3", "", "n"])  # external APIs, no media key, don't apply
+    assert code == 0 and TOKEN not in said
     assert (home / "config.toml").read_text() == before
-    code, _ = run(home, ["3", "y"])
+    code, _ = wizard(home, ["3", "", "y"])
     assert code == 0 and load_config(home).studio.enabled is False
 
 
-def test_run_setup_delegates_through_studio_step_validation(home):
+def test_the_wizard_refuses_a_bot_token_as_the_studio_token(home):
     bot_token = str(int("1234" + "5678")) + ":" + "AB" * 18
-    code, said = run(home, ["2", "http://gpu.example.test:8080", bot_token])
-    assert code == 1
+    code, said = wizard(home, ["2", "http://gpu.example.test:8080", bot_token])
+    assert code != 0
     assert "bot token" in said
     assert bot_token not in said
     assert not (home / ".env").exists()
