@@ -427,6 +427,32 @@ async def test_an_upload_file_that_will_not_go_keeps_its_row_to_try_again(make_a
     assert not stuck.exists() and await app.store.plugin_upload_ids() == set()
 
 
+async def test_a_stuck_expired_upload_holds_up_neither_the_others_nor_the_orphans(make_app):
+    app = make_app()
+    await app.store.stage_plugins([("tally", "0" * 64, "{}")])
+    stuck = await kept_from_before(app, "stuck", age=PAST + timedelta(days=1))  # the oldest: tried first
+    healthy = await kept_from_before(app, "healthy", age=PAST)
+    fresh = await kept_from_before(app, "fresh")
+    stuck.unlink()
+    stuck.mkdir()  # unlinking a folder raises OSError
+    old_orphan, new_orphan = healthy.with_name("old.png"), healthy.with_name("new.png")
+    old_orphan.write_bytes(b"x")
+    new_orphan.write_bytes(b"x")
+    old = time.time() - uploads.ORPHAN_SECONDS - 60
+    os.utime(old_orphan, (old, old))
+
+    with pytest.raises(OSError):
+        await uploads.sweep(app)
+    assert await app.store.plugin_upload_ids() == {"stuck", "fresh"}
+    assert stored(app) == ["fresh.png", "new.png"] and stuck.is_dir()
+
+    stuck.rmdir()
+    stuck.write_bytes(b"data")
+    await uploads.sweep(app)
+    assert await app.store.plugin_upload_ids() == {"fresh"}
+    assert stored(app) == ["fresh.png", "new.png"]
+
+
 BROWSER_PROBE = """
 import json, sys, tempfile
 from dom.desktop import check_helper as h

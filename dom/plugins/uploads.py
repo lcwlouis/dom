@@ -44,7 +44,7 @@ def unlink(root: Path, rows: list) -> None:
 async def expire(app) -> None:
     """Delete every upload older than KEEP_DAYS."""
     before = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).isoformat()
-    await app.store.delete_plugin_uploads(before=before)
+    await app.store.expire_plugin_uploads(before)
 
 
 async def wipe(app, plugin: str) -> None:
@@ -101,11 +101,17 @@ def _orphans(root: Path, kept: set[str], before: float) -> None:
 
 async def sweep(app) -> None:
     """Expire old uploads, and delete any file with no row (its plugin deleted, its chat forgotten) and any staging
-    file an old write abandoned."""
-    await expire(app)
+    file an old write abandoned. An upload that won't expire doesn't stop the rest, but the sweep still fails."""
+    failed = None
+    try:
+        await expire(app)
+    except (OSError, ValueError) as error:  # its file or recorded name; never a database error or a cancel
+        failed = error
     before = time.time() - ORPHAN_SECONDS
     kept = await app.store.plugin_upload_ids()
     await asyncio.to_thread(_orphans, app.home.root, kept, before)
+    if failed:
+        raise failed
 
 
 SWEEP_SECONDS = 3600

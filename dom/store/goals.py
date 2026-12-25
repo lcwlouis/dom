@@ -669,19 +669,34 @@ class GoalsMixin:
             "WHERE s.revoked_at IS NULL AND julianday(s.expires_at) > julianday(?) ORDER BY s.created_at DESC",
             (at,))])
 
-    async def delete_plugin_uploads(self, *, plugin: str | None = None, before: str | None = None) -> None:
-        """Delete every upload of a plugin, or every upload made before `before`, rows and files together: a file that
-        won't go keeps every row, to be tried again."""
-        where, value = (("plugin = ?", plugin) if plugin is not None
-                        else ("julianday(created_at) < julianday(?)", before))
-        assert value is not None
-
+    async def delete_plugin_uploads(self, *, plugin: str) -> None:
+        """Delete every upload of a plugin, rows and files together: a file that won't go keeps every row, to be tried
+        again."""
         def delete() -> None:
             with self._tx() as conn:
-                rows = conn.execute(f"DELETE FROM plugin_uploads WHERE {where} RETURNING *", (value,)).fetchall()
+                rows = conn.execute("DELETE FROM plugin_uploads WHERE plugin = ? RETURNING *", (plugin,)).fetchall()
                 uploads.unlink(self.home, rows)  # last: raising rolls the rows back
 
         await self._run(delete)
+
+    async def expire_plugin_uploads(self, before: str) -> None:
+        """Delete each upload made before `before`, its file then its row. One whose file won't go keeps its row and
+        holds up no other; the first such error is raised once the rest are committed."""
+        def expire() -> Exception | None:
+            failed = None
+            with self._tx() as conn:
+                for row in conn.execute("SELECT * FROM plugin_uploads WHERE julianday(created_at) < julianday(?) "
+                                        "ORDER BY created_at, id", (before,)).fetchall():
+                    try:
+                        uploads.unlink(self.home, [row])
+                    except (OSError, ValueError) as error:
+                        failed = failed or error
+                    else:
+                        conn.execute("DELETE FROM plugin_uploads WHERE id = ?", (row["id"],))
+            return failed
+
+        if error := await self._run(expire):
+            raise error
 
     async def plugin_upload_ids(self) -> set[str]:
         return await self._run(lambda: {row[0] for row in self._conn.execute("SELECT id FROM plugin_uploads")})
