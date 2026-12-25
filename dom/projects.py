@@ -1624,16 +1624,16 @@ SANDBOX_LINE = "sandbox: "  # the marker's line naming the sandbox that caused t
 _SANDBOX = re.compile(r"[a-z0-9][a-z0-9.-]{0,127}")
 
 
-def hold(home: Path, container: str, why: str, sandbox: str | None = None) -> bool:
+def hold(home: Path, container: str, why: str, sandbox: str | None = None, *,
+         also: str | None = None) -> bool:
     """Mark a staging folder held when a sandbox may still be using its project and quarantine failed.
-    The marker records the sandbox name. The subscription sandbox sweep releases holds for its own sandboxes
-    when it verifies they are gone. Nothing clears or builds in that folder until then, or until
-    the owner deletes the marker. Whether it was written. ProjectError for a container name `stage` would refuse;
-    otherwise never raises."""
+    Record every sandbox that may be using the project. The subscription sweep releases a marker only when
+    it can account for all its sandboxes. Return whether the marker was written."""
     _check_container(container)
     text = why.strip().replace("\n", " ") + "\n"
-    if sandbox is not None and _SANDBOX.fullmatch(sandbox):
-        text += f"{SANDBOX_LINE}{sandbox}\n"
+    for name in (sandbox, also):
+        if name is not None and _SANDBOX.fullmatch(name):
+            text += f"{SANDBOX_LINE}{name}\n"
     try:
         root = os.open(ensure_projects(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -1661,7 +1661,7 @@ def _marker(folder: int, name: str) -> list[str]:
 
 
 def _held_folder(home: Path, directory: str) -> int:
-    """A descriptor for a hold directory, with no link followed on the way. OSError if it cannot be opened."""
+    """A descriptor for a hold directory, opened without following links."""
     root = os.open(projects_dir(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         return os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
@@ -1669,10 +1669,10 @@ def _held_folder(home: Path, directory: str) -> int:
         os.close(root)
 
 
-def held(home: Path, container: str) -> str | None:
-    """Why a container's staging folder is held, or None. Anything at the marker's place counts, unreadable or not.
-    ProjectError for a container name `stage` would refuse."""
+def hold_markers(home: Path, container: str) -> list[tuple[str, str]]:
+    """Return the path relative to home and reason for each hold, including legacy markers."""
     _check_container(container)
+    markers = []
     for directory in _HOLD_FOLDERS:
         try:
             folder = _held_folder(home, directory)
@@ -1683,18 +1683,26 @@ def held(home: Path, container: str) -> str | None:
         except FileNotFoundError:
             continue
         except OSError:
-            return "it was marked held"
-        return (lines[0].strip() if lines else "") or "it was marked held"
-    return None
+            lines = []
+        reason = (lines[0].strip() if lines else "") or "it was marked held"
+        markers.append((f"projects/{directory}/{container}", reason))
+    return markers
 
 
-def release(home: Path, listed: Collection[str], family: str) -> tuple[list[str], list[tuple[str, str | None]]]:
-    """Release subscription holds in either marker directory after a sweep confirms the sandbox is gone.
-    Unnamed holds wait until the entire family is gone. Other container families keep their markers.
-    Only report a staging folder as released once neither directory holds it."""
+def held(home: Path, container: str) -> str | None:
+    """Why a container's staging folder is held, or None."""
+    markers = hold_markers(home, container)
+    return markers[0][1] if markers else None
+
+
+def release(home: Path, listed: Collection[str] | None, family: str) -> tuple[list[str], list[tuple[str, str | None]]]:
+    """Release subscription holds in either marker directory and report outstanding holds.
+    An unavailable listing, an unreadable marker or an unaccounted container cannot release a hold.
+    Unnamed legacy holds wait for the whole family to be gone.
+    """
     cleared: set[str] = set()
     kept: set[tuple[str, str | None]] = set()
-    present = set(listed)
+    present = set(listed or ())
     any_build = any(name.startswith(family) for name in present)
     for directory in _HOLD_FOLDERS:
         try:
@@ -1707,20 +1715,26 @@ def release(home: Path, listed: Collection[str], family: str) -> tuple[list[str]
                     continue
                 try:
                     lines = _marker(folder, name)
+                except FileNotFoundError:
+                    continue
                 except OSError:
-                    lines = []
-                sandbox = next((line[len(SANDBOX_LINE):].strip() for line in lines[1:]
-                                if line.startswith(SANDBOX_LINE)), None)
-                if sandbox is not None and not sandbox.startswith(family):
-                    continue  # This sweep cannot verify other kinds of containers.
-                if (sandbox in present) if sandbox is not None else any_build:
-                    kept.add((name, sandbox))
+                    kept.add((name, None))
+                    continue
+                sandboxes = [line[len(SANDBOX_LINE):].strip() for line in lines[1:]
+                             if line.startswith(SANDBOX_LINE)]
+                waiting = [sandbox for sandbox in sandboxes if
+                           listed is None or not sandbox.startswith(family) or sandbox in present]
+                if waiting:
+                    kept.update((name, sandbox) for sandbox in waiting)
+                    continue
+                if not sandboxes and (listed is None or any_build):
+                    kept.add((name, None))
                     continue
                 try:
                     os.unlink(name, dir_fd=folder)
                 except OSError as error:
                     log.warning("the hold on the %s staging folder could not be cleared (%s)", name, type(error).__name__)
-                    kept.add((name, sandbox))
+                    kept.update((name, sandbox) for sandbox in sandboxes or [None])
                     continue
                 cleared.add(name)
         except OSError as error:

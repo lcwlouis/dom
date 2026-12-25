@@ -152,6 +152,7 @@ class Build:
     served: tuple[int, str] | None = None  # the app serve started: its process id and the folder it runs in
     returned: bool = False  # the project return or quarantine has been started
     reap_failed: bool = False  # removal failed and the desktop's project processes could not be cleared
+    reap_baseline: dict[str, str] = field(default_factory=dict)  # unreadable process identities observed before checkout
     # The container's internet for the build (dom.desktop.offline): what the check inside it found once cut, whether
     # it was still cut at the end ("held"), and whether the container was removed afterwards ("removed").
     offline: dict = field(default_factory=dict)

@@ -302,7 +302,7 @@ async def test_a_build_runs_cut_off_and_its_container_is_removed_after(make_app)
     assert row["outcome"] == "done", receipt
     assert box.network[:2] == ["cut", "check"] and box.network[-2:] == ["check", "stop"]
     assert seen and set(seen) == {"cut"} and box.stops == 1 and box.net == "open"
-    assert box.exec_runs == 0  # removed, so nothing was left to reap
+    assert box.exec_runs == 1  # pre-build process snapshot only
     assert receipt["offline"] == {"cut": True, **CUT_OFF, "held": True, "removed": True}
     lines = projects.receipt_lines(receipt)
     assert any(line.startswith("Internet: cut for the build") for line in lines)
@@ -364,7 +364,7 @@ async def test_a_container_that_cannot_be_removed_stays_cut_and_is_reported(make
 
     row, receipt, box, app = await run_fixture(make_app, "fix-the-bug", setup)
     assert receipt["offline"]["removed"] is False and box.net == "cut"  # never put back
-    assert box.exec_runs == 1  # what still touched /projects was reaped before the project moved out
+    assert box.exec_runs == 2  # pre-build snapshot, then reap before moving the project out
     assert any("could not remove the default desktop container" in event["text"] for event in await events(app))
     assert "Dom starts no new tasks in it" in str(app.bot.calls)
     assert any("could not be removed after the build" in line for line in projects.receipt_lines(receipt))

@@ -816,7 +816,7 @@ def test_reap_finds_every_process_that_touches_the_projects_folder(tmp_path):
     process(12, maps="7f0-7f1 rw-s 0 08:01 9 /projects/owner/x/data.bin\n")  # a shared writable map
     process(13, cwd="/tmp", fds=["/projectsx/other"])  # not inside: a prefix is not a folder
     answer = build_helper.reap({"mount": "/projects", "proc": str(proc), "dry": True})
-    assert answer == {"verified": True, "killed": [], "left": [10, 11, 12]}
+    assert answer == {"verified": True, "killed": [], "left": [10, 11, 12], "unreadable": {}}
     assert build_helper.reap({"mount": "/projects", "proc": str(tmp_path / "none")})["verified"] is False
 
 

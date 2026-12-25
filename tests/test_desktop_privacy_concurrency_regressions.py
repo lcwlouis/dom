@@ -7,21 +7,23 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
 import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from dom import projects
 from dom.config import DesktopConfig, DesktopHost
-from dom.desktop import build as building, build_helper, check_helper
+from dom.desktop import build as building, build_helper, check_helper, subscription
 from dom.desktop.client import SandboxClient, SandboxError
 from dom.desktop.fleet import DesktopFleet
 from dom.desktop.sandbox import container_name
-from dom.desktop.worker import DesktopWorker, Run, clear_staging
+from dom.desktop.worker import DesktopWorker, Run, clear_staging, sweep_sandboxes
 from dom.web.desktop import resume_handoff
 from test_credentials_and_permissions import FakeVncSocket
 from test_desktop_worker import Sandbox, call, wait_task, worker_for
@@ -704,3 +706,155 @@ main().catch((err) => { console.error(err); process.exit(1); });
     done = subprocess.run([node, "-e", harness, str(viewer_path), action], capture_output=True, text=True, timeout=15)
     assert done.returncode == 0, f"desktop-viewer.js harness failed:\nstdout={done.stdout}\nstderr={done.stderr}"
     assert "PASS" in done.stdout
+
+
+@pytest.mark.parametrize("failure", ["typing", "tab-check", "submit", "post-submit-check", "post-submit-clear"])
+async def test_b017_failed_clear_warns_owner_and_model_outside_focus_loss(make_app, monkeypatch, failure):
+    app = make_app()
+    worker = await worker_for(app, INVALID)
+    password = "CANARY_B017_OTHER_PATH"
+    login = await app.desktop_permissions.save_login(site="app.example.org", username="", password=password)
+    await app.desktop_permissions.set_site_rule("app.example.org", "fill_login", "allow")
+    run = Run(1, OWNER, "t", "p", "b", frozenset(), 5, 1e12, step=None, tool=None)
+    url = "https://app.example.org/login"
+    field = {"href": url, "hasFocus": True, "topLevel": True, "fieldOk": True, "sameTarget": True}
+    events = []
+    write_event = app.store.record_owner_event
+
+    async def record_event(text):
+        await write_event(text)
+        events.append(text)
+
+    monkeypatch.setattr(app.store, "record_owner_event", record_event)
+
+    class Browser:
+        reads = 0
+
+        async def current_url(self):
+            self.reads += 1
+            if failure == "tab-check" and self.reads == 3:
+                return "https://elsewhere.example.org/"
+            return url
+
+        async def focus_login_field(self, *_):
+            return True
+
+        async def verify_login_field(self, *_, **__):
+            return field
+
+        async def check_login_target_after_typing(self):
+            return field
+
+        async def focus_stamped_login_target(self):
+            return True
+
+        async def password_field_has_value(self):
+            if failure == "post-submit-check":
+                raise SandboxError("could not check password field")
+            return True
+
+    async def send_keys(client, text, *, clear, submit):
+        if failure == "typing" or (submit and failure == "submit") or (clear and not text):
+            raise SandboxError("VNC disconnected")
+
+    monkeypatch.setattr("dom.desktop.worker.vnc_type_text", send_keys)
+    result = await worker._fill_saved_login(run, Browser(), {"login_id": login["id"]})
+
+    dm = " ".join(str(call) for call in app.bot.of("send", OWNER))
+    for message in (result, dm, " ".join(events)):
+        assert "Typed input may still be on the page" in message
+        assert password not in message
+    if failure == "tab-check":
+        assert "active browser tab is no longer" in result
+
+
+async def stage_return_project(make_app):
+    app = make_app()
+    worker = await worker_for(app, INVALID)
+    name = "held-project"
+    spec = projects.build_spec({"project": name, "why": "Test", "test_command": "true"})
+    projects.prepare(app.home.root, spec)
+    staged = projects.check_out(app.home.root, "default", "owner", name)
+    task_id = await app.store.enqueue_desktop_task(OWNER, "Build", "default", build=spec)
+    await app.store.update_desktop_task(task_id, OWNER, ("queued",), "running")
+    build = building.Build("owner", name, "build_test", projects.Manifest(name, "Test", "true"), "d1",
+                           container="default", home=app.home.root)
+
+    async def failed_stop():
+        raise SandboxError("could not remove container")
+
+    worker.sandbox.stop = failed_stop
+    return app, worker, task_id, build, staged
+
+
+async def test_e003_dual_container_failure_keeps_staging_held(make_app, monkeypatch):
+    app, worker, task_id, build, staged = await stage_return_project(make_app)
+    build.sandbox["removed"] = False
+    monkeypatch.setattr(projects, "quarantine", lambda *args: False)
+    await worker._return_build(worker.sandbox, task_id, build)
+
+    agent = subscription.sandbox_name(app.home.root, build.ref)
+    _, kept = projects.release(app.home.root, [agent], "dom-build-")
+    assert set(kept) == {("default", agent), ("default", container_name("default"))}
+    released, kept = projects.release(app.home.root, [], "dom-build-")
+    assert released == []
+    assert kept == [("default", container_name("default"))]
+    await clear_staging(app, "default")
+    assert staged.is_dir()
+
+
+def test_e003_unreadable_process_requires_matching_baseline_identity(tmp_path, monkeypatch):
+    proc = tmp_path / "proc"
+    process = proc / "10"
+    fds = process / "fd"
+    fds.mkdir(parents=True)
+    (process / "cwd").symlink_to("/tmp")
+    listdir = os.listdir
+
+    def inspect_fds(path):
+        if path == str(fds):
+            raise PermissionError("desktop user cannot inspect the descriptors")
+        return listdir(path)
+
+    monkeypatch.setattr(build_helper.os, "listdir", inspect_fds)
+    # Field 22 is the kernel start time, which distinguishes a new process reusing a PID.
+    (process / "stat").write_text("10 (root service) S " + "0 " * 18 + "101")
+    request = {"mount": "/projects", "proc": str(proc), "dry": True}
+
+    assert build_helper.reap(request)["verified"] is False
+    baseline = build_helper.reap({**request, "snapshot": True})["unreadable"]
+    assert baseline == {"10": "101"}
+    assert build_helper.reap({**request, "baseline": baseline})["verified"] is True
+    (process / "stat").write_text("10 (other process) S " + "0 " * 18 + "202")
+    answer = build_helper.reap({**request, "baseline": baseline})
+    assert answer["verified"] is False and answer["unreadable"] == {"10": "202"}
+
+
+async def test_e003_restart_protects_staging_when_desktop_stop_fails(make_app, monkeypatch):
+    app, worker, _, _, staged = await stage_return_project(make_app)
+
+    async def sweep(*args):
+        return SimpleNamespace(problem=None, names=[])
+
+    monkeypatch.setattr("dom.desktop.worker.subscription.sweep", sweep)
+    await worker.recover()
+    await app.sandbox_sweep
+
+    assert staged.is_dir()
+    assert worker._held() is not None
+
+
+async def test_e003_reports_legacy_marker_and_desktop_hold_at_startup(make_app, monkeypatch):
+    app = make_app()
+    worker = await worker_for(app, INVALID)
+    legacy = projects.ensure_projects(app.home.root) / "held"
+    legacy.mkdir(exist_ok=True)
+    (legacy / "default").write_text(f"desktop failed\nsandbox: {container_name('default')}\n")
+
+    async def sweep(*args):
+        return SimpleNamespace(problem=None, names=[])
+
+    monkeypatch.setattr("dom.desktop.worker.subscription.sweep", sweep)
+    assert "projects/held/default" in worker._held()
+    notice = await sweep_sandboxes(app)
+    assert notice and "projects/held/default" in notice and container_name("default") in notice

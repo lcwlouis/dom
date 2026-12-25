@@ -368,30 +368,43 @@ def close(req):
 
 
 def _touches(pid, mount, proc):
-    """Whether a process has its cwd, root, executable, an open file or a mapped file in `mount`. None when its
-    /proc entry cannot be read (another user's process, or gone)."""
+    """Whether a process holds the mount. None when its proc entries could not be inspected."""
     def inside_mount(path):
         return path == mount or path.startswith(mount + "/")
 
     base = os.path.join(proc, pid)
     try:
-        links = [os.readlink(os.path.join(base, name)) for name in ("cwd", "root", "exe") if os.path.lexists(os.path.join(base, name))]
-        for fd in os.listdir(os.path.join(base, "fd")):
+        for name in ("cwd", "root", "exe"):
             try:
-                links.append(os.readlink(os.path.join(base, "fd", fd)))
-            except OSError:
+                if inside_mount(os.readlink(os.path.join(base, name))):
+                    return True
+            except FileNotFoundError:  # a kernel thread or an exiting process can have no link
                 continue
-    except PermissionError:
-        return None
-    except OSError:
-        return None
-    if any(inside_mount(link) for link in links):
-        return True
-    try:
-        with open(os.path.join(base, "maps")) as handle:
-            return any(inside_mount(line.split(None, 5)[5].strip()) for line in handle if len(line.split(None, 5)) == 6)
-    except OSError:
+        fds = os.path.join(base, "fd")
+        for name in os.listdir(fds):
+            try:
+                if inside_mount(os.readlink(os.path.join(fds, name))):
+                    return True
+            except FileNotFoundError:  # descriptor closed since the listing
+                continue
+        with open(os.path.join(base, "maps"), encoding="utf-8", errors="surrogateescape") as handle:
+            for line in handle:
+                fields = line.split(None, 5)
+                if len(fields) == 6 and inside_mount(fields[5].strip()):
+                    return True
         return False
+    except OSError:
+        return None
+
+
+def _process_start(pid, proc):
+    """The kernel start ticks distinguish a pre-build process from a reused PID."""
+    try:
+        with open(os.path.join(proc, pid, "stat")) as handle:
+            started = handle.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+    return started if started.isdecimal() else None
 
 
 def _ancestors():
@@ -407,36 +420,49 @@ def _ancestors():
 
 
 def reap(req):
-    """Kill every process that still touches the projects folder (cwd, root, executable, open or mapped files), so
-    nothing the build left running can reach the project once it is moved out. `verified` is false when /proc cannot
-    say (then the host stops the container instead). `dry` only lists them."""
+    """Find and kill processes holding the mount. Report inspection gaps for processes added since the snapshot."""
     mount, proc = req["mount"].rstrip("/"), req.get("proc") or "/proc"
     if not os.path.isdir(proc):
-        return {"verified": False, "killed": [], "left": []}
+        return {"verified": False, "killed": [], "left": [], "unreadable": {}}
     spared = _ancestors() if proc == "/proc" else set()
+    baseline = req.get("baseline") or {}
 
     def scan():
-        return [int(name) for name in os.listdir(proc)
-                if name.isdigit() and int(name) not in spared and _touches(name, mount, proc)]
-
-    found = scan()
-    if req.get("dry"):
-        return {"verified": True, "killed": [], "left": sorted(found)}
-    killed = set()
-    for _ in range(3):
-        if not found:
-            break
-        for pid in found:
-            try:
-                os.kill(pid, signal.SIGKILL)
-                killed.add(pid)
-            except (ProcessLookupError, PermissionError):
+        found, unreadable = set(), {}
+        for pid in os.listdir(proc):
+            if not pid.isdecimal() or int(pid) in spared:
                 continue
-        time.sleep(0.2)
-        found = scan()
-    return {"verified": True, "killed": sorted(killed), "left": sorted(found)}
+            touches = _touches(pid, mount, proc)
+            if touches is True:
+                found.add(int(pid))
+            elif touches is None:
+                try:
+                    os.stat(os.path.join(proc, pid))
+                except (FileNotFoundError, ProcessLookupError):
+                    continue  # it exited during the scan
+                except OSError:
+                    unreadable[pid] = None
+                    continue
+                started = _process_start(pid, proc)
+                if started is None or started != baseline.get(pid):
+                    unreadable[pid] = started
+        return found, unreadable
 
-
+    found, unreadable = scan()
+    killed = set()
+    if not req.get("dry") and not req.get("snapshot"):
+        for _ in range(3):
+            if not found:
+                break
+            for pid in found:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                    killed.add(pid)
+                except (ProcessLookupError, PermissionError):
+                    continue
+            time.sleep(0.2)
+            found, unreadable = scan()
+    return {"verified": not unreadable, "killed": sorted(killed), "left": sorted(found), "unreadable": unreadable}
 
 
 def run_git(req):
