@@ -225,7 +225,7 @@ async def test_the_sweep_removes_only_what_an_interrupted_old_write_left_behind(
     os.utime(live, (old, old))
     left = [put(chat / f".{token}.{ext}.0123abcd") for ext in ("jpg", "png", "webp", "pdf")]
     staged = f".{token}.png.deadbeef"
-    safe = [live, put(chat / f".{token}.png.00000000", at=time.time() - uploads.ORPHAN_SECONDS + 60)]
+    safe = [live, put(chat / f".{token}.png.a1b2c3d4", at=time.time() - uploads.ORPHAN_SECONDS + 60)]
     safe += [put(chat / name) for name in (
         ".DS_Store", f".{token}.png", f".{token[1:]}.png.deadbeef", f".x{token}.png.deadbeef",
         f".{token}.gif.deadbeef", f".{token}.jpeg.deadbeef", f".{token}.png.deadbee", f".{token}.png.deadbeef0",

@@ -517,7 +517,7 @@ def test_serve_keeps_only_a_loopback_app_running(tmp_path, monkeypatch, case):
 
     monkeypatch.setattr(build_helper, "kill_group", kill_and_reap)
     if case == "every_interface":  # /proc/net/tcp is read in the container: stand in for a 0.0.0.0 listener
-        monkeypatch.setattr(build_helper, "_listeners", lambda port: ["00000000"])
+        monkeypatch.setattr(build_helper, "_listeners", lambda port: ["0" * 8])
     command = ("echo broke; exit 3" if case == "early_exit"
                else f"exec {shlex.quote(sys.executable)} -m http.server $PORT --bind 127.0.0.1")
     request = {"root": str(tmp_path), "command": command, "port": port, "seconds": 20, "log": str(tmp_path / "log")}
