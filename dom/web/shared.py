@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
 from fastapi.responses import Response
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, StringConstraints
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
 from dom import memory_import, notes, projects, proposals, selfwork, skills, traits, turn_log
 from dom.agent import unfence
@@ -508,6 +508,23 @@ async def _turns(app: App, chat: str = "") -> dict:
         **_attention_stats(await app.store.recent_attention_turns(), title, tz),
         "visible_stages": {stage for row in rows for stage, _, _, _ in row["segments"]},
         "choices": [(key, _title(row, app.owner_id)) for key, row in known.items() if key in offered],
+    }
+
+
+class ImportReview(Strict):
+    """The owner's decision on one import's pending facts."""
+
+    id: PublicRef
+    decision: Literal["selected", "all", "reject"]
+    selected: list[PublicRef] = Field(default_factory=list, max_length=1000)
+    revisions: dict[PublicRef, ReviewRef] = Field(default_factory=dict, max_length=1000)  # each fact's, as shown
+
+
+def import_card(card: dict) -> dict:
+    """One import's pending facts, as the Memory and Waiting pages show them."""
+    return {
+        "id": card["id"], "service": card["service"],
+        "facts": [{"id": fact["public_id"], "text": fact["body"]["text"], "revision": fact["revision"]} for fact in card["facts"]],
     }
 
 

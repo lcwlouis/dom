@@ -405,16 +405,9 @@ def _breakdown(rows: list[tuple[str, int, float, bool]]) -> list[dict]:
 @router.get(PREFIX + "/usage")
 async def read_usage(request: Request) -> dict:
     data = await _usage(owner_app(request))
-    return {
-        "spent": data["spent"], "estimated": data["estimated"], "cap": data["cap"], "ratio": data["ratio"], "tone": data["tone"], "kinds": data["kinds"],
-        "fallbacks": data["fallbacks"],
-        "today_kinds": _breakdown(data["today_kinds"]), "today_models": _breakdown(data["today_models"]),
-        "month_kinds": _breakdown(data["month_kinds"]), "month_models": _breakdown(data["month_models"]),
-        "bars": [{
-            "date": bar["date"], "spent": bar["spent"], "estimated": bar["estimated"], "fallbacks": bar["fallbacks"],
-            "parts": bar["parts"],
-        } for bar in data["bars"]],
-    }
+    for key in ("today_kinds", "today_models", "month_kinds", "month_models"):
+        data[key] = _breakdown(data[key])
+    return data
 
 
 # --- turn log ---------------------------------------------------------------------------------------------------

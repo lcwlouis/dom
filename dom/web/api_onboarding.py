@@ -5,7 +5,6 @@ and where first-run setup stands once Dom has started. The steps are the ones th
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 
 from fastapi import APIRouter, HTTPException, Request
@@ -13,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from dom.onboarding import status as setup_status, web as steps_web
 from dom.onboarding.engine import SetupError
 from dom.onboarding.steps.jobs import TEMPLATES, template_rows
-from dom.web.login_page import read_body
+from dom.web.login_page import read_json_object
 from dom.web.model_settings import _CONFIG_WRITE
 
 router = APIRouter()
@@ -26,17 +25,6 @@ MAX_BODY = 16384
 
 def _ctx(request: Request):
     return steps_web.context(request.app.state.dom.config.home, "web", lambda _home: os.getpid())
-
-
-async def _body(request: Request) -> dict:
-    raw = await read_body(request, MAX_BODY)
-    try:
-        data = None if raw is None else ({} if not raw else json.loads(raw))
-    except ValueError:
-        data = None
-    if not isinstance(data, dict):
-        raise HTTPException(400, "Send a JSON object.")
-    return data
 
 
 def _refused(error: SetupError) -> HTTPException:
@@ -60,7 +48,7 @@ async def setup(request: Request, quick: bool = False) -> dict:
 
 @router.post(SETUP_TEST)
 async def setup_test(request: Request) -> dict:
-    module = (await _body(request)).get("module")
+    module = (await read_json_object(request, MAX_BODY)).get("module")
     try:
         return {"checks": await asyncio.to_thread(setup_status.online, _ctx(request), module if isinstance(module, str) else "")}
     except KeyError:
@@ -77,7 +65,7 @@ async def steps(request: Request, module: str | None = None) -> dict:
 
 @router.post(FIELDS)
 async def fields(request: Request) -> dict:
-    data = await _body(request)
+    data = await read_json_object(request, MAX_BODY)
     try:
         # off the loop: a newly typed place is looked up on the network, once
         return await asyncio.to_thread(steps_web.fields_json, _ctx(request), data.get("step"), data.get("values", {}))
@@ -87,7 +75,7 @@ async def fields(request: Request) -> dict:
 
 @router.post(TEST)
 async def test(request: Request) -> dict:
-    data = await _body(request)
+    data = await read_json_object(request, MAX_BODY)
     try:
         return await steps_web.run_test(
             _ctx(request), data.get("step"), data.get("values", {}), offline=data.get("offline") is True, limit=steps_web.PROBES,
@@ -100,7 +88,7 @@ async def test(request: Request) -> dict:
 async def apply(request: Request) -> dict:
     """Test, then save. A change is on disk at once; most of it takes effect at the next start, so the answer says to
     restart (the dashboard's own Restart does it)."""
-    data = await _body(request)
+    data = await read_json_object(request, MAX_BODY)
     try:
         async with _CONFIG_WRITE:
             result = await steps_web.run_apply(
@@ -125,7 +113,7 @@ async def jobs_draft(request: Request) -> dict:
     """File one starting point as a pending job card. Nothing runs until the owner previews and approves it in
     Waiting for you; this never creates a job."""
     dom = request.app.state.dom
-    template = (await _body(request)).get("template")
+    template = (await read_json_object(request, MAX_BODY)).get("template")
     spec = TEMPLATES.get(template) if isinstance(template, str) else None
     if spec is None:
         raise HTTPException(404, "Unknown job template.")

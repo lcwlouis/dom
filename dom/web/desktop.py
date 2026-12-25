@@ -260,17 +260,15 @@ async def _viewer_status_payload(lane) -> dict:
     worker = lane.worker
     handoff = worker.handoff_state()
     live_host = handoff["host"] if handoff else None
-    client = getattr(lane.sandbox, "client", None)
+    client = lane.sandbox.client
     if status == "ready" and client is not None:
-        read_url = getattr(client, "current_url", None)
-        if read_url is not None:
-            try:
-                async with asyncio.timeout(3):
-                    current = url_host(await read_url())
-                if current:
-                    live_host = current
-            except Exception:
-                pass
+        try:
+            async with asyncio.timeout(3):
+                current = url_host(await client.current_url())
+            if current:
+                live_host = current
+        except Exception:
+            pass
     resolution = worker.screen_resolution if status == "ready" else DEFAULT_RESOLUTION
     return {
         "enabled": True,
@@ -317,16 +315,13 @@ async def viewer_password_focus(request: Request, container: str = ""):
     """Report strictly whether the sandbox browser currently focuses input[type=password]."""
     lane = _lane(owner_app(request), container)
     focused = False
-    if lane is not None and lane.status() == "ready":
-        client = getattr(lane.sandbox, "client", None)
-        checker = getattr(client, "is_password_focused", None)
-        if checker is not None:
-            try:
-                async with asyncio.timeout(3):
-                    focused = (await checker(timeout=3)) is True
-            except Exception:
-                focused = False
-    return JSONResponse({"password": focused is True})
+    if lane is not None and lane.status() == "ready" and (client := lane.sandbox.client) is not None:
+        try:
+            async with asyncio.timeout(3):
+                focused = (await client.is_password_focused(timeout=3)) is True
+        except Exception:
+            focused = False
+    return JSONResponse({"password": focused})
 
 
 @router.post("/viewer/screen")

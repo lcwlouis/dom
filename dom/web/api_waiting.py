@@ -32,7 +32,7 @@ from dom.reminders import reminder_proposal_view
 from dom.scheduled import in_sleep_hours, schedule_label
 from dom.telegram import owner
 from dom.web.model_settings import _input
-from dom.web.shared import WHO, PublicRef, ReviewRef, Strict, _proposals, decide_import_batch, linked_ref, owner_app, ref_key, source_label, trial_view
+from dom.web.shared import WHO, ImportReview, PublicRef, ReviewRef, Strict, _proposals, decide_import_batch, import_card, linked_ref, owner_app, ref_key, source_label, trial_view
 
 router = APIRouter()
 PREFIX = "/api/waiting"
@@ -67,11 +67,8 @@ class ChatDecision(Filtered):
     decision: Literal["approve", "ignore"]
 
 
-class ImportDecision(Filtered):
-    id: PublicRef
-    decision: Literal["selected", "all", "reject"]
-    selected: list[PublicRef] = Field(default_factory=list, max_length=1000)
-    revisions: dict[PublicRef, ReviewRef] = Field(default_factory=dict, max_length=1000)  # each fact's, as shown
+class ImportDecision(ImportReview, Filtered):
+    """An import review sent from Waiting for you, which also carries the filters the page is showing."""
 
 
 class CancelSend(Filtered):
@@ -174,9 +171,7 @@ async def _view(app, kind: str = "", source: str = "", linked: int | None = None
     habits = read_habits(app.home)
     sleep_start, sleep_end = habits.sleep_start, habits.sleep_end
     cards = [
-        {"type": "import", "id": card["id"], "service": card["service"],
-         "facts": [{"id": fact["public_id"], "text": fact["body"]["text"], "revision": fact["revision"]} for fact in card["facts"]]}
-        if "facts" in card else _card(app, card, sleep_start=sleep_start, sleep_end=sleep_end)
+        {"type": "import", **import_card(card)} if "facts" in card else _card(app, card, sleep_start=sleep_start, sleep_end=sleep_end)
         for card in data["cards"]
     ]
     desktop_permissions = await app.desktop_permissions.pending_requests() if not kind and not source else []

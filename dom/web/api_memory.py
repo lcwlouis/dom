@@ -29,6 +29,7 @@ from dom.web.shared import (
     ARCHIVE,
     HABITS,
     IMPORT_SERVICES,
+    ImportReview,
     MAX_SOUL_CHAT,
     MAX_SOUL_TURNS,
     OwnerError,
@@ -42,6 +43,7 @@ from dom.web.shared import (
     decide_import_batch,
     entity_labels,
     file_bytes,
+    import_card,
     owner_app,
     preview_memory_import,
     ref_key,
@@ -95,13 +97,6 @@ class ImportDocument(ImportPreview):
     service: str = Field(max_length=20)
 
 
-class ImportReview(Strict):
-    id: PublicRef
-    decision: Literal["selected", "all", "reject"]
-    selected: list[PublicRef] = Field(default_factory=list, max_length=1000)
-    revisions: dict[PublicRef, ReviewRef] = Field(default_factory=dict, max_length=1000)  # each fact's, as shown
-
-
 class ProposalDecision(Strict):
     id: PublicRef
     decision: Literal["approve", "reject"]
@@ -125,11 +120,7 @@ class OrganizeDisputed(Strict):
 async def _waiting(app) -> dict:
     """The memory proposals pending: imports grouped by batch, and soul and note edits with their diff."""
     cards = (await _proposals(app))["cards"]
-    imports = [
-        {"id": card["id"], "service": card["service"],
-         "facts": [{"id": fact["public_id"], "text": fact["body"]["text"], "revision": fact["revision"]} for fact in card["facts"]]}
-        for card in cards if "facts" in card
-    ]
+    imports = [import_card(card) for card in cards if "facts" in card]
     edits = []
     reminders = []
     for card in cards:
