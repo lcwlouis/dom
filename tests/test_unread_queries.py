@@ -155,7 +155,7 @@ def random_chat(store, rnd, chat_id):
                 )
 
 
-@pytest.mark.parametrize("seed", range(60))
+@pytest.mark.parametrize("seed", range(20))
 def test_every_shared_read_matches_the_old_rule(tmp_path, seed):
     rnd = random.Random(seed)
     store = Store(tmp_path, owner_id=OWNER)

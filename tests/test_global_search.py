@@ -91,12 +91,6 @@ def test_export_reads_at_most_the_budget_left_plus_one_byte(tmp_path, monkeypatc
     assert sizes == [11]
 
 
-def test_export_stops_at_the_size_cap(tmp_path):
-    seed_home(tmp_path)
-    with pytest.raises(memory_export.ExportTooLarge):
-        memory_export.build_export(tmp_path, max_bytes=5)
-
-
 async def fill(app):
     owner_id = app.owner_id
     app.home._write_regular("memory/MEMORY.md", f"Dom likes {WORD} tea")

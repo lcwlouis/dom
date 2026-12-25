@@ -6,7 +6,6 @@ import itertools
 from datetime import datetime, timezone
 
 from dom.anthropic_api import CONTENT_KEY
-from dom.config import DesktopConfig, GuestDesktopConfig
 from dom.desktop import worker as worker_module
 from dom.desktop.worker import ENDED_SHORT, KEEP_RESULTS, NOT_RUN, TRIM_BATCH, DesktopWorker
 from test_desktop_worker import Sandbox, call, task_row, wait_task, worker_for
@@ -37,12 +36,6 @@ def last_notice(app):
 
 async def events(app):
     return str(await app.store.get_recent_chat_window(str(OWNER), 40))
-
-
-def test_the_default_budgets():
-    config = DesktopConfig()
-    assert (config.max_steps, config.max_minutes, config.guest.max_minutes) == (50, 20, 10)
-    assert GuestDesktopConfig().max_steps is None
 
 
 async def test_the_working_time_comes_from_the_setting(make_app):

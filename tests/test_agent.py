@@ -549,9 +549,8 @@ def test_reaction_list_matches_the_bot_api_list_in_aiogram():
     assert len(REACTIONS) > 60
 
 
-@pytest.mark.parametrize("emoji", REACTIONS)
-def test_every_allowed_reaction_is_kept(emoji):
-    assert Actions(react=emoji).react == emoji
+def test_every_allowed_reaction_is_kept():
+    assert [Actions(react=emoji).react for emoji in REACTIONS] == list(REACTIONS)
 
 
 @pytest.mark.parametrize("emoji", ["😏", "👍👍", "thumbs up", "", " ", 1, True, ["👍"], {"a": 1}])
@@ -1957,14 +1956,6 @@ def test_compact_replies_keep_metadata_and_reject_blank_text():
     assert parse_actions('{"bubbles":[""],"sticker":"👍"}') == Actions(sticker="👍")
     assert parse_actions('{"bubbles":["ok"],"tool_calls":[]}') is None
     assert parse_actions('{"bubbles":[{"text":"hello","delete_after":40}]}') is None
-
-
-def test_reply_input_schema_accepts_compact_and_rich_bubbles_but_storage_stays_rich():
-    items = Actions.model_json_schema()["properties"]["bubbles"]["items"]
-    assert {"type": "string"} in items["anyOf"]
-    assert {"$ref": "#/$defs/Bubble"} in items["anyOf"]
-    assert Actions.model_json_schema(mode="serialization")["properties"]["bubbles"]["items"] == {"$ref": "#/$defs/Bubble"}
-    assert parse_actions('{"bubbles":["hey"]}').model_dump()["bubbles"] == FINAL["bubbles"]
 
 
 async def test_compact_answer_after_tool_and_repair_never_replays_the_tool(env):

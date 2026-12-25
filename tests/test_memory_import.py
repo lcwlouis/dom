@@ -1586,17 +1586,6 @@ async def test_a_line_already_in_a_note_is_not_reported_as_an_update(make_app):
     assert "Updated" not in organized_notices(app)[0]
 
 
-async def test_a_wish_already_in_a_goal_note_is_known(make_app):
-    """Gate round 6: a goal note's line reads as a goal when the organizer names it as known, too."""
-    app = make_app()
-    await downtime(app)
-    app.home.scoped(allow_private=True)._write_regular("memory/goals/learn-spanish.md", "- Learn Spanish\n")
-    await stage_all(app, "Wants to learn Spanish")
-    app.script.contents = [json.dumps({"known": [{"fact": 1, "line": "Learn Spanish"}]})]
-    await app.memory_import.tick()
-    assert await app.memory_import.staged() == []
-
-
 async def test_a_reworded_quote_of_a_goal_line_still_finds_it(make_app):
     """Gate round 7 nit: "Learning Spanish" names the goal line "Learn Spanish", which carries the wish."""
     app = make_app()

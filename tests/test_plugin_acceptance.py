@@ -311,8 +311,17 @@ def test_browser_that_ignores_close_is_killed_and_reaped(tmp_path, monkeypatch):
         wait()
 
 
+# The helper waits for a second of quiet after every page open and press, as a plugin in a container needs. Here the plugin
+# answers in milliseconds, so a shorter quiet sees the same page; ShippedChecks runs it as it ships.
+SETTLE = "\nPAGE_SETTLE_SECONDS = 1.0"
+assert checks.HELPER.count(SETTLE) == 1
+QUICK_HELPER = checks.HELPER.replace(SETTLE, "\nPAGE_SETTLE_SECONDS = 0.25")
+
+
 class LocalChecks:
     """The check container, run here: the real check helper, each run in a process group of its own."""
+
+    helper = QUICK_HELPER
 
     def __init__(self, browser: str | None, root: Path | None = None):
         self.browser = browser
@@ -323,7 +332,7 @@ class LocalChecks:
         self.started.append(action)
         request = {**request, "work": str(self.root / secrets.token_hex(4)), "browser": self.browser}
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-I", "-c", checks.HELPER, json.dumps(request), stdin=stdin,
+            sys.executable, "-I", "-c", self.helper, json.dumps(request), stdin=stdin,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=checks.STREAM_LIMIT,
             start_new_session=True,
         )
@@ -338,20 +347,24 @@ class LocalChecks:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
+class ShippedChecks(LocalChecks):
+    helper = checks.HELPER
+
+
 # The owner's request, as draft_plugin states it: a tally the group shares, "Count: N", Add one and Take one.
 SPEC = projects.check_page_spec({"scope": "group", "shared_state": True, "value_label": "Count", "start": 0,
                                  "buttons": [{"label": "Add one", "change": 1}, {"label": "Take one", "change": -1}]})
 
 
-def accept(plugin, *, plugins=None, browser=BROWSER, spec=SPEC, **options):
-    return asyncio.run(acceptance.run(LocalChecks(browser), plugin, (os.getuid(), os.getgid()),
+def accept(plugin, *, plugins=None, browser=BROWSER, spec=SPEC, box=LocalChecks, **options):
+    return asyncio.run(acceptance.run(box(browser), plugin, (os.getuid(), os.getgid()),
                                       plugins if plugins is not None else LocalPlugins(), spec=spec, **options))
 
 
-def measured_accept(plugin, spec, *, opens, presses, confirms):
+def measured_accept(plugin, spec, *, opens, presses, confirms, box=LocalChecks):
     """Run the existing synthetic controls once. Use pytest -s for a local timing report."""
     timings = {}
-    found = accept(plugin, spec=spec, timings=timings)
+    found = accept(plugin, spec=spec, timings=timings, box=box)
     assert found["result"] == acceptance.PASSED, found
     assert not timings.keys() & found.keys() and "timings" not in found
     assert set(timings) == {"browser_start", "open", "press", "confirm", "storage_reply", "confirm_reply",
@@ -439,7 +452,7 @@ def test_every_control_passes_its_own_trial():
 
 @needs_browser
 def test_the_reference_tally_passes():
-    found = measured_accept(plugin_of(), SPEC, opens=12, presses=8, confirms=0)
+    found = measured_accept(plugin_of(), SPEC, opens=12, presses=8, confirms=0, box=ShippedChecks)
     assert found["result"] == acceptance.PASSED, found
     assert acceptance.passes(found) and found["ran"] == ["values", "kept", "shared", "isolated", "race", "retry"]
     said = projects.acceptance_words(found)

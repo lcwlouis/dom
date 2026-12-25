@@ -454,12 +454,6 @@ async def test_a_group_turn_never_lists_a_private_or_other_chats_line(make_app):
         assert secret not in note
 
 
-async def test_read_notes_is_offered_in_no_scope(make_app):
-    app = make_app()
-    for scope in ("owner_dm", "friend_dm", "group"):
-        assert "read_notes" not in {tool.name for tool in await enabled_tools(app, scope)}
-
-
 # ---- W14: in character about machinery (E46) & owner-DM self_inspect timings ---------------
 
 

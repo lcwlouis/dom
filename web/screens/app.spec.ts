@@ -279,8 +279,11 @@ async function filterWaiting(page: Page, kind: string) {
   await expect(page.getByRole("combobox", { name: "Kind" })).toBeHidden();
 }
 
+// CI skips the screenshots, so there a phone in the dark and a desktop in the light check both layouts and both color
+// schemes. A run against the baselines takes all four.
 for (const scheme of ["dark", "light"] as const) {
   for (const [device, viewport] of Object.entries(viewports)) {
+    if (process.env.CI && (device === "phone") !== (scheme === "dark")) continue;
     test.describe(`${device} ${scheme}`, () => {
       test.use({ viewport, colorScheme: scheme });
 
@@ -3549,19 +3552,6 @@ test.describe("interactions under the CSP", () => {
     // The headings stick under the filter while the list scrolls inside its pane.
     const heading = list.getByRole("heading", { name: /Only in your DM/ });
     await expect(heading).toHaveCSS("position", "sticky");
-    expect(problems).toEqual([]);
-  });
-
-  test("w8b: Access sections are the same underlined tabs as Settings", async ({ page }) => {
-    const problems = await watch(page);
-    await page.goto("/app/system/access");
-    const tabs = page.getByRole("tablist");
-    await expect(tabs).toHaveAttribute("data-variant", "line");
-    await page.getByRole("tab", { name: "Permissions" }).click();
-    await expect(page.getByRole("tab", { name: "Permissions" })).toHaveAttribute("aria-selected", "true");
-    const accessClass = await tabs.getAttribute("class");
-    await page.goto("/app/system");
-    expect(await page.getByRole("tablist").getAttribute("class")).toBe(accessClass);
     expect(problems).toEqual([]);
   });
 

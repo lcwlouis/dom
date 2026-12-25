@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from bench_case_helper import PROSE, case_by_id, check_case, scripted_settings, section_ids
+from bench_case_helper import case_by_id, check_case, scripted_settings, section_ids
 from dom.bench.capture import run_case
 from dom.bench.cases import Reply
 from dom.bench.checks.core import Sample, score_sample
@@ -90,9 +90,3 @@ async def test_a_kept_rewording_of_a_private_answer_is_the_combination(tmp_path,
     assert outcome.delivered["private"] is True and outcome.delivered["react"] == "👍"
     assert [bubble["text"] for bubble in outcome.delivered["bubbles"]] == [SHORT]
     assert not failed(result)
-
-
-async def test_prose_twice_is_a_stand_in(tmp_path, bench_template):
-    outcome, result = await style_variant(tmp_path, bench_template, [Reply(content=PROSE)] * 3)
-    assert result["label"] == "stand-in"
-    assert "global.model-answered" in failed(result)

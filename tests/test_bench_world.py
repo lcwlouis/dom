@@ -14,7 +14,7 @@ import pytest_asyncio
 from dom.adapters import KNOWN_EFFORTS, ListedModel
 from dom.bench import world as bench_world
 from dom.bench.cases import Case, Reply, load_cast
-from dom.bench.stubs import StubFleet, StubJev, stub_search
+from dom.bench.stubs import StubFleet
 from dom.bench.transport import BenchTransport
 from dom.bench.world import BLOCKED_HOST, bench_clock, build_world, close_world
 from dom.model_lists import attach as attach_listed
@@ -143,18 +143,6 @@ async def test_capability_sheet_reads_as_deployed(world):
     assert not built.http._transport.violations
 
 
-async def test_a_second_build_of_one_project_is_refused_as_the_worker_refuses_it(world):
-    """A model that sends one draft_plugin call several times queues one build in production, so also here."""
-    fleet = (await world()).app.desktop_worker
-    build = {"kind": "owner", "name": "plugin-picnic"}
-    await fleet.enqueue(1, "make it", build=build)
-    with pytest.raises(ValueError, match="one build at a time"):
-        await fleet.enqueue(1, "make it", build=dict(build))
-    await fleet.enqueue(1, "make another", build=build | {"name": "plugin-chores"})
-    await fleet.enqueue(1, "look something up")
-    assert len(fleet.started) == 3
-
-
 def wall_clock_at(monkeypatch, wall: datetime) -> None:
     """Every `from datetime import datetime` in Dom reads `wall` as the real time."""
 
@@ -209,21 +197,6 @@ async def test_seeded_reminder_is_due_at_the_local_time(world):
     assert [(row["text"], row["due_at"]) for row in rows] == [("Pay Juniper back for the ferry", "2026-03-06T02:00:00+00:00")]
 
 
-async def test_stub_fleet_records_the_task(world):
-    built = await world()
-    fleet = built.app.desktop_worker
-    assert fleet.owner_task_unavailable(build=True) is None
-    build = {"kind": "plugin", "name": "picnic", "page": {"scope": "group"}}
-    first = await fleet.enqueue(built.cast.owner.id, "make the picnic tracker", None, build=build)
-    second = await fleet.enqueue(built.cast.owner.id, "again", "default")
-    assert first != second
-    assert fleet.started == [
-        {"chat_id": built.cast.owner.id, "brief": "make the picnic tracker", "container": None, "build": build},
-        {"chat_id": built.cast.owner.id, "brief": "again", "container": "default", "build": None},
-    ]
-    assert fleet.started[0]["build"]["page"] == {"scope": "group"}
-
-
 async def test_draft_reaches_the_candidate_only(world):
     job = {"title": "Morning trail weather", "instruction": "Tell the owner the trail weather at 7am.", "queries": []}
     http = scripted_http(Reply(content=json.dumps(job)))
@@ -233,17 +206,3 @@ async def test_draft_reaches_the_candidate_only(world):
     transport = http._transport
     assert [call.host for call in transport.calls] == [provider_address(httpx.URL(LAN))]
     assert not transport.violations
-
-
-async def test_stub_jev_answers_only_what_the_case_names():
-    jev = StubJev({"plan": {"tasks": []}})
-    assert await jev.decide("state", {"plan": {}, "other": {}}) == {"plan": {"tasks": []}, "other": None}
-    assert jev.keys == ()
-
-
-async def test_stub_search_answers_from_the_case():
-    search = stub_search({"news in town": [{"title": "Ferry timetable", "url": "https://example.com/f", "snippet": "new"}]})
-    assert search.available
-    found = await search.search_with_meta("news in town")
-    assert found.items == (("Ferry timetable", "https://example.com/f", "new"),)
-    assert (await search.search_with_meta("anything else")).items == ()

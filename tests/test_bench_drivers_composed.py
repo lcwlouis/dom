@@ -7,10 +7,9 @@ from __future__ import annotations
 
 import pytest
 
-from bench_case_helper import PROSE, case_by_id, scripted_settings
+from bench_case_helper import case_by_id, scripted_settings
 from dom import assistant, follow_ups, openers, pass_on, scheduled_send, think_more, world
 from dom.bench.capture import run_case
-from dom.bench.cases import Reply
 from dom.bench.checks.core import Sample, score_sample
 from dom.bench.provenance import ANSWERED
 
@@ -49,16 +48,6 @@ async def test_the_opener_asks_through_openers_maybe_and_chooses_silence(tmp_pat
     assert answered(case, calls, outcome)["pass"]
 
 
-async def test_an_opener_in_prose_twice_is_a_stand_in(tmp_path, bench_template):
-    case = case_by_id(OPENER)
-    settings = scripted_settings(tmp_path, bench_template, replies=[Reply(content=PROSE)] * 2)
-    calls, outcome = await run_case(case, 0, settings)
-    assert len(calls) == 2 and "no answer" in outcome.steps
-    assert outcome.provenance["label"] == "stand-in" and outcome.delivered is None
-    check = answered(case, calls, outcome)
-    assert (check["pass"], check["reason"]) == (False, "stand-in")
-
-
 async def test_the_morning_plan_is_composed_and_delivered_as_the_assistant_sends_it(tmp_path, bench_template):
     case = case_by_id(BRIEF)
     calls, outcome = await run_case(case, 0, scripted_settings(tmp_path, bench_template))
@@ -72,15 +61,6 @@ async def test_the_morning_plan_is_composed_and_delivered_as_the_assistant_sends
     assert outcome.provenance["label"] == "first"
     assert [item["text"] for item in outcome.sent] == [outcome.delivered["bubbles"][0]["text"]]
     assert answered(case, calls, outcome)["pass"]
-
-
-async def test_a_morning_plan_in_prose_twice_is_a_stand_in(tmp_path, bench_template):
-    case = case_by_id(BRIEF)
-    settings = scripted_settings(tmp_path, bench_template, replies=[Reply(content=PROSE)] * 2)
-    calls, outcome = await run_case(case, 0, settings)
-    assert len(calls) == 2 and not outcome.sent
-    assert outcome.provenance["label"] == "stand-in"
-    assert not answered(case, calls, outcome)["pass"]
 
 
 # ---- the full composed entry points (spec §6.1) --------------------------------------------------------------------

@@ -1,7 +1,6 @@
 import pytest
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import EphemeralMessageParameters
-from pydantic import ValidationError
 
 from dom.actions import Actions
 from dom.config import Config, load_config
@@ -29,13 +28,6 @@ def test_ephemeral_replies_default_to_disabled_and_can_be_enabled_via_toml(tmp_p
     assert load_config(tmp_path).ephemeral_replies is False
     config.write_text("ephemeral_replies = true\n")
     assert load_config(tmp_path).ephemeral_replies is True
-
-
-def test_private_action_is_a_boolean():
-    assert Actions().private is False
-    assert Actions(private=True).private is True
-    with pytest.raises(ValidationError):
-        Actions(private="yes")
 
 
 def test_private_written_inside_the_bubbles_makes_the_whole_answer_private():

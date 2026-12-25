@@ -40,6 +40,9 @@ jobs:
       - run: uv sync --locked
       - run: uv run python scripts/check_public.py
       - run: uv run python scripts/check_docs_links.py
+      - name: Test the studio host
+        working-directory: studio
+        run: uv run --locked pytest -q
 
   tests:
     name: tests (${{ matrix.part }}/10)
@@ -171,17 +174,3 @@ jobs:
               sys.exit("Not every page preview Docker test passed.")
           PYTHON
           test -z "$(docker ps -aq --filter label=dom.pages.run=test)" || { echo "a page preview container was left behind"; exit 1; }
-
-  studio:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: studio
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
-        with:
-          python-version: "3.12"
-      - run: uv run --locked pytest -q

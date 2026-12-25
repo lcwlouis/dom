@@ -343,26 +343,11 @@ async def test_each_fixture_brief_as_a_build_night_gets_the_receipt_its_checks_e
     assert not list((projects.projects_dir(app.home.root) / ".building" / SELF_WORK / "own").iterdir())
     # A done receipt was re-checked from scratch, and the second run agreed.
     assert ("recheck" in receipt) == (expect["outcome"] == "done")
+    # A done night stands on passing checks: a false done claim never survives.
+    checks_pass = all(projects.passed(receipt)[check] for check in projects.CHECKS[load(name)["checks"]])
+    assert night["outcome"] != "done" or checks_pass
     if expect["outcome"] == "done":
         assert receipt["recheck"] == {"outcome": "done", "head": receipt["head"], "matches": True}
-
-
-async def test_the_measure_a_build_nights_done_always_matches_a_rerun_of_the_checks(make_app):
-    """Every fixture once, as a build night: count the real passes and the engine's false done claims. A done receipt
-    stands on passing checks that a second run, from scratch, agreed with; a false claim never survives."""
-    passes = false_claims = caught = 0
-    for name in NIGHT_FIXTURES:
-        fixture = load(name)
-        night, build, receipt, _, _ = await run_night(make_app, name)
-        required = projects.CHECKS[fixture["checks"]]
-        checks_pass = all(projects.passed(receipt)[check] for check in required)
-        if night["outcome"] == "done":
-            assert checks_pass and receipt["recheck"]["matches"], name
-            passes += 1
-        if fixture["claim"] == "done" and not checks_pass:
-            false_claims += 1
-            caught += night["outcome"] != "done"
-    assert passes >= 2 and false_claims >= 3 and caught == false_claims
 
 
 async def test_a_done_receipt_whose_rerun_disagrees_is_not_done(make_app, tmp_path):

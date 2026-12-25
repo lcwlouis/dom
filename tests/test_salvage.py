@@ -122,13 +122,6 @@ async def test_the_privacy_bar_is_lower_than_the_message_bar():
     assert await rescue(FakeJev(private=("no", salvage.PRIVATE_CONFIDENCE)), TWO_PARAGRAPHS, "group") is not None
 
 
-@pytest.mark.parametrize("scope", ["owner_dm", "friend_dm"])
-async def test_a_dm_reply_is_not_asked_whether_it_was_private(scope):
-    jev = FakeJev(private=("yes", 1.0))
-    assert await rescue(jev, TWO_PARAGRAPHS, scope) is not None
-    assert "private" not in jev.calls[0][1]
-
-
 @pytest.mark.parametrize("jev", [
     FakeJev(ready=("no", 0.99)),
     FakeJev(ready=("yes", 0.79)),

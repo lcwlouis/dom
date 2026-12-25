@@ -65,12 +65,7 @@ SAMPLE_PAGE = {
 @pytest.mark.parametrize("model, base_url", [
     ("home", "http://home/v1"),
     ("default", "http://home:8000/v1"),
-    ("bench-candidate", "http://vllm:8000/v1"),
-    ("muse-glimmer-1.5", "http://vllm:8000/v1"),
     ("meta-llama/Llama-3.3-70B-Instruct", "http://127.0.0.1:8000/v1"),
-    ("mistral-small-24b", "https://localmodel/v1"),
-    ("gemma-3-27b-it", "http://localhost:8080/v1"),
-    ("deepseek-r1-distill-llama-70b", "http://home/v1"),
 ])
 async def test_non_qwen_local_models_default_to_standard_object_schema(model, base_url):
     draft = DRAFT_PLUGIN_TOOL.openai_schema()

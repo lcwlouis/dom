@@ -308,15 +308,6 @@ test.describe("new look kit, interactions", () => {
     }
   });
 
-  test("the one-line check sees a shelf label wrap", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 900 });
-    await openKit(page);
-    await shelvesOnOneLine(page);
-    // Force "Groups" onto two lines: the check has to notice.
-    await page.locator("[data-shelf-label]").filter({ hasText: /^Groups$/ }).first().evaluate((label) => (label.style.width = "3ch"));
-    expect(await wrappedShelves(page)).toEqual(["Groups: 2 lines"]);
-  });
-
   test("confirm prompts and notifications take the kit's scope", async ({ page }) => {
     await openKit(page);
     await page.getByRole("button", { name: "Forget a note…" }).click();

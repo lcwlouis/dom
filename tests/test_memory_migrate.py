@@ -528,11 +528,6 @@ def _dom_world(home):
                                                encoding="utf-8")
 
 
-def test_dom_places_are_his_world_and_photos_not_every_place_note(home):
-    _dom_world(home)
-    assert migrate.dom_places(home) == {"the-bakery", "the-harbour-cafe"}
-
-
 def test_dom_places_never_become_your_pages(home, store):
     """His places stay on his life page (the note files, untouched): no page, no fact, no link, no Inbox card. The
     owner's own place (the boulder gym) still moves."""

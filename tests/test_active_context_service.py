@@ -22,7 +22,7 @@ from dom.models import StoredMessage
 from dom.telegram import handlers
 from test_owner_events import events
 from test_studio import studio_server  # noqa: F401 (a fixture)
-from tghelpers import FRIEND, GROUP, OWNER, tg
+from tghelpers import FRIEND, GROUP, OWNER, no_sleep, tg
 
 FRIEND_DM = 222
 GROUP2 = -1010
@@ -1050,7 +1050,7 @@ async def test_every_bubble_of_a_reply_links_to_the_heard_rows_at_send(pac):
     app = pac()
     turn = await screened_turn(app)
     await executor.perform(app.bot, app.store, GROUP, None, Actions(bubbles=[Bubble(text="a"), Bubble(text="b")]),
-                           pac_heard=turn.view.heard)
+                           pac_heard=turn.view.heard, sleep=no_sleep)
     rows = app.store._conn.execute(
         "SELECT m.pac_seen, COUNT(l.heard_id) FROM messages m JOIN pac_reply_heard l ON l.message_id = m.id "
         "WHERE m.role = 'assistant' GROUP BY m.id").fetchall()
@@ -1122,7 +1122,7 @@ async def _statused_reply(app, text="he's out, back later"):
 
     turn = await screened_turn(app)
     await executor.perform(app.bot, app.store, GROUP, None, Actions(bubbles=[Bubble(text=text)]),
-                           pac_heard=turn.view.heard)
+                           pac_heard=turn.view.heard, sleep=no_sleep)
     return turn
 
 

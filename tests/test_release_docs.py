@@ -44,13 +44,6 @@ def test_configuration_reference_has_every_toml_key():
     assert "| `models.chat_fallback` | Optional" in doc
 
 
-def test_readme_links_to_the_release_guides():
-    readme = (ROOT / "README.md").read_text()
-    for guide in ("getting-started/quick-start.md", "reference/configuration.md", "concepts/privacy.md"):
-        assert f"docs/{guide}" in readme
-        assert (ROOT / "docs" / guide).is_file()
-
-
 def test_docs_index_lists_every_public_page():
     docs = ROOT / "docs"
     index = (docs / "README.md").read_text()

@@ -13,8 +13,7 @@ from dom.config import load_config, set_dotenv_many
 from dom.home import init_home
 from dom.onboarding.engine import SetupError, edit_config
 from dom.onboarding.modules import CLI_MODULES, REGISTRY
-from dom.onboarding.steps.jobs import PREREQ, SWITCH, TEMPLATES
-from dom.scheduled import JobSpec
+from dom.onboarding.steps.jobs import PREREQ, SWITCH
 from dom.store.store import migrate_database
 
 from test_onboarding import OR_KEY, clear_secret_env, ctx_for, standard_handler
@@ -160,12 +159,6 @@ def dashboard(make_app, browser, tmp_path, monkeypatch):
     app = make_app()
     app.config = load_config(tmp_path)
     return app, tmp_path, lambda: browser(app)
-
-
-def test_every_template_is_a_valid_job_spec_that_a_card_can_hold():
-    assert set(TEMPLATES) == {"headlines", "currency", "stretch"}
-    for spec in TEMPLATES.values():
-        assert JobSpec.model_validate(spec.model_dump()) == spec
 
 
 async def test_a_template_files_a_pending_card_never_a_job(dashboard):

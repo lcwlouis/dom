@@ -55,8 +55,8 @@ BYTES_PER_SECOND = 8_000
 # Files too slow for one worker, whose tests share at most a browser, and the seconds of their longest test: each part runs
 # its share of them, on any free worker. Every other file stays whole, on one worker.
 SPREAD: dict[str, float] = {
-    "tests/test_plugin_acceptance.py": 50,
-    "tests/test_build_fixtures.py": 28,
+    "tests/test_plugin_acceptance.py": 25,
+    "tests/test_build_fixtures.py": 6,
     "tests/test_desktop_held_submission.py": 6,
     "tests/test_desktop_nav_course.py": 5,
     "tests/test_desktop_entry_reports.py": 5,

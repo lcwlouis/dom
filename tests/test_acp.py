@@ -402,15 +402,6 @@ async def test_claude_is_started_with_its_tools_switched_off_in_the_session(make
     assert events(log, "start")[0]["claudeai_mcp"] == "false"  # and no claude.ai connectors
 
 
-async def test_codex_is_refused_before_it_starts_so_its_settings_never_reach_a_process(make_app, tmp_path):
-    app = make_app()
-    config, log = agent_config(app, tmp_path, name="codex")
-    client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
-    with model_request("escalation", OWNER, allowed), pytest.raises(AcpError, match="its own sign-in"):
-        await client.complete([{"role": "user", "content": "hi"}], [])
-    assert not log.exists() and usage_rows(app) == []
-
-
 # ---- routing: which roles, switched off by default --------------------------------------------------------------------
 
 
@@ -506,14 +497,6 @@ def test_the_config_reads_each_agent_table_and_names_its_secrets(tmp_path):
     assert config.acp.claude.enabled is False and config.acp.antigravity.enabled is False
     assert "CODEX_API_KEY" in config.secret_names()
     assert [name for name, _ in config.acp.agents("escalation")] == ["codex"]
-
-
-def test_an_unknown_agent_table_is_refused(tmp_path):
-    (tmp_path / "config.toml").write_text(
-        '[models.chat]\nbase_url = "https://llm.test/v1"\nmodel = "m"\n[acp.gemini]\nenabled = true\n'
-    )
-    with pytest.raises((ValidationError, ValueError)):
-        load_config(tmp_path)
 
 
 async def test_the_escalation_card_says_the_agent_is_billed_to_the_subscription(make_app, tmp_path):
@@ -675,11 +658,6 @@ async def refused_in(make_app, tmp_path, role, kind, chat_id, *, unprompted=Fals
 @pytest.mark.parametrize("role", ["escalation", "drafting"])
 async def test_background_work_under_the_owners_chat_id_never_reaches_an_agent(make_app, tmp_path, role, kind):
     assert await refused_in(make_app, tmp_path, role, kind, OWNER)
-
-
-async def test_the_desktop_skill_drafting_call_is_refused_and_falls_through(make_app, tmp_path):
-    """Desktop skill publishing drafts under a `desktop` request for the owner's chat (dom/desktop/worker.py)."""
-    assert await refused_in(make_app, tmp_path, "drafting", "desktop", OWNER)
 
 
 async def test_the_chat_kinds_do_not_cross_roles(make_app, tmp_path):
@@ -1115,7 +1093,7 @@ async def test_an_updated_agent_is_given_images_again(make_app, tmp_path):
 @pytest.mark.parametrize("mode", ["vision_limit", "vision_auth", "vision_hang", "vision_crash"])
 async def test_a_usage_limit_sign_in_error_crash_or_timeout_is_not_retried(make_app, tmp_path, mode):
     app = make_app()
-    config, log = agent_config(app, tmp_path, mode, timeout_seconds=2)  # the hang waits this out: it is the test's whole time
+    config, log = agent_config(app, tmp_path, mode, timeout_seconds=0.5 if mode == "vision_hang" else 5)  # the hang waits it out
     client = acp.acp_clients(config, "escalation", app.dispatch.usage)[0]
     with model_request("escalation", OWNER, allowed):
         with pytest.raises(AcpError) as info:

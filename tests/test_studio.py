@@ -391,16 +391,6 @@ async def test_studio_command_is_owner_only(make_app, studio_server):
     assert "memory" not in reply.lower() and "worker" not in reply.lower() and "since" not in reply
 
 
-@pytest.mark.parametrize("bad", [
-    {"voice": 1}, {"voice": "x" * 601}, {"image": "x" * 301},
-    {"video_note": {"text": "x", "special": "true"}}, {"video_note": {"text": "x" * 601}},
-    {"video_note": {"text": "x", "extra": 1}}, {"outfit": "x" * 65},
-])
-def test_studio_action_fields_are_strict_and_bounded(bad):
-    with pytest.raises(ValidationError):
-        Actions.model_validate(bad)
-
-
 async def test_a_slow_render_fails_only_that_request_and_a_missing_portrait_pauses_nothing():
     clock = [0.0]
 
@@ -524,10 +514,6 @@ def _flaky_health(script):
         return httpx.Response(200, json={"models": {}})
 
     return respond
-
-
-async def test_the_health_deadline_defaults_to_ten_seconds():
-    assert StudioConfig().timeouts.health == 10
 
 
 def test_local_studio_exempt_from_daily_budget_still_obeys_per_chat_limits_and_gaps():

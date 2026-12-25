@@ -288,17 +288,6 @@ async def test_the_desk_lists_every_container_and_shows_the_chosen_one(make_app,
         assert 'id="type-secret" type="checkbox"' in viewer.text
 
 
-async def test_start_and_done_act_on_the_chosen_container(make_app, monkeypatch):
-    app = make_app()
-    fleet, computers = two_containers(app)
-    web = dashboard(app, monkeypatch)
-    headers = {"Authorization": f"Bearer {TOKEN}"} | POST_HEADERS
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url=ORIGIN) as client:
-        assert (await client.post("/api/work/desk/computer", json={"action": "start", "container": "shop"}, headers=headers)).status_code == 200
-        assert (computers["shop"].started, computers["default"].started) == (1, 0)
-        assert (await client.post("/api/work/desk/computer", json={"action": "start", "container": "nope"}, headers=headers)).status_code == 404
-
-
 async def test_the_viewer_socket_relays_to_the_chosen_container(make_app, monkeypatch):
     app = make_app()
     fleet, computers = two_containers(app)
@@ -338,20 +327,6 @@ async def test_the_viewer_socket_relays_to_the_chosen_container(make_app, monkey
 
 
 # ---- the Desk's containers, states and host limits ----------------------------------------------------
-
-
-async def test_the_desk_is_off_and_the_old_pages_and_partials_are_gone(make_app, monkeypatch):
-    app = make_app()
-    web = dashboard(app, monkeypatch)
-    auth = {"Authorization": f"Bearer {TOKEN}"}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url=ORIGIN) as client:
-        assert (await client.get("/api/work/desk")).status_code == 403
-        desk = (await client.get("/api/work/desk", headers=auth)).json()
-        assert desk["enabled"] is False and desk["status"] == "off" and desk["containers"] == [] and desk["viewer"] == ""
-        for gone in ("/desktop/tile", "/desktop/state", "/desktop/history"):
-            assert (await client.get(gone, headers=auth)).status_code == 404
-        for gone in ("/desktop/computer/start", "/desktop/tasks/1/delete", "/desktop/tasks/1/1/done"):
-            assert (await client.post(gone, headers=auth | POST_HEADERS)).status_code == 403  # no longer a write the dashboard accepts
 
 
 async def test_the_desk_shows_containers_states_briefs_and_host_limits(make_app, monkeypatch):

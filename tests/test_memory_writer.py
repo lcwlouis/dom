@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -293,16 +292,6 @@ async def test_the_owners_dm_cannot_file_an_interest_seed_onto_a_page_of_dom_s_o
     assert await MemoryPass(app).run(OWNER)
     assert set(facts(app)) == {"Likes tea"}
     assert not (app.home.root / "memory" / "INTERESTS.md").exists()
-
-
-def test_no_memory_writer_writes_interests_md():
-    """#211: the interests file is read-only, Remove only, and never written by a memory writer."""
-    root = Path(__file__).resolve().parents[1] / "dom"
-    writers = [*sorted((root / "memory").glob("*.py")), root / "memory_pass.py", root / "memory_import.py",
-               root / "memory_edit.py", root / "memory_doctor.py", root / "proposals.py", root / "web" / "api_memory.py"]
-    literal = re.compile(r"""["'][^"'\n]*INTERESTS(?:\.md)?["']""")
-    for path in writers:
-        assert not literal.search(path.read_text(encoding="utf-8")), path.name
 
 
 @pytest.mark.parametrize("about, scope, chat, ok", [

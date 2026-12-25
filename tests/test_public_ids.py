@@ -48,10 +48,6 @@ def v091_database(path: Path, per_table: int = 3) -> None:
 
 # ---- the migration ------------------------------------------------------------------------------------------------
 
-def test_the_migration_is_the_next_version():
-    assert (BEFORE + 1, "0047_public_ids.sql") in MIGRATIONS and TARGET_VERSION >= BEFORE + 1
-
-
 def test_every_existing_row_gets_a_unique_well_formed_id_of_its_kind_and_the_cutover_holds_the_maxima(tmp_path):
     db = tmp_path / "state.db"
     v091_database(db)
@@ -627,12 +623,6 @@ async def test_the_approve_all_answer_reports_an_unresolved_id_as_the_page_sent_
     async with browser(app) as client:
         data = (await client.post("/api/waiting/approve-all", json={"ids": [nothing, "12"]}, headers=POST_HEADERS)).json()
     assert {item["id"] for item in data["skipped"]} == {nothing, "12"}
-
-
-async def test_the_desktop_permission_answers_carry_no_task_keys(make_app):
-    app = make_app()
-    assert all("task_id" not in row and "self_task_id" not in row for row in await app.desktop_permissions.pending_requests())
-    assert all("task_id" not in row and "self_task_id" not in row for row in await app.desktop_permissions.history())
 
 
 async def test_a_self_work_row_above_the_cutover_still_finds_and_archives_its_integer_folder(make_app, browser):

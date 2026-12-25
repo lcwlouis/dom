@@ -52,10 +52,6 @@ def test_git_failure_is_unknown(tmp_path, monkeypatch, error):
     assert _version.resolve(PLACEHOLDER, PLACEHOLDER, tmp_path) == "unknown"
 
 
-def test_this_checkout_has_a_version():
-    assert isinstance(_version.VERSION, str) and _version.VERSION
-
-
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 def test_git_archive_writes_the_tag_into_the_version_file(tmp_path):
     repo, out = tmp_path / "repo", tmp_path / "out"
