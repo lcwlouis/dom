@@ -34,7 +34,9 @@ The steps, in order:
    screenshots in `web/screens/baseline`. Check that it
    has the built dashboard (`dom/web/static/app/index.html`), and run
    `uv sync --frozen --no-dev` there. Dom keeps running meanwhile. If this
-   fails, nothing else changes. Tags before v0.8.2 have no built dashboard, so
+   fails, nothing else changes. Then compile the new release's Python files at
+   low priority, so its first start does not have to; if that fails or takes
+   more than five minutes, the update carries on. Tags before v0.8.2 have no built dashboard, so
    `dom deploy` refuses them.
 3. Stop `dom.service` and back up the instance home into `backups/pre-update/`
    (the latest three are kept there, apart from the nightly archives). If the

@@ -46,6 +46,7 @@ NOTES_LIMIT = 3000
 HISTORY_NOTES_LIMIT = 12_000
 GIT_TIMEOUT = 300
 SYNC_TIMEOUT = 1800
+COMPILE_TIMEOUT = 300
 RESULT_TIMEOUT = 2400  # how long a starting bot waits for a deploy it finds in progress
 RECOVER_SECONDS = 2 * HEALTH_SECONDS + 300  # `recover` may wait for the new release, then for the previous one
 DASHBOARD = "dom/web/static/app/index.html"  # built into each release tag's own commit; main has no build
@@ -340,6 +341,24 @@ def _uv_sync(path: Path) -> None:
         raise DeployError("uv was not found on PATH or in ~/.local/bin")
     env = {key: value for key, value in os.environ.items() if key not in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")}
     subprocess.run([uv, "sync", "--frozen", "--no-dev"], cwd=path, check=True, timeout=SYNC_TIMEOUT, env=env)
+    _compile(path)
+
+
+def _compile(path: Path) -> None:
+    """Write the release's bytecode while Dom is still up, so its first start does not. Best effort: never fails a
+    deploy."""
+    # The release's own Python, since bytecode must match it. Without these two, or the service would not find it.
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+    command = ["nice", "-n", "10", str(path / ".venv/bin/python"), "-m", "compileall", "-q",
+               str(path / "dom"), str(path / ".venv/lib")]
+    try:
+        result = subprocess.run(command, cwd=path, check=False, capture_output=True, timeout=COMPILE_TIMEOUT, env=env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("could not compile the new release (%s); it compiles when it starts", type(exc).__name__)
+        return
+    if result.returncode:
+        log.warning("compileall exited %s; what it left out compiles when the release starts", result.returncode)
 
 
 def _backup(home: Path) -> Path:
