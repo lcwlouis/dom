@@ -21,6 +21,7 @@ from dom.active_context.words import stem
 from dom.notes import everyday, topic_words
 
 if TYPE_CHECKING:
+    from dom.models import StoredMessage
     from dom.store import Store
 
 WINDOW = timedelta(hours=72)  # how long a request to keep something back is honoured
@@ -52,11 +53,26 @@ _RELAY = re.compile(
     r"|(?:can|could|would|will)\s+(?:you|u)\s+(?:(?:please|pls|also|just)\s+)*"
     r"|(?:you|u)\s+(?:can|may)\s+(?:(?:also|just)\s+)?|feel\s+free\s+to\s+|i\s+(?:want|need)\s+(?:you|u)\s+to\s+)?"
     r"(?:(?:please|pls|also|just)\s+)*"
-    r"(?:tell(?!\s+(?:me|us)\b)|let\s+(?!me\b|us\b)\w+\s+(?:know|hear)"
-    r"|(?:ask|remind)\s+(?:him|her|them|the\s+owner|(?-i:[A-Z])\w+)"
+    r"(?:(?P<to>tell(?!\s+(?:me|us)\b)|let\s+(?!me\b|us\b)(?:(?:the|your|ur)\s+)?\w+\s+(?:know|hear)"
+    r"|(?:ask|remind)\s+(?:him|her|them|(?:the|your|ur)\s+(?:owner|boss|human)|(?-i:[A-Z])\w+))"
     r"|pass\s+(?:(?:that|this|it|the\s+message|a\s+message)\s+)?(?:on|along)|relay|forward)\b",
     re.IGNORECASE,
 )
+# Who a request names: after tell, ask, remind or let; after "to"; or right after relay and forward.
+_ADDRESSEE = re.compile(r"\b(?:tell|ask|remind|let)\s+((?:(?:the|your|ur|my|our|all)\s+)?[^\W\d_]+)", re.IGNORECASE)
+_TO = re.compile(
+    r"\b(?:pass|relay|forward)(?:\s+(?:that|this|it|the\s+message|a\s+message))?(?:\s+(?:on|along))?\s+to\s+"
+    r"((?:(?:the|your|ur|my|our|all)\s+)?[^\W\d_]+)", re.IGNORECASE,
+)
+_HANDED = re.compile(r"\b(?i:relay|forward)\s+(?!(?:That|This|It|The|A|An|My)\b)([A-Z][^\W\d_]+)")
+_OWNER_TITLES = frozenset(f"{the} {title}" for the in ("the", "your", "ur") for title in ("owner", "boss", "human"))
+# A request to forget is kept for the memory pass to act on, held back or not.
+_FORGET = re.compile(
+    r"^\W*(?:(?:please|pls|can|could|would|you|u|just|also|and|but|so|oh)\W+)*(?:forget|delete|remove|erase)\b",
+    re.IGNORECASE,
+)
+# A bare "yes," or "ok," before a request is part of what is to be passed on.
+_LEAD_IN = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|yeah|yep|no|sure|so|and|but|oh|hey|dom|also|btw)\b\W*)*$", re.IGNORECASE)
 _REQUEST = re.compile(r"\b(?:(?:can|could)\s+(?:you|u)|(?:you|u)\s+can)\b", re.IGNORECASE)
 _SENTENCE = re.compile(r"(?<=[.!?。！？])\s+|[;\n]+|\s+[\u2014\u2013-]\s+")
 _JOIN = re.compile(r"(?:,|:(?=\s)|\s+(?:but|and|though|also|btw|so)\b)\s*", re.IGNORECASE)
@@ -131,6 +147,9 @@ def _stems(words: Iterable[str]) -> frozenset[str]:
     return frozenset(stem(word).rstrip("e") or word for word in words)
 
 
+KEPT_BACK = "they asked to keep that back"
+
+
 def holds(text: str) -> bool:
     """Whether a message asks for something to be kept back."""
     return bool(_HOLD.search(text or ""))
@@ -143,7 +162,7 @@ def clauses(text: str) -> list[str]:
         cuts = {0}
         for join in _JOIN.finditer(sentence):
             rest = sentence[join.end():]
-            if _HOLD.match(rest) or _RELAY.match(rest):
+            if _HOLD.match(rest) or _RELAY.match(rest) and not _LEAD_IN.match(sentence[:join.start()]):
                 cuts.add(join.start())
         for found in (*_HOLD.finditer(sentence), *_REQUEST.finditer(sentence)):
             start = found.start()
@@ -173,80 +192,123 @@ def _content(clause: str, names: frozenset[str], *, strong_only: bool = False) -
     return _stems(strong if strong or strong_only else words)
 
 
+def _for_owner(clause: str, owner: frozenset[str], *, pronoun: bool = True) -> bool:
+    """Whether a request to pass something on is meant for the owner and not for someone else. `pronoun` False: someone
+    else was named just before, so "him" or "her" is that person."""
+    if not (request := _RELAY.match(clause)):
+        return False
+    found = _ADDRESSEE.search(clause) if request["to"] else _TO.search(clause)
+    if found:
+        who = " ".join(found[1].casefold().split())
+        if who in ("him", "her", "them"):
+            return pronoun
+        return who in owner or who in _OWNER_TITLES
+    named = None if request["to"] else _HANDED.search(clause)
+    return named is None or named[1].casefold() in owner
+
+
+@dataclass
+class _Sender:
+    """One person's clauses, which of them are held back, and the messages that asked."""
+
+    rows: list[_Clause]
+    name: str
+    terms: set[str]
+    private: set[int]  # positions in `rows`
+    holding: list[int]  # the messages that asked, less those since let go
+    blocked: bool  # "don't tell him anything yet" in what is unanswered: nothing goes
+    recipients: frozenset[str]  # who was named as the one to tell, which says nothing about what is held
+    freed: int  # requests before this position in `rows` were since let go
+
+
+def _sender(messages: Sequence[tuple[int, str, str]], sender: int, known: frozenset[str], unanswered: int) -> _Sender:
+    rows: list[_Clause] = []
+    name = ""
+    for index, (by, called, text) in enumerate(messages):
+        if by != sender:
+            continue
+        name = called or name
+        other = False  # someone other than the owner was named as who to tell
+        for piece in clauses(text):
+            held = holds(piece)
+            relay = not held and _for_owner(piece, known, pronoun=not other)
+            other |= not held and not relay and bool(_RELAY.match(piece))
+            rows.append(_Clause(piece, held, relay, index))
+    recipients = known | {word.casefold() for row in rows for word in _OBJECT.findall(row.text)}
+    recipients |= {word.casefold() for word in _WORD.findall(name)}
+    recipients = frozenset(recipients)
+    terms: set[str] = set()
+    private: set[int] = set()
+    holding: list[int] = []
+    blocked = False
+    freed = 0
+    for at, row in enumerate(rows):
+        if not row.held:
+            if _NOW_FINE.search(row.text):  # "ok you can tell him now"
+                terms.clear()
+                private.clear()
+                holding.clear()
+                blocked, freed = False, at
+            elif row.relay and row.message not in holding:
+                terms -= _content(row.text, recipients)  # they ask for it by name, later
+            continue
+        holding.append(row.message)
+        private.add(at)
+        content = _content(row.text, recipients)
+        if content:
+            terms |= content
+        elif _BLANKET.search(row.text):  # "don't tell him anything yet": nothing goes
+            blocked |= row.message >= unanswered
+            for before, other_row in enumerate(rows[:at]):
+                if other_row.message >= unanswered:
+                    private.add(before)
+                    terms |= _content(other_row.text, recipients, strong_only=True)
+        else:  # "keep that between us": what it points at
+            earlier = [i for i in range(at - 1, -1, -1) if not rows[i].held]
+            later = [i for i in range(at + 1, len(rows)) if not rows[i].held]
+            opens = _OPENER.match(row.text) and later and rows[later[0]].message == row.message
+            if referent := (later if opens or not earlier else earlier)[:1]:
+                private.add(referent[0])
+                pointed = referent
+                if rows[referent[0]].relay:  # "that" may as well mean what was said before the request
+                    pointed = referent + [i for i in earlier if not rows[i].relay][:1]
+                for index in pointed:
+                    terms |= _content(rows[index].text, recipients, strong_only=True)
+    # A request said no later than the hold that names what is held is not one to quote.
+    for at, row in enumerate(rows):
+        if row.relay and holding and row.message <= max(holding) and terms & _content(row.text, recipients):
+            private.add(at)
+    return _Sender(rows, name, terms, private, holding, blocked, recipients, freed)
+
+
 def read(
     messages: Sequence[tuple[int, str, str]], names: Iterable[str] = (), *, unanswered: int = 0, recent: int = 0,
 ) -> Held:
     """What `messages` (sender, name, text; oldest first) hold back. The first `unanswered` index and `recent` index
-    mark where the messages Dom has not answered, and those of the last hour, begin."""
-    known = {word.casefold() for name in names for word in _WORD.findall(name or "")}
+    mark where the messages Dom has not answered, and those of the last hour, begin. `names` are the owner's."""
+    known = frozenset(word.casefold() for name in names for word in _WORD.findall(name or ""))
     held_terms: set[str] = set()
     any_held = current = lately = False
     shares: list[tuple[str, str]] = []
-    senders = dict.fromkeys(sender for sender, _, _ in messages)
-    for sender in senders:
-        rows: list[_Clause] = []
-        name = ""
-        for index, (by, called, text) in enumerate(messages):
-            if by != sender:
-                continue
-            name = called or name
-            for piece in clauses(text):
-                held = holds(piece)
-                rows.append(_Clause(piece, held, not held and bool(_RELAY.match(piece)), index))
-        recipients = known | {word.casefold() for row in rows for word in _OBJECT.findall(row.text)}
-        recipients |= {word.casefold() for word in _WORD.findall(name)}
-        terms: set[str] = set()
-        private: set[int] = set()
-        holding: list[int] = []  # the messages that asked, less those since let go
-        blocked = False
-        for at, row in enumerate(rows):
-            if not row.held:
-                if _NOW_FINE.search(row.text):  # "ok you can tell him now"
-                    terms.clear()
-                    private.clear()
-                    holding.clear()
-                    blocked = False
-                elif row.relay:
-                    terms -= _content(row.text, frozenset(recipients))  # they ask for it by name now
-                continue
-            holding.append(row.message)
-            private.add(at)
-            content = _content(row.text, frozenset(recipients))
-            if content:
-                terms |= content
-            elif _BLANKET.search(row.text):  # "don't tell him anything yet": nothing goes
-                blocked |= row.message >= unanswered
-                for before, other in enumerate(rows[:at]):
-                    if other.message >= unanswered:
-                        private.add(before)
-                        terms |= _content(other.text, frozenset(recipients), strong_only=True)
-            else:  # "keep that between us": what it points at
-                earlier = [i for i in range(at - 1, -1, -1) if not rows[i].held]
-                later = [i for i in range(at + 1, len(rows)) if not rows[i].held]
-                opens = _OPENER.match(row.text) and later and rows[later[0]].message == row.message
-                if referent := (later if opens or not earlier else earlier)[:1]:
-                    private.add(referent[0])
-                    pointed = referent
-                    if rows[referent[0]].relay:  # "that" may as well mean what was said before the request
-                        pointed = referent + [i for i in earlier if not rows[i].relay][:1]
-                    for index in pointed:
-                        terms |= _content(rows[index].text, frozenset(recipients), strong_only=True)
-        held_terms |= terms
+    for sender in dict.fromkeys(sender for sender, _, _ in messages):
+        said_by = _sender(messages, sender, known, unanswered)
+        rows, private, holding = said_by.rows, said_by.private, said_by.holding
+        held_terms |= said_by.terms
         any_held |= bool(holding)
         current |= any(message >= unanswered for message in holding)
         lately |= any(message >= recent for message in holding)
-        if blocked:
+        if said_by.blocked:
             continue
         for at, row in enumerate(rows):
             if not row.relay or row.message < unanswered or at in private:
                 continue
             said = [row.text]
-            if not {word.casefold() for word in _WORD.findall(row.text)} - _POINTERS - recipients:
+            if not {word.casefold() for word in _WORD.findall(row.text)} - _POINTERS - said_by.recipients:
                 # "you can let him know": what it points at is the clause before it, unless that one is held.
                 if at == 0 or at - 1 in private or rows[at - 1].message < unanswered:
                     continue
                 said.insert(0, rows[at - 1].text)
-            shares += [(name, re.sub(r"(?i)^\W*(?:but|and|so)\s+", "", piece)) for piece in said]
+            shares += [(said_by.name, re.sub(r"(?i)^\W*(?:but|and|so)\s+", "", piece)) for piece in said]
     speakers = list(dict.fromkeys(name for name, _ in shares))
     share = "; ".join(
         f"{name}: {piece.rstrip('. ')}" if len(speakers) > 1 else piece.rstrip(". ") for name, piece in dict.fromkeys(shares)
@@ -256,13 +318,75 @@ def read(
     )
 
 
-def _words_of(row: dict) -> str:
+@dataclass(frozen=True)
+class Said:
+    """One stored message of a group or a friend's DM, as `withheld` reads it."""
+
+    key: int  # the row
+    sender: int
+    name: str
+    mine: bool  # Dom's own
+    words: str  # its text, and what a voice note said
+    at: datetime
+    media: bool = False
+
+
+def withheld(messages: Sequence[Said], names: Iterable[str] = ()) -> dict[int, str]:
+    """What may leave the chat of each message that may not leave it as written (row to words; "" when none may).
+
+    It goes by where a thing was said before it goes by its words: everything a person said between Dom's replies
+    around a request to keep something back stays in the chat, and so does Dom's answer to it, except what they asked
+    to have passed on. What was held is then matched by its words in everything else the chat said."""
+    people = [(said.sender, said.name, said.words) for said in messages if not said.mine]
+    if not any(holds(text) for _, _, text in people):
+        return {}
+    known = frozenset(word.casefold() for name in names for word in _WORD.findall(name or ""))
+    senders = {sender: _sender(people, sender, known, len(people)) for sender in dict.fromkeys(s for s, _, _ in people)}
+    terms = frozenset().union(*(said_by.terms for said_by in senders.values()))
+    turns: list[int] = []  # which stretch between Dom's replies each message belongs to, his answer included
+    stretch, answered = 0, False
+    for said in messages:
+        if answered and not said.mine:
+            stretch += 1
+        answered = said.mine
+        turns.append(stretch)
+    theirs = [i for i, said in enumerate(messages) if not said.mine]  # `people` position to `messages` position
+    asked = [(sender, theirs[at]) for sender, said_by in senders.items() for at in said_by.holding]
+    out: dict[int, str] = {}
+    position = -1
+    for i, said in enumerate(messages):
+        near = [sender for sender, at in asked
+                if turns[at] == turns[i] and abs(said.at - messages[at].at) <= ANSWERING]
+        if said.mine:
+            pieces = clauses(said.words)
+            kept = [] if near else [p for p in pieces if not (terms & _stems(topic_words(p)) or _SECRET_TALK.search(p))]
+        else:
+            position += 1
+            said_by = senders[said.sender]
+            rows = [(at, row) for at, row in enumerate(said_by.rows) if row.message == position]
+            pieces = [row.text for _, row in rows]
+            own = said.sender in near
+            kept = [
+                row.text for at, row in rows
+                if _FORGET.match(row.text) or at < said_by.freed or (not row.held and at not in said_by.private and (
+                    row.relay or (not own and not terms & _stems(topic_words(row.text)))))
+            ]
+        if kept != pieces or (said.media and near):
+            out[said.key] = " ".join(kept)
+    return out
+
+
+def words_of(row: dict) -> str:
     """A message's words: its text, and what a voice note said."""
     try:
         media = json.loads(row["media_json"] or "null")
     except ValueError:
         media = None
-    heard = media.get("transcript") if isinstance(media, dict) else None
+    heard = None
+    if isinstance(media, dict):
+        heard = media.get("transcript")
+        if not heard and media.get("kind") in ("voice", "audio"):
+            heard = media.get("description")
     return "\n".join(part for part in (row["text"], heard if isinstance(heard, str) else None) if part)
 
 
@@ -286,13 +410,73 @@ async def for_chat(store: Store, chat_id: int, now: datetime) -> Held:
             if datetime.fromisoformat(row["created_at"]) < now - ANSWERING:
                 unanswered = len(people) + 1
             # A forwarded message is someone else's words: it can be what is held, never the request itself.
-            text = _words_of(row)
+            text = words_of(row)
             if row["forwarded"]:
                 text = " ".join(_HOLD.sub(" ", piece) for piece in clauses(text) if not _RELAY.match(piece))
             people.append((row["sender_user_id"] or 0, row["sender_name"] or "", text))
     if not any(holds(text) or any(_RELAY.match(piece) for piece in clauses(text)) for _, _, text in people):
         return Held()
     return read(people, await _owner_names(store), unanswered=max(unanswered, answered), recent=recent)
+
+
+async def withheld_in(store: Store, chat_id: int, times: Iterable[str], now: datetime) -> dict[int, str]:
+    """`withheld` for the stored messages of a group or a friend's DM said at `times`, read with what was said around
+    them and lately (a later request can hold back an earlier message)."""
+    moments = [datetime.fromisoformat(time) for time in times]
+    if not moments or chat_id == store.owner_id:
+        return {}
+    rows = await store.said_recently(chat_id, min(moments) - ANSWERING, 600, until=max(moments) + ANSWERING)
+    rows += await store.said_recently(chat_id, now - WINDOW, 200)
+    messages = []
+    for row in sorted({row["id"]: row for row in rows}.values(), key=lambda row: row["id"]):
+        mine = row["role"] == "assistant"
+        if not mine and row["sender_user_id"] == store.owner_id:
+            continue
+        words = words_of(row)
+        if row["forwarded"] or row["is_bot"]:  # not their own words: what is held, never the request
+            words = " ".join(_HOLD.sub(" ", piece) for piece in clauses(words) if not _RELAY.match(piece))
+        messages.append(Said(
+            row["id"], row["sender_user_id"] or 0, row["sender_name"] or "", mine, words,
+            datetime.fromisoformat(row["created_at"]), bool(row["media_json"]),
+        ))
+    return withheld(messages, await _owner_names(store))
+
+
+def _unheard(media_json: str | None) -> str | None:
+    """A message's media with what was said or seen in it left out."""
+    try:
+        media = json.loads(media_json or "null")
+    except ValueError:
+        return None
+    if not isinstance(media, dict):
+        return None
+    return json.dumps({key: value for key, value in media.items() if key not in ("description", "transcript")})
+
+
+async def without_asides(
+    store: Store, chat_id: int, messages: Sequence[StoredMessage], now: datetime,
+) -> list[StoredMessage]:
+    """The messages as anything that carries words out of their chat may read them (the memory pass and what it notes,
+    a memory check-up). The owner's DM, and a chat where nothing was held back, read as they are."""
+    out = await withheld_in(store, chat_id, (m.created_at for m in messages if m.role != "event"), now)
+    if not out:
+        return list(messages)
+    return [
+        message.model_copy(update={
+            "previous_seen_text": None,  # what an edited message said before is not read either
+            **({"text": out[message.id], "media_json": _unheard(message.media_json)} if message.id in out else {}),
+        })
+        for message in messages
+    ]
+
+
+async def withheld_rows(store: Store, rows: Sequence[dict], now: datetime) -> list[dict]:
+    """Message rows (id, chat_id, created_at, text) from several chats, each as `without_asides` leaves it."""
+    out: dict[int, str] = {}
+    for chat_id in dict.fromkeys(row["chat_id"] for row in rows):
+        times = [row["created_at"] for row in rows if row["chat_id"] == chat_id]
+        out |= await withheld_in(store, int(chat_id), times, now)
+    return [{**row, "text": out[row["id"]]} if row["id"] in out else row for row in rows]
 
 
 async def screened(store: Store, chat_id: int, line: str, now: datetime) -> str:

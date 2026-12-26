@@ -54,14 +54,17 @@ class MindMixin:
             (str(chat_id), self.owner_id, self.owner_id),
         )
 
-    async def said_recently(self, chat_id: int, since: datetime, limit: int = 60) -> list[dict[str, Any]]:
-        """The chat's newest messages from people and Dom since `since`, oldest first, for what was asked to be kept
-        back (dom.discretion)."""
+    async def said_recently(
+        self, chat_id: int, since: datetime, limit: int = 60, *, until: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """The chat's newest messages from people and Dom since `since` (and up to `until`), oldest first, for what was
+        asked to be kept back (dom.discretion)."""
         return await self._run(lambda: [dict(row) for row in reversed(self._conn.execute(
-            "SELECT role, is_bot, sender_user_id, sender_name, text, media_json, forwarded, created_at FROM messages "
-            "WHERE chat_id = ? AND role IN ('user', 'assistant') AND is_deleted = 0 AND is_command = 0 "
-            "AND julianday(created_at) >= julianday(?) ORDER BY id DESC LIMIT ?",
-            (str(chat_id), _iso(since), limit),
+            "SELECT id, role, is_bot, sender_user_id, sender_name, text, media_json, forwarded, created_at "
+            "FROM messages WHERE chat_id = ? AND role IN ('user', 'assistant') AND is_deleted = 0 AND is_command = 0 "
+            "AND julianday(created_at) >= julianday(?) AND (? IS NULL OR julianday(created_at) <= julianday(?)) "
+            "ORDER BY id DESC LIMIT ?",
+            (str(chat_id), _iso(since), until and _iso(until), until and _iso(until), limit),
         ).fetchall())])
 
     async def owner_heard_from(self, chat_id: int, since: datetime) -> tuple[bool, bool]:

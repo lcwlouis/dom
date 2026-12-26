@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
-from dom import guard, secret_guard, turn_log
+from dom import discretion, guard, secret_guard, turn_log
 from dom.active_context.sensitive_words import SENSITIVE_KINDS
 from dom.active_context.words import hits, sensitive_hits, tokens
 from dom.agent import model_id, unfence
@@ -43,7 +43,7 @@ from dom.cross_chat import validate_text
 from dom.jev import CALIBRATED, JevUnavailable
 from dom.mind import message_chat, rule_applies, switch_for
 from dom.actions import Actions
-from dom.models import Scope
+from dom.models import Scope, StoredMessage
 from dom.telegram import executor
 from dom.notice import send_notice
 from dom.openers import GROUP_QUIET_PERIOD, LAST_MESSAGE, QUIET_PERIOD, SENT_COUNT, STARTED
@@ -462,6 +462,8 @@ class FollowUps:
         rules = await store.mind_rules()
         if refused is None and (rule := switch_for(rules, "never", "follow_up", chat_id, message.sender_user_id, target)):
             refused = f"the owner's rule #{rule['id']}"
+        if scope != "owner_dm" and await self._kept_back(chat_id, message, gist, now):
+            refused, gist = discretion.KEPT_BACK, "(left in that chat)"  # not even the log of what was refused has it
         due = due or now
         item = {
             "source_scope": scope, "source_title": " ".join(title.split())[:80] or scope, "source_msg_id": message.msg_id,
@@ -474,6 +476,13 @@ class FollowUps:
             log.info("follow-up %s in chat %s not kept: %s", noted, chat_id, refused)
             return None
         return noted
+
+    async def _kept_back(self, chat_id: int, message: StoredMessage, gist: str, now: datetime) -> bool:
+        """Whether a follow-up would carry what someone here asked to keep back."""
+        if (await discretion.for_chat(self.store, chat_id, now)).leaks(gist):
+            return True
+        [left] = await discretion.without_asides(self.store, chat_id, [message], now)
+        return left is not message and not left.text
 
     async def _names_the_group(self, gist: str, chat_id: int, title: str, speaker: int) -> bool:
         """Whether a gist bound for someone's own DM names the group it was said in or anyone else who has written there
@@ -579,6 +588,8 @@ class FollowUps:
             return f"the owner's rule #{rule['id']}"
         if target != chat_id and not await store.may_pass_on(chat_id):
             return "the group's switch: nothing said there is passed on"
+        if target != chat_id and (await discretion.for_chat(store, chat_id, self.now())).leaks(item["gist"]):
+            return discretion.KEPT_BACK  # asked to be kept back since it was noted
         return None
 
     async def _decide(self, item: dict) -> dict | None:

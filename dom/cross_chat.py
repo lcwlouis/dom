@@ -399,8 +399,16 @@ class CrossChat:
         return saved
 
     async def _open_follow_ups(self) -> list[dict]:
-        return [item for item in await self.store.live_mind_items(self.now())
-                if item["kind"] == "follow_up" and item["state"] in ("open", "acting") and not item["shadow"]]
+        items = []
+        for item in await self.store.live_mind_items(self.now()):
+            if item["kind"] != "follow_up" or item["state"] not in ("open", "acting") or item["shadow"]:
+                continue
+            if item["source_scope"] != "owner_dm":
+                held = await discretion.for_chat(self.store, item["source_chat_id"], self.now())
+                if held.leaks(item["gist"]):  # asked to be kept back since: listed, and can be dropped, without it
+                    item = {**item, "gist": "something from that chat"}
+            items.append(item)
+        return items
 
     async def _number_follow_ups(self, items: list[dict]) -> str:
         rows = [f'{position}. #{item["id"]} "{shorten(item["gist"], 140)}" ({await self._whose(item)})'
@@ -1406,6 +1414,11 @@ class CrossChat:
                             raise DeliveryRefused(refusal)
                     if reported is not None and not await self.store.question_report_due(reported, target):
                         raise DeliveryRefused("the question was closed")
+                    # asked to be kept back since it was queued; code's own quote of what to pass on stands
+                    if row["kind"] == "owner_note" and reported is None and row["reason"] != discretion.SHARE_REASON:
+                        held = await discretion.for_chat(self.store, row["source_chat_id"], self.now())
+                        if held.leaks(row["text"]):
+                            raise DeliveryRefused(discretion.KEPT_BACK)
                     if follow_up:  # checked again as a follow-up: still live, still allowed, still its moment
                         refusal, wait = await self.dispatch.follow_ups.still_wanted(row["mind_id"])
                         if refusal is not None:

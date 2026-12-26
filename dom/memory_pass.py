@@ -9,7 +9,7 @@ the shared notes. No pass writes HABITS.md.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 import json
@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from xml.sax.saxutils import escape
 
-from dom import companion, memory_correction, notes, secret_guard, turn_log, word_diff
+from dom import companion, discretion, memory_correction, notes, secret_guard, turn_log, word_diff
 from dom.agent import malformed_shape, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.interests import NOT_A_SEED
@@ -546,7 +546,10 @@ class MemoryPass:
         if await memory_service.ready(app):  # layered memory: structured ops through the engine, never the notes
             return await memory_writer.run(self, chat_id)
         async with app.locks[chat_id]:
-            batch = await store.get_memory_batch(chat_id, BATCH_SIZE)
+            batch = await discretion.without_asides(
+                store, chat_id, await store.get_memory_batch(chat_id, BATCH_SIZE),
+                app.dispatch.now().astimezone(timezone.utc),
+            )
             messages = [m for m in batch if m.role != "event"]
             if not messages:
                 return False

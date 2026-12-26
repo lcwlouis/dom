@@ -10,16 +10,20 @@ from datetime import timedelta
 import httpx
 import pytest
 
-from dom import discretion, pings
+from dom import discretion, global_search, pings
 from dom.actions import Actions, Bubble
 from dom.agent import run_turn
 from dom.discretion import NOT_QUEUED_ASK, NOT_QUEUED_REWRITE, NOTE_NOT_SENT, NOTE_PENDING, Relay
 from dom.config import BetweenChatsConfig
 from dom.llm import ChatClient
+from dom.memory_checkup import MEMORY_CHECKUP_TOOL
+from dom.memory import service as memory_service
+from dom.memory_pass import MemoryPass
 from dom.models import StoredMessage
 from dom.tools import TurnCtx, enabled_tools
 from dom.turn_ledger import TurnLedger, verify
 from test_cross_chat import approve_chat, call_tool
+from test_memory_edit import _ctx
 from tghelpers import FRIEND, GROUP, OWNER
 
 MIXED = "tell Rowan yes for 7. keep the interview with the museum between us"
@@ -91,6 +95,7 @@ async def make(make_app, contents=()):
     app.config = app.config.model_copy(update={"between_chats": BetweenChatsConfig(pings="on")})
     await approve_chat(app, FRIEND)
     await approve_chat(app, GROUP, "Test group")
+    await app.store.resolve_person(OWNER, None, "Rowan")  # known by name from the owner's own messages
     return app
 
 
@@ -319,3 +324,256 @@ async def test_an_unbacked_promise_is_put_back_and_the_note_is_then_really_queue
     assert not model  # all three answers were asked for: the promise was put back once
     assert [bubble.text for bubble in actions.bubbles] == ["i'll let him know"]
     assert [row[0] for row in await stored(app)] == ["Sora says yes for 7."]
+
+
+# ---- words that leave their chat ----------------------------------------------------------------------------------
+
+IMPORTANT = "Yes, tell them 7 works. The museum interview is just between us."
+ASIDE = ("museum", "interview")
+
+
+def told(text: str) -> bool:
+    return any(word in (text or "").lower() for word in ASIDE)
+
+
+@pytest.mark.parametrize(("message", "shared"), [
+    (IMPORTANT, "Yes, tell them 7 works"),
+    ("let the owner know 7 works. keep the interview between us", "let the owner know 7 works"),
+    ("tell your boss yes for 7. keep the interview between us", "tell your boss yes for 7"),
+    ("pass this on to Rowan: yes for 7. keep the interview between us", "pass this on to Rowan: yes for 7"),
+    ("pass on that I'm going to Leeds on Friday. keep the interview between us",
+     "pass on that I'm going to Leeds on Friday"),
+    ("forward Rowan the time, 7. keep the interview between us", "forward Rowan the time, 7"),
+])
+def test_a_request_meant_for_the_owner_is_the_one_quoted(message, shared):
+    assert held(message).share == shared
+
+
+@pytest.mark.parametrize("message", [
+    "tell Priya yes for 7. keep the interview between us",
+    "can you let Priya know 7 works? keep the interview between us",
+    "pass this on to Priya: yes for 7. keep the interview between us",
+    "forward Priya the time. keep the interview between us",
+    "tell everyone yes for 7. keep the interview between us",
+    "relay that to my mum. keep the interview between us",
+    "tell Priya I said hi and ask her about Friday. keep the interview between us",
+    "tell them I'm interviewing at the museum. the interview is just between us",
+])
+def test_a_request_for_someone_else_or_one_carrying_the_aside_is_never_quoted(message):
+    read = held(message)
+    assert read.any and not read.share
+
+
+@pytest.mark.parametrize("message", [
+    "tell Priya yes for 7", "pass this on to Priya: yes for 7", "tell Rowan the museum interview went well",
+])
+async def test_with_nothing_held_a_note_goes_as_dom_wrote_it(make_app, message):
+    app = await make(make_app)
+    await said(app, message)
+
+    assert (await note(app, "Sora says the museum interview went well.")).startswith(SENT)
+
+    [(text, _, _, _)] = await stored(app)
+    assert text == "Sora says the museum interview went well."
+
+
+async def test_the_important_case_leaves_the_aside_out_of_the_note_the_ask_and_what_reaches_the_owner(make_app):
+    app = await make(make_app)
+    await said(app, IMPORTANT)
+
+    assert (await note(app, "7 works, and Sora has a museum interview", "a museum interview")).startswith(SENT)
+    assert await app.dispatch.cross_chat.process_one()
+
+    assert [text for text, *_ in await stored(app)] == [
+        'Sora in a DM with me asked me to pass this on: "Yes, tell them 7 works"']
+    rows = await app.store._run(lambda: [tuple(row) for table in ("cross_chat", "mind") for row in
+                                        app.store._conn.execute(f"SELECT * FROM {table}")])
+    assert not told(repr(rows)) and not told(repr(app.bot.of("send", OWNER)))
+    assert "7 works" in repr(app.bot.of("send", OWNER))
+
+
+def capturing(app, content: str = '{"ops": []}') -> list[str]:
+    """A model that answers every call the same way; returns what each call was shown."""
+    seen: list[str] = []
+
+    def handler(request):
+        seen.append(request.content.decode())
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": content}}]})
+
+    app.client = ChatClient(app.config.models["chat"], None, httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    return seen
+
+
+@pytest.mark.parametrize("layered", [False, True])
+@pytest.mark.parametrize(("message", "aside_read"), [
+    ("Yes, tell them 7 works. The orchid auction is just between us.", False),
+    ("Yes, tell them 7 works. I have an orchid auction.", True),  # the control: nothing was asked to be kept
+])
+async def test_the_memory_pass_never_reads_what_was_held(make_app, layered, message, aside_read):
+    app = await make(make_app)
+    if layered:
+        app.config = app.config.model_copy(update={"memory": app.config.memory.model_copy(update={"layered": True})})
+        await memory_service.start(app)
+    seen = capturing(app)
+    await said(app, message)
+
+    assert await MemoryPass(app).run(FRIEND)
+
+    assert "7 works" in seen[0] and ("orchid" in seen[0]) is aside_read
+
+
+@pytest.mark.parametrize(("gist", "kept"), [("ask whether 7 worked out", True), ("ask how the interview went", False)])
+async def test_a_follow_up_never_carries_what_was_held(make_app, gist, kept):
+    app = await make(make_app)
+    await said(app, IMPORTANT)
+    due = (app.dispatch.now() + timedelta(days=2)).strftime("%Y-%m-%dT18:00")
+
+    found = await app.dispatch.follow_ups.notice(
+        FRIEND, "friend_dm", json.dumps({"ops": [], "mind": [{"msg": 1, "gist": gist, "due": due}]}))
+
+    gists = await app.store._run(lambda: [row[0] for row in app.store._conn.execute("SELECT gist FROM mind")])
+    assert bool(found) is kept and not told(repr(gists))
+
+
+async def test_a_request_made_after_something_was_noted_still_holds_it_back(make_app):
+    app = await make(make_app)
+    await said(app, "I have a museum interview on Friday", ago=40)
+    now = app.dispatch.now()
+    await app.dispatch.mind.add_happening(FRIEND, "friend_dm", "Sora", "Sora has a museum interview", now, msg_id=1)
+    assert told(await app.dispatch.mind.block_for(OWNER, "owner_dm", now))
+    assert (await note(app, "Sora has a museum interview on Friday.")).startswith(SENT)
+    due = (now + timedelta(days=2)).strftime("%Y-%m-%dT18:00")
+    [follow_up] = await app.dispatch.follow_ups.notice(
+        FRIEND, "friend_dm",
+        json.dumps({"ops": [], "mind": [{"msg": 1, "gist": "ask how the interview went", "due": due}]}))
+
+    await said(app, "keep the interview between us", start=2)
+
+    assert not told(await app.dispatch.mind.block_for(OWNER, "owner_dm", app.dispatch.now()))
+    assert not told(await app.dispatch.cross_chat._number_follow_ups(
+        [item for item in await app.dispatch.cross_chat._open_follow_ups()]))
+    item = await app.store.mind_item(follow_up)
+    assert await app.dispatch.follow_ups._gone({**item, "target_chat_id": OWNER}) is not None
+    await app.dispatch.cross_chat.process_one()  # the note still waiting is not sent
+    assert not told(repr(app.bot.of("send", OWNER)))
+    assert [status for _, _, status, _ in await stored(app)] == ["dropped"]
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+async def test_dom_searching_from_the_owners_dm_finds_no_aside_and_the_dashboard_still_does(make_app, indexed):
+    app = await make(make_app)
+    await said(app, IMPORTANT)
+    await said(app, "the museum cafe does good coffee", chat=GROUP)
+    index = app.knowledge if indexed else None
+
+    await app.knowledge.refresh()
+
+    async def search(**kwargs):
+        found = await global_search.search_all(app.store, app.home, "museum", knowledge=index, **kwargs)
+        return " | ".join(hit.text for hit in found["chat"])
+
+    assert "interview" not in (await search(discreet=True)).lower()
+    assert "coffee" in await search(discreet=True)  # another chat's own words are untouched
+    assert "interview" in (await search()).lower()  # the owner's own search of the page
+
+
+async def read_as_leaving(app, chat: int = FRIEND) -> list[str]:
+    batch = await app.store.get_memory_batch(chat, 100)
+    return [m.text for m in await discretion.without_asides(app.store, chat, batch, app.dispatch.now())]
+
+
+async def test_everything_said_around_a_request_stays_in_the_chat(make_app):
+    app = await make(make_app)
+    await said(app, "tickets are booked for Saturday", start=1, ago=50)
+    await said(app, "Nice.", start=2, role="assistant", ago=49)
+    await said(app, "I'm seeing a consultant on Monday. They found something. Keep this between us",
+               "also the museum offered 70k", "tell them 7 works", start=3, ago=20)
+    await said(app, "That sounds like a lot to carry. 70k is good though.", start=6, role="assistant", ago=19)
+    await said(app, "what's a good film?", start=7, ago=2)
+
+    assert await read_as_leaving(app) == [
+        "tickets are booked for Saturday", "Nice.", "", "", "tell them 7 works", "", "what's a good film?"]
+
+
+@pytest.mark.parametrize("messages", [
+    ("I have a museum interview", "tell them 7 works"),
+    ("keep the museum interview between us", "ok you can tell him now"),
+])
+async def test_without_a_standing_request_messages_leave_as_written(make_app, messages):
+    app = await make(make_app)
+    await said(app, *messages)
+
+    assert await read_as_leaving(app) == list(messages)
+
+
+async def test_what_was_heard_or_seen_in_a_held_message_stays_too(make_app):
+    app = await make(make_app)
+    media = json.dumps({"kind": "voice", "transcript": "I have a museum interview, keep that between us"})
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(FRIEND), msg_id=1, sender_user_id=FRIEND, sender_name="Sora", media_json=media,
+        visibility_scope=app.store.visibility_for(str(FRIEND)), text="[voice]", created_at=app.dispatch.now().isoformat(),
+    ))
+
+    [message] = await discretion.without_asides(
+        app.store, FRIEND, await app.store.get_memory_batch(FRIEND, 10), app.dispatch.now())
+
+    assert not told(message.text) and not told(message.media_json)
+
+
+async def test_night_noticings_read_a_group_without_its_asides(make_app):
+    app = await make(make_app)
+    await said(app, IMPORTANT, chat=GROUP)
+    now = app.dispatch.now()
+
+    _, rows = await app.store.noticing_messages_since(now - timedelta(hours=1), now)
+    rows = await discretion.withheld_rows(app.store, rows, now)
+
+    assert [row["text"] for row in rows] == ["Yes, tell them 7 works."]
+
+
+@pytest.mark.parametrize("answer", ["yes", "tell him yes for 7"])
+async def test_an_answer_confirmed_after_the_aside_still_goes(make_app, answer):
+    app = await make(make_app)
+    await said(app, "the museum interview is just between us", start=1, ago=30)
+    await said(app, "Understood. Shall I tell them 7 works?", start=2, role="assistant", ago=29)
+    await said(app, answer, start=3)
+
+    assert (await note(app, "Sora says yes for 7.")).startswith(SENT)
+    assert await app.dispatch.cross_chat.process_one()
+
+    assert "yes for 7" in repr(app.bot.of("send", OWNER)) and not told(repr(app.bot.of("send", OWNER)))
+
+
+async def test_a_later_aside_about_something_else_leaves_a_waiting_note_to_go(make_app):
+    app = await make(make_app)
+    await said(app, "7 works")
+    assert (await note(app, "Sora says 7 works.")).startswith(SENT)
+    await said(app, "Separately, keep the orchid auction between us", start=2, ago=1)
+
+    assert await app.dispatch.cross_chat.process_one()
+
+    assert "7 works" in repr(app.bot.of("send", OWNER))
+
+
+@pytest.mark.parametrize(("message", "found"), [(IMPORTANT, 0), ("I have a museum interview", 1)])
+async def test_a_memory_checkup_reads_a_friends_chat_without_the_aside(make_app, message, found):
+    app = await make(make_app)
+    app.config = app.config.model_copy(update={"memory_self_edit": True})
+    await said(app, message)
+
+    shown = json.loads(await MEMORY_CHECKUP_TOOL.handler({"chat": str(FRIEND), "about": "museum"}, _ctx(app)))
+
+    assert shown["others_saying_it"]["count"] == found
+
+
+async def test_the_diary_also_hears_a_request_made_in_a_voice_note(make_app):
+    app = await make(make_app)
+    await said(app, "the museum called", chat=GROUP, start=1, ago=5)
+    media = json.dumps({"kind": "voice", "transcript": "keep that between us"})
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(GROUP), msg_id=2, sender_user_id=FRIEND, sender_name="Sora", media_json=media,
+        visibility_scope=app.store.visibility_for(str(GROUP)), text="[voice]", created_at=app.dispatch.now().isoformat(),
+    ))
+    now = app.dispatch.now()
+
+    assert await app.store.reflection_messages(now - timedelta(hours=1), now + timedelta(minutes=1), private=False) == ""

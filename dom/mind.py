@@ -232,11 +232,22 @@ class Mind:
             return f'- {age} in "{escape(item["source_title"], _QUOTES)}" ({item["source_scope"]}, #{item["id"]}): {what}'
         return f"- {age}: {what}"
 
+    async def _still_said(self, item: dict, now: datetime) -> dict | None:
+        """An item as the owner's DM may still hear it: someone may have asked, since it was noted, to keep it back."""
+        if item["kind"] == "happening":
+            return item if await discretion.screened(self.store, item["source_chat_id"], item["gist"], now) else None
+        if item["kind"] == "ask" and item["gist"] != CODE_ASK:
+            if (await discretion.for_chat(self.store, item["source_chat_id"], now)).leaks(item["gist"]):
+                return {**item, "gist": CODE_ASK}
+        return item
+
     async def block_for(self, chat_id: int, scope: Scope, now: datetime, *, follow_ups: Sequence[dict] = ()) -> str:
         """The lines this chat's turn may see, for the end of its note. `follow_ups`: what dom.follow_ups offers this
         turn to check back on, said to the person it is about. A read error shows nothing."""
         try:
             items = [item for item in await self.store.live_mind_items(now) if may_hear(item, chat_id, scope)]
+            if scope == "owner_dm":
+                items = [kept for item in items if (kept := await self._still_said(item, now))]
             items = items[:OWNER_LINES if scope == "owner_dm" else CHAT_LINES]
             lines = "\n".join([await self._line(item, scope, now) for item in items])
             check_back = "\n".join([

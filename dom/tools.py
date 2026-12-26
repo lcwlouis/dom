@@ -299,7 +299,7 @@ async def _search(args: dict, ctx: TurnCtx) -> str:
 
         found = await global_search.search_all(
             ctx.store, ctx.home, query, mode=mode, knowledge=ctx.app.knowledge if ctx.app else None,
-            whole_notes=True, layered=ctx.app is not None and await service.ready(ctx.app),
+            whole_notes=True, layered=ctx.app is not None and await service.ready(ctx.app), discreet=True,
         )
         if any(h.kind == "task" or (h.kind == "chat" and not h.full) for hits in found.values() for h in hits):
             ctx.mark_untrusted()  # other people's messages, and desktop results from web pages, come back unfenced

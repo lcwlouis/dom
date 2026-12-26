@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
-from dom import fact_match, notes, secret_guard
+from dom import discretion, fact_match, notes, secret_guard
 from dom.agent import model_id, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.interests import NOT_A_SEED
@@ -633,7 +633,10 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     app, store = memory_pass.app, memory_pass.app.store
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
     async with app.locks[chat_id]:
-        batch = await store.get_memory_batch(chat_id, BATCH_SIZE)
+        batch = await discretion.without_asides(
+            store, chat_id, await store.get_memory_batch(chat_id, BATCH_SIZE),
+            app.dispatch.now().astimezone(timezone.utc),
+        )
         messages = [m for m in batch if m.role != "event"]
         if not messages:
             return False

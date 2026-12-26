@@ -50,20 +50,26 @@ hours (Telegram's limit); people may already have read it.
 ## When a friend asks to keep something back
 
 A friend or a group member can write "keep that between us" or "don't tell him about the interview". Dom then does
-not carry it to you himself. You can still read that chat on the dashboard and in search, and pings still reach you.
+not carry it to you himself. You can still read that chat on the dashboard, including its search, and pings still
+reach you.
 
 - **Mixed messages.** "Tell Rowan yes for 7. Keep the interview between us" reaches you as the words asking to be
   passed on, quoted as written: `Sora in a DM with me asked me to pass this on: "tell Rowan yes for 7"`. If nothing
-  says clearly what to pass on, no note is filed and Dom can ask them.
+  says clearly what to pass on, no note is filed and Dom can ask them. Words meant for someone else ("tell Priya...")
+  are not quoted to you.
 - **Elsewhere.** For that chat, pings go as the fixed line. A note that repeats what was held is refused, no news is
   taken from those messages, and the day's public diary leaves a group out. This lasts 72 hours from the request, or
   until they ask for it to be passed on.
+- **What Dom remembers.** What that person said between Dom's replies around the request, apart from what they asked
+  to have passed on, is not read into memory notes, follow-ups, night noticings, memory check-ups or Dom's own search
+  from your DM. Dom's reply to it is left out too, and so are later messages that use its words. Dom still sees it
+  when answering in that chat.
 - **Honest replies.** A note that is only queued is never called sent. Dom is also stopped from saying you cannot
   see the chat.
 
 Code reads these requests from common English phrasings only. A request worded another way, or in another language, is
 left to the model's judgement, and a later note about an older aside is matched by its words, so a rewording can slip
-through.
+through. A request that comes after Dom has already noted or remembered something does not remove it from memory.
 
 ## Tell Dom what not to pass on
 

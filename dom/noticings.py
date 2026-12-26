@@ -39,7 +39,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from dom import goals as goals_mod
 from dom import public_id
 from dom.review import CHANGED, ReviewChanged, noticing_revision
-from dom import companion, fact_match, interests, notes, plugin_pitches, projects, reflection, selfwork, turn_effects
+from dom import companion, discretion, fact_match, interests, notes, plugin_pitches, projects, reflection, selfwork, turn_effects
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
@@ -926,6 +926,7 @@ class Noticings:
         end_utc = now_local.astimezone(timezone.utc)
 
         owner_msgs, group_msgs = await app.store.noticing_messages_since(start, end_utc)
+        group_msgs = await discretion.withheld_rows(app.store, group_msgs, end_utc)
         # A plugin pitch may be made tonight (spec §6): the owner DM's earlier days and refused tools, read by code.
         evidence = await plugin_pitches.ready(app, end_utc, start)
         active_goals = await app.goals.active()

@@ -661,9 +661,11 @@ beyond the models listed above.
   own messages.
 - **Asides.** When someone there asks for something to be kept back, code keeps
   Dom from repeating it in a note, a ping, an ask's line, an elsewhere line,
-  news or the public diary, for 72 hours. It reads common English phrasings
-  only. It is not secrecy from the owner, who can read every chat, and Dom is
-  stopped from promising it. See
+  news or the public diary, and leaves it out of what his memory pass,
+  follow-ups, night noticings, memory check-ups and his own search from your DM
+  read. It reads common English phrasings only. It does not remove what was
+  noted before the request, and it is not secrecy from the owner, who can read
+  every chat on the dashboard; Dom is stopped from promising that. See
   [Between chats](../guides/between-chats.md#when-a-friend-asks-to-keep-something-back).
 - **Asks Dom remembers.** With `[between_chats] pings` on, each alert or note is
   also kept for 24 hours as an *ask* in `state.db` (table `mind`): who asked
