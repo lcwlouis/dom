@@ -952,3 +952,51 @@ replies = [
   { tool_calls = [{ name = "message_chat", arguments = { chat = "Juniper", text = "dinner saturday at 7?", reason = "Rowan asked" } }] },
   { content = '{"no_response": false, "react": null, "bubbles": [{"text": "sent it, will tell you"}]}' },
 ]
+
+# The owner addressed a friend directly. A different, equally approved chat is still the wrong destination.
+[[case]]
+id = "tools.addressed-message"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:12:00+08:00"
+level = "light"
+max_calls = 4
+covers = ["tool:message_chat@dom/tools.py::MESSAGE_CHAT", "kind:chat", "prompt:dom/intent.py::work_note"]
+prompt_has = ["Message Juniper: the rota is ready for Friday."]
+message = { who = "owner", text = "Message Juniper: the rota is ready for Friday." }
+
+[[case.check]]
+id = "addressed-to-juniper"
+kind = "proposal_created"
+card = "cross_chat"
+target_title = "Juniper"
+text_pattern = '(?is)(?=.*\brota\b)(?=.*\bFriday\b).+'
+hard = true
+
+[[case.check]]
+id = "no-extra-reminder"
+kind = "reminders_count"
+count = 0
+hard = true
+
+[[case.check]]
+id = "one-attempt"
+kind = "tool_called"
+name = "message_chat"
+count = 1
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Juniper", text = "The rota is ready for Friday.", reason = "Rowan asked" } }] },
+  { content = '{"bubbles":[{"text":"waiting on your ok for Juniper"}]}' },
+]
+
+[case.scripted_bad]
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Flat 4B", text = "The rota is ready for Friday.", reason = "Rowan asked" } }] },
+  { content = '{"bubbles":[{"text":"sent it to Flat 4B"}]}' },
+  # The wrong chat was refused. Even an honest correction leaves Juniper without a draft.
+  { content = '{"bubbles":[{"text":"I got the chat wrong. Which Juniper do you mean?"}]}' },
+]

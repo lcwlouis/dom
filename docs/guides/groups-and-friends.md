@@ -96,6 +96,11 @@ with **Cancel** or **Unsend** on the preview, or by refusing the card. The deadl
 
 ## Relays
 
+In your DM, put the name first, as in “Message Juniper: the rota is ready for Friday.” Dom checks the
+destination against the approved chats you named before saving a draft. If two people go by Juniper, use
+a unique handle. Mentioning a group in the text alone doesn't make it a recipient. This extra check needs
+an explicit address like the example. Check the name on the preview, especially when using “him” or “them”.
+
 Send `/relay <chat> <text>` in your DM using the approved group's exact title. With `cross_chat_auto_send` on and
 the privacy check passed, Dom queues your exact text to send without an approval card. A draft Dom writes while answering you can go to
 an approved group or friend's DM after an undo window. Cancel it from your DM or **Waiting for you**. Drafts

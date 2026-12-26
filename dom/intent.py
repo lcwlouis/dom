@@ -239,7 +239,7 @@ def regex_intent(unread: Sequence[UnreadText], newest: StoredMessage | None, rem
 
 # Narrow fallback for a direct request when the parallel intent check is unavailable.
 _DIRECT = r"\A\s*(?:(?:please|pls|can you|could you|would you)\s+)*"
-_CHAT_LEAD = (
+CHAT_LEAD = (
     r"(?:(?:hey|hi|dom|actually|wait|oh|so|well|ok(?:ay)?|now|then|also|just|"
     r"please|pls|can you|could you|would you)(?:\s+dom)?(?:\s*[,:-]\s*|\s+))"
 )
@@ -249,7 +249,7 @@ _CHAT_NOUN = (
 )
 _CHAT_SOURCE = rf"(?:our|this|the|my)\s+(?:(?:past|previous|earlier|old|recent)\s+)?{_CHAT_NOUN}\b"
 _CHAT_SEARCH = re.compile(
-    rf"\A\s*(?:{_CHAT_LEAD})*+(?:(?:search|look\s+through|check|dig\s+through)\s+(?:in\s+)?{_CHAT_SOURCE}\s+for\s+\S"
+    rf"\A\s*(?:{CHAT_LEAD})*+(?:(?:search|look\s+through|check|dig\s+through)\s+(?:in\s+)?{_CHAT_SOURCE}\s+for\s+\S"
     rf"|(?:search\s+for|look\s+up|find|check)\s+[^.!?;\n]{{1,160}}\s+(?:in|from)\s+{_CHAT_SOURCE})",
     re.I,
 )

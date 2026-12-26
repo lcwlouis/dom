@@ -17,7 +17,8 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from pydantic import ValidationError
 
-from dom import contextual, discretion, global_search, intent, own_code, projects, public_id, questions, turn_log, workspace
+from dom import asked_send, contextual, discretion, global_search, intent, own_code, projects, public_id, questions
+from dom import turn_log, workspace
 from dom.job_selection import JobSelection
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, UNSUPPORTED_NAG
@@ -225,7 +226,8 @@ class TurnCtx:
         if self.owner_words_now is not None:
             current = await self.owner_words_now()
         else:
-            unread = await self.store.unread_human_turn(self.owner_id, request.msg_id, request.thread_id)
+            # Through the newest, as the dispatcher reads it: a later "don't" must count.
+            unread = await self.store.unread_human_turn(self.owner_id, 2**62, request.thread_id)
             current = [item for item in unread if item.authored]
         if (not current or current[-1].msg_id != request.msg_id
                 or tuple(item.text for item in current) != self.owner_texts or key != self.request_key()):
@@ -1819,8 +1821,22 @@ async def question_for_turn(tool: Tool, ctx: TurnCtx) -> Tool:
 async def _message_chat(args: dict, ctx: TurnCtx) -> str:
     if ctx.app is None or not ctx.is_owner_dm():
         return "Only the owner can publish messages to other chats."
+    chat = args.get("chat")
+    if ctx.owner_texts_unread and ctx.owner_texts:
+        allowed = await asked_send.addressed_chats(ctx.store, ctx.owner_id, ctx.owner_texts)
+        if allowed is not None:
+            target, _ = await ctx.app.dispatch.cross_chat.resolve_chat(chat, partial=True)
+            if target not in allowed:
+                raise ValueError(
+                    "Not filed. The owner's words do not address this chat. Only the chat they named for this text may "
+                    "get it: never move it to another. If that is unclear, or they corrected themselves, ask them to "
+                    "say again what to send and to whom."
+                )
+            if ctx.answers_owner_request() and not await ctx.owner_request_stands():
+                raise ValueError("Not filed. The owner's request changed. Check their latest message.")
+            chat = str(target)  # pinned: the handler resolves the same chat
     return await ctx.app.dispatch.cross_chat.message_chat(
-        ctx.chat_id, args.get("chat"), args.get("text"), args.get("reason"),
+        ctx.chat_id, chat, args.get("text"), args.get("reason"),
         voice=bool(args.get("voice")),
         video_note=bool(args.get("video_note")),
         scene=str(args.get("scene") or ""),

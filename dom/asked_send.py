@@ -9,7 +9,11 @@ outage included, keeps the card:
   text, and can't mean another approved chat;
 - Jev: the owner asked Dom to send that recipient something now.
 
-Only the owner's own texts and the recipient's names reach Jev, never outside content."""
+Only the owner's own texts and the recipient's names reach Jev, never outside content.
+
+Separately, for every turn answering the owner, a message opening "Message NAME: TEXT" limits where `message_chat` may
+send (`addressed_chats`); a later correction withdraws it. That limit only ever refuses a destination: it approves
+nothing and skips no check."""
 
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ from dom.usage import ModelCallSkipped, model_request
 
 if TYPE_CHECKING:
     from dom.dispatch import Dispatcher
+    from dom.store import Store
 
 log = logging.getLogger(__name__)
 
@@ -40,10 +45,39 @@ log = logging.getLogger(__name__)
 ASKED_MIN = 0.70
 TEXT_LIMIT = 4000  # characters of the owner's texts; longer ones keep the card, since a cut could drop a "don't"
 NAME_LIMIT = 128
+PARTIAL_MIN = 3  # letters a typed name needs before part of a chat's name may match, as for message_chat
 _CJK = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"  # scripts written without spaces between words
 _WORD = rf"[^\W{_CJK}]"  # a letter, digit or underscore of a script that puts spaces between words
 _URL = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _DECORATION = ("So", "Sk", "Mn", "Cf")  # emoji and what joins them
+
+_VERB = r"(?:message|text|tell|ask|ping|notify|let)"
+_LEADING = re.compile(rf"\A\s*(?:{intent.CHAT_LEAD})*+{_VERB}\s+", re.I)
+# A further destination needs its own sentence saying "also" or "then"; a name in the message body is not one.
+_ALSO = re.compile(
+    r"(?:\A|(?<=[.!?;\n]))\s*(?:(?:and|please)[\s,]+)*(?:also|then|separately)[\s,]+(?:please\s+)?"
+    rf"(?:{_VERB}|(?:send|forward)(?:\s+(?:it|this|that|the same))?(?:\s+to)?)\s+", re.I,
+)
+_QUOTED = re.compile(r'"[^"]*"|“[^”]*”')
+_COLON = re.compile(r":(?=\s+\S)")
+_LIST = re.compile(r"\s*(?:,|&|\+|\band\b)\s*", re.I)
+_ARTICLE = re.compile(r"^(?:(?:to|the|my|our)\s+)+")
+# An address opening like this describes someone, or the text itself, instead of naming a chat ("him", "in the group").
+_DESCRIPTION = re.compile(
+    r"(?:him|her|them|it|me|us|everyone|everybody|someone|anyone|both|all|each|the|my|our|your|his|their|this|that|"
+    r"these|those|in|on|at|from|for|to|about|with|by|if|whether|what|when|who|how|is|was|says?|reads?)\b"
+)
+# What may follow a name with no colon or comma between. Anything else may be more of a longer, unknown name.
+_TOPIC = re.compile(
+    r"(?:the|this|that|about|re|regarding|if|whether|what|when|where|why|how|to|know|too|as|please|we|"
+    r"i(?:['’]?(?:m|ll|ve|d))?)\b", re.I,
+)
+_HONORIFIC = re.compile(r"\b(mr|mrs|ms|mx|dr|prof|st)\.", re.I)  # their full stop ends no sentence
+# In a later message, any of these may take back an earlier address: the owner is asked again.
+_CORRECTION = re.compile(
+    r"\b(?:sorry|meant|i mean|instead|actually|rather|correction|wrong|wait|hold (?:on|off)|stop|cancel|never ?mind|"
+    r"don['’]?t|do not|ignore|forget|scratch that|not that)\b|\A\s*no\b", re.I,
+)
 
 _INTRO = (
     "The owner is texting Dom, a friend with tools. Dom is about to send a message to another chat. Below are the names "
@@ -87,14 +121,20 @@ def _normal(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def _name(value: object) -> str:
-    """A title or name as it is looked for: case and spacing aside, without the emoji around it. "" when too little
-    is left to name anyone (one character, or a bare number such as a chat ID)."""
+def _bare(value: object) -> str:
+    """A title or name with case and spacing aside, without the emoji around it."""
     text = _normal(str(value or "")[:NAME_LIMIT])
     while text and (text[0].isspace() or unicodedata.category(text[0]) in _DECORATION):
         text = text[1:]
     while text and (text[-1].isspace() or unicodedata.category(text[-1]) in _DECORATION):
         text = text[:-1]
+    return text
+
+
+def _name(value: object) -> str:
+    """A name as it is looked for inside a sentence. "" when too little is left to name anyone (one character, or a
+    bare number such as a chat ID)."""
+    text = _bare(value)
     return "" if len(text) < 2 or text.lstrip("-").isdigit() else text
 
 
@@ -129,6 +169,138 @@ def named_in(texts: Sequence[str], names: Collection[str], others: Collection[st
     return None
 
 
+def _key(value: object) -> str:
+    """A name as an address is compared with it. A name of emoji alone stays itself, never the empty name."""
+    return _bare(value) or _normal(str(value or "")[:NAME_LIMIT])
+
+
+def _exact(query: str, book: dict[int, list[str]]) -> set[int]:
+    """The chats with this ID or whole name, a leading "the" or "to" aside if need be."""
+    key = _key(query)
+    for name in (key, _ARTICLE.sub("", key)):
+        if found := {chat for chat, names in book.items() if name and (name == str(chat) or name in names)}:
+            return found
+    return set()
+
+
+def _matches(query: str, book: dict[int, list[str]]) -> set[int]:
+    """The chats a typed name means: an ID or a whole name first, else every chat with a name holding it."""
+    if found := _exact(query, book):
+        return found
+    part = _ARTICLE.sub("", _key(query))
+    if len(part) < PARTIAL_MIN or _DESCRIPTION.match(part):
+        return set()
+    return {chat for chat, names in book.items() if any(part in name for name in names)}
+
+
+def _before_topic(address: str, book: dict[int, list[str]]) -> set[int]:
+    """The chats of the longest whole name that opens `address` with a topic after it: "Sam Lee the plan"."""
+    named = [
+        name for names in book.values() for name in names
+        if address.startswith(f"{name} ") and _TOPIC.match(address, len(name) + 1)
+    ]
+    return _exact(max(named, key=len), book) if named else set()
+
+
+def _addressees(rest: str, book: dict[int, list[str]]) -> set[int] | None:
+    """Who `rest` ("NAME: TEXT", after the verb) addresses. Empty: a name that means no chat, or several. None: it is
+    no address, or one only by description ("him"), which is left to the model."""
+    colons = [match.start() for match in _COLON.finditer(rest[:NAME_LIMIT + 2])]
+    if not colons:
+        return None
+    # A whole title wins, even one holding a colon or "and".
+    for end in reversed(colons):
+        whole = _key(rest[:end])
+        if found := {chat for chat, names in book.items() if whole in names}:
+            return found if len(found) == 1 else set()
+    head = rest[:colons[0]]
+    address = _key(head.strip(' "“”'))
+    if not address or re.search(r"[!?;\n]|\.\s", _HONORIFIC.sub(r"\1", head)):  # prose with a colon later on
+        return None
+    parts = [part for part in _LIST.split(address) if part]
+    # A list of whole names is that list, not a longer title that happens to hold all of it.
+    if not all(_exact(part, book) for part in parts) and (found := _matches(address, book)):
+        return found if len(found) == 1 else set()
+    allowed: set[int] = set()
+    for part in parts:
+        if len(found := _matches(part, book) or _before_topic(part, book)) == 1:
+            allowed |= found
+    if not allowed and all(_DESCRIPTION.match(part) for part in parts):
+        return None
+    return allowed
+
+
+def _directed(rest: str, book: dict[int, list[str]]) -> set[int]:
+    """The chats named straight after a further send verb: "Flat 4B and Sam the same"."""
+    words, allowed = rest.split()[:12], set()
+    while words:
+        for end in range(min(len(words), 6), 0, -1):
+            found = _matches(" ".join(words[:end]).rstrip(".,:;!?"), book)
+            after = words[end] if end < len(words) else ""
+            listed = after.casefold() in ("and", "&")  # a comma alone starts the body, not a list
+            if len(found) == 1 and (listed or not after or words[end - 1][-1] in ".,:;!?" or _TOPIC.match(after)):
+                allowed |= found
+                words = words[end:]
+                break
+        else:
+            break
+        if not listed:
+            break
+        words = words[1:]
+    return allowed
+
+
+def _openings(text: str) -> list[tuple[bool, str]]:
+    """What follows the verb on each line of an owner's message that opens with one, outside quotes; the flag marks the
+    message's own first line."""
+    quoted = [match.span() for match in _QUOTED.finditer(text)]
+    starts = (0, *(match.end() for match in re.finditer("\n", text)))
+    return [
+        (start == 0, text[start + lead.end():]) for start in starts
+        if not any(a < start < b for a, b in quoted) and (lead := _LEADING.match(text[start:]))
+    ]
+
+
+async def chat_names(store: Store, owner: int | None) -> dict[int, list[str]]:
+    """What each approved chat but the owner's goes by: its title, and for a friend's DM the friend's names and handle.
+    A group with no title has no name here: the last person who wrote in it is not the group."""
+    rows = {int(row["chat_id"]): row for row in await store.list_approved_chats() if int(row["chat_id"]) != owner}
+    labels = await store.person_labels_many(chat for chat in rows if chat > 0)
+    return {
+        chat: list(dict.fromkeys(name for name in (
+            row["title"], *((row["peer_name"], *labels.get(chat, ())) if chat > 0 else ()),
+        ) if name))
+        for chat, row in rows.items()
+    }
+
+
+async def addressed_chats(store: Store, owner: int, texts: Sequence[str]) -> set[int] | None:
+    """The only chats the owner's own `texts` in this turn let a message go to, when a line opens "Message NAME: TEXT"
+    (or Text, Tell, Ask, Ping, Notify, Let). None when none does, so nothing is limited."""
+    openings = [_openings(text) for text in texts]
+    if not any(_COLON.search(rest) for lines in openings for _, rest in lines):
+        return None
+    book = {chat: [_key(name) for name in names] for chat, names in (await chat_names(store, owner)).items()}
+    allowed: set[int] = set()
+    limited = False
+    for text, lines in zip(texts, openings):
+        addressed = [(first, rest, _addressees(rest, book)) for first, rest in lines]
+        headed = any(found is not None for _, _, found in addressed)
+        plain = _QUOTED.sub(" ", text)
+        # A message with its own address is read for a correction only up to the colon: the rest is what to send.
+        if limited and _CORRECTION.search(_COLON.split(plain, 1)[0] if headed else plain):
+            allowed.clear()
+        for first, rest, found in addressed:
+            if found is not None:
+                allowed |= found
+            elif first:  # "Tell Sam too", beside an address elsewhere in the turn
+                allowed |= _directed(rest, book)
+        for match in _ALSO.finditer(plain):
+            allowed |= _directed(plain[match.end():], book)
+        limited = limited or headed
+    return allowed if limited else None
+
+
 def state(texts: Sequence[str], names: Sequence[str]) -> str:
     return "\n".join([
         _INTRO,
@@ -139,16 +311,6 @@ def state(texts: Sequence[str], names: Sequence[str]) -> str:
         *(f"<msg>{escape(text)}</msg>" for text in texts),
         "</owner>",
     ])
-
-
-async def _names(dispatch: Dispatcher, row: dict) -> list[str]:
-    """What an approved chat goes by: its title, and for a friend's DM the friend's names and handle. A group with no
-    title has no name here: the last person who wrote in it is not the group."""
-    chat = int(row["chat_id"])
-    names = [row["title"] or ""]
-    if chat > 0:
-        names += [row["peer_name"] or "", *await dispatch.app.store.person_labels(chat)]
-    return list(dict.fromkeys(name for name in names if name))
 
 
 async def owner_asked(dispatch: Dispatcher, source: int, target: int, texts: Sequence[str]) -> Asked | None:
@@ -164,14 +326,9 @@ async def owner_asked(dispatch: Dispatcher, source: int, target: int, texts: Seq
         return keep("no message of the owner's own in this turn")
     if sum(map(len, texts)) > TEXT_LIMIT:
         return keep("the owner's messages are too long to check whole")
-    names: list[str] = []
-    others: list[str] = []
-    for row in await dispatch.app.store.list_approved_chats():
-        chat = int(row["chat_id"])
-        if chat == target:
-            names = await _names(dispatch, row)
-        elif chat != dispatch.app.owner_id:
-            others += await _names(dispatch, row)
+    book = await chat_names(dispatch.app.store, dispatch.app.owner_id)
+    names = book.pop(target, [])
+    others = [name for theirs in book.values() for name in theirs]
     named = named_in(texts, names, others)
     if named is None:
         return keep("the owner's messages don't name this chat")
