@@ -105,6 +105,7 @@ SWITCH_ACTIONS: dict[str, tuple[str, ...]] = {
     "drive_files": ("doc_create", "doc_append", "sheet_create", "sheet_append", "sheet_update"),
 }
 ALL_GOOGLE_ACTIONS = tuple(action for actions in SWITCH_ACTIONS.values() for action in actions)
+_dashboard: contextvars.ContextVar[bool] = contextvars.ContextVar("dom_google_dashboard", default=False)
 _deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("dom_google_deadline", default=None)
 NAMESPACE, TOKEN_KEY, CALENDARS_KEY = "google", "oauth", "calendars"
 SHARED_KEY = "shared_calendars"  # the calendars the owner chose for the Today page, and for which account
@@ -117,6 +118,9 @@ REFRESH_MARGIN = 60.0  # refresh an access token this many seconds before it exp
 MAX_TRIES = 4
 BACKOFF_CAP = 8.0
 CALLS_PER_MINUTE = 60
+# A fan-out from open dashboards must never spend the last slots needed for a chat or approval.
+DASHBOARD_LIMIT = 36
+TODAY_TTL = 60
 TIMEOUT = 15.0
 GRANT_LOG_SECONDS = 3600.0
 GRANT_LOG_PATHS = 64
@@ -224,6 +228,23 @@ class GoogleIntegration:
         self.home_calendar_reads: dict[tuple[Ticket, date], asyncio.Task[dict]] = {}
         self.today_cache: dict[str, tuple[object, float, Any]] = {}  # dom/today_google.py: memory only
         self.today_locks: dict[str, asyncio.Lock] = {}
+        self._today_expiry: dict[str, asyncio.TimerHandle] = {}
+
+    def keep_today(self, key: str, stamp: object, rows: object) -> None:
+        """Keep only a reduced, consent-bound answer. Expire it even if the page was closed."""
+        self.forget_today(key)
+        self.today_cache[key] = (stamp, self.clock(), rows)
+        self._today_expiry[key] = asyncio.get_running_loop().call_later(TODAY_TTL, self.forget_today, key)
+
+    def forget_today(self, key: str | None = None) -> None:
+        if key is None:
+            self.home_calendar = None
+            for name in tuple(self.today_cache):
+                self.forget_today(name)
+            return
+        self.today_cache.pop(key, None)
+        if handle := self._today_expiry.pop(key, None):
+            handle.cancel()
 
     @property
     def http(self) -> httpx.AsyncClient:
@@ -293,6 +314,7 @@ class GoogleIntegration:
         if switch not in SWITCHES:
             raise ValueError("unknown switch")
         self._switch_epoch[switch] += 1  # first, with nothing awaited, so a write about to go out sees it
+        self.forget_today()
         async with self._apply:
             state = await self.state()
             if on and (state["status"] != "connected" or SWITCHES[switch][0] not in state["scopes"]):
@@ -543,6 +565,7 @@ class GoogleIntegration:
         account = _account_key(data.get("id_token"))
         async with self._apply:
             self._link_epoch += 1
+            self.forget_today()
             # Every connection gets its own id, so a refresh or an approval started under an earlier one can tell.
             await self.app.secrets.put(NAMESPACE, TOKEN_KEY, {
                 "refresh_token": refresh, "access_token": access, "expires_at": self.wall() + _lifetime(data),
@@ -609,6 +632,7 @@ class GoogleIntegration:
             if current is not None and current.get("connection") != connection:
                 return revoked  # a connect finished during the revoke: that account stays connected
             self._link_epoch += 1
+            self.forget_today()
             await self.app.secrets.delete(NAMESPACE, TOKEN_KEY)
             await self.app.store.pac_tx(allowances.remove_kind, "calendar_invite")  # invites end with the connection
             await self._save(
@@ -661,14 +685,16 @@ class GoogleIntegration:
         return None
 
     @contextlib.contextmanager
-    def budget(self, seconds: float | None) -> Iterator[None]:
+    def budget(self, seconds: float | None, *, dashboard: bool = False) -> Iterator[None]:
         """Bound (or, with None, unbound) what Google calls made inside may spend in all. Tools inside a turn use
         FOREGROUND_SECONDS so a slow Google never holds the reply."""
+        lane = _dashboard.set(_dashboard.get() or dashboard)
         token = _deadline.set(None if seconds is None else self.clock() + seconds)
         try:
             yield
         finally:
             _deadline.reset(token)
+            _dashboard.reset(lane)
 
     async def _token_call(self, data: dict[str, str]) -> dict[str, Any]:
         """One call to Google's token endpoint with the backoff every Google call gets. Never logs the form."""
@@ -750,6 +776,7 @@ class GoogleIntegration:
                 return
             state = await self.state()
             self._link_epoch += 1
+            self.forget_today()
             await self.app.secrets.delete(NAMESPACE, TOKEN_KEY)
             await self.app.store.pac_tx(allowances.remove_kind, "calendar_invite")  # invites end with the connection
             await self._save(status="needs_reconnect", notified=True, last_error="Google access expired or was revoked.")
@@ -772,7 +799,7 @@ class GoogleIntegration:
         now = self.clock()
         while self._calls and self._calls[0] <= now - 60:
             self._calls.popleft()
-        if len(self._calls) >= CALLS_PER_MINUTE:
+        if len(self._calls) >= (DASHBOARD_LIMIT if _dashboard.get() else CALLS_PER_MINUTE):
             raise GoogleError("Too many Google requests this minute. Try again shortly.")
         self._calls.append(now)
 

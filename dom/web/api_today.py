@@ -118,6 +118,8 @@ async def _source(app: App, key: str) -> _Source:
         wanted = saved is None or consent.get("enabled") is True
     else:
         wanted = consent.get("enabled") is True and consent.get("binding") == binding
+    if key == "travel" and configured and not wanted and consent.get("enabled") is True:
+        detail = "Google reconnected. Show Travel again to read from this account."
     revision = _digest(binding, moved, configured, saved)[:32]
     return _Source(configured, configured and wanted, detail, blocked, revision, binding, stamp, saved)
 
@@ -153,7 +155,7 @@ async def save_source(request: Request) -> dict:
         kept = await app.store.kv_swap(row, source.saved, value)
     if not kept:
         raise HTTPException(409, CHANGED)
-    app.google.today_cache.pop(body.source, None)
+    app.google.forget_today(body.source)
     return await _listing(app)
 
 

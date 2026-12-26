@@ -234,7 +234,7 @@ class GroupMail:
                     ids, more = await google_tools.mail_ids(g, request.query, MAX_MATCHES, ticket=ticket)
                     for mail_id in ids:
                         await authorize()
-                        document = await google_tools.mail_document(g, mail_id, ticket=ticket)
+                        document = await google_tools.mail_document(g, mail_id, ticket=ticket, max_bytes=2_000_000)
                         if document.get("id") != mail_id or {"DRAFT", "TRASH", "SPAM"}.intersection(document.get("labelIds", ())):
                             more = True
                             continue

@@ -1,5 +1,6 @@
 """`day` on /api/home: the owner's timeline, what is handed to them and what is broken; and the calendar's event keys."""
 import asyncio
+import hashlib
 import re
 from datetime import timedelta
 from types import SimpleNamespace
@@ -186,6 +187,7 @@ async def test_a_calendar_event_and_its_nudge_share_a_key_and_nothing_else_does(
         event("evening", "Dinner", "2026-01-01T19:00:00Z", "2026-01-01T20:00:00Z"),
         {"id": "days", "summary": "Trip", "start": {"date": "2025-12-31"}, "end": {"date": "2026-01-03"}},
     ]
+    fake.events[1]["iCalUID"] = "invitation@example.org"
     nudge = await remind(app, "Coming up: Dentist", "2026-01-01T14:30:00+00:00")
     await remind(app, "Dentist", "2026-01-01T15:00:00+00:00")  # the same words are no link
     key = await app.store.resolve("r", nudge)
@@ -204,6 +206,8 @@ async def test_a_calendar_event_and_its_nudge_share_a_key_and_nothing_else_does(
     rows = {row["text"]: row for row in calendar["events"]}
     assert set(rows) == {"Trip", "Workshop", "Dentist", "Dinner"} and calendar["more"] is False
     assert rows["Dentist"]["event_key"] == day["items"][0]["event_key"]
+    assert rows["Dentist"]["occurrence_key"] == hashlib.sha256(b"invitation@example.org").hexdigest()[:24]
+    assert "invitation@example.org" not in str(calendar) and "occurrence_key" not in rows["Dinner"]
     assert rows["Workshop"]["event_key"] != rows["Dentist"]["event_key"]
     assert rows["Trip"]["all_day"] and rows["Trip"]["when"] == "Today · all day"
     short = (await web.get("/api/home/calendar", headers=HEADERS)).json()

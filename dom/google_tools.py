@@ -163,7 +163,9 @@ def _reduce(event: dict, zone: ZoneInfo, now: datetime) -> dict[str, Any] | None
     guests = event.get("attendees")
     guests = [guest for guest in guests if isinstance(guest, dict)] if isinstance(guests, list) else []
     attendees = [a["email"] for a in guests if a.get("email") and not a.get("self")]
+    uid = event.get("iCalUID")
     return {
+        **({"occurrence_key": hashlib.sha256(uid.encode()).hexdigest()[:24]} if isinstance(uid, str) and uid else {}),
         "id": event.get("id"), "title": " ".join(str(event.get("summary") or "(no title)").split()), "when": _span(start, end, all_day, now),
         "start": start, "end": end, "all_day": all_day, "location": shorten(event.get("location") or "", 80),
         "attendees": [str(a) for a in attendees], "attendee_count": len(attendees),
@@ -289,10 +291,10 @@ async def _read_home_calendar(g: GoogleIntegration, ticket: Ticket, now: datetim
 
     async def read(calendar_id: str) -> tuple[list[dict], bool] | None:
         try:
-            with g.budget(FOREGROUND_SECONDS):
+            with g.budget(FOREGROUND_SECONDS, dashboard=True):
                 found, more = await _events(
                     g, now, end, 24, pages=2, calendar_id=calendar_id,
-                    fields="id,summary,start,end,status,attendees(self,responseStatus)", ticket=ticket, accept=eligible,
+                    fields="id,iCalUID,summary,start,end,status,attendees(self,responseStatus)", ticket=ticket, accept=eligible,
                 )
             return [{**item, "calendar_id": calendar_id} for item in found], more
         except Exception as exc:
@@ -1081,7 +1083,9 @@ async def _gmail(args: dict, ctx: TurnCtx) -> str:
 
 async def mail_ids(g: GoogleIntegration, query: str, limit: int, *, ticket: Ticket | None = None) -> tuple[list[str], bool]:
     """Search once, accepting only opaque ids from the service's listing."""
-    listing = await g.call("GET", f"{GMAIL_API}/users/me/messages", params={"q": query, "maxResults": str(limit)}, ticket=ticket)
+    listing = await g.call(
+        "GET", f"{GMAIL_API}/users/me/messages", params={"q": query, "maxResults": str(limit)}, ticket=ticket, max_bytes=256_000,
+    )
     if not isinstance(listing, dict) or not isinstance(listing.get("messages", []), list):
         raise GoogleError("Gmail search did not return a list.")
     ids = [m["id"] for m in listing.get("messages", [])[:limit] if isinstance(m, dict) and isinstance(m.get("id"), str) and _ID.fullmatch(m["id"])]
@@ -1114,11 +1118,15 @@ async def _search_mail(g: GoogleIntegration, args: dict) -> str:
     return f"{DATA_NOTE}\n{untrusted(chr(10).join(rows))}\n{lookup_hint('gmail')}{more}"
 
 
-async def mail_document(g: GoogleIntegration, mail_id: object, *, ticket: Ticket | None = None) -> dict:
+async def mail_document(
+    g: GoogleIntegration, mail_id: object, *, ticket: Ticket | None = None, max_bytes: int | None = None,
+) -> dict:
     if not isinstance(mail_id, str) or not _ID.fullmatch(mail_id):
         raise ValueError("message_id must be the id X from a [id X] tag in a gmail search, not text from a result.")
     try:
-        message = await g.call("GET", f"{GMAIL_API}/users/me/messages/{mail_id}", params={"format": "full"}, ticket=ticket)
+        message = await g.call(
+            "GET", f"{GMAIL_API}/users/me/messages/{mail_id}", params={"format": "full"}, ticket=ticket, max_bytes=max_bytes,
+        )
     except GoogleNotFound:
         raise GoogleError("no message has that id (it was deleted, or the id was not from a search): search again for a fresh id.") from None
     if not isinstance(message, dict) or not message:

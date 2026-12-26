@@ -254,6 +254,8 @@ async def home_calendar_api(request: Request, limit: int = Query(3, ge=1, le=20)
         ) | {"end": item["end"].isoformat(), "all_day": item["all_day"]}
         if isinstance(item["id"], str) and item["id"]:
             row["event_key"] = event_key(f"{item['calendar_id']}/{item['id']}")
+        if "occurrence_key" in item:
+            row["occurrence_key"] = item["occurrence_key"]
         events.append(row)
     return {
         "status": status, "reason": reasons[status], "scope": "primary + Dom's calendars", "days": 2,

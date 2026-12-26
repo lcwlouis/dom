@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 
-from dom import today_mail, today_services
+from dom import google, today_mail, today_services
 from test_google import HEADERS, connect, database_text, ready, setup  # noqa: F401  (setup is a fixture)
 from test_today_google import task, today_fake  # noqa: F401  (today_fake swaps in the Tasks and calendar fake)
 
@@ -223,10 +223,53 @@ async def test_travel_needs_its_own_consent_for_each_connection(setup):
     await connect(app, fake, client)  # the same account again is still a new connection
     row = (await listing(client))["travel"]
     assert row["configured"] is True and row["enabled"] is False
+    assert "Google reconnected" in row["detail"] and app.google.today_cache == {}
     await show(client, "travel")
     await app.google.set_switch("gmail_read", False)
     before = len(gmail(fake))
     assert (await feed(client, "travel")).json()["status"] == "off" and len(gmail(fake)) == before
+
+
+async def test_today_preserves_google_capacity_for_owner_chat_and_approvals(setup):
+    app, fake, client = await ready(setup, "gmail_read", "calendar_read", "tasks_read")
+    mail(fake)
+    await show(client, "travel")
+    service = app.google
+    service._calls.clear()
+    service._calls.extend([service.clock()] * google.DASHBOARD_LIMIT)
+    assert (await feed(client, "travel")).json()["status"] == "failed"
+    assert (await feed(client, "tasks")).json()["status"] == "failed"
+    calendar = (await client.get("/api/home/calendar?limit=20", headers=HEADERS)).json()
+    assert calendar["status"] == "failed"
+    assert not gmail(fake) and not tasks_asked(fake)
+    ids, _ = await today_mail.google_tools.mail_ids(service, "Flight", 3)
+    assert ids == [MAIL_ID] and len(gmail(fake)) == 1
+    service._calls.extend([service.clock()] * (google.CALLS_PER_MINUTE - len(service._calls)))
+    with pytest.raises(google.GoogleError, match="Too many Google requests"):
+        await today_mail.google_tools.mail_ids(service, "Flight", 3)
+
+
+async def test_expiry_and_disconnect_discard_cached_titles_even_without_a_new_read(setup, monkeypatch):
+    app, fake, client = await ready(setup, "gmail_read")
+    mail(fake)
+    await show(client, "travel")
+    loop = asyncio.get_running_loop()
+    original = loop.call_later
+    clear = []
+    def capture(delay, callback, *args, **kwargs):
+        if callback == app.google.forget_today:
+            assert delay == 60
+            clear.append(lambda: callback(*args))
+        return original(delay, callback, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "call_later", capture)
+    assert (await feed(client, "travel")).json()["items"]
+    assert "travel" in app.google.today_cache
+    clear.pop()()
+    assert not app.google.today_cache
+    assert (await feed(client, "travel")).json()["items"]
+    await app.google.disconnect()
+    assert not app.google.today_cache
 
 
 async def test_hiding_a_google_source_sticks_and_leaves_google_as_it_was(setup):

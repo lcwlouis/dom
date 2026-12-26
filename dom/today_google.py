@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
-from dom.google import CALENDAR_API, FOREGROUND_SECONDS, STALE, SWITCHES, GoogleError, GoogleIntegration, Ticket
+from dom.google import CALENDAR_API, FOREGROUND_SECONDS, STALE, SWITCHES, TODAY_TTL, GoogleError, GoogleIntegration, Ticket
 from dom.google_tools import _event_time, _events_url
 
 if TYPE_CHECKING:
@@ -35,7 +35,7 @@ CALENDAR_PAGES, CALENDARS_PER_PAGE = 2, 250
 MAX_CHOSEN = 10  # shared calendars read at once
 EVENT_PAGES, EVENTS_PER_PAGE = 2, 25  # per calendar
 MAX_BYTES = 1_000_000  # one answer from Google
-CACHE_SECONDS = 60
+CACHE_SECONDS = TODAY_TTL
 TITLE_LIMIT, NAME_LIMIT = 200, 80
 READABLE_ROLES = ("reader", "writerWithoutPrivateAccess", "writer", "owner")  # not free/busy only
 
@@ -96,7 +96,7 @@ async def read(app: App, key: str, before_read: Callable[[], Awaitable[None]] | 
     async with g.today_locks.setdefault(key, asyncio.Lock()):  # open tabs share one read of Google
         gate = await _gate(g, key)
         if isinstance(gate, dict):
-            g.today_cache.pop(key, None)
+            g.forget_today(key)
             return gate
         now = app.dispatch.now().astimezone(zone)
         stamp = (gate, now.date())
@@ -109,10 +109,10 @@ async def read(app: App, key: str, before_read: Callable[[], Awaitable[None]] | 
                 await before_read()  # a failed request may have been this refusing it
             after = await _gate(g, key)
             if after != gate:
-                g.today_cache.pop(key, None)
+                g.forget_today(key)
                 return after if isinstance(after, dict) else _result("failed", CHANGED)
             if fetched.status != "failed":
-                g.today_cache[key] = (stamp, g.clock(), fetched)
+                g.keep_today(key, stamp, fetched)
             now = app.dispatch.now().astimezone(zone)
     return _render(key, fetched, now)
 
@@ -141,7 +141,7 @@ async def choose(app: App, keys: list[str]) -> dict:
     if len(ids) > MAX_CHOSEN:
         raise GoogleError(f"Choose at most {MAX_CHOSEN} calendars.")
     await g.choose_shared_calendars(ids, ticket)
-    g.today_cache.pop("calendars", None)
+    g.forget_today("calendars")
     return _choices(listed, set(ids), more)
 
 
@@ -220,7 +220,7 @@ async def _fetch(
 ) -> _Fetched:
     gate = replace(gate, tickets=tuple(replace(ticket, before_read=before_read) for ticket in gate.tickets))
     try:
-        with g.budget(FOREGROUND_SECONDS):
+        with g.budget(FOREGROUND_SECONDS, dashboard=True):
             return await (_tasks(g, gate.tickets[0]) if key == "tasks" else _calendars(g, gate, now))
     except Exception as exc:  # the type only: an exception's text could quote what was read
         log.warning("Today %s unavailable (%s)", key, type(exc).__name__)
