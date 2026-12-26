@@ -86,10 +86,16 @@ class QuestionsMixin:
     ) -> None:
         """A question follows the message that carries it: it opens only when Telegram confirmed the send. One that
         did not go for a reason the owner didn't choose is reported to him, once."""
-        row = conn.execute(
-            "SELECT * FROM questions WHERE delivery_id = ? AND state = 'filed'", (delivery_id,),
-        ).fetchone()
+        row = conn.execute("SELECT * FROM questions WHERE delivery_id = ?", (delivery_id,)).fetchone()
         if row is None:
+            return
+        if row["state"] != "filed":
+            # Cancelled while Telegram was taking the message: it stays closed, and the worker closes its buttons too.
+            if status == "sent" and row["state"] == "cancelled" and row["message_id"] is None:
+                conn.execute(
+                    "UPDATE questions SET message_id = ?, buttons_due = buttons_due + 1 WHERE id = ?",
+                    (sent_msg_id, row["id"]),
+                )
             return
         if status == "sent":  # one revoked while it went is closed at once
             self._set_question(conn, row["id"], "cancelled" if row["revoked"] else "open", at, message_id=sent_msg_id)

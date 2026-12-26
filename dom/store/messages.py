@@ -9,6 +9,7 @@ from typing import Any, Callable, Iterable
 
 from dom.models import VISIBILITY_OWNER_PRIVATE, StoredMessage
 from dom.store.store import (
+    MESSAGE_REVISION,
     _ALL_ROWS,
     _MESSAGE_COLUMNS,
     ERA_SUSPECT,
@@ -509,6 +510,11 @@ class MessagesMixin:
                 WHERE id = ? AND is_deleted = 0
                 """,
                 (new_text, media_json, int(seen_before), previous, _now(), row["id"]),
+            )
+            conn.execute(
+                "INSERT INTO kv (key, value, updated_at) VALUES (?, '1', ?) ON CONFLICT(key) DO UPDATE SET "
+                "value = CAST(value AS INTEGER) + 1, updated_at = excluded.updated_at",
+                (f"{MESSAGE_REVISION}{row['id']}", _now()),
             )
             self.drop_knowledge_messages(conn, "id = ?", (row["id"],), redo=True)
             updated = conn.execute(

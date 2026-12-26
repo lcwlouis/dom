@@ -183,6 +183,9 @@ _UNREAD_SQL = (
 _ALL_ROWS = 1 << 62  # an era start after every row there is
 PENDING_ERA = "pending_era:"  # kv key prefix: a chat to move when its first message from the new bot arrives
 ERA_SUSPECT = "era_suspect:"  # kv key prefix: a chat that looks switched but is not yet proven; looked at again each start
+# kv key prefix, by local message id: how many edits changed a message's words or attachment. `updated_at` also moves
+# when Dom describes or evicts an attachment, so it can't say whether the sender changed anything.
+MESSAGE_REVISION = "msgrev:"
 RECOVERY_MIN_ROWS = 3  # the new run must have at least this many rows to be believed
 RECOVERY_DROP = 10  # and its first id must be under a tenth of the old run's newest
 

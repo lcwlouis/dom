@@ -29,6 +29,7 @@ from dom.artifacts import _owner
 from dom.models import StoredMessage
 from dom.notice import shorten
 from dom.owner_time import day_label
+from dom.store.store import MESSAGE_REVISION
 
 if TYPE_CHECKING:
     from dom.store import Store
@@ -203,8 +204,11 @@ def marks_reply(
 
 def _message(conn: sqlite3.Connection, owner: int, msg_id: int | None) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT id, reply_to_msg_id, thread_id, text, role, is_bot, sender_user_id, authored, forwarded, is_command, origin, updated_at "
-        "FROM messages WHERE chat_id = ? AND msg_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", (str(owner), msg_id),
+        "SELECT id, reply_to_msg_id, thread_id, text, role, is_bot, sender_user_id, authored, forwarded, is_command, origin, "
+        # Which version of what they sent this is. A message edited before edits were counted goes by its timestamp.
+        "COALESCE((SELECT value FROM kv WHERE key = ? || messages.id), CASE WHEN is_edited THEN updated_at END) AS revision "
+        "FROM messages WHERE chat_id = ? AND msg_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1",
+        (MESSAGE_REVISION, str(owner), msg_id),
     ).fetchone()
 
 
@@ -228,18 +232,18 @@ class RequestStamp:
 
     owner: int
     thread: int | None
-    # A message can be edited twice during the same timestamp. Keep a digest, never the private words.
-    versions: tuple[tuple[int, int, int | None, str | None, str], ...]  # Telegram id, local id, reply, updated, digest
+    # The revision tells an edit and edit-back apart, the digest catches any other change. Never the private words.
+    versions: tuple[tuple[int, int, int | None, str | None, str], ...]  # Telegram id, local id, reply, revision, digest
 
     @staticmethod
     def digest(text: str) -> str:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     def stands(self, conn: sqlite3.Connection) -> bool:
-        for msg_id, local_id, reply, updated, digest in self.versions:
+        for msg_id, local_id, reply, revision, digest in self.versions:
             row = _message(conn, self.owner, msg_id)
             if (row is None or not _own(row, self.owner) or row["thread_id"] != self.thread
-                    or row["id"] != local_id or row["reply_to_msg_id"] != reply or row["updated_at"] != updated
+                    or row["id"] != local_id or row["reply_to_msg_id"] != reply or row["revision"] != revision
                     or self.digest(row["text"] or "") != digest):
                 return False
         return bool(self.versions)
@@ -253,7 +257,7 @@ def stamp(conn: sqlite3.Connection, owner: int, request: StoredMessage, words: l
         if (row is None or not _own(row, owner) or row["thread_id"] != request.thread_id
                 or row["text"] != item.text or row["reply_to_msg_id"] != item.reply_to):
             return None
-        versions.append((item.msg_id, row["id"], item.reply_to, row["updated_at"], RequestStamp.digest(item.text)))
+        versions.append((item.msg_id, row["id"], item.reply_to, row["revision"], RequestStamp.digest(item.text)))
     if not versions or versions[-1][:3] != (request.msg_id, request.id, request.reply_to_msg_id) or words[-1].text != request.text:
         return None
     return RequestStamp(owner, request.thread_id, tuple(versions))
