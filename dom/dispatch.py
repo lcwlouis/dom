@@ -629,8 +629,6 @@ class Dispatcher:
         self._last_beat: dict[int, datetime] = {}  # when each chat last got a first beat (dom.first_beat)
         # A group reaction is a contribution too, and leaves no row: the message reacted to and when, per topic.
         self._reacted: dict[tuple[int, int | None], tuple[int, datetime]] = {}
-        # (group, topic) -> the newest tag telling him to stop, for a reply already in flight
-        self._stop_asked: dict[tuple[int, int | None], int] = {}
         self._beat_reactions: dict[int, int] = {}  # chat -> the message its beat reacted to: nothing else reacts to it
         self._media_times: dict[int, deque[datetime]] = {}
         self._bot_replies: dict[tuple[int, int], datetime] = {}  # (chat_id, bot_id) -> last reply
@@ -660,9 +658,6 @@ class Dispatcher:
         if self._closing or (latest is not None and msg.msg_id <= latest.msg_id):
             return
         self._latest[chat_id] = msg
-        username = self.app.bot_username or ""
-        if chat_id < 0 and restraint.stop_words(msg.text, username) and restraint.tagged(msg.text, username):
-            self._stop_asked[chat_id, msg.thread_id] = msg.msg_id
         self.think_more.cancel(chat_id)  # anyone writing drops a second look still thinking (adaptive effort §3.6)
         attempt = self._active.get(chat_id)
         if (
@@ -871,7 +866,12 @@ class Dispatcher:
         if verdict is None or not judged:
             return
         # Asked before the checks below, so nothing can happen between them and the reaction or typing they allow.
-        held = scope == "group" and (await self._restraint(chat_id, newest, rows, count, verdict))[0] is not None
+        held = False
+        if scope == "group":
+            reason, at = await self._restraint(chat_id, newest, rows, count, verdict)
+            held = reason is not None
+            if not held:  # no quick reaction over the owner's own request
+                verdict = arrival.verdict = restraint.defer_to_model(verdict, at)
         if self._latest.get(chat_id) is not msg or self._closing:
             return
         pending = self._arrivals.get(chat_id, {})
@@ -971,6 +971,9 @@ class Dispatcher:
     async def _perform_reaction(
         self, chat_id: int, msg_id: int, emoji: str, thread_id: int | None,
     ) -> executor.PerformResult:
+        if await self._hushed(chat_id, thread_id):
+            turn_log.step("No reaction: someone asked him to stop")
+            return executor.PerformResult()
         result = await executor.perform(
             self.app.bot, self.app.store, chat_id, msg_id, Actions(react=emoji), sleep=self.app.sleep,
         )
@@ -2409,6 +2412,8 @@ class Dispatcher:
         unstarted = not (pending["sent"] or pending["sticker_sent"] or pending["gif_sent"])
         if why is None and cut.late_turn and unstarted and not await self.late_voices.still_due(cut.late_turn):
             why = "the voice note it answers is gone, or too old by now"
+        if why is None and await self._hushed(chat_id, thread_id):
+            why = "someone there asked me to stop"
         if why is not None:
             await self._give_up_send(chat_id, pending, cut, why)
             return False
@@ -3033,11 +3038,14 @@ class Dispatcher:
                     if attempt.correction:
                         triage = replace(triage, confident=False)
 
+        owner_ask = False
         if scope == "group" and not attempt.late_note and attempt.escalation_retry is None:
             held, at = await self._restraint(
                 chat_id, newest, window, count, triage, chosen=resumed, bots_only=bot_depth is not None,
             )
             attempt.unasked = not at.asked
+            if held is None:
+                owner_ask, triage = at.owner_ask, restraint.defer_to_model(triage, at)
             if held is not None:  # a reaction or nothing, with or without a triage model (dom.restraint)
                 triage, acts = restraint.as_verdict(triage, "react" if held[0] == "react" else "ignore"), True
                 turn_log.event("restraint", held=held[0], reason=held[1])
@@ -3058,6 +3066,8 @@ class Dispatcher:
                     return TopicResult(True, until, flood_limited=True)
                 if result.reacted:
                     turn_log.outcome(f"Reacted {triage.emoji[:16]}")
+                elif await self._hushed(chat_id, topic_thread_id):
+                    turn_log.outcome("Not sent: someone asked him to stop")
                 else:
                     turn_log.outcome("Reaction failed")
                     if result.reaction_result is False:
@@ -3088,7 +3098,7 @@ class Dispatcher:
             tier = "next"
         elif not (catch_up or background or bot_depth is not None):
             verdict = arrival.verdict if arrival is not None else triage
-            if self._directly_addressed(newest, window) or (
+            if owner_ask or self._directly_addressed(newest, window) or (
                 verdict is not None and verdict.confident and verdict.action == "reply"
             ):
                 tier = "next"
@@ -3450,7 +3460,7 @@ class Dispatcher:
                                     return TurnResult(answered=False)
                             if attempt.unasked:
                                 actions = restraint.one_contribution(actions, asked_media(newest.text or ""))
-                            if scope == "group" and self._stop_asked.get((chat_id, newest.thread_id), 0) > newest.msg_id:
+                            if await self._hushed(chat_id, newest.thread_id):
                                 turn_log.outcome("Not sent: someone asked him to stop")
                                 return TurnResult(answered=False)
                             actions = await self._screen_studio(
@@ -3495,12 +3505,27 @@ class Dispatcher:
 
             if self._beat_reactions.get(chat_id) == newest.msg_id and actions.react:
                 actions = actions.model_copy(update={"react": None})  # one reaction on the message: the beat's
+            hushed = False
+
+            async def unless_hushed() -> None:
+                # Before each bubble, sticker, GIF and reaction: writing and typing take time.
+                nonlocal hushed
+                if await self._hushed(chat_id, newest.thread_id):
+                    hushed = True
+                    raise ModelCallSkipped
+
+            async def media_still_wanted() -> bool:
+                return not await self._hushed(chat_id, newest.thread_id) and (
+                    media_wanted is None or await media_wanted()
+                )
+
             queue_studio = media_wanted = None
             if actions.voice or actions.video_note or actions.image:
                 def queue_studio() -> None:
                     if not self._closing:
                         self._spawn(executor.deliver_studio(
-                            app, chat_id, scope, thread_id, newest.msg_id, actions, on_sent, media_wanted,
+                            app, chat_id, scope, thread_id, newest.msg_id, actions, on_sent,
+                            media_still_wanted if scope == "group" else media_wanted,
                             pac_turn=attempt.pac_turn,
                             # its words, when it has any, count the reply's memory uses (`_counts_uses`)
                             commit_with=read if tracked or private_in_group else _both(read, _counts_once(
@@ -3574,8 +3599,10 @@ class Dispatcher:
                     reply_elapsed=monotonic() - reply_started,
                     typing_cps=typing_cps,
                     before_send=before_send, on_sent=on_sent, on_migrate=on_migrate, queue_studio=queue_studio,
-                    commit_with=commit_with,
+                    commit_with=commit_with, authorize_message=unless_hushed if scope == "group" else None,
                 )
+            except ModelCallSkipped:  # only `unless_hushed` raises it here: what went out stands, the rest is left unsaid
+                sent = executor.PerformResult(list(confirmed))
             except BaseException as exc:
                 # Kept for `_reconcile_sends` when Telegram may hold a message the store doesn't, or when part of the
                 # reply went out and the connection then failed: today's retry would answer again in other words.
@@ -3588,7 +3615,7 @@ class Dispatcher:
             if tracked:  # every word out: the changes it carried are told, in the transaction that forgets its note
                 await _settled(app.store.end_send(
                     chat_id, thread_id, read_through=newest.msg_id if len(sent) else None,
-                    told_through=None if sent.flood_limited else newest.msg_id,
+                    told_through=None if sent.flood_limited or hushed else newest.msg_id,
                 ))
                 if sent.flood_limited and len(sent):
                     self._note_reply_gap(chat_id, thread_id, newest.msg_id)
@@ -3642,7 +3669,10 @@ class Dispatcher:
                     thread_id=thread_id,
                 )
                 return TurnResult(bool(sent), flood_limited=True, read=attempt.read)
-            if actions.private and scope == "group" and not actions.no_response:
+            if hushed:
+                turn_log.outcome(f"Stopped after {len(sent)}: someone asked him to stop" if sent
+                                 else "Not sent: someone asked him to stop")
+            elif actions.private and scope == "group" and not actions.no_response:
                 turn_log.outcome("Replied privately" if sent else "Held back: private reply")
             elif sent:
                 bubbles = len(actions.bubbles)
@@ -4104,6 +4134,16 @@ class Dispatcher:
         if held is not None and held[1].startswith("over his share"):
             turn_log.event("room_style", held_back=held[0], dom=share.dom, total=share.total, people=share.people)
         return held, at
+
+    async def _hushed(self, chat_id: int, thread_id: int | None) -> bool:
+        """Whether a group topic's latest word to him is to stop, read from what is stored now: a stop that arrived
+        while he was writing, typing or making media takes back what has not gone out."""
+        if chat_id >= 0:
+            return False
+        rows = await self.app.store.get_recent_chat_window(chat_id, thread_id=thread_id, filter_thread=True)
+        return restraint.stopped(
+            rows, self.app.bot_username or "", self.now(), reacted=self._reacted.get((chat_id, thread_id)),
+        )
 
     def _directly_addressed(self, newest: StoredMessage, window: list[StoredMessage]) -> bool:
         """True when a group message mentions Dom by username or replies directly to one of Dom's messages."""

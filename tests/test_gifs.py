@@ -225,7 +225,7 @@ async def test_turn_offers_the_action_only_with_a_provider_and_sends_it(make_app
     animation_bot(app)
     app.gifs = StubGifs()
     await online(app)
-    await deliver(app, tg(text="@dombot hello"))
+    await deliver(app, tg(text="@dombot hello"))  # asked: only then may a GIF go on top of words
     _, context = [row["content"] for row in turn_requests(app)[0]["messages"]]
     assert 'Optional action "gif"' in context
     assert app.gifs.queries == ["thumbs up"] and app.bot.of("animation")

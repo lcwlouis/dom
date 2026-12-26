@@ -184,6 +184,7 @@ async def test_flood_budget_releases_lock_and_leaves_newer_messages_unread(make_
     app.dispatch.sleep = debounce_sleep
     app.bot.send_message = flaky_send
 
+    # Asked: only then is there a second bubble for the flood wait to stop.
     await handlers.handle_message(app, tg(GROUP, FRIEND, text="@dombot first", msg_id=1))
     async def turn_one_finished() -> None:
         while not (bubble2_attempts == 2 and GROUP not in app.dispatch._active):
@@ -1162,7 +1163,9 @@ async def test_supergroup_upgrade_mid_reply_delivers_remaining_reply_in_new_chat
         return await real_send(chat_id, text, **kw)
 
     app.bot.send_message = migrate_on_send
-    await deliver(app, tg(old_id, FRIEND, text="@dombot hello before upgrade", msg_id=1))
+    # Two bubbles need an asked reply; one needs nothing.
+    said = "@dombot hello before upgrade" if mid_multi_bubble else "hello before upgrade"
+    await deliver(app, tg(old_id, FRIEND, text=said, msg_id=1))
 
     assert await app.store.resolve_chat_id(old_id) == str(new_id)
     assert await app.store.is_chat_approved(new_id) is True
@@ -1337,6 +1340,7 @@ async def test_reaction_with_flood_limited_first_bubble_does_not_mark_read(make_
 
     app.bot.send_message = maybe_flood
     await deliver(
+        # Asked: only then does a reaction go on top of words.
         app, tg(GROUP, FRIEND, text="@dombot great news!", msg_id=10).model_copy(update={"date": app.dispatch.now()}),
     )
 

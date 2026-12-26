@@ -345,8 +345,8 @@ async def test_group_user_prefix_hash_holds_even_when_new_participant_joins_befo
 
     # New participant (333) joins with non-empty notes and chat notes change (within 1 hour, no trim).
     _write(app, f"memory/chats/{GROUP}.md", "- group note v1\n- group note v2\n")
-    app.dispatch.now.advance(minutes=3)
-    await app.store.record_new_message(_msg(2, chat_id=GROUP, sender=333, text="@dombot joining in"))
+    app.dispatch.now.advance(minutes=11)  # past the yield after his last line
+    await app.store.record_new_message(_msg(2, chat_id=GROUP, sender=333, text="joining in"))
     await app.dispatch.tick()
     await drain_dispatch(app.dispatch)
 
@@ -447,7 +447,7 @@ async def test_a_group_turn_never_lists_a_private_or_other_chats_line(make_app):
     _write(app, "memory/MEMORY.md", "- shared world\n- told in the owner chat OWNER-CHAT-TAGGED {chat " + str(OWNER) + "}\n")
     _write(app, "private/NOTES.md", "- PRIVATE-SECRET\n")
     _write(app, f"memory/people/{FRIEND}.md", "- fran is shared {any}\n- fran told the owner FRAN-ELSEWHERE {chat " + str(OWNER) + "}\n")
-    await _turn(app, GROUP, FRIEND, 2, "@dombot hi")
+    await _turn(app, GROUP, FRIEND, 2, minutes=11)  # past the yield after his last line
     note = _changed_note(app)
     assert "new: - group likes coffee" in note and "fran is shared" in note
     for secret in ("PRIVATE-SECRET", "private/", "OTHER-CHAT-SECRET", "OWNER-CHAT-TAGGED", "FRAN-ELSEWHERE", "{chat", "{any"):

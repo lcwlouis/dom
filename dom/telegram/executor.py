@@ -588,6 +588,8 @@ async def perform(
         if not reaction_done:
             reaction_done = True
             if actions.react and trigger_msg_id is not None:
+                if authorize_message is not None:
+                    await authorize_message()
                 reaction_result = await react(bot, chat_id, trigger_msg_id, actions.react, sleep=sleep, budget=flood)
                 if flood.exhausted:
                     return False

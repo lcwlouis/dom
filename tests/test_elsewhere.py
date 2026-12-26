@@ -33,7 +33,7 @@ async def test_elsewhere_rides_on_the_final_reply_and_leaves_the_cache_prefix_st
         await app.dispatch.presence.go_online(chat, parse_habits(""))
 
     async def send(chat, sender=FRIEND, msg_id=1):
-        msg = tg(chat_id=chat, sender=sender, text=f"@dombot message in {chat}", msg_id=msg_id)
+        msg = tg(chat_id=chat, sender=sender, text=f"message in {chat}", msg_id=msg_id)
         await handle_message(app, msg.model_copy(update={"date": app.dispatch.now()}))
         await drain_dispatch(app.dispatch)
 
@@ -41,7 +41,8 @@ async def test_elsewhere_rides_on_the_final_reply_and_leaves_the_cache_prefix_st
     await send(GROUP)
     app.dispatch.now.advance(minutes=4)
     await send(OWNER, OWNER, 2)
-    app.dispatch.now.advance(minutes=1)
+    app.dispatch.now.advance(minutes=7)  # past the yield after his last line in the group
+    await app.dispatch.presence.go_online(GROUP, parse_habits(""))
     await send(GROUP, FRIEND, 2)
     before, group, after, group_again = turn_requests(app)
     # The list rides at the very end of the note: the system message and tools stay byte-identical in every chat.

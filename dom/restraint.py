@@ -28,12 +28,13 @@ THOUGHT_GAP = timedelta(minutes=2)  # the same person's messages further apart t
 STOP_FOR = timedelta(minutes=30)
 
 _QUESTION = ("?", "？", "؟")
-_NAME = re.compile(r"(?<![A-Za-z0-9_@])dom(?![A-Za-z0-9_])", re.IGNORECASE)
-# His name used to call him: it opens the message and is set off or the message asks something, or it closes the message
-# after a comma. "Dom would approve" is talk about him.
+_NAME = re.compile(r"(?<![A-Za-z0-9_@])dom(?:inic)?(?![A-Za-z0-9_])", re.IGNORECASE)
+# His name used to call him: it opens the message and is set off, asks him to do something or the message asks
+# something, or it closes the message after a comma. "Dom would approve" is talk about him.
 _CALLED = re.compile(
-    r"^\W*(?:(?:hey|hi|hello|yo|oi|eh|ok|okay)[\s,]+)?dom(?:\s*$|\s*[,:!?，：！？、…]|\s.*[?？]\s*$)"
-    r"|[,，、]\s*dom\s*[?？!！.]*\s*$",
+    r"^\W*(?:(?:hey|hi|hello|yo|oi|eh|ok|okay)[\s,]+)?dom(?:inic)?(?:\s*$|\s*[,:!?，：！？、…]|\s.*[?？]\s*$)"
+    r"|[,，、]\s*dom(?:inic)?\s*[?？!！.]*\s*$"
+    r"|^\W*(?:(?:hey|hi|hello|yo|oi|eh|ok|okay)[\s,]+)?dom(?:inic)?\s+(?:(?:can|could|will|would)\s+(?:you|u)|please|pls)\b",
     re.IGNORECASE | re.DOTALL,
 )
 # The whole message is a request to stop, not a sentence that has "stop" in it.
@@ -41,6 +42,7 @@ _STOP = re.compile(
     r"(?:(?:ok|okay|pls|please|hey|oi|eh)[\s,]+)*"
     r"(?:stop(?: it| that| talking| replying| spamming| already)?|shut up|shush|hush|be quiet|quiet|"
     r"(?:that's )?enough|not now|not funny(?: today)?|go away|diam|闭嘴|别说了|别吵|安静|"
+    r"calm (?:down|it)|chill out|settle down|cut it out|knock it off|give it a rest|"
     r"cállate|basta|arrête|tais-toi|うるさい|조용히 해?)"
     r"(?:[\s,]+(?:please|pls|lah|la|already|now))*",
     re.IGNORECASE,
@@ -58,6 +60,7 @@ class Standing:
     invited: bool = False  # his last message asked something and this is the first answer
     yielding: bool = False  # he has had his say
     stopped: bool = False  # someone told him to stop, and nobody has asked him for anything since
+    owner_ask: bool = False  # `direct`, from the owner in their own words (not a forward)
 
 
 def _at(message: StoredMessage) -> datetime | None:
@@ -96,18 +99,27 @@ def stop_words(text: str, username: str = "") -> bool:
     return _STOP.fullmatch(" ".join(text.split())) is not None
 
 
-def _stopped(rows: Sequence[StoredMessage], username: str, now: datetime) -> bool:
-    """Newest first: a stop aimed at him (tag, reply, name, or said right after him) holds until someone calls him."""
+def stopped(
+    rows: Sequence[StoredMessage], username: str, now: datetime, *, reacted: tuple[int, datetime] | None = None,
+) -> bool:
+    """Whether the latest word to him is to stop. Newest first: a stop aimed at him (tag, reply, name, or said after he
+    spoke or reacted) holds until someone calls him. Said right after him it is his for YIELD_FOR; with others talking in
+    between, only while it follows him within THOUGHT_GAP."""
     ordered = sorted((m for m in rows if m.msg_id is not None), key=lambda m: m.msg_id)
     for index in range(len(ordered) - 1, -1, -1):
         message = ordered[index]
         if not _person(message):
             continue
-        aimed = calls_him(message, rows, username) or _NAME.search(message.text or "") is not None
         if stop_words(message.text or "", username):
             at = _at(message)
-            before = _at(ordered[index - 1]) if index and ordered[index - 1].role == "assistant" else None
-            after_him = before is not None and at is not None and at - before < YIELD_FOR
+            aimed = calls_him(message, rows, username) or _NAME.search(message.text or "") is not None
+            after_him = False
+            if at is not None:
+                his = next((m for m in reversed(ordered[:index]) if m.role == "assistant"), None)
+                if his is not None and (spoke := _at(his)) is not None:
+                    after_him = at - spoke < (YIELD_FOR if ordered[index - 1] is his else THOUGHT_GAP)
+                if reacted is not None and reacted[0] < message.msg_id:
+                    after_him = after_him or at - reacted[1] < THOUGHT_GAP
             if aimed or after_him:
                 return at is not None and now - at < STOP_FOR
         elif calls_him(message, rows, username):
@@ -170,8 +182,17 @@ def standing(
         partner=partner,
         invited=invited,
         yielding=yielding,
-        stopped=_stopped(said, username, now),
+        stopped=stopped(said, username, now, reacted=reacted),
+        owner_ask=any(m.authored and calls_him(m, rows, username) for m in asks),
     )
+
+
+def defer_to_model(triage: Triage | None, at: Standing) -> Triage | None:
+    """The owner's own request is the chat model's to answer: a triage model's quiet verdict does not settle it. Nothing
+    else is waived: a stop, approval, pauses, budgets and permissions are all decided elsewhere."""
+    if at.owner_ask and triage is not None and triage.confident and triage.action in ("ignore", "react"):
+        return replace(triage, confident=False)
+    return triage
 
 
 def yields(triage: Triage | None, at: Standing) -> bool:

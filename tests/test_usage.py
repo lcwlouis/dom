@@ -229,9 +229,11 @@ async def test_fallback_usage_and_status_footer(make_app):
         assert app.client.last_fallback_at == app.dispatch.now()
         assert usage_rows(app)[0] == ("chat", "fallback", "fallback.example.org", GROUP, 12, 4, 0.25, 1)
         primary_up = True
-        await deliver(app, tg(msg_id=2, text="@dombot again"))
+        when = app.dispatch.now().astimezone(tz).strftime("%H:%M")  # when the fallback answered
+        app.dispatch.now.advance(minutes=11)  # past the yield after his last line
+        await online(app)
+        await deliver(app, tg(msg_id=2))
 
-    when = app.dispatch.now().astimezone(tz).strftime("%H:%M")
     status = await render_status(app)
     for body in (status.plain, status.markdown):
         assert "Today: 2 calls · $0.50" in body

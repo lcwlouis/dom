@@ -5,9 +5,11 @@ import json
 from datetime import timedelta
 
 import pytest
+from aiogram.types import MessageOriginHiddenUser
 
 from dom import restraint
 from dom.actions import Actions, Bubble
+from dom.dispatch import _reply_json
 from dom.jev import JevUnavailable
 from dom.memory import service
 from dom.models import StoredMessage
@@ -15,6 +17,7 @@ from dom.presence import parse_habits
 from dom.prompt import FRAME, FRAME_LAYERED
 from test_agent import said
 from test_dispatch import FakeJev, chatty_group, deliver, online_with, setup_dispatch  # noqa: F401  (the fixture)
+from test_gifs import StubGifs, animation_bot
 from dom.telegram.handlers import handle_message
 from tghelpers import FRIEND, GROUP, NOW, OWNER, drain_dispatch, tg, turn_requests
 
@@ -357,6 +360,7 @@ async def test_a_reply_he_was_asked_for_keeps_its_bubbles_and_reaction(setup_dis
 
 @pytest.mark.parametrize(("text", "username", "stops"), [
     ("@dombot STOP!", "dombot", True), ("ok dom that's enough", "", True), ("cállate", "", True),
+    ("Dom, calm down", "", True), ("Dominic, give it a rest lah", "", True), ("keep calm and stop by", "", False),
     ("stop sign", "", False), ("@dombot stop the build", "dombot", False), ("", "", False),
 ])
 def test_only_a_whole_message_asking_to_stop_is_a_stop(text, username, stops):
@@ -369,3 +373,206 @@ def test_a_sticker_rides_along_only_when_asked_for(asked_for, kept):
     assert restraint.one_contribution(actions, asked_for).sticker == kept
     alone = Actions(sticker="😂", react="👍")
     assert restraint.one_contribution(alone).sticker == "😂" and restraint.one_contribution(alone).react is None
+
+
+# --- A stop takes back what has not gone out yet ------------------------------------------------------------------------
+
+LATER = 6000  # ids above the fake bot's own (from 5000): said after what Dom has just sent
+
+
+def two_bubbles(**extra):
+    return json.dumps({"bubbles": [{"text": "one"}, {"text": "two"}], **extra})
+
+
+async def mid_send(setup_dispatch, monkeypatch, *replies, ask="@dombot tell us about the gates"):
+    """Dom is asked, and his first bubble waits at Telegram until `release` is set."""
+    app, dispatch, _ = await online_with(setup_dispatch, *replies, jev=FakeJev("reply", confidence=0.9))
+    animation_bot(app)
+    app.gifs = StubGifs()
+    delivering, release = asyncio.Event(), asyncio.Event()
+    send = app.bot.send_message
+
+    async def hold_first(chat, text, **options):
+        delivering.set()
+        await release.wait()
+        return await send(chat, text, **options)
+
+    monkeypatch.setattr(app.bot, "send_message", hold_first)
+    await handle_message(app, now_tg(app, msg_id=20, text=ask))
+    await asyncio.wait_for(delivering.wait(), timeout=2)
+    return app, dispatch, release
+
+
+def to_dom(app, msg_id=5001):
+    reply = tg(msg_id=msg_id, text="one")
+    return reply.model_copy(update={"from_user": reply.from_user.model_copy(update={"id": app.bot_id, "is_bot": True})})
+
+
+@pytest.mark.parametrize(("stop", "replying"), [
+    ("@dombot stop", False), ("Dom, calm down", False), ("Dominic, knock it off", False), ("not funny today", False),
+    ("enough", False), ("stop", False), ("calm down", False), ("stop", True),
+])
+async def test_a_stop_between_bubbles_drops_the_rest_and_the_gif(setup_dispatch, monkeypatch, stop, replying):
+    app, dispatch, release = await mid_send(setup_dispatch, monkeypatch, two_bubbles(gif="stairs"))
+    await handle_message(app, now_tg(
+        app, msg_id=LATER, sender=OTHER, text=stop, reply_to=to_dom(app) if replying else None,
+    ))
+    release.set()
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    assert out(app) == ["one"] and not app.bot.of("animation", GROUP)
+    assert (await app.store.get_unread(GROUP))[0] == 0 and not await app.store.pending_sends(GROUP)
+    assert len(turn_requests(app)) == 1
+
+
+@pytest.mark.parametrize("talk", ["the south one is nicer", "we should stop by the shop", "不要停"])
+async def test_other_talk_between_bubbles_leaves_the_reply_whole(setup_dispatch, monkeypatch, talk):
+    app, dispatch, release = await mid_send(setup_dispatch, monkeypatch, two_bubbles(gif="stairs"), YES)
+    await handle_message(app, now_tg(app, msg_id=LATER, sender=OTHER, text=talk))
+    release.set()
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    assert out(app)[:2] == ["one", "two"] and app.bot.of("animation", GROUP)
+
+
+@pytest.mark.parametrize("stop", ["@dombot stop", "Dom, calm down", "Dominic, enough"])
+@pytest.mark.parametrize("topic", [None, 7])
+async def test_a_stop_in_another_topic_takes_nothing_back(setup_dispatch, monkeypatch, stop, topic):
+    app, dispatch, release = await mid_send(setup_dispatch, monkeypatch, two_bubbles(), YES)
+    where = {} if topic is None else {"message_thread_id": topic, "is_topic_message": True}
+    await handle_message(app, now_tg(app, msg_id=LATER, sender=OTHER, text=stop, **where))
+    release.set()
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    assert out(app) == (["one"] if topic is None else ["one", "two"])
+
+
+async def test_a_stop_while_he_types_takes_the_reaction_too(setup_dispatch, monkeypatch):
+    app, dispatch, _ = await online_with(setup_dispatch, pile(), jev=FakeJev("reply", confidence=0.9))
+    noted, release = asyncio.Event(), asyncio.Event()
+    begin = app.store.begin_send
+
+    async def hold(*args, **kwargs):
+        noted.set()
+        await release.wait()
+        return await begin(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "begin_send", hold)
+    await handle_message(app, now_tg(app, msg_id=20, text="@dombot how many stairs?"))
+    await asyncio.wait_for(noted.wait(), timeout=2)
+    await handle_message(app, now_tg(app, msg_id=21, sender=OTHER, text="Dom, calm down"))
+    release.set()
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    assert not out(app) and not reacted(app) and not await app.store.pending_sends(GROUP)
+
+
+@pytest.mark.parametrize(("said_after", "reacts"), [("Dom, calm down", False), ("nice one", True)])
+async def test_a_reaction_not_yet_sent_is_dropped_by_a_stop(setup_dispatch, said_after, reacts):
+    app, dispatch, _ = await online_with(setup_dispatch, jev=FakeJev("ignore", confidence=0.9))
+    await say(app, 20, sender=OTHER, text="passed my test")
+    await say(app, 21, sender=FRIEND, text=said_after)
+    await dispatch._perform_reaction(GROUP, 20, "👍", None)
+    assert bool(reacted(app)) == reacts
+
+
+@pytest.mark.parametrize(("said_after", "wanted"), [("enough", False), ("nice", True)])
+async def test_media_still_being_made_is_dropped_by_a_stop(setup_dispatch, monkeypatch, said_after, wanted):
+    app, dispatch, _ = await online_with(
+        setup_dispatch, json.dumps({"bubbles": [{"text": "listen"}], "voice": "forty steps"}),
+        jev=FakeJev("ignore", confidence=0.9),
+    )
+    queued = []
+
+    async def made(*args, **kwargs):
+        queued.append(args[-1])  # still_wanted, asked right up to the send
+
+    async def keeps(chat_id, scope, actions, *args, **kwargs):
+        return actions
+
+    monkeypatch.setattr("dom.telegram.executor.deliver_studio", made)
+    monkeypatch.setattr(dispatch, "_screen_studio", keeps)
+    dispatch.jev = FakeJev("reply", confidence=0.9)
+    await say(app, 20, sender=OTHER, text="@dombot say it")
+    dispatch.jev = FakeJev("ignore", confidence=0.9)
+    assert await queued[0]() is True
+    await say(app, LATER, sender=FRIEND, text=said_after)
+    assert await queued[0]() is wanted
+
+
+@pytest.mark.parametrize(("said_after", "resent"), [("Dom, calm down", []), ("ok then", ["the rest of it"])])
+async def test_the_unsent_rest_of_a_cut_off_reply_is_dropped_by_a_stop(setup_dispatch, said_after, resent):
+    app, dispatch, _ = await online_with(setup_dispatch, jev=None)
+    await seed(app, dispatch.now, (10, OTHER, "@dombot what happened", 1), (11, FRIEND, said_after, 0))
+    await app.store.begin_send(GROUP, None, 10, at=dispatch.now(), reply_json=_reply_json(
+        Actions(bubbles=[Bubble(text="the rest of it")]), pac_turn=None, follow_ups=[], memory_check=None,
+    ))
+    await dispatch._reconcile_sends(GROUP)
+    assert out(app) == resent and not await app.store.pending_sends(GROUP)
+
+
+# --- The owner's own request has priority, and only their own -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(("action", "text"), [
+    ("ignore", "Dom can you check the gate times"), ("react", "@dombot remind us about the gate"),
+    ("ignore", "Dominic please sum that up"), ("react", "Dom, which gate"),
+])
+async def test_the_owners_ask_is_answered_whatever_triage_made_of_it(setup_dispatch, action, text):
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev(action, confidence=0.99))
+    await say(app, 20, sender=OWNER, text=text)
+    assert out(app) == ["yes"] and not reacted(app)
+
+
+@pytest.mark.parametrize("said_by", [
+    {"sender": OTHER, "text": "Dom, which gate"},  # another member: triage's verdict stands
+    {"sender": OWNER, "text": "which gate though"},  # the owner, not asking him
+    {"sender": OWNER, "text": "Dom would know which gate"},
+    {"sender": OWNER, "text": "Dom, which gate", "forward_origin": "forwarded"},
+])
+async def test_nobody_else_and_no_ordinary_owner_talk_overrides_triage(setup_dispatch, said_by):
+    if said_by.get("forward_origin"):
+        said_by = {**said_by, "forward_origin": MessageOriginHiddenUser(date=NOW, sender_user_name="Sam")}
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev("ignore", confidence=0.99))
+    await say(app, 20, **said_by)
+    assert not out(app) and not reacted(app) and not turn_requests(app)
+
+
+async def test_the_owners_ask_is_not_passed_on_to_the_next_person(setup_dispatch):
+    app, dispatch, _ = await after_his_say(setup_dispatch, YES, said("again"), jev=FakeJev("ignore", confidence=0.99))
+    await say(app, 20, sender=OWNER, text="Dom, which gate")
+    await say(app, LATER, sender=OTHER, text="which one indeed?")
+    assert out(app) == ["yes"] and len(turn_requests(app)) == 1
+
+
+@pytest.mark.parametrize("stop", ["Dom, stop", "Dom, calm down"])
+async def test_the_owners_stop_is_still_a_stop(setup_dispatch, stop):
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev("reply", confidence=0.99))
+    await say(app, 20, sender=OWNER, text=stop)
+    assert not out(app) and not reacted(app) and not turn_requests(app)
+
+
+# --- Four people, one point, seven things Dom wants to say --------------------------------------------------------------
+
+BURST = [(OTHER, "that queue was unreal"), (FRIEND, "forty minutes"), (OWNER, "never again"), (444, "lol same")]
+
+
+def seven():
+    return json.dumps({
+        "react": "😂", "gif": "queue",
+        "bubbles": [{"text": t} for t in ("ha", "brutal", "forty?", "classic", "rip")],
+    })
+
+
+@pytest.mark.parametrize("asked", [False, True])
+async def test_a_burst_from_four_people_draws_one_message_unless_the_owner_asks(setup_dispatch, asked):
+    app, _, _ = await online_with(
+        setup_dispatch, seven(), said("the early one"), jev=FakeJev("reply", confidence=0.75),
+    )
+    animation_bot(app)
+    app.gifs = StubGifs()
+    for index, (sender, text) in enumerate(BURST):
+        if asked and sender == OWNER:
+            text = "Dom, which one should we take instead?"
+        await say(app, LATER + index, sender=sender, text=text)
+    first, *rest = out(app)  # the five lines it wrote go out as one message, once
+    assert all(word in first for word in ("ha", "brutal", "forty?", "classic", "rip"))
+    assert rest == (["the early one"] if asked else [])
+    assert not reacted(app) and not app.bot.of("animation", GROUP)
+    assert len(turn_requests(app)) == 1 + asked

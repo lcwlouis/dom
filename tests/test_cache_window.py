@@ -30,12 +30,6 @@ async def add(app, n, size=300, chat_id=GROUP):
     await app.store.record_new_message(message(n, size, chat_id))
 
 
-async def add_asked(app, n):
-    """A group message that tags him, so he answers again straight after his last reply."""
-    asked = message(n)
-    await app.store.record_new_message(asked.model_copy(update={"text": f"@dombot {asked.text}"}))
-
-
 def small(app, budget=BUDGET, keep=KEEP, **more):
     app.config = app.config.model_copy(update={"window_budget_tokens": budget, "window_keep_tokens": keep, **more})
     return app.config
@@ -213,14 +207,14 @@ async def test_a_due_trim_asks_for_a_pass_and_the_trim_follows_it_in_the_next_tu
     assert await app.store.get_memory_cursor(GROUP) >= 30  # the pass read everything before anything was dropped
     first = first_id(turn_requests(app)[0])
     assert first == "1"
-    await add_asked(app, 31)
-    app.dispatch.now.advance(minutes=1)
+    await add(app, 31)
+    app.dispatch.now.advance(minutes=11)  # past the yield after his last line
     await app.dispatch.tick()
     await drain_dispatch(app.dispatch)
     trimmed = first_id(turn_requests(app)[1])
     assert int(trimmed) > 1
-    await add_asked(app, 32)
-    app.dispatch.now.advance(minutes=1)
+    await add(app, 32)
+    app.dispatch.now.advance(minutes=11)  # past the yield after his last line
     await app.dispatch.tick()
     await drain_dispatch(app.dispatch)
     assert first_id(turn_requests(app)[2]) == trimmed  # the start holds still between trims

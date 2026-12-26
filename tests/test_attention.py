@@ -245,7 +245,9 @@ async def test_real_chat_client_records_reported_tokens_in_cache_on_return_view(
     async with httpx.AsyncClient(transport=httpx.MockTransport(model)) as http:
         monkeypatch.setattr(app, "client", ChatClient(app.config.models["chat"], None, http, sleep=no_sleep))
         for chat, msg_id in ((GROUP, 1), (FRIEND, 1), (OWNER, 1), (GROUP, 2)):
-            await handle_message(app, tg(chat_id=chat, msg_id=msg_id, sender=OWNER if chat == OWNER else FRIEND, text="@dombot hi"))
+            # The group's second turn comes two minutes after his reply, which is the gap measured: it has to ask him.
+            text = "@dombot hello" if (chat, msg_id) == (GROUP, 2) else "hello"
+            await handle_message(app, tg(chat_id=chat, msg_id=msg_id, sender=OWNER if chat == OWNER else FRIEND, text=text))
             await drain_dispatch(app.dispatch)
             clock.advance(seconds=40)
     view = await _turns(app)
