@@ -36,6 +36,7 @@ from dom.web.api_onboarding import GUARDED_GETS as ONBOARDING_GETS, JSON_POSTS a
 from dom.web.api_noticings import JSON_POSTS as NOTICINGS_POSTS, router as noticings_router
 from dom.web.api_search import GUARDED_GETS as SEARCH_GETS, router as search_router
 from dom.web.api_system import JSON_POSTS as SYSTEM_POSTS, router as system_router
+from dom.web.api_today import GUARDED_GETS as TODAY_GETS, JSON_POSTS as TODAY_POSTS, router as today_router
 from dom.web.api_talk import (
     GUARDED_GETS as TALK_GETS, GUARDED_PREFIX as TRACE_GET_PREFIX, JSON_POSTS as TALK_POSTS, router as talk_router,
 )
@@ -132,7 +133,7 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
             # dom/web/api_google.py). With Access configured the callback needs an Access identity like any request.
             response = await call_next(request)
         elif (
-            request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | ONBOARDING_GETS | TALK_GETS | JOBS_GETS | CHAT_GETS | BETWEEN_GETS | ACCESS_GETS
+            request.url.path in HOME_GETS | MEMORY_GETS | SEARCH_GETS | ONBOARDING_GETS | TALK_GETS | JOBS_GETS | CHAT_GETS | BETWEEN_GETS | ACCESS_GETS | TODAY_GETS
             or request.url.path == STICKER_PREVIEWS
             or request.url.path.startswith((
                 api_artifacts.PREFIX, MEDIA_GET_PREFIX, TRACE_GET_PREFIX, WORLD_GET_PREFIX, FILES_GET_PREFIX, GUEST_FILES_GET_PREFIX, JOBS_GET_PREFIX,
@@ -146,7 +147,7 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
                 JSON_POSTS | PROVIDER_POSTS | STUDIO_POSTS | SPEND_POSTS | SERVICES_POSTS | VIEWER_JSON_POSTS | CHAT_POSTS
                 | MEMORY_POSTS | ACTIVITY_POSTS | WORK_POSTS | JOBS_POSTS | WAITING_POSTS | SYSTEM_POSTS | GOALS_POSTS | NOTICINGS_POSTS | MEDIA_POSTS | BETWEEN_POSTS
                 | WORLD_POSTS | TALK_POSTS | ACCESS_POSTS | GOOGLE_POSTS | ASSISTANT_POSTS | FILES_POSTS | GUEST_FILES_POSTS
-                | ONBOARDING_POSTS | (LOGIN_POSTS if login else set())
+                | ONBOARDING_POSTS | TODAY_POSTS | (LOGIN_POSTS if login else set())
             ))
             and is_json(request) and "Origin" in request.headers
             and same_origin(request, identity, auth.public_url)
@@ -189,6 +190,7 @@ def create_app(dom: App, auth: Auth, *, hosts: frozenset[str] | None = None, log
         web.include_router(login_router(login_home, lambda: auth.sessions, "/app", auth.public_url))
     web.include_router(redirects_router)
     web.include_router(onboarding_router)
+    web.include_router(today_router)
     web.include_router(api_router)
     web.include_router(access_router)
     web.include_router(google_router)

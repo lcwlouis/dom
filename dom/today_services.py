@@ -14,8 +14,8 @@ import logging
 import math
 import re
 import ssl
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -67,6 +67,7 @@ _ADDRESS = re.compile(
 _NUMBER = re.compile(r"-?[0-9]{1,12}(?:\.[0-9]{1,12})?")
 _WORDS = re.compile(r"[A-Za-z][A-Za-z _-]{0,31}")
 _UNIT = re.compile(r"[^\s0-9<>:]{1,12}")
+CHANGED = "This source's settings changed while it was being read. Refresh to try again."
 
 
 class _Problem(Exception):
@@ -83,6 +84,8 @@ class _Settings:
     authorization: str = field(repr=False)
     entities: tuple[str, ...] = field(default=(), repr=False)
     context: ssl.SSLContext | None = field(default=None, repr=False)
+    authority: str = field(default="", repr=False)  # a digest of the CA file trusted, if any
+    stamp: str = field(default="", repr=False)  # a digest of all of the above: equal only for the same settings
 
 
 # ---- Settings (local only) ----------------------------------------------------------------------------------------
@@ -126,11 +129,11 @@ def _origin(name: str, value: str) -> str:
     return f"https://{netloc}" + (f":{port}" if port else "")
 
 
-def _context(config: Config, name: str) -> ssl.SSLContext | None:
-    """Verification against the owner's CA file alone, or None for the public authorities."""
+def _context(config: Config, name: str) -> tuple[ssl.SSLContext | None, str]:
+    """Verification against the owner's CA file alone (and a digest of the file), or None for the public authorities."""
     value = _value(config, name)
     if not value:
-        return None
+        return None, ""
     path = Path(value).expanduser()
     try:
         context = ssl.create_default_context(cafile=str(path if path.is_absolute() else config.home / path))
@@ -138,7 +141,11 @@ def _context(config: Config, name: str) -> ssl.SSLContext | None:
         raise _Problem("disconnected", f"Dom couldn't load the certificate file named by {name}.") from None
     # Python 3.13's strict mode refuses some self-made CAs, Proxmox's among them. Chain and host name are still checked.
     context.verify_flags &= ~ssl.VERIFY_X509_STRICT
-    return context
+    try:
+        trusted = (path if path.is_absolute() else config.home / path).read_bytes()
+    except OSError:
+        trusted = b""
+    return context, hashlib.sha256(trusted).hexdigest()
 
 
 def _entities(value: str) -> tuple[str, ...]:
@@ -157,19 +164,27 @@ def _entities(value: str) -> tuple[str, ...]:
 
 
 def _settings(config: Config, key: str) -> _Settings:
+    found = _configured(config, key)
+    parts = json.dumps([key, found.origin, found.authorization, found.entities, found.authority])
+    return replace(found, stamp=hashlib.sha256(parts.encode()).hexdigest())
+
+
+def _configured(config: Config, key: str) -> _Settings:
     if key == "github":
         (token,) = _required(config, "DOM_TODAY_GITHUB_TOKEN")
         return _Settings(GITHUB_API, f"Bearer {_token('DOM_TODAY_GITHUB_TOKEN', token)}")
     if key == "home_assistant":
         url, token, entities = _required(config, "DOM_TODAY_HA_URL", "DOM_TODAY_HA_TOKEN", "DOM_TODAY_HA_ENTITIES")
+        context, authority = _context(config, "DOM_TODAY_HA_CA_FILE")
         return _Settings(
             _origin("DOM_TODAY_HA_URL", url), f"Bearer {_token('DOM_TODAY_HA_TOKEN', token)}",
-            _entities(entities), _context(config, "DOM_TODAY_HA_CA_FILE"),
+            _entities(entities), context, authority,
         )
     url, token = _required(config, "DOM_TODAY_PVE_URL", "DOM_TODAY_PVE_TOKEN")
+    context, authority = _context(config, "DOM_TODAY_PVE_CA_FILE")
     return _Settings(
         _origin("DOM_TODAY_PVE_URL", url), f"PVEAPIToken={_token('DOM_TODAY_PVE_TOKEN', token, _PVE_TOKEN)}",
-        context=_context(config, "DOM_TODAY_PVE_CA_FILE"),
+        context=context, authority=authority,
     )
 
 
@@ -180,8 +195,15 @@ def _transport(context: ssl.SSLContext | None) -> httpx.AsyncBaseTransport:
     return httpx.AsyncHTTPTransport(verify=context or True, trust_env=False)
 
 
-def _client(settings: _Settings, headers: dict[str, str]) -> httpx.AsyncClient:
+def _client(
+    settings: _Settings, headers: dict[str, str], before_read: Callable[[], Awaitable[None]] | None = None,
+) -> httpx.AsyncClient:
+    async def check(request: httpx.Request) -> None:
+        if before_read is not None:
+            await before_read()  # raises to stop this request and every later one
+
     return httpx.AsyncClient(
+        event_hooks={"request": [check]},
         base_url=settings.origin, transport=_transport(settings.context), timeout=REQUEST_TIMEOUT,
         follow_redirects=False, trust_env=False,
         headers={
@@ -522,25 +544,39 @@ _READERS: dict[str, tuple[Callable, dict[str, str]]] = {
 }
 
 
-async def status(app: App, key: str) -> dict:
-    """Whether `key` is set up, from `.env` and any CA file alone: nothing is sent anywhere."""
+async def inspect(app: App, key: str) -> tuple[str, str]:
+    """The stamp of `key`'s settings ("" while it is not set up) and what to say about it, from `.env` and any CA file
+    alone: nothing is sent anywhere."""
     if key not in NAMES:
         raise KeyError(key)
     try:
-        await asyncio.to_thread(_settings, app.config, key)
+        settings = await asyncio.to_thread(_settings, app.config, key)
     except _Problem as problem:
-        return {"configured": False, "detail": problem.detail}
-    return {"configured": True, "detail": "Set up."}
+        return "", problem.detail
+    return settings.stamp, "Set up."
 
 
-async def read(app: App, key: str) -> dict:
-    """At most `MAX_ROWS` rows for one source. The caller has checked the owner and the source's switch."""
+async def status(app: App, key: str) -> dict:
+    """Whether `key` is set up. Local only."""
+    stamp, detail = await inspect(app, key)
+    return {"configured": bool(stamp), "detail": detail}
+
+
+async def read(
+    app: App, key: str, before_read: Callable[[], Awaitable[None]] | None = None, stamp: str | None = None,
+) -> dict:
+    """At most `MAX_ROWS` rows for one source. The caller has checked the owner and the source's switch.
+
+    `before_read` runs before every request and raises to stop it. `stamp` (from `inspect`) is the settings the owner
+    agreed to: settings read once here that don't match it are not used."""
     reader, headers = _READERS[key]
     name = NAMES[key]
     try:
         settings = await asyncio.to_thread(_settings, app.config, key)
+        if stamp is not None and settings.stamp != stamp:
+            return _result("failed", CHANGED)
         mask = await masker(app)
-        async with asyncio.timeout(DEADLINE), _client(settings, headers) as client:
+        async with asyncio.timeout(DEADLINE), _client(settings, headers, before_read) as client:
             result = await reader(client, settings)
     except _Problem as problem:
         return _result(problem.status, problem.detail)

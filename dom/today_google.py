@@ -12,7 +12,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time as dtime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -40,7 +41,10 @@ READABLE_ROLES = ("reader", "writerWithoutPrivateAccess", "writer", "owner")  # 
 
 # The switches each source needs. Events on a chosen calendar are read under Calendar: read events.
 SOURCES = {"tasks": ("tasks_read",), "calendars": ("calendar_list", "calendar_read")}
-SWITCH_NAMES = {"tasks_read": "Google Tasks", "calendar_list": "Shared calendars", "calendar_read": "Calendar: read events"}
+SWITCH_NAMES = {
+    "tasks_read": "Google Tasks", "calendar_list": "Shared calendars", "calendar_read": "Calendar: read events",
+    "gmail_read": "Gmail: search and read mail",
+}
 WHERE = "Settings → Services → Google"
 CHOOSE = f"Choose calendars to show in {WHERE}."
 CHANGED = "Google settings changed while this was being read. Refresh to try again."
@@ -76,14 +80,16 @@ async def status(app: App, key: str) -> dict:
     state = await g.state()
     connected = state["status"] == "connected"
     configured = connected and all(SWITCHES[name][0] in state["scopes"] for name in names)
-    detail = _disconnected(state) if not connected else _missing(state, names)
+    detail = why_not(state, names)
     if key == "calendars" and configured and not await g.shared_calendars():
         configured, detail = False, detail or CHOOSE
     return {"enabled": all(state["switches"][name] for name in names), "configured": configured, "detail": detail}
 
 
-async def read(app: App, key: str) -> dict:
-    """Up to MAX_ITEMS rows of a source: open tasks, or what is left of today and tomorrow on the chosen calendars."""
+async def read(app: App, key: str, before_read: Callable[[], Awaitable[None]] | None = None) -> dict:
+    """Up to MAX_ITEMS rows of a source: open tasks, or what is left of today and tomorrow on the chosen calendars.
+
+    `before_read` runs before every request and again before anything read is kept; it raises to stop the read."""
     _switches(key)
     g = app.google
     zone = ZoneInfo(app.config.timezone)
@@ -98,7 +104,9 @@ async def read(app: App, key: str) -> dict:
         if cached is not None and cached[0] == stamp and g.clock() - cached[1] < CACHE_SECONDS:
             fetched = cached[2]
         else:
-            fetched = await _fetch(g, key, gate, now)
+            fetched = await _fetch(g, key, gate, now, before_read)
+            if before_read is not None:
+                await before_read()  # a failed request may have been this refusing it
             after = await _gate(g, key)
             if after != gate:
                 g.today_cache.pop(key, None)
@@ -171,6 +179,11 @@ def _disconnected(state: dict[str, Any]) -> str:
     return "Google needs you to reconnect." if state["status"] == "needs_reconnect" else "Google is not connected."
 
 
+def why_not(state: dict[str, Any], names: tuple[str, ...]) -> str:
+    """Why Google does not serve these switches now, or "" when it does."""
+    return _disconnected(state) if state["status"] != "connected" else _missing(state, names)
+
+
 def _missing(state: dict[str, Any], names: tuple[str, ...]) -> str:
     """What the owner has to do before a connected Google serves these switches, or "" when nothing."""
     for name in names:
@@ -202,7 +215,10 @@ async def _gate(g: GoogleIntegration, key: str) -> _Gate | dict:
 # ---- reading Google ----------------------------------------------------------------------------------------------
 
 
-async def _fetch(g: GoogleIntegration, key: str, gate: _Gate, now: datetime) -> _Fetched:
+async def _fetch(
+    g: GoogleIntegration, key: str, gate: _Gate, now: datetime, before_read: Callable[[], Awaitable[None]] | None,
+) -> _Fetched:
+    gate = replace(gate, tickets=tuple(replace(ticket, before_read=before_read) for ticket in gate.tickets))
     try:
         with g.budget(FOREGROUND_SECONDS):
             return await (_tasks(g, gate.tickets[0]) if key == "tasks" else _calendars(g, gate, now))
