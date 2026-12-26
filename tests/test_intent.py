@@ -429,11 +429,29 @@ def test_an_owner_work_hint_depends_on_a_direct_request_and_available_tools(text
     ("Make a shared logbook and a dashboard for the class.", False),
     ("Build a shared ledger then make a separate timer.", False),
     ("Make a tracker for each group", False),
+    ("Make a shared expense tracker for our trip group. Write me a one-page trip summary.", False),
+    ("Create a tracker for the group and use your desktop to find flights to Osaka", False),
+    ("Build a shared expense tracker and a packing list for the group", False),
+    ("Build a shared expense tracker and a mileage log for the group", False),
     ("Make a tracker for my hikes", False),
     ("Create a shared ledger as a spreadsheet", False),
 ])
 def test_only_a_single_shared_tracker_closes_the_build_tools(words, single):
     assert intent.single_shared_tracker(words) is single
+
+
+@pytest.mark.parametrize("words, single", [
+    ("Plan the entire weekend with me", True),
+    ("Could you plan the whole trip with me this afternoon: route, food and costs?", True),
+    ("Plan the whole break with me and book the tickets", False),
+    ("Plan the whole trip with me: itinerary, then invite the group", False),
+    ("Plan the whole trip with me. Remind me to pack.", False),
+    ("Plan the whole trip with me: create an itinerary and a packing list", False),
+    ("Plan the whole trip with me: check my calendar", False),
+    ("I wonder if you can plan the entire weekend with me", False),
+])
+def test_only_planning_by_itself_limits_the_turn(words, single):
+    assert intent.single_plan(words) is single
 
 
 def test_unsure_or_truncated_support_cannot_invent_planning_work():

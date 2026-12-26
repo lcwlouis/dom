@@ -10,10 +10,10 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from dom import contextual
-from dom.intent import single_shared_tracker
+from dom.intent import single_plan, single_shared_tracker
 from dom.tools import (
-    DESKTOP_TASK_CONTROL, JOBS_TOOL, MESSAGE_CHAT, REMIND_TOOL, Tool, TurnCtx, question_schema,
-    reminder_create_schema, single_reminder_subject, timed_question,
+    DESKTOP_TASK_CONTROL, JOBS_TOOL, MESSAGE_CHAT, REMIND_TOOL, Tool, TurnCtx, question_for_turn,
+    reminder_create_schema, single_reminder_subject,
 )
 from dom.turn_ledger import reminder_management_requested
 
@@ -27,9 +27,6 @@ TASK_TOOLS = TRACKER_TOOLS | {"start_desktop_task"}
 def turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
     """Only change what the model reads. Execution always uses the original scoped tools."""
     overrides = {}
-    chat = offered.get("message_chat")
-    if chat and chat.handler is MESSAGE_CHAT.handler and timed_question(ctx):
-        overrides["message_chat"] = question_schema(chat.openai_schema())
     if offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
         overrides["desktop_task_control"] = ctx.task_cancel.schema(ctx, DESKTOP_TASK_CONTROL)
     if offered.get("jobs") is JOBS_TOOL:
@@ -61,14 +58,29 @@ class TurnTools:
         self.single_reminder = self.offered.get("remind") is REMIND_TOOL and single_reminder_subject(ctx) is not None
         self.single_tracker = (TRACKER_TOOLS <= self.offered.keys() and ctx.answers_owner_request()
                                and len(ctx.owner_texts or ()) == 1 and single_shared_tracker(ctx.owner_texts[0]))
+        # Only constrain whole, standalone requests. A reminder doesn't ask for a goal, and
+        # planning together doesn't ask to contact people or set up alerts.
+        if self.single_reminder:
+            self.retain({"remind", "search"})
+        elif ("task_mode" in self.offered and ctx.answers_owner_request() and len(ctx.owner_texts or ()) == 1
+              and not ctx.contextual and not ctx.date_only and single_plan(ctx.owner_texts[0])):
+            self.retain({"task_mode", "search", "web_search"})
         self.withdrawn: set[str] = set()
         self.schemas: list[dict] = []
+
+    def retain(self, names: set[str]) -> None:
+        """Keep the same dictionary shared by the turn and the executor."""
+        for name in self.offered.keys() - names:
+            del self.offered[name]
 
     def refresh(self) -> None:
         self.schemas = turn_schemas(self.offered, self.ctx)
 
     async def open(self) -> None:
         """Look up what the schemas name (jobs, running tasks), then write them."""
+        chat = self.offered.get("message_chat")
+        if chat and chat.handler is MESSAGE_CHAT.handler:
+            self.offered["message_chat"] = await question_for_turn(chat, self.ctx)
         if self.offered.get("jobs") is JOBS_TOOL:
             await self.ctx.job_selection.select(self.ctx)
         if self.offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
@@ -87,7 +99,7 @@ class TurnTools:
             candidates.add("message_chat")
             if self.single_tracker:
                 # A single page build doesn't call for another deliverable in this chat.
-                candidates.update({"write_brief", "skill_manage", "artifact", "start_desktop_task"})
+                candidates.update(self.offered.keys() - TRACKER_TOOLS)
             if not note_request:
                 candidates.add("propose_memory_edit")
         candidates.intersection_update(self.offered)
@@ -95,6 +107,9 @@ class TurnTools:
             await resolve()
         requested, required_tool = wanted()
         kinds = {action.kind for action in requested}
+        if plugin and self.single_tracker:
+            for action in requested:
+                candidates.difference_update(action.tools)
         if required_tool:
             candidates.discard(required_tool[0])
         if "remind" in candidates and ("reminder" in kinds or reminder_management_requested(self.ctx)):

@@ -338,6 +338,38 @@ async def test_an_edited_request_no_longer_creates_its_timed_reminder(make_app, 
     assert await app.store.list_reminders(OWNER) == []
 
 
+@pytest.mark.parametrize("timing", ["before", "together", "later"])
+async def test_a_timed_reminder_never_creates_an_unrequested_goal(make_app, timing):
+    goal = call("goals", {"action": "create", "text": "Walk the dog"}, "goal")
+    remind = call("remind", CREATE, "remind")
+    batches = {"before": [[goal], [remind]], "together": [[remind, goal]], "later": [[remind], [goal]]}
+    app, model = await turn_of(
+        make_app, *(reply(tool_calls=batch) for batch in batches[timing]), reply(said("Set for 1:30pm.")),
+        text="Remind me to walk the dog today at 1:30pm",
+    )
+    assert not await app.goals.list_all()
+    assert len(await reminders(app)) == 1
+    assert all({t["function"]["name"] for t in r.get("tools", [])} <= {"remind", "search"} for r in model.requests)
+
+
+@pytest.mark.parametrize("timing", ["together", "later", "requested"])
+async def test_planning_together_is_not_permission_to_set_up_alerts(make_app, timing):
+    mode = call("task_mode", {"action": "start", "reason": "Plan camp"}, "mode")
+    remind = call("remind", CREATE, "remind")
+    batches = [[mode, remind]] if timing == "together" else [[mode], [remind]]
+    words = "Can you plan the whole camp with me: route, kit and food"
+    if timing == "requested":
+        words += ". Remind me to walk the dog at 1:30pm."
+    app, model = await turn_of(
+        make_app, *(reply(tool_calls=batch) for batch in batches), reply(said("How many days?")), text=words,
+    )
+    assert len(await reminders(app)) == (1 if timing == "requested" else 0)
+    if timing != "requested":
+        for r in model.requests:
+            assert {"remind", "between_chats", "message_chat", "goals"}.isdisjoint(
+                t["function"]["name"] for t in r.get("tools", []))
+
+
 async def test_a_missed_single_timed_reminder_retries_only_with_its_create_tool(make_app):
     app, model = await turn_of(
         make_app,

@@ -425,6 +425,68 @@ async def test_a_meeting_time_or_compound_request_keeps_the_regular_message_tool
     assert {"ask", "voice", "video_note", "scene"}.issubset(schema["parameters"]["properties"])
 
 
+@pytest.mark.parametrize("owner_lines, now, expected", [
+    (("We are going camping", "Ask Sora if Friday works, I need to know by noon tomorrow."),
+     "2026-05-15T21:30:00+00:00", "2026-05-16T16:00:00+00:00"),
+    (("Ask Sora if Friday works, I need a reply by 12:05 pm today.",),
+     "2026-05-15T16:00:00+00:00", "2026-05-15T16:05:00+00:00"),
+    (("Ask Kai if he's free.", "Ask Sora if Friday works, I need to know by 4 pm."),
+     "2026-05-15T16:00:00+00:00", None),
+    (("Ask Sora if Friday works, I need to know by 4.",), "2026-05-15T16:00:00+00:00", None),
+    (("Ask Sora if Friday works, I need to know by 2:30am tomorrow.",), "2026-03-07T16:00:00+00:00", None),
+    (("Ask Sora if Friday works, I need to know by 1:30am tomorrow.",), "2026-10-31T16:00:00+00:00", None),
+])
+def test_reply_cutoff_uses_the_owners_clock_and_only_the_current_question(owner_lines, now, expected):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from dom.questions import reply_deadline
+
+    got = reply_deadline(owner_lines, ZoneInfo("America/New_York"), datetime.fromisoformat(now))
+    assert got == (("Sora", datetime.fromisoformat(expected)) if expected else None)
+
+
+@pytest.mark.parametrize("target, wording", [
+    ("Book club", "Ask Book club if they're free Saturday, let me know by 6pm"),
+    ("Sora", "Ask Sora: what should I bring on Friday? I need to know by 3pm"),
+    ("Sora", "Ask Sora whether she wants pizza or sushi. I need to know by 3pm"),
+    ("Sora", "Ask Sora if dinner works, I need to know by 12:03 today"),
+    ("Sora", "Ask Sora if dinner works, I need to know by 10am today"),
+    ("Sora", "Ask Sora if dinner works, I need to know by 25:00"),
+])
+async def test_ordinary_questions_still_allow_the_requested_message(make_app, target, wording):
+    app = await ready(make_app)
+    await approve_chat(app, GROUP, "Book club")
+    args = {"chat": target, "text": "Can you make it?", "reason": "Weekend plans"}
+    model = Model(reply(tool_calls=[call("message_chat", args)]), reply(said("Waiting for your OK.")))
+    use(app, model)
+    await handle_message(app, owner_message(app, next(ASKING), wording))
+    await drain_dispatch(app.dispatch)
+    fn = next(t["function"] for t in model.requests[0]["tools"] if t["function"]["name"] == "message_chat")
+    assert "reply_by" not in fn["parameters"]["required"]
+    [card] = await app.proposals.pending()
+    assert card["kind"] == "cross_chat" and not json.loads(card["body_json"]).get("question")
+
+
+@pytest.mark.parametrize("mismatch", [{"chat": "Kai"}, {"reply_by": "2026-01-01 19:00"}])
+async def test_a_clear_deadline_needs_the_right_contact_and_reply_cutoff(make_app, mismatch):
+    app = await ready(make_app)
+    args = {"chat": "Sora", "text": QUESTION, "reason": "Dinner", "reply_by": BY}
+    model = Model(
+        reply(tool_calls=[call("message_chat", {**args, **mismatch}, "incorrect")]),
+        reply(tool_calls=[call("message_chat", args, "correct")]),
+        reply(said("Waiting for your OK.")),
+    )
+    use(app, model)
+    await handle_message(app, owner_message(app, next(ASKING), "Ask Sora if dinner works. I need to know by 3 pm."))
+    await drain_dispatch(app.dispatch)
+    first, second = [m["content"] for m in model.requests[-1]["messages"] if m["role"] == "tool"]
+    assert first.startswith("error:") and not second.startswith("error:")
+    [card] = await app.proposals.pending()
+    body = json.loads(card["body_json"])
+    assert body["target_chat_id"] == FRIEND
+    assert body["question"]["closes_at"] == "2026-01-01T15:00:00+00:00"
+
+
 @pytest.mark.parametrize("retry", ["Sora", str(FRIEND)])
 async def test_repair_cannot_turn_a_question_into_an_untracked_message(make_app, retry):
     app = await ready(make_app)

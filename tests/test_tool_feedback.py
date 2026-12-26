@@ -287,6 +287,39 @@ async def test_correction_of_a_filed_question_cannot_send_or_ask_twice(make_app,
         assert right in texts
 
 
+async def test_correcting_a_filed_question_preserves_other_requested_work(make_app):
+    from dom.actions import REQUESTED_ACTIONS
+    from dom.turn_ledger import FiledQuestion
+    from test_agent import said
+    from test_artifact_journey import request_turn
+
+    ctx = await request_turn(make_app(), 1, text="Add dinner Friday 7pm to my calendar and ask Sora if it works.")
+    seen = []
+
+    async def file(args, ctx):
+        seen.append("message_chat")
+        return FiledQuestion("Waiting for approval")
+
+    async def add(args, ctx):
+        seen.append("calendar")
+        return "Added dinner on Friday"
+
+    tools = [Tool(name, "fixture", {"type": "object", "properties": {}}, handler, {"owner_dm"})
+             for name, handler in [("message_chat", file), ("calendar", add), ("goals", add)]]
+    args = {"chat": "Sora", "text": "Dinner?", "reply_by": "2026-01-01 18:00"}
+    script = Script(reply(tool_calls=[call("message_chat", args)]),
+                    reply(said("I've added dinner to your calendar. Asked Sora too.")),
+                    reply(tool_calls=[call("calendar", {"action": "add"}, "event"),
+                                      call("message_chat", {**args, "text": "Dinner at seven?"}, "repeat")]),
+                    reply(said("Dinner is on your calendar. The question needs your OK.")))
+    calendar = next(a for a in REQUESTED_ACTIONS if a.kind == "calendar")
+    state = TurnRepairState()
+    await run_turn(make_client(script), [], tools, ctx, requested=(calendar,), repair_state=state)
+    assert seen == ["message_chat", "calendar"]
+    assert [t["function"]["name"] for t in script.requests[2]["tools"]] == ["calendar"]
+    assert state.ledger.match("calendar", "add") and len(state.ledger.filed_messages()) == 1
+
+
 async def test_pending_memory_card_is_not_recreated(env):
     seen, _, _ = await play(env, "propose_memory_edit", [[{}], [{}]], ['{"status":"waiting for the owner"}'] * 2)
     assert len(seen) == 1

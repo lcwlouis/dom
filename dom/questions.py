@@ -63,6 +63,56 @@ def spec(reply_by: object, times: object, tz: tzinfo, now: datetime) -> tuple[da
     return closes, choices
 
 
+# Recognise only a new, closed question with a separate, explicit reply deadline. A time in the
+# question itself, a choice between alternatives or an earlier request must not switch the tool.
+_BY = re.compile(
+    r"(?:(?:please|pls|can you|could you|would you) )*ask (?P<who>[\w@'’-]+(?: [\w'’-]+){0,2}?)"
+    r"(?P<link> (?:if|whether) |: )(?P<body>[^.;?!\n]{1,320}?)[,.?! ]+"
+    r"(?:i (?:need|want) (?:to know|an answer|a reply|a response)|let me know) (?:by|before) "
+    r"(?:(?P<day>today|tomorrow) (?:at )?)?(?:noon|(?P<hour>\d{1,2})(?::(?P<minute>\d\d))?(?: ?(?P<half>[ap]m))?)"
+    r"(?: (?P<after>today|tomorrow|tonight))?[.?!]?", re.I,
+)
+_OPEN_OR_MORE = re.compile(
+    r"\b(?:what|when|where|why|how|which|who|or|and|either|also|then|instead|voice|video|group|tell|send|give|share|"
+    r"cancel|stop|never mind|don['’]?t|do not)\b", re.I,
+)
+
+
+def reply_deadline(words: tuple[str, ...], tz: tzinfo, now: datetime) -> tuple[str, datetime] | None:
+    """Return a name and UTC cutoff only when a Yes/No/Maybe reply will work."""
+    if not words or any(re.search(
+        r"[?:!]|\b(?:ask|tell|text|message|send|please|cancel|stop|don['’]?t|do not|never mind)\b", line, re.I,
+    ) for line in words[:-1]):
+        return None
+    match = _BY.fullmatch(" ".join(words[-1].split()))
+    if not match or _OPEN_OR_MORE.search(match["body"]) or (match["day"] and match["after"]):
+        return None
+    if match["link"] == ": " and not re.match(
+        r"(?:can|could|do|does|did|is|are|will|would|have|has|should|shall|may|dinner|lunch|breakfast|coffee)\b",
+        match["body"], re.I,
+    ):
+        return None
+    hour = int(match["hour"] or 12)  # noon
+    if half := match["half"]:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if half.lower() == "pm" else 0)
+    elif match["hour"] and not match["minute"]:
+        return None  # "by 6" has no unambiguous half of the day
+    day = (match["day"] or match["after"] or "today").lower()
+    local = now.astimezone(tz)
+    if day == "tomorrow":
+        local += timedelta(days=1)
+    try:
+        closing = local.replace(hour=hour, minute=int(match["minute"] or 0), second=0, microsecond=0)
+        if closing.replace(fold=0).utcoffset() != closing.replace(fold=1).utcoffset():
+            return None  # ambiguous or missing wall time
+        closes, _ = spec(closing, None, tz, now)
+    except ValueError:
+        return None
+    return match["who"], closes
+
+
 def when(closes: datetime, tz: tzinfo) -> str:
     local = closes.astimezone(tz)
     return f"{local:%a} {local.day} {local:%b}, {local:%H:%M %Z}"

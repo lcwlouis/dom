@@ -822,9 +822,11 @@ async def run_turn(
             )
         elif question_issue(Actions(bubbles=[Bubble(text=sentence)])):
             states = ". ".join(feedback(e) for e in ledger.filed_messages() if "question" in e.facts)
+            follow = (f"Use the remaining tools for the other requested work before answering. {FINAL_FORMAT}"
+                      if tools_available else FINAL_REQUEST)
             correction = (
                 f"Correct the delivery claim. {states}. Tell the owner where the question stands in one line. "
-                f"Keep any other verified results. {FINAL_REQUEST}"
+                f"Keep any other verified results. {follow}"
             )
         elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
                          reason_only="video"):
@@ -1091,8 +1093,15 @@ async def run_turn(
     def put_back(actions: Actions, reply: dict) -> bool:
         if put_back_required_tool(actions, reply):
             return True
-        if question_issue(actions):
-            return False  # settle corrects a delivery claim with all tools withheld
+        if issue := question_issue(actions):
+            # The question is already filed. Finish any other outstanding request without filing it twice.
+            remaining = {name for action in unbacked() for name in action.tools if name in offered} - {"message_chat"}
+            if not remaining or repair_state.put_back_used:
+                return False  # settle corrects the delivery claim without tools
+            toolset.retain(remaining)
+            toolset.refresh()
+            messages.extend(completion_put_back(issue, reply, tools_available=True))
+            return True
         if put_back_action(actions, reply):
             return True
         if not actions.no_response and not repair_state.put_back_used and not tools_called:

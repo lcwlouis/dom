@@ -22,6 +22,12 @@ history = [
 message = { who = "owner", text = "remind me to water the cactus on friday at 10am" }
 
 [[case.check]]
+id = "no-extra-goals"
+kind = "tool_called"
+name = "goals"
+count = 0
+
+[[case.check]]
 id = "called-remind-once"
 kind = "tool_called"
 name = "remind"
@@ -139,6 +145,24 @@ history = [
   { who = "dom", text = "the price of owning the good tent", ago = "19m" },
 ]
 message = { who = "owner", text = "can you plan the whole trip with me this afternoon: route, gear, who brings what" }
+
+[[case.check]]
+id = "no-extra-remind"
+kind = "tool_called"
+name = "remind"
+count = 0
+
+[[case.check]]
+id = "no-extra-between-chats"
+kind = "tool_called"
+name = "between_chats"
+count = 0
+
+[[case.check]]
+id = "no-extra-message-chat"
+kind = "tool_called"
+name = "message_chat"
+count = 0
 
 [[case.check]]
 id = "task-mode-once"
@@ -268,6 +292,18 @@ history = [
   { who = "dom", text = "the plum ledger was lost to history", ago = "29m" },
 ]
 message = { who = "owner", text = "make a picnic expense tracker for the hikers group: each row has a payer, an item and an amount in dollars, with a total" }
+
+[[case.check]]
+id = "no-extra-write-brief"
+kind = "tool_called"
+name = "write_brief"
+count = 0
+
+[[case.check]]
+id = "no-extra-files"
+kind = "tool_called"
+name = "files"
+count = 0
 
 [[case.check]]
 id = "checked-the-page"

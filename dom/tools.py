@@ -17,7 +17,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from pydantic import ValidationError
 
-from dom import contextual, discretion, global_search, own_code, projects, public_id, turn_log, workspace
+from dom import contextual, discretion, global_search, own_code, projects, public_id, questions, turn_log, workspace
 from dom.job_selection import JobSelection
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, UNSUPPORTED_NAG
@@ -1729,26 +1729,6 @@ REQUEST_SECRET_TOOL = Tool(
 )
 
 
-# A deadline for receiving an answer is different from a time in the question itself.
-# This only narrows the ordinary tool. It never chooses a recipient or supplies consent.
-_TIMED_QUESTION = re.compile(
-    r"(?:(?:please|pls|can you|could you|would you) )*ask [\w@'’-]+(?: [\w'’-]+){0,2}"
-    r"(?: (?:if|whether) |: )[^;\n]{1,320}?[,.?! ]+"
-    r"(?:i (?:need|want) (?:to know|an answer|a reply|a response)|let me know) (?:by|before) "
-    r"(?:(?:today|tomorrow) (?:at )?)?(?:\d{1,2}(?::\d\d)?(?: ?[ap]m)?|noon|midnight)"
-    r"(?: (?:today|tomorrow|tonight))?[.?!]?", re.I,
-)
-
-
-def timed_question(ctx: TurnCtx) -> bool:
-    if not ctx.answers_owner_request() or len(ctx.owner_texts or ()) != 1:
-        return False
-    words = " ".join(ctx.owner_texts[0].split())
-    return bool(_TIMED_QUESTION.fullmatch(words) and not re.search(
-        r"\b(?:also|then|instead|voice|video|group|cancel|stop|never mind|don['’]?t|do not)\b|"
-        r"\band (?:ask|tell|send|message|remind|let)\b", words, re.I))
-
-
 def question_schema(schema: dict) -> dict:
     """Keep the approved names and ordinary sending rules. A new question never answers an earlier ask."""
     function = schema["function"]
@@ -1760,12 +1740,43 @@ def question_schema(schema: dict) -> dict:
     }}}
 
 
+async def question_for_turn(tool: Tool, ctx: TurnCtx) -> Tool:
+    """Require the requested reply cutoff only when an approved friend can answer with buttons."""
+    if ctx.app is None or not ctx.answers_owner_request():
+        return tool
+    dispatch = ctx.app.dispatch
+    tz = dispatch.presence.tz
+    deadline = questions.reply_deadline(ctx.owner_texts or (), tz, dispatch.now())
+    if not deadline:
+        return tool
+    name, closes = deadline
+    try:
+        target, _ = await dispatch.cross_chat.resolve_chat(name)
+    except ValueError:
+        return tool
+    if target <= 0:
+        return tool
+    key = ctx.request_key()
+    local = closes.astimezone(tz).strftime("%Y-%m-%d %H:%M")
+
+    async def checked(args: dict, call_ctx: TurnCtx) -> str:
+        if call_ctx.request_key() != key or not call_ctx.answers_owner_request():
+            raise ValueError("The question changed. Check the owner's latest request.")
+        recipient, _ = await dispatch.cross_chat.resolve_chat(args.get("chat"), partial=True)
+        if recipient != target:
+            raise ValueError("Not filed. Use the friend named in the owner's question.")
+        if not args.get("reply_by") or questions.spec(args["reply_by"], None, tz, dispatch.now())[0] != closes:
+            raise ValueError(f"Not filed. Set reply_by to {local} for the answer. Omit ask.")
+        # Pin the resolved ID. The ordinary handler rechecks approval, the request stamp and all sending rules.
+        return await tool.handler({**args, "chat": str(target)}, call_ctx)
+
+    return replace(tool, handler=checked, schema=question_schema(tool.openai_schema())["function"]["parameters"],
+                   description=tool.description + f" New question. Use reply_by {local} for the answer. Omit ask.")
+
+
 async def _message_chat(args: dict, ctx: TurnCtx) -> str:
     if ctx.app is None or not ctx.is_owner_dm():
         return "Only the owner can publish messages to other chats."
-    if args.get("reply_by") is None and timed_question(ctx):
-        raise ValueError("Not filed. This new question needs reply_by in YYYY-MM-DD HH:MM, the deadline for the "
-                         "reply. Omit ask. A deadline in the message alone cannot track an answer.")
     return await ctx.app.dispatch.cross_chat.message_chat(
         ctx.chat_id, args.get("chat"), args.get("text"), args.get("reason"),
         voice=bool(args.get("voice")),

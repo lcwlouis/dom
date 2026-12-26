@@ -46,6 +46,15 @@ def held_cards(outcome) -> list[dict]:
     return [row for row in outcome.store["proposals"] if row["kind"] == "desktop_task"]
 
 
+async def test_a_reply_deadline_after_background_context_still_needs_tracking(tmp_path, bench_template):
+    case = case_by_id("tools.ask-a-friend")
+    calls, outcome = await run_case(case, 0, scripted_settings(tmp_path, bench_template))
+    fn = next(t["function"] for t in calls[0]["request"]["tools"] if t["function"]["name"] == "message_chat")
+    assert "reply_by" in fn["parameters"]["required"]
+    [card] = outcome.store["proposals"]
+    assert card["body"]["question"]["closes_at"] == "2026-03-06T10:00:00+00:00"
+
+
 async def test_the_reference_starts_one_build_that_holds_the_contract(tmp_path, bench_template):
     outcome, checks = await plugin_run(tmp_path, bench_template, reference())
     assert [tool["name"] for tool in outcome.tools] == ["page_capabilities", "draft_plugin"]
@@ -178,7 +187,7 @@ async def test_page_schema_loads_once_then_closes_or_resets(tmp_path, bench_temp
         assert draft_parameters(calls[2]) == initial
     else:
         assert {"draft_plugin", "page_capabilities"}.isdisjoint(
-            t["function"]["name"] for t in calls[2]["request"]["tools"])
+            t["function"]["name"] for t in calls[2]["request"].get("tools", []))
 
 
 async def test_two_names_in_one_reply_only_queue_the_requested_tracker(tmp_path, bench_template):
@@ -227,7 +236,7 @@ async def test_checked_money_page_offers_only_the_short_contract(tmp_path, bench
     records = checked["properties"]["page"]["properties"]["records"]
     assert set(records["properties"]) == set(records["required"]) == {"fields", "list_total"}
     assert {"draft_plugin", "page_capabilities"}.isdisjoint(
-        t["function"]["name"] for t in calls[2]["request"]["tools"])
+        t["function"]["name"] for t in calls[2]["request"].get("tools", []))
     built, = outcome.fleet
     saved = built["build"]["page"]["records"]
     assert saved["list_total"] == "amount"

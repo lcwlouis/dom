@@ -267,16 +267,37 @@ def _shared_tracker(words: str) -> bool:
                 and not _OTHER_FORMAT.search(words))
 
 
+_OTHER_ACTION = re.compile(
+    r"\b(?:also|then|plus|another|separate|second|both|two|each group|per group|one for|brief|skill|artifact|spec|"
+    r"desktop|make|build|create|set up|draft|send|message|ask|tell|write|email|book|remind|ping|schedule|calendar|"
+    r"save to|put on|find|share|post|invite|print|order|buy|add to|notify|deliver|upload|export)\b", re.I,
+)
+
+
+def single_plan(words: str) -> bool:
+    """Planning together with an optional time and topic list, without a second instruction."""
+    lead = _PLAN_TOGETHER.match(words)
+    if not lead or re.search(r"\b(?:and|also|then|plus)\b", lead[0], re.I):
+        return False
+    tail = words[lead.end():].strip()
+    return bool(not _OTHER_ACTION.search(tail) and re.fullmatch(
+        r"(?:(?:this )?(?:morning|afternoon|evening)|today|tonight|tomorrow|now)?"
+        r"(?:\s*:\s*[\w '’,-]{1,160})?[.?!]?", tail, re.I,
+    ))
+
+
 def single_shared_tracker(words: str) -> bool:
     """A single named deliverable. Leave compound requests on the normal per-plugin limit."""
     if not _shared_tracker(words) or len(re.findall(r"\b(?:tracker|logbook|ledger)\b", words, re.I)) != 1:
         return False
-    return not re.search(
-        r"\b(?:both|another|separate|second|two|also|each group|per group|one for|plus|brief|skill|artifact|spec)\b|"
-        r"\b(?:and|then)\s+(?:make|create|build|set up|add|design|give|draft|write)\b|"
-        r"\band\s+(?:an?|the)\s+[^.?!,:;\n]{0,50}\b(?:app|plugin|page|dashboard|tool|counter|bot)\b",
-        words, re.I,
-    )
+    # Lists of columns may contain "and". A joined title, another sentence or a second instruction may
+    # require another tool, even if it is not another tracker.
+    request = words.strip().rstrip(".?!")
+    title = re.split(r":|\bwith\b|,\s*each row\b", request, maxsplit=1, flags=re.I)[0]
+    lead = re.match(_DIRECT + r"(?:make|create|build|set up)\b", request, re.I)
+    return bool(lead and not re.search(r"[.?!;\n&+]|\b(?:and|or)\b|,", title, re.I)
+                and not re.search(r"[.?!;\n&+]", request) and not _OTHER_ACTION.search(request[lead.end():])
+                and not re.search(r"\b(?:list|summary|log|report|app|dashboard|page|bot|counter|document)\b", request, re.I))
 
 
 def work_note(unread: Sequence[UnreadText], offered: Collection[str], *, active: bool) -> str:
