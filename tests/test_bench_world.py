@@ -131,7 +131,7 @@ async def test_a_cached_listing_maps_the_light_level_as_production_does(world, t
 
 
 async def test_capability_sheet_reads_as_deployed(world):
-    built = await world()
+    built = await world(case(message={"who": "owner", "text": "Look up how much sun a cactus needs on the web."}))
     assert isinstance(built.app.desktop_worker, StubFleet)
     body = await first_turn_request(built)
     text = json.dumps(body)
@@ -141,6 +141,13 @@ async def test_capability_sheet_reads_as_deployed(world):
     assert "builds are off here" not in text
     assert any(tool["function"]["name"] == "web_search" for tool in body["tools"])
     assert not built.http._transport.violations
+
+
+async def test_a_standalone_reminder_needs_no_web_search(world):
+    body = await first_turn_request(await world())
+    names = {tool["function"]["name"] for tool in body["tools"]}
+    assert "remind" in names
+    assert names <= {"remind", "search"}
 
 
 async def test_a_second_build_of_one_project_is_refused_as_the_worker_refuses_it(world):

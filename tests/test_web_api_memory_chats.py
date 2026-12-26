@@ -758,6 +758,13 @@ async def test_sticker_set_detail_is_owner_only_and_caches_bounded_thumbnails(ma
         await release.wait()
         return io.BytesIO(b"?" * (PREVIEW_SOURCE_BYTES + 1) if file_id == "oversize-download" else image.getvalue())
 
+    # The description pass and thumbnail downloads can finish in either order.
+    release_descriptions = asyncio.Event()
+
+    async def describe_sticker(media, *, context):
+        await release_descriptions.wait()
+
+    app.media_describer = SimpleNamespace(describe_sticker=describe_sticker)
     app.bot.get_sticker_set, app.bot.download = get_set, download
     path = f"/api/stickers/sets/{SET}"
     thumbnail = f"{path}/thumbnail/3"
@@ -779,6 +786,10 @@ async def test_sticker_set_detail_is_owner_only_and_caches_bounded_thumbnails(ma
         assert (await client.get(thumbnail)).status_code == 404
         release.set()
         await app.stickers._thumbnail_tasks[SET]
+        describing = (await client.get(path)).json()
+        assert describing["pending"] and describing["stickers"][3]["thumbnail"] == thumbnail
+        release_descriptions.set()
+        await app.stickers._describe_task
         result = (await client.get(path)).json()
         assert not result["pending"]
         assert result["stickers"][3]["thumbnail"] == thumbnail
