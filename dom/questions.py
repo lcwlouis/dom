@@ -271,9 +271,17 @@ class Questions:
 
     async def note(self, chat_id: int) -> str:
         """The friend's turn's note while a question waits on them."""
-        if not await self.store.question_pending(chat_id, self.cross_chat.now()):
+        now = self.cross_chat.now()
+        if not await self.store.question_pending(chat_id, now):
             return ""
-        offered = [q["choices"][q["offered"]] for q in await self.store.live_questions(chat_id) if q["offered"] is not None]
+        active = [q for q in await self.store.live_questions(chat_id)
+                  if q["state"] == "open" and datetime.fromisoformat(q["closes_at"]) > now]
+        if not active:
+            return (
+                "<waiting_question>\nTreat earlier questions as closed. Don't ask again, suggest a tap, or infer "
+                "an answer. Keep what they write here private. Don't tell the owner or promise to.\n</waiting_question>"
+            )
+        offered = [q["choices"][q["offered"]] for q in active if q["offered"] is not None]
         button = (
             f"A button to send only “{offered[0]}” is now under the question. If that is what they mean, say once that "
             "tapping it sends just that and nothing else they wrote.\n"

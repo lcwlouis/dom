@@ -7,7 +7,7 @@ import pytest
 from dom import discretion
 from test_agent import reply, said
 from test_openers import always_try, ready_chat
-from test_questions import OTHER, delivered, press, ready, reports
+from test_questions import OTHER, ask, delivered, press, ready, reports, source_change
 from test_turn_effects import Model, use
 from tghelpers import FRIEND, OWNER
 
@@ -47,6 +47,35 @@ async def test_a_question_report_does_not_prove_a_different_note_was_sent(make_a
     assert await app.store.owner_heard_from(FRIEND, now() - timedelta(days=1)) == (False, False)
     claim = await discretion.relay_state(app.store, FRIEND, now())
     assert not claim.told
+
+
+@pytest.mark.parametrize("close", ["cancel", "source_edited", "deadline_before_sweep"])
+async def test_a_friends_reply_in_progress_is_still_private_when_the_question_closes(make_app, close):
+    app = await ready(make_app)
+    question, _ = await delivered(app)
+    now = app.dispatch.now
+    questions = app.dispatch.cross_chat.questions
+    if close == "cancel":
+        await questions.cancel("Sora")
+    elif close == "source_edited":
+        await source_change(app, "edited")
+        await press(app, question, 0)
+    else:
+        now.advance(hours=3, minutes=1)
+    assert await app.store.question_pending(FRIEND, now())
+    assert await app.dispatch.mind.add_happening(FRIEND, "friend_dm", "Sora", "Private aside", now()) is None
+    assert "closed" in await questions.note(FRIEND)
+    await questions.expire()
+    now.advance(minutes=11)
+    assert not await app.store.question_pending(FRIEND, now())
+    assert "Private aside" not in await app.dispatch.mind.block_for(OWNER, "owner_dm", now())
+
+
+async def test_cancelling_before_delivery_does_not_hold_back_a_friends_unrelated_message(make_app):
+    app = await ready(make_app)
+    await ask(app)
+    await app.dispatch.cross_chat.questions.cancel("Sora")
+    assert not await app.store.question_pending(FRIEND, app.dispatch.now())
 
 
 async def test_a_waiting_question_is_no_reason_to_start_a_new_conversation(make_app):

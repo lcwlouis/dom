@@ -19,9 +19,10 @@ if TYPE_CHECKING:
 
 # The friend has, or may have, the question: nothing of what they say goes to the owner unless they choose it.
 _PENDING = (
-    "q.revoked = 0 AND ((q.closes_at > :now AND (q.state IN ('open', 'withheld') OR (q.state = 'filed' AND EXISTS "
+    "q.revoked = 0 AND ((q.closes_at > :settling AND (q.state IN ('open', 'withheld') OR (q.state = 'filed' AND EXISTS "
     "(SELECT 1 FROM cross_chat c WHERE c.id = q.delivery_id AND c.status = 'sending')))) "
-    "OR (q.state IN ('answered', 'expired') AND q.updated_at > :settling))"
+    "OR (q.message_id IS NOT NULL AND q.state IN ('answered', 'expired', 'cancelled', 'failed') "
+    "AND q.updated_at > :settling))"
 )
 # And for a moment after: the rest of the same burst ("yes" ... "but don't tell him why") is still being written.
 SETTLING = timedelta(minutes=10)
@@ -291,16 +292,16 @@ class QuestionsMixin:
         return await self._run(read)
 
     async def question_pending(self, chat_id: int, at: datetime) -> bool:
-        """Whether a question of the owner's holds this chat's words back: one sent or being sent with its deadline
-        ahead, or one that closed with an answer or none in the last `SETTLING`. While it does, nothing this chat says
-        may reach the owner by itself (no note, composed ping or summary); their tapped choice is all that goes."""
+        """Hold back notes, pings and summaries while a question is being sent or awaits an answer. A friend may
+        still be typing when it closes, including before the expiry sweep or after the owner cancels. Keep this
+        protection for `SETTLING` after closure, except for questions we never sent or a revoked chat."""
         return await self._run(self._question_pending, self._conn, chat_id, at)
 
     @staticmethod
     def _question_pending(conn: sqlite3.Connection, chat_id: int, at: datetime) -> bool:
         return conn.execute(
             f"SELECT 1 FROM questions q WHERE q.chat_id = :chat AND {_PENDING} LIMIT 1",
-            {"chat": chat_id, "now": _iso(at), "settling": _iso(at - SETTLING)},
+            {"chat": chat_id, "settling": _iso(at - SETTLING)},
         ).fetchone() is not None
 
     async def closed_question_messages(self, chat_id: int, message_ids: list[int]) -> list[int]:
