@@ -7,6 +7,8 @@ passes from it; a counter page, records without `list_total`, an amount stored a
 from __future__ import annotations
 
 
+import json
+
 import pytest
 
 from bench_case_helper import case_by_id, check_case, scripted_settings, section_ids
@@ -44,6 +46,23 @@ async def plugin_run(tmp_path, bench_template, replies: list[Reply]):
 
 def held_cards(outcome) -> list[dict]:
     return [row for row in outcome.store["proposals"] if row["kind"] == "desktop_task"]
+
+
+@pytest.mark.parametrize("claim", ["Noted, 11am pickup", "Got it, parcel pickup 11am"])
+async def test_acknowledging_a_message_request_is_not_filing_it(tmp_path, bench_template, claim):
+    case = case_by_id("tools.message-chat")
+    words = "Message Flat 4B: parcel pickup is at 11am."
+    case = case.model_copy(update={"message": case.message.model_copy(update={"text": words}), "history": [], "prompt_has": [words]})
+    draft = Reply(tool_calls=[{"name": "message_chat", "arguments": {
+        "chat": "Flat 4B", "text": "Parcel pickup is at 11am.", "reason": "Owner requested",
+    }}])
+    replies = [Reply(content=json.dumps({"bubbles": [claim]})), draft, Reply(content='{"bubbles":["Waiting for your OK."]}')]
+    calls, out = await run_case(case, 0, scripted_settings(tmp_path, bench_template, replies=replies))
+    [card] = out.store["proposals"]
+    assert card["body"]["target_chat_id"] == -1002 and card["body"]["text"] == "Parcel pickup is at 11am."
+    assert [t["name"] for t in out.tools] == ["message_chat"] and not out.store["reminders"]
+    assert len(calls) == 3 and "message_chat" in calls[1]["request"]["messages"][-1]["content"]
+    assert "Waiting for your OK." == out.delivered["bubbles"][0]["text"]
 
 
 async def test_a_drafted_message_is_not_proof_the_card_arrived(tmp_path, bench_template):

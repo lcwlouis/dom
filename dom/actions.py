@@ -499,14 +499,21 @@ class RequestedAction:
     claim: re.Pattern[str]
 
 
+def _acknowledgement(words: str) -> str:
+    """A bare acknowledgement or one adding a detail, without a question, alternative or qualification."""
+    return rf"(?:{words})(?=\W*$|\s*[,;:](?![^.!?\n]*\b(?:{_NOT_YET})\b)|\s+(?:and|now|for)\b)"
+
+
+CHAT_ACK = re.compile(_CLAIM_LEAD + _acknowledgement(r"got\s+it|noted|will\s+do"), re.I)
+
+
 def _requested(kind: str, tools: set[str], request: str, verbs: str, acknowledged: str = "") -> RequestedAction:
     """`acknowledged`: words that, standing alone after the request, say it is taken care of ("got it", "locked in")."""
     claim = (
         _CLAIM_LEAD + r"(?:"
         # an acknowledgement that ends the sentence or adds a detail ("got it, 9pm"); never one that goes on to ask,
         # offer a choice or say it isn't done ("noted, what time", "got it, 9 or 10", "noted, but it's past")
-        + (rf"(?:{acknowledged})(?=\W*$|\s*[,;:](?![^.!?\n]*\b(?:{_NOT_YET})\b)|\s+(?:and|now|for)\b)|"
-           if acknowledged else "")
+        + (_acknowledgement(acknowledged) + "|" if acknowledged else "")
         +
         # "done", "all done ✅", "done, it's in for 9"; never "done for the day"
         r"(?:all\s+)?done(?=\W*$|\s*[,;:]|\s+(?:and|now)\b)"

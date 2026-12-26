@@ -14,9 +14,9 @@ from functools import partial
 from statistics import median
 from typing import Literal
 
-from dom import contextual, discretion, projects, restraint, turn_log
+from dom import contextual, discretion, intent, projects, restraint, turn_log
 from dom.actions import (
-    MOVE_REMINDER_REQUEST, REQUESTED_ACTIONS, Actions, Bubble, Later, RequestedAction, completion_sentences,
+    CHAT_ACK, MOVE_REMINDER_REQUEST, REQUESTED_ACTIONS, Actions, Bubble, Later, RequestedAction, completion_sentences,
     later_commitments, promised_action, requested_actions,
 )
 from dom.desktop.revisions import MIXED_EDIT, NO_EDIT
@@ -41,6 +41,7 @@ UNDO_PREVIEW = "Shown to the owner in his DM once this turn ends."
 WAITING_LINE = "that message is waiting on your ok before it goes out."
 QUEUED_LINE = "that message is queued. you can cancel it from the preview."
 REFUSED_LINE = "i couldn't send that message."
+UNFILED_LINE = "i haven't sent that message."
 # The same for `start_desktop_task` (dom.tools): the task waits on a card and nothing has started.
 HELD_TASK_RESULT = (
     "Waiting for the owner's OK on a card: this turn read outside content, so the task starts only if he taps Approve. "
@@ -1638,20 +1639,25 @@ def _letter_body(text: str, parts: list[str], ctx) -> range:
     if (not ctx.reply_turn or ctx.sender_id != ctx.owner_id or not ctx.owner_texts
             or not restraint.personal_draft(ctx.owner_texts[-1])):
         return range(0)
-    for index, subject in enumerate(parts[:-1]):
-        if not re.match(r"subject:\s*\S", subject, re.I):
+    for start, opening in enumerate(parts[:-1]):
+        previous = parts[start - 1] if start else ""
+        subject = re.match(r"subject:\s*\S", previous, re.I)
+        intro = r"(?:something like(?: this)?|try this|you could (?:write|say)|(?:here's )?a draft):\s*"
+        greeting = re.sub("^" + intro, "", opening, count=1, flags=re.I)
+        if not (subject or greeting != opening or re.fullmatch(intro, previous, re.I)):
             continue
-        if not re.match(r"(?:hi|hello|dear) [\w\[\] '’-]{1,50},", parts[index + 1], re.I):
-            break
-        for end in range(index + 2, len(parts)):
-            if re.fullmatch(r"(?:thanks|thank you|(?:kind |best )?regards|best),[\w\[\] '’-]*", parts[end], re.I):
-                return range(index + 1, end)
+        if not re.match(r"(?:hi|hello|dear) [\w\[\] '’-]{1,50},", greeting, re.I):
+            continue
+        # A signed example can start with "Something like: Hi Jo," instead of a subject.
+        for end in range(start + 1, len(parts)):
+            if re.fullmatch(r"(?:thanks|thank you|(?:kind |best )?regards|best),[\w\[\] '’-]*[.!]?", parts[end], re.I):
+                return range(start, end)
         # An introduced example ("Try this:"), subject and greeting can also frame
         # a single unsigned paragraph. Never extend it into the following note.
-        if index and parts[index - 1].rstrip().endswith(":"):
+        if subject and start > 1 and parts[start - 2].rstrip().endswith(":"):
             for end, gap in enumerate(_sentence_breaks(text)):
-                if end > index and "\n\n" in gap[0]:
-                    return range(index + 1, end + 1)
+                if end >= start and "\n\n" in gap[0]:
+                    return range(start, end + 1)
         break
     return range(0)
 
@@ -1919,6 +1925,12 @@ def _verdict(
     ):
         return False, "timing"
     if ctx.scope == "owner_dm" and not question:
+        # "Message the team: pickup at eleven" needs a draft, not just "Noted, eleven".
+        # Ask for a correction only. This check never requires a send or supplies a recipient.
+        if (CHAT_ACK.match(clean) and not ledger.entries and any(a.kind == "send" for a in requested)
+                and ctx.answers_owner_request() and len(ctx.owner_texts or ()) == 1
+                and not ctx.contextual and not ctx.date_only and intent.single_chat_message(owner_text)):
+            return False, "missing chat draft"
         # Even when intent classification missed the request, a refused edit is no basis for "done".
         # A later successful retry or a pending card still owns its normal, more specific checks.
         if (_BARE_DONE.fullmatch(clean) or _EDIT_CONFIRMATION.fullmatch(clean)
@@ -2293,6 +2305,8 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
         return [Bubble(text=line)]
     if ledger.job_proposed() and reasons <= {"job", "reminder", "unset reminder"} and not reminder_changes:
         return [Bubble(text="that job card is waiting on your ok. nothing runs until you approve it.")]
+    if reasons == {"missing chat draft"}:
+        return [Bubble(text=UNFILED_LINE)]
     if reasons == {"artifact history"}:
         return [Bubble(text="check Library → Artifacts for the saved versions.")]
     if reasons == {"artifact"}:
@@ -2966,6 +2980,7 @@ async def verify(
     # A goal change said and not made: where it stood, Dom says the goal did not change (no goal changed this turn); a
     # follow-up said to be dropped and not dropped, that it wasn't.
     unchanged = [GOAL_UNCHANGED] if "goal" in bad.values() and not ledger.goal_changed() else []
+    unchanged += [UNFILED_LINE] if "missing chat draft" in bad.values() else []
     unchanged += [UNMOVED_REMINDER] if "unmoved reminder" in bad.values() else []
     unchanged += [FOLLOW_UP_OPEN] if "follow-up" in bad.values() else []
     later = _later_lines(set(bad.values()), ledger, ctx)

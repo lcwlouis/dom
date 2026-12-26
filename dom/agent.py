@@ -820,6 +820,14 @@ async def run_turn(
                 f"Say naturally that you'll {action}. The Noted notice confirms any applied change. "
                 f"{FINAL_FORMAT}"
             )
+        elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
+                         reason_only="missing chat draft"):
+            follow = ("If the owner asked to message one clear recipient now, use message_chat with just what they "
+                      "asked to pass on. Check the result. " if tools_available and "message_chat" in offered else "")
+            correction = (
+                f"No chat message was filed. An acknowledgement doesn't do it. {follow}"
+                f"If unclear, ask. Otherwise state the actual status. {FINAL_FORMAT}"
+            )
         elif question_issue(Actions(bubbles=[Bubble(text=sentence)])):
             states = ". ".join(feedback(e) for e in ledger.filed_messages() if "question" in e.facts)
             follow = (f"Use the remaining tools for the other requested work before answering. {FINAL_FORMAT}"

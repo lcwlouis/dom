@@ -9,6 +9,7 @@ from dom.actions import Actions, Bubble, requested_actions
 from dom.tools import TurnCtx
 from dom.turn_ledger import WAITING_LINE, TurnLedger, verify
 from test_agent import call, reply, said
+from test_artifact_journey import request_turn
 from test_cross_chat import approve_chat, process_ready
 from test_cross_chat_undo import DELAY, client, only_item  # noqa: F401 (fixture)
 from test_untrusted_sends import owner_app, owner_said
@@ -115,6 +116,26 @@ async def test_refused_chat_message_does_not_claim_success_or_a_card(make_app, c
     assert await app.store.cross_chat_items() == []
     assert await app.proposals.pending() == []
     assert owner_said(app) == ["i couldn't send that message."]
+
+
+@pytest.mark.parametrize("words, answer", [
+    ("Message the hikers: pickup at 11am", "Got it, which hikers?"),
+    ("Message Sora about lunch", "Noted, but I still need the time."),
+    ("Message from Sora: lunch at 11am", "Noted, lunch at 11am"),
+    ("Draft an email for my manager", "Got it, here's my suggestion."),
+])
+async def test_a_question_or_an_unrelated_ack_is_not_a_reason_to_send(make_app, words, answer):
+    ctx = await request_turn(make_app(), 1, text=words)
+    actions = Actions(bubbles=[Bubble(text=answer)])
+    assert await verify(actions, TurnLedger(), requested_actions(words), ctx, True) == actions
+
+
+async def test_a_second_empty_acknowledgement_tells_the_owner_nothing_went_out(make_app):
+    words = "Message the hikers: pickup at 11am"
+    ctx = await request_turn(make_app(), 1, text=words)
+    actions = Actions(bubbles=[Bubble(text="Noted, 11am pickup. Want a nudge?")])
+    answer = await verify(actions, TurnLedger(), requested_actions(words), ctx, True)
+    assert answer.bubbles[0].text == "i haven't sent that message. Want a nudge?"
 
 
 async def test_pending_message_does_not_erase_a_confirmed_email(make_app):

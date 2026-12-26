@@ -65,6 +65,8 @@ async def test_an_explicit_private_reply_or_personal_draft_does_not_depend_on_a_
 
 
 @pytest.mark.parametrize("draft", [
+    "Something like: Hi [manager], I'm unwell today. I'll follow up on work when I'm back. Thanks, Rowan",
+    "Try this:\nHi Jo, I'm off sick. I'll keep an eye on urgent messages. Thanks, Rowan",
     "Subject: Sick today\n\nHi [name], I'm unwell. I'll keep an eye on urgent messages. "
     "Will update you tomorrow.\n\nThanks, Rowan",
     "Something like:\n\nSubject: Sick day\n\nHi [manager], I'm unwell. I'll check email when I can. "

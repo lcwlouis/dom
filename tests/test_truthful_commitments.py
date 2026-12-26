@@ -133,6 +133,10 @@ async def test_a_signed_email_can_say_what_its_writer_will_do(make_app, preface,
     ("Can you draft an email to my manager?", "I'll keep you posted.\nSubject: Out\nHi Jo, I'm out.\nThanks, R"),
     ("Can you draft an email to my manager?", "Subject: Out\nHi Jo, I'm out.\nThanks, R\nI'll keep you posted."),
     ("Can you draft an email to my manager?", "Subject: Out\nHi Jo, I'm out. I'll keep you posted."),
+    ("Can you draft an email to my manager?", "Try this: Hi Jo, I'm out. I'll keep you posted."),
+    ("Can you draft an email to my manager?", "I'll keep you posted. Try this: Hi Jo, I'm out. Thanks, R"),
+    ("Can you draft an email to my manager?", "Try this: Hi Jo, I'm out. Thanks, R. I'll keep you posted."),
+    ("Did you do it?", "Try this: Hi Jo, I'm out. I'll keep you posted. Thanks, R"),
     ("Did you do it?", "Subject: Out\nHi Jo, I'm out. I'll keep you posted.\nThanks, R"),
 ])
 async def test_signed_email_does_not_hide_doms_own_promises(make_app, words, text):
