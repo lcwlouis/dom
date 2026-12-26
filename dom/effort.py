@@ -2,8 +2,9 @@
 
 A chat route set to auto (the default for `models.chat` and its fallbacks) thinks at one abstract level per turn:
 off, light or deep. Jev picks it in the triage call Dom already makes (dom.triage); `settle` turns that choice into
-the turn's level, with floors that lift off to light and a cap that keeps groups at light. Dispatch holds the level for
-the whole turn (`dom.llm.turn_effort`), and each provider maps it to its own model's levels (`Adapter.turn_effort`).
+the turn's level, with floors that lift off to light (a question that compares times is one, dom.time_answers) and a
+cap that keeps groups at light. Dispatch holds the level for the whole turn (`dom.llm.turn_effort`), and each provider
+maps it to its own model's levels (`Adapter.turn_effort`).
 Anything unjudged, failed or unsure runs at light.
 """
 
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
 
 Level = Literal["off", "light", "deep"]
 LEVELS: tuple[Level, ...] = ("off", "light", "deep")
-Floor = Literal["tool", "skill", "long", "media", "group_cap"]
+Floor = Literal["tool", "skill", "long", "media", "time", "group_cap"]
 
 
 @dataclass

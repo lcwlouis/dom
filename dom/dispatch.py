@@ -26,8 +26,8 @@ from aiogram.exceptions import (
 
 from dom import (
     answers, artifact_receipts, asked_send, contextual, first_beat, google_pick, guard, intent, memory_correction, news,
-    notice, preferred_name, projects, room_style, salvage, secret_guard, selftest, side_threads, turn_effects, turn_ledger,
-    turn_log, workspace,
+    notice, preferred_name, projects, room_style, salvage, secret_guard, selftest, side_threads, time_answers, turn_effects,
+    turn_ledger, turn_log, workspace,
 )
 from dom.secrets import redact_secrets
 from dom import window as chat_window
@@ -3380,6 +3380,10 @@ class Dispatcher:
                                 actions = Actions()
                             elif correction:
                                 actions = Actions(bubbles=[Bubble(text=correction)])
+                            elif not (followup or final_bot_turn) and (
+                                timed := await self._time_answer(scope, newest, window, attempt)
+                            ) is not None:
+                                actions = timed
                             else:
                                 actions = await self._compose_turn(
                                     chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
@@ -4076,6 +4080,32 @@ class Dispatcher:
             return any(m.msg_id == newest.reply_to_msg_id and m.role == "assistant" for m in window)
         return False
 
+    async def _time_answer(
+        self, scope: Scope, newest: StoredMessage, window: list[StoredMessage], attempt: TurnAttempt,
+    ) -> Actions | None:
+        """The reply to an arrival or cutoff question code can settle by itself (dom.time_answers), else None. Only a
+        lone unread message the sender typed, which replies to nothing and carries no media, and in a group only one that
+        speaks to Dom. No model is asked and no tool can run; the reply still goes through the send checks."""
+        if (
+            newest.is_bot or newest.forwarded or newest.media_json or newest.reply_to_msg_id is not None or attempt.late_note
+            or attempt.voice_note or attempt.saved_drafts or attempt.escalation_retry is not None
+            or (scope == "group" and not self._directly_addressed(newest, window))
+        ):
+            return None
+        unread = await self.app.store.unread_human_turn(newest.chat_id, newest.msg_id, newest.thread_id)
+        if len(unread) != 1:  # part of a burst: the model reads it together
+            return None
+        text = unread[0].text
+        if username := (self.app.bot_username or "").strip().lstrip("@"):
+            text = re.sub(rf"^\s*@{re.escape(username)}(?!\w)[,:]?", "", text, flags=re.IGNORECASE)
+        if (check := time_answers.explain(text)) is None:
+            return None
+        if (level := current_effort()) is not None:
+            level.think_more = False  # nothing for a second look to redo
+        turn_log.event("time_answer", margin=check.margin, arrival=check.arrival, cutoff=check.cutoff, source="message")
+        turn_log.step("Compared the times in code; no model call")
+        return Actions(bubbles=[Bubble(text=check.text())])
+
     async def _no_final_answer(
         self, chat_id: int, scope: Scope, newest: StoredMessage | None,
         live: IncomingMessage | None, window: list[StoredMessage], attempt: TurnAttempt | None = None,
@@ -4505,6 +4535,8 @@ class Dispatcher:
                 turn_level.floor_at_light("tool")
             elif attachments or (newest is not None and newest.media_json):
                 turn_level.floor_at_light("media")
+            elif time_answers.compares_times(answered):
+                turn_level.floor_at_light("time")
             turn_level.log()
         # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits, against
         # every unread human message it answers. The owner DM is exempt from the length check in task mode, and when

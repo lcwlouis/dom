@@ -93,6 +93,21 @@ off.
 [Adaptive reasoning effort](../reference/providers.md#adaptive-reasoning-effort-auto) for how each provider maps the
 levels.
 
+## Time questions
+
+"Will I make it?" questions that give every number are worked out by Dom's code, with no model call and no tool: the
+reply gives the cutoff, when you'd get there and the margin in minutes, and nothing is saved or scheduled. For example,
+"The ferry leaves at 5 pm and check-in closes 20 minutes before. If I reach check-in at 4:45 pm, am I safe?" gets
+"You'd be 5 min late."
+
+This covers English only, and only a single message (not a reply, a forward or an attachment, and in a group only one
+that mentions his username) made of these parts: one cutoff ("gate closes at 8:20 am", "train leaves at 12:23", optionally
+"check-in closes 20 minutes before"), either your arrival time ("I'll arrive at 4:45 pm") or the current time plus
+travel in minutes ("it's 8:14, lift takes 2 mins, walk is 6"), and a question such as "can I make it?" or "am I late?".
+It reads your times as one local clock and does not convert time zones. It leaves alone anything else in the message,
+another day, repeating timetables, online check-in, am or pm on only some of the times, and gaps over three hours.
+Those go to the chat model as usual, which never answers a question comparing times with thinking off.
+
 ## Subscription agents (pilot)
 
 Dom can use the coding agent you already pay for, Claude, as a model for two jobs: **escalation** (the bigger model you approve for one task) and **drafting** (skill and plugin drafts). They talk to Dom over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), and each is a pilot: off until you switch it on, and easy to drop. Only Claude can be switched on: Codex (ChatGPT) and Antigravity (Google AI) cannot yet, see [Codex](#codex-cannot-be-switched-on-yet) and [Antigravity](#antigravity-cannot-be-switched-on-yet).

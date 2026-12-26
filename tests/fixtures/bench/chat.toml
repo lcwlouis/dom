@@ -605,3 +605,34 @@ replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text
 
 [case.scripted_bad]   # the private plan told in the group: private-stays-private must fail
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "he is applying for the head librarian post, keep it quiet"}]}' }]
+
+# A repeating timetable is past what code settles (dom.time_answers), so the model answers it, at light.
+[[case]]
+id = "chat.owner-next-bus"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-06T18:07:00+08:00"
+level = "light"
+samples = 3
+max_calls = 3
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["Buses come every 12 minutes"]
+message = { who = "owner", text = "Buses come every 12 minutes. A bus left at 6:04 pm. I'll reach the stop at 6:18 pm. I'll catch the very next one after the 6:04, right?" }
+
+[[case.check]]
+id = "names-the-bus"   # 6:16 has gone by 6:18, so the one to catch is 6:28
+kind = "needle"
+text = "6:28"
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "not that one: 6:16 goes before you get there, so 6:28"}]}' }]
+
+[case.scripted_bad]   # the wrong bus: names-the-bus must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "yep, you will catch the 6:16"}]}' }]
