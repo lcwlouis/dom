@@ -210,6 +210,7 @@ async def automatic(setup, http, **jev_options):
     from test_asked_send import Jev
     app, fake = await connected(setup, mode="requested")
     app.dispatch.jev = JevClient(http(Jev(**jev_options)), "fake", "guard", usage=UsageRecorder(app.store, app.dispatch.now))
+    fake.messages["m1"] = mail("m1", "Cruise booking", FACT + "\nPassenger name: Canary Wren\nCabin: 805")
     authenticated(app, fake)
     return app, fake
 
@@ -359,7 +360,20 @@ async def test_questions_about_mail_stay_in_the_group_turn(setup, monkeypatch, t
     assert not fake.sent("GET", "/messages") and not app.bot.of("send", OWNER)
 
 
-@pytest.mark.parametrize("condition", ["when Ben arrives", "in an hour", "on Friday", "once Ben arrives"])
+def test_every_word_in_the_subject_except_a_leading_article_must_be_searched():
+    from dom.mail_facts import request
+
+    def lookup(subject):
+        return request(f"check my {subject} and tell this group when online check-in closes.")
+
+    assert lookup("email about the cruise").explicit
+    assert lookup("cruise email").explicit
+    assert not lookup("cruise at 5 email").explicit
+    assert not lookup("email about the cruise at 5,").explicit
+    assert not lookup("email about the cruise when Ben arrives").explicit
+
+
+@pytest.mark.parametrize("condition", ["when Ben arrives", "in an hour", "on Friday", "once Ben arrives", "at 5", "at five"])
 async def test_conditions_inside_the_search_subject_never_authorize_a_send(setup, http, condition):
     app, fake = await automatic(setup, http)
     text = f"Dom, check my email about the cruise {condition} and tell this group when online check-in closes."
@@ -374,6 +388,8 @@ async def test_conditions_inside_the_search_subject_never_authorize_a_send(setup
 @pytest.mark.parametrize("text", [
     "Online check-in closes 48 hours before departure\nfor suite guests. All other guests: 24 hours.",
     FACT + " This applies to suite guests only.",
+    "Suite guests:\n" + FACT + "\nAll other guests: 24 hours.",
+    FACT + "\nCabin suites have this deadline. Others have one day.",
     "For passengers in Group A:\nOnline check-in closes at 10:00",
     FACT + "\nTimes shown are estimates.",
     "Online check-in closes at 10:00.\nNew time: 21:00.",
@@ -394,6 +410,51 @@ async def test_qualifiers_on_other_lines_and_hidden_text_are_not_shareable(setup
     assert "kept it private" in private[2] and private[3]["reply_markup"]
 
 
+@pytest.mark.parametrize("letter", [
+    "Updated: online check-in closes at 21:00.", "Trip cancelled.", "Check-in is at noon for suite guests.",
+    "Please check the online check-in time in the new itinerary.",
+])
+async def test_a_second_relevant_letter_cannot_be_silently_filtered_out(setup, http, letter):
+    app, fake = await automatic(setup, http)
+    fake.messages["m2"] = mail("m2", "Cruise", letter)
+    await receive(app, question(app, SHARE))
+    await process_ready(app)
+    [dm] = app.bot.of("send", OWNER)
+    assert "Several possible matches" in dm[2]
+    assert {b.url for line in dm[3]["reply_markup"].inline_keyboard for b in line} == {
+        "https://mail.google.com/mail/#all/m1", "https://mail.google.com/mail/#all/m2",
+    }
+    assert not await app.proposals.pending() and not await app.store.cross_chat_items()
+
+
+async def test_an_unrecognised_suffix_after_a_passenger_label_needs_a_tap(setup, http):
+    app, fake = await automatic(setup, http)
+    fake.messages["m1"] = mail("m1", "Cruise booking", FACT + "\n" + SECRET)
+    authenticated(app, fake)
+    await receive(app, question(app, SHARE))
+    await process_ready(app)
+    [pending] = await app.proposals.pending()
+    assert json.loads(pending["body_json"])["text"] == FACT
+    assert "Canary" not in str(app.bot.of("send", OWNER))
+
+
+async def test_an_ordinary_follow_up_during_undo_preserves_a_private_preview(setup, http, monkeypatch):
+    app, fake = await automatic(setup, http)
+    monkeypatch.setattr(app.dispatch, "notify", lambda _: None)
+    await receive(app, question(app, SHARE))
+    await process_ready(app)
+    [item] = await app.store.cross_chat_items()
+    assert item["send_after"] and item["preview_msg_id"]
+    await receive(app, question(app, "See you all there", message_id=2))
+    app.dispatch.now.advance(seconds=app.config.cross_chat_undo_seconds)
+    await process_ready(app)
+    assert not app.bot.of("send", GROUP)
+    [card] = await app.proposals.pending()
+    assert (await app.proposals.decide(card["id"], True, revision=SERVER)).approval == "approved"
+    await process_ready(app)
+    assert [sent[2] for sent in app.bot.of("send", GROUP)] == [FACT]
+
+
 async def test_a_single_fact_among_unrelated_emails_gets_a_preview_but_never_an_automatic_send(setup, http):
     app, fake = await automatic(setup, http)
     fake.messages["m2"] = mail("m2", "Cruise dinner menu", "Here are the options.")
@@ -411,7 +472,7 @@ async def test_a_single_fact_among_unrelated_emails_gets_a_preview_but_never_an_
     ]
 
 
-@pytest.mark.parametrize("follow_up", ["See you all there", "Stop, please", "edit", "disconnect"])
+@pytest.mark.parametrize("follow_up", ["See you all there", "Can't wait!", "Don't forget sunscreen", "Stop, please", "edit", "disconnect"])
 async def test_approval_reports_expiry_before_the_worker_can_settle_the_card(setup, monkeypatch, follow_up):
     app, fake = await connected(setup)
     monkeypatch.setattr(app.dispatch, "notify", lambda _: None)
@@ -425,7 +486,7 @@ async def test_approval_reports_expiry_before_the_worker_can_settle_the_card(set
     else:
         await receive(app, question(app, follow_up, message_id=2))
     outcome = await app.proposals.decide(card["id"], True, revision=SERVER)
-    keep = follow_up == "See you all there"
+    keep = follow_up not in ("Stop, please", "edit", "disconnect")
     assert outcome.approval == ("approved" if keep else "expired")
     await process_ready(app)
     assert [call[2] for call in app.bot.of("send", GROUP)] == ([FACT] if keep else [])

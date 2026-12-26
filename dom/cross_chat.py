@@ -928,6 +928,13 @@ class CrossChat:
         if status in ("queued", "awaiting_approval") and (body := row.get("proposal_body_json")) and '"mail_grant"' in body:
             payload = json.loads(body)
             if "mail_grant" in payload and not await self.app.group_mail.grant_for(row, payload["mail_grant"]):
+                # A later conversation can remove permission to send now without
+                # invalidating the private preview. Recheck it as a manual card.
+                if status == "queued" and row["send_after"] is not None and await self.app.group_mail.grant_for(
+                    {**row, "send_after": None}, payload["mail_grant"],
+                ):
+                    await self.store.demote_cross_chat_send(row["id"], self.now().isoformat(), "it needs confirmation")
+                    return True
                 await self.store.change_cross_chat(row["id"], status, "dropped", self.now().isoformat(), reason="expired")
                 await self.app.proposals.settle_cards()
                 return True

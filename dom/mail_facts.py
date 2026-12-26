@@ -39,7 +39,7 @@ _PRIVATE = re.compile(
 )
 # Only this closed grammar can replace the owner's tap. Keep the entire message:
 # "later", a quote, a condition or a second recipient must not be trimmed away.
-_SUBJECT = r"[\w-]+(?: [\w-]+){0,5}"
+_SUBJECT = r"[\w-]+(?: [\w-]+){0,5}?"
 _MAIL = r"(?:e-?mails?|gmail|inbox|mail)"
 _WHAT = (
     r"(?:when (?:online )?check[ -]?in (?:closes|ends)|(?:the )?(?:online )?check[ -]?in (?:deadline|cutoff|closing time)|"
@@ -114,7 +114,10 @@ def request(words: str) -> Request | None:
     # The entire subject must have been searched. A trailing condition like
     # "when Ben arrives" must never be trimmed into permission to send now.
     subject = (instruction["before"] or instruction["after"]).casefold() if instruction else ""
-    explicit = bool(instruction and query and subject == topic and not _NONIMMEDIATE.search(words))
+    searched = re.sub(r"^(?:the|a|an) ", "", subject)
+    explicit = bool(
+        instruction and query and subject == topic and searched == " ".join(terms) and not _NONIMMEDIATE.search(words)
+    )
     return Request(query, field, preview, explicit, "online" in words.casefold().split())
 
 
@@ -142,19 +145,27 @@ _CHANGED = re.compile(
 _QUALIFIED = re.compile(
     r"\b(?:estimat(?:e|es|ed)|approximately|indicative|provisional|only|except|does not apply|appl(?:ies|y) to|"
     r"new (?:time|deadline)|subject to|depends? on|for (?:all |other |suite |certain )?(?:guests?|passengers?)|"
-    r"group [a-z0-9]|if|otherwise|alternative|instead|not valid|invalid|void)\b", re.I,
+    r"group [a-z0-9]|suites?|others|other guests?|(?:cabin|guest|passenger) (?:class|type|category)|"
+    r"(?:standard|premium|priority|regular|platinum|gold|silver|elite|vip) (?:guests?|passengers?|members?)|"
+    r"if|otherwise|alternative|instead|not valid|invalid|void)\b", re.I,
 )
 # A single time can be surrounded by ordinary labels and a salutation. A
 # paragraph of conditions or another timetable needs the owner's eyes.
 _NEUTRAL = re.compile(
-    r"(?:hi|dear|hello|welcome|thanks?|thank you|best regards|regards|passenger name|booking (?:ref(?:erence)?|id)|"
-    r"reservation (?:ref(?:erence)?|id)|cabin|ticket (?:no|number)|itinerary|travel details)\b", re.I,
+    r"(?:(?:hi|dear|hello|welcome|passenger name:)(?: [^\W\d_]+){0,3}|thanks?|thank you|best regards|regards|"
+    r"itinerary|travel details|(?:(?:booking|reservation) (?:ref(?:erence)?|id)|cabin|ticket (?:no|number))"
+    r":? [a-z0-9-]{1,32})[,.!]?", re.I,
 )
 _OTHER_TIME = re.compile(r"\b\d{1,2}:\d{2}\b|\b\d+ *(?:am|pm|hours?|minutes?|days?|hrs?)\b", re.I)
 
 
 def uncertain(subject: str, text: str) -> bool:
     return text.endswith("[cut]") or bool(_CHANGED.search(subject + "\n" + text) or _QUALIFIED.search(subject + "\n" + text))
+
+
+def possibly_relevant(field: str | None, subject: str, text: str) -> bool:
+    """A second matching letter can qualify a clear first one even when it has no parseable time."""
+    return not text.strip() or not field or uncertain(subject, text) or bool(_FIELDS[field].search(subject + "\n" + text))
 
 
 def _time(field: str, line: str) -> str | None:
@@ -200,7 +211,7 @@ def verified(request: Request, message: dict, text: str, answer: str, now: datet
     for line in text.splitlines():
         if not line.strip() or _time(request.field, line.strip().removesuffix(".")) == answer:
             continue
-        if not _NEUTRAL.match(line) or _OTHER_TIME.search(line):
+        if not _NEUTRAL.fullmatch(line.strip()) or _OTHER_TIME.search(line):
             return False
     try:
         age = now.timestamp() - int(message["internalDate"]) / 1000

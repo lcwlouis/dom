@@ -118,7 +118,8 @@ class GroupMail:
             return (msg.chat_id, msg.thread_id) == (lookup.chat, lookup.thread) and msg.msg_id > lookup.msg_id
 
         retract = re.search(
-            r"\b(?:stop|cancel|wait|hold (?:on|off)|never ?mind|don['’]?t|do not|private(?:ly)?|wrong (?:one|time)|"
+            r"\b(?:stop|cancel|(?<!can't )(?<!can’t )(?<!cannot )wait|hold (?:on|off)|never ?mind|"
+            r"(?:don['’]?t|do not)(?! forget\b)|private(?:ly)?|wrong (?:one|time)|"
             r"forget (?:it|that)|just me|keep (?:it|that) (?:here|to yourself))\b", msg.text or "", re.I,
         )
         for lookup in (*self._active.values(), *(grant.lookup for grant in self.grants.values())):
@@ -226,6 +227,7 @@ class GroupMail:
                 return
             try:
                 matches = []
+                unresolved = False
                 ticket = replace(lookup.ticket, before_read=authorize)
                 with g.budget(FOREGROUND_SECONDS):
                     await authorize()
@@ -241,6 +243,8 @@ class GroupMail:
                         facts = [answer for field in ([request.field] if request.field else ("checkin", "boarding", "departure"))
                                  if (answer := mail_facts.fact(field, subject, text))]
                         verified = len(facts) == 1 and mail_facts.verified(request, document, text, facts[0], app.dispatch.now())
+                        if not facts and mail_facts.possibly_relevant(request.field, subject, text):
+                            unresolved = True
                         matches.append((mail_id, facts, verified))
             except (GoogleError, ValueError, TypeError):
                 await dm("I couldn't finish checking Gmail. I haven't shared anything.")
@@ -251,7 +255,7 @@ class GroupMail:
                 return
             links = tuple(mail_id for mail_id, _, _ in matches)
             candidates = [entry for entry in matches if entry[1]]
-            if more or len(matches) > 1 and len(candidates) != 1:
+            if more or len(matches) > 1 and (unresolved or len(candidates) != 1):
                 lines = [f"{i}. {' '.join(facts) or 'No clear time found.'}" for i, (_, facts, _) in enumerate(matches, 1)]
                 await dm("Several possible matches. I haven't shared anything.\n" + "\n".join(lines), links)
                 return
