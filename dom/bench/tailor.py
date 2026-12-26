@@ -415,4 +415,3 @@ def lines(report: dict, run: Path) -> list[str]:
 
 def new_run(out_root: Path, *, smoke: bool) -> Path:
     return rundir.new_run(out_root, "tailor-smoke" if smoke else "tailor")
-

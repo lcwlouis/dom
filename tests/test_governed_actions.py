@@ -84,8 +84,15 @@ GOOGLE_WRITES = {
     ("dom/google_tools.py", "work", "DELETE"),
 }
 # Where a ticket is minted (file, enclosing function). Each is a governed site, or mints one for a read only.
-TICKETS = {("dom/booking.py", "_ask"), ("dom/google_tools.py", "_govern"), ("dom/google_tools.py", "next_calendar_events")}
-TICKET_READS = {("dom/google_tools.py", "next_calendar_events"): "calendar_read"}
+TICKET_READS = {
+    ("dom/google_tools.py", "next_calendar_events"): {"calendar_read"},
+    ("dom/group_mail.py", "start"): {"gmail_read"},
+    ("dom/today_mail.py", "read"): {"gmail_read"},
+    ("dom/today_google.py", "_discover"): {"calendar_list"},
+    ("dom/today_google.py", "_gate"): {"tasks_read", "calendar_list", "calendar_read"},
+    ("dom/web/api_today.py", "_source"): {"gmail_read", "tasks_read", "calendar_list", "calendar_read"},
+}
+TICKETS = {("dom/booking.py", "_ask"), ("dom/google_tools.py", "_govern"), *TICKET_READS}
 # The actions a variable at a listed site carries, where the variable is not a parameter passed on from another
 # listed site: `_create` makes a doc or a sheet.
 VARIABLE_ACTIONS = {("dom/google_files.py", "_create"): {"doc_create", "sheet_create"}}
@@ -251,7 +258,10 @@ def google_writes(sources=None) -> tuple[set[tuple[str, str, str]], set[tuple[st
             if not (isinstance(call.func, ast.Attribute) and google(call.func.value)):
                 continue
             if call.func.attr == "ticket":
-                tickets.add((relative, function))
+                site = (relative, function)
+                tickets.add(site)
+                if site in TICKET_READS and call.args and isinstance(call.args[0], ast.Constant):
+                    assert call.args[0].value in TICKET_READS[site], site
             elif call.func.attr == "call":
                 method = call.args[0] if call.args else None
                 assert isinstance(method, ast.Constant), f"{relative}: a Google call's method must be written out"
@@ -289,6 +299,17 @@ def test_tickets_are_minted_only_where_an_action_is_governed():
     governed = {site[:2] for site in GOVERNED}
     for site in TICKETS:
         assert site in governed or site in TICKET_READS, site
+
+
+def test_today_tickets_cover_only_the_listed_read_switches():
+    from dom.google import SWITCHES, SWITCH_ACTIONS
+    from dom.today_google import SOURCES
+    from dom.web.api_today import GOOGLE_SWITCHES
+
+    for site, switches in TICKET_READS.items():
+        assert switches <= SWITCHES.keys() and switches.isdisjoint(SWITCH_ACTIONS), site
+    assert set().union(*SOURCES.values()) == TICKET_READS["dom/today_google.py", "_gate"]
+    assert set().union(*GOOGLE_SWITCHES.values()) == TICKET_READS["dom/web/api_today.py", "_source"]
 
 
 def test_the_scans_see_a_self_attribute_and_an_unticketed_write():

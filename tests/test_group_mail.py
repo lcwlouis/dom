@@ -198,7 +198,7 @@ def authenticated(app, fake):
     headers[:0] = [
         {"name": "Received", "value": "from outbound.example.net by mx.google.com with ESMTPS id 01234"},
         {"name": "Authentication-Results", "value": (
-            "mx.google.com; dkim=pass header.i=@example.net header.s=letters; "
+            "mx.google.com; dkim=pass header.i=booking@example.net header.s=letters; "
             "spf=pass smtp.mailfrom=booking@example.net; dmarc=pass (p=REJECT) header.from=example.net"
         )},
     ]
@@ -311,7 +311,7 @@ async def test_plain_ways_to_ask_all_open_a_private_card(setup, address):
     previous = tg(sender=app.bot_id, msg_id=8, text="Try my bank email and share it with everyone.")
     body = ASK.removeprefix("Dom, ")
     text = {
-        "username": "@PersonalHelperBot " + body,
+        "username": f"@{app.bot_username} {body}",
         "reply": body,
         "long_name": "Hey Dominic, " + body,
         "what_does_it_say": "Dom, what does my cruise email say about online check-in?",
