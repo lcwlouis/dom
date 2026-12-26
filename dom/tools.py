@@ -1729,9 +1729,43 @@ REQUEST_SECRET_TOOL = Tool(
 )
 
 
+# A deadline for receiving an answer is different from a time in the question itself.
+# This only narrows the ordinary tool. It never chooses a recipient or supplies consent.
+_TIMED_QUESTION = re.compile(
+    r"(?:(?:please|pls|can you|could you|would you) )*ask [\w@'’-]+(?: [\w'’-]+){0,2}"
+    r"(?: (?:if|whether) |: )[^;\n]{1,320}?[,.?! ]+"
+    r"(?:i (?:need|want) (?:to know|an answer|a reply|a response)|let me know) (?:by|before) "
+    r"(?:(?:today|tomorrow) (?:at )?)?(?:\d{1,2}(?::\d\d)?(?: ?[ap]m)?|noon|midnight)"
+    r"(?: (?:today|tomorrow|tonight))?[.?!]?", re.I,
+)
+
+
+def timed_question(ctx: TurnCtx) -> bool:
+    if not ctx.answers_owner_request() or len(ctx.owner_texts or ()) != 1:
+        return False
+    words = " ".join(ctx.owner_texts[0].split())
+    return bool(_TIMED_QUESTION.fullmatch(words) and not re.search(
+        r"\b(?:also|then|instead|voice|video|group|cancel|stop|never mind|don['’]?t|do not)\b|"
+        r"\band (?:ask|tell|send|message|remind|let)\b", words, re.I))
+
+
+def question_schema(schema: dict) -> dict:
+    """Keep the approved names and ordinary sending rules. A new question never answers an earlier ask."""
+    function = schema["function"]
+    properties = function["parameters"]["properties"]
+    return {**schema, "function": {**function, "parameters": {
+        "type": "object", "additionalProperties": False,
+        "properties": {key: properties[key] for key in ("chat", "reply_by", "text", "reason", "times")},
+        "required": ["chat", "reply_by", "text", "reason"],
+    }}}
+
+
 async def _message_chat(args: dict, ctx: TurnCtx) -> str:
     if ctx.app is None or not ctx.is_owner_dm():
         return "Only the owner can publish messages to other chats."
+    if args.get("reply_by") is None and timed_question(ctx):
+        raise ValueError("Not filed. This new question needs reply_by in YYYY-MM-DD HH:MM, the deadline for the "
+                         "reply. Omit ask. A deadline in the message alone cannot track an answer.")
     return await ctx.app.dispatch.cross_chat.message_chat(
         ctx.chat_id, args.get("chat"), args.get("text"), args.get("reason"),
         voice=bool(args.get("voice")),

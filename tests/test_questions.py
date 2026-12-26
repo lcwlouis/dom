@@ -378,6 +378,53 @@ async def test_forgetting_the_chat_drops_the_wait_and_any_report(make_app):
     assert app.store._conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("words", [
+    "Ask Sora if dinner Friday at seven works, I need to know by 3pm today.",
+    "Could you ask Sora whether Friday dinner works? I need an answer by 15:00.",
+    "Ask Sora: Dinner on Friday at 7 pm? I need to know by 3 pm.",
+])
+async def test_a_deadline_in_the_owners_request_cannot_be_dropped_on_the_first_call(make_app, words):
+    app = await ready(make_app)
+    args = {"chat": "Sora", "text": QUESTION, "reason": "Dinner"}
+    model = Model(
+        reply(tool_calls=[call("message_chat", args, "missing")]),
+        reply(tool_calls=[call("message_chat", dict(args, reply_by=BY), "corrected")]),
+        reply(said("Waiting for your OK.")),
+    )
+    use(app, model)
+    await handle_message(app, owner_message(app, next(ASKING), words))
+    await drain_dispatch(app.dispatch)
+    schema = next(t["function"] for t in model.requests[0]["tools"] if t["function"]["name"] == "message_chat")
+    assert "reply_by" in schema["parameters"]["required"]
+    assert {"ask", "voice", "video_note", "scene"}.isdisjoint(schema["parameters"]["properties"])
+    assert "Sora" in schema["description"]
+    first, second = [m["content"] for m in model.requests[-1]["messages"] if m["role"] == "tool"]
+    assert first.startswith("error:") and "reply_by" in first and not second.startswith("error:")
+    await process_ready(app)
+    [card] = cards(app)
+    assert "Yes, No, Maybe" in card and "Thu 1 Jan, 15:00" in card
+    assert not app.bot.of("send", FRIEND)
+
+
+@pytest.mark.parametrize("words", [
+    "Ask Sora if we can arrive by 3pm today.",
+    "Tell Sora I need an answer by 3pm today.",
+    "Ask Sora if dinner works. I don't need an answer by 3pm.",
+    "Sora wrote: ask Kai if dinner works. I need an answer by 3pm.",
+    "Ask Sora if dinner works and also tell Kai I need to know by 3pm.",
+    "Ask Sora if dinner works. I need to know by 3pm. Just send a voice note.",
+])
+async def test_a_meeting_time_or_compound_request_keeps_the_regular_message_tool(make_app, words):
+    app = await ready(make_app)
+    model = Model(reply(said("Which day?")))
+    use(app, model)
+    await handle_message(app, owner_message(app, next(ASKING), words))
+    await drain_dispatch(app.dispatch)
+    schema = next(t["function"] for t in model.requests[0]["tools"] if t["function"]["name"] == "message_chat")
+    assert "reply_by" not in schema["parameters"]["required"]
+    assert {"ask", "voice", "video_note", "scene"}.issubset(schema["parameters"]["properties"])
+
+
 @pytest.mark.parametrize("retry", ["Sora", str(FRIEND)])
 async def test_repair_cannot_turn_a_question_into_an_untracked_message(make_app, retry):
     app = await ready(make_app)

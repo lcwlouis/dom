@@ -272,7 +272,7 @@ def single_shared_tracker(words: str) -> bool:
     if not _shared_tracker(words) or len(re.findall(r"\b(?:tracker|logbook|ledger)\b", words, re.I)) != 1:
         return False
     return not re.search(
-        r"\b(?:both|another|separate|second|two|also|each group|per group|one for|plus)\b|"
+        r"\b(?:both|another|separate|second|two|also|each group|per group|one for|plus|brief|skill|artifact|spec)\b|"
         r"\b(?:and|then)\s+(?:make|create|build|set up|add|design|give|draft|write)\b|"
         r"\band\s+(?:an?|the)\s+[^.?!,:;\n]{0,50}\b(?:app|plugin|page|dashboard|tool|counter|bot)\b",
         words, re.I,

@@ -221,6 +221,34 @@ async def test_one_shared_tracker_cannot_queue_under_two_names(make_app, order):
         c["id"] for batch in batches for c in batch]
 
 
+@pytest.mark.parametrize("order", ["together", "later", "requested"])
+async def test_a_shared_tracker_does_not_also_ask_for_a_brief_or_a_skill(make_app, order):
+    from test_artifact_journey import request_turn
+
+    words = "Make a shared tracker for our group expenses"
+    if order == "requested":
+        words += " and also write a brief"
+    ctx = await request_turn(make_app(), 1, text=words)
+    seen = []
+
+    async def build(args, ctx):
+        return '{"status":"queued","id":4}'
+
+    async def extra(args, ctx):
+        seen.append(args["kind"])
+        return "ok"
+
+    extras = ["write_brief"] if order == "requested" else ["write_brief", "skill_manage", "artifact"]
+    tools = [Tool(name, "fixture", {"type": "object", "properties": {}}, fn, {"owner_dm"})
+             for name, fn in [("draft_plugin", build), ("page_capabilities", build), *((k, extra) for k in extras)]]
+    draft = call("draft_plugin", {"name": "expenses"}, "build")
+    also = [call(k, {"kind": k}, k) for k in extras]
+    batches = [[draft, *also]] if order == "together" else [[draft], also]
+    script = Script(*(reply(tool_calls=batch) for batch in batches), reply(content=json.dumps(FINAL)))
+    await run_turn(make_client(script), [], tools, ctx)
+    assert seen == (["write_brief"] if order == "requested" else [])
+
+
 @pytest.mark.parametrize("status", ["held", "queued", "unrepaired", "correct"])
 async def test_correction_of_a_filed_question_cannot_send_or_ask_twice(make_app, status):
     from dom.turn_ledger import FiledQuestion, UNDO_PREVIEW

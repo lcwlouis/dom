@@ -612,6 +612,12 @@ def observed(captured: list[dict], *, returns: dict[str, list[str]] | None = Non
         single = reminder_create_schema(REMIND_TOOL.openai_schema())
         if ("remind", schema_hash(single["function"]["parameters"])) in shown:
             shown.add(("remind", schema_hash(REMIND_TOOL.schema)))
+    if any(name == "message_chat" for name, _ in shown):
+        from dom.tools import MESSAGE_CHAT, question_schema
+
+        question = question_schema(MESSAGE_CHAT.openai_schema())
+        if ("message_chat", schema_hash(question["function"]["parameters"])) in shown:
+            shown.add(("message_chat", schema_hash(MESSAGE_CHAT.schema)))
     # A preview alone never demonstrates the page contract.
     if any(name == "draft_plugin" for name, _ in shown):
         from dom.plugins.tools import DRAFT_PLUGIN_TOOL

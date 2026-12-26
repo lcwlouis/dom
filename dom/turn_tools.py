@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING, Any
 from dom import contextual
 from dom.intent import single_shared_tracker
 from dom.tools import (
-    DESKTOP_TASK_CONTROL, JOBS_TOOL, REMIND_TOOL, Tool, TurnCtx, reminder_create_schema, single_reminder_subject,
+    DESKTOP_TASK_CONTROL, JOBS_TOOL, MESSAGE_CHAT, REMIND_TOOL, Tool, TurnCtx, question_schema,
+    reminder_create_schema, single_reminder_subject, timed_question,
 )
 from dom.turn_ledger import reminder_management_requested
 
@@ -26,6 +27,9 @@ TASK_TOOLS = TRACKER_TOOLS | {"start_desktop_task"}
 def turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
     """Only change what the model reads. Execution always uses the original scoped tools."""
     overrides = {}
+    chat = offered.get("message_chat")
+    if chat and chat.handler is MESSAGE_CHAT.handler and timed_question(ctx):
+        overrides["message_chat"] = question_schema(chat.openai_schema())
     if offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
         overrides["desktop_task_control"] = ctx.task_cancel.schema(ctx, DESKTOP_TASK_CONTROL)
     if offered.get("jobs") is JOBS_TOOL:
@@ -81,6 +85,9 @@ class TurnTools:
         candidates = {"remind", "between_chats"} if self.ctx.is_owner_dm() else set()
         if plugin:
             candidates.add("message_chat")
+            if self.single_tracker:
+                # A single page build doesn't call for another deliverable in this chat.
+                candidates.update({"write_brief", "skill_manage", "artifact", "start_desktop_task"})
             if not note_request:
                 candidates.add("propose_memory_edit")
         candidates.intersection_update(self.offered)

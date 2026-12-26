@@ -21,7 +21,7 @@ from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, NOTHING_LEFT, TEXT_REPLY, Actions, Bubble, RequestedAction
 from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient, observe_route, response_metadata
-from dom.salvage import Salvaged, lookup_reply
+from dom.salvage import Salvaged, closed_text_reply, lookup_reply
 from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
@@ -1377,8 +1377,15 @@ async def run_turn(
         return [*history, {"role": "user", "content": instruction}]
 
     messages = final_history(messages, request)
-    retry = await complete(messages, WithheldTools(toolset.schemas), repair=True)
+    with response_metadata() as metadata:
+        retry = await complete(messages, WithheldTools(toolset.schemas), repair=True)
     if (actions := _final(retry)) is not None:
+        return await settle(actions, retry, restyle=False, history=messages)
+    if (ctx.answers_owner_request() and ctx.sender_id == ctx.owner_id and not ctx.tainted
+            and metadata["finish_reason"] == "stop"
+            and isinstance(text := retry.get("content"), str) and metadata["content_length"] == len(text)
+            and (actions := closed_text_reply(retry)) is not None):
+        turn_log.step("closed text reply")
         return await settle(actions, retry, restyle=False, history=messages)
     trace.append("malformed")
     if escalation is not None:

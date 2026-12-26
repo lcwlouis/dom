@@ -29,7 +29,7 @@ from dom.agent import (
 from dom.bench.transport import OVER_BUDGET
 from dom.desktop.revisions import NO_EDIT
 from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
-from dom.salvage import lookup_reply
+from dom.salvage import closed_text_reply, lookup_reply
 from dom.turn_ledger import (
     FOLLOW_UP_OPEN, GOAL_UNCHANGED, NO_ACTIVE_DESKTOP, NO_TIMINGS, NOT_DONE, NOTHING_TO_BACK, PENDING_REPORT, QUEUE_REPORT,
     TIMING_LIMIT, UNMOVED_REMINDER, UNSET_REMINDER,
@@ -264,16 +264,22 @@ def _final(call: dict) -> Actions | None:
 
 
 def recorded_answer(calls: list[dict], steps: list[str], index: int) -> Actions | None:
-    """Only reconstruct prose Dom explicitly accepted on this complete, unambiguous call."""
+    """Reconstruct a text repair only when Dom accepted it on this complete, unambiguous call."""
     call = calls[index]
     parsed = _final(call)
     start = call.get("step_index")
-    if parsed is not None or type(start) is not int or not 0 <= start < len(steps) or steps[start] != "plain lookup reply":
+    if parsed is not None or type(start) is not int or not 0 <= start < len(steps):
+        return parsed
+    if steps[start] not in ("plain lookup reply", "closed text reply"):
         return parsed
     writers = [c for c in calls if c.get("step_index") == start and c.get("kind") in turn_log.MODEL_KINDS]
     if call.get("state") != "complete" or len(writers) != 1:
         return None
     request = call.get("request") or {}
+    if steps[start] == "closed text reply":
+        if request.get("tools") and request.get("tool_choice") != "none":
+            return None
+        return closed_text_reply(_response(call))
     # Definitions sent with calling forbidden were not on offer (dom.llm).
     names = {tool["function"]["name"] for tool in request.get("tools") or [] if request.get("tool_choice") != "none"}
     return lookup_reply(_response(call), request.get("messages") or [], names)

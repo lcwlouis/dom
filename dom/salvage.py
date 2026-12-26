@@ -4,6 +4,7 @@ Jev only judges and counts. It never writes: every word of the rescued bubbles i
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
@@ -52,6 +53,31 @@ def _plausible(text: str, names: set[str]) -> bool:
         and not _JSON_BITS.search(text)
         and not _mentions(text, names)
     )
+
+
+def closed_text_reply(reply: dict) -> Actions | None:
+    """Supply only a missing outer brace around one complete array of text bubbles.
+
+    Parse the array itself so a repeated key, extra field or unfinished string cannot be repaired into an answer.
+    The caller requires a normally finished, tools-off retry in the owner's DM.
+    """
+    raw = reply.get("content")
+    if (not isinstance(raw, str) or len(raw) > MAX_TEXT or reply.get("role") != "assistant"
+            or reply.get("tool_calls") not in (None, []) or reply.get("function_call") or reply.get("refusal")):
+        return None
+    match = re.fullmatch(r'\s*\{\s*"bubbles"\s*:\s*(\[.*\])\s*', raw, flags=re.S)
+    if not match:
+        return None
+    try:
+        values = json.loads(match[1])
+        if not 1 <= len(values) <= MAX_BUBBLES or any(
+            not isinstance(line, str) or not line.strip() or line.strip() == "message text"
+            or not _plausible(line.strip(), set()) or fake_media(line) for line in values
+        ):
+            return None
+        return Actions(bubbles=[Bubble(text=line) for line in values]).without_dashes()
+    except (ValueError, RecursionError):
+        return None
 
 
 def lookup_reply(reply: dict, history: list[dict], names: set[str]) -> Actions | None:

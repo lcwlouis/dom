@@ -78,6 +78,66 @@ async def play(env, text=ANSWER, *, reason="stop", scope="owner_dm", answer_to_o
     return [bubble.text for bubble in actions.bubbles], len(script.requests)
 
 
+async def test_complete_owner_text_retry_can_lack_only_its_outer_brace(tmp_path, bench_template):
+    case = case_by_id("tools.task-mode")
+    text = "Which path are we walking?"
+    broken = Reply(content='{"bubbles":["Which path are we walking?","How many days?"]', stream=True)
+    replies = [case.scripted.replies[0], Reply(content="Where are we going?"), broken]
+    calls, out = await run_case(case, 0, scripted_settings(tmp_path, bench_template, replies=replies))
+    assert len(calls) == 3 and "malformed" in out.steps
+    assert "closed text reply" in out.steps and "no answer" not in out.steps
+    assert [b["text"] for b in out.delivered["bubbles"]] == [text, "How many days?"]
+    assert out.provenance["bubbles_from"] == 2
+    assert [tool["name"] for tool in out.tools] == ["task_mode"]
+    assert attribute(calls, ["final"], out).label == "unattributed"
+    assert attribute([*calls, calls[-1]], out.steps, out).label == "unattributed"
+    assert attribute([*calls[:2], dict(calls[2], state="partial")], out.steps, out).label == "unattributed"
+
+
+@pytest.mark.parametrize("case", ["stop", "length", "filtered", "no-reason", "tainted", "opener", "group",
+                                  "tool", "blank", "quoted", "object", "action", "private", "cut", "example",
+                                  "duplicate", "media", "nested", "unnamed", "too_many"])
+async def test_only_an_unambiguous_stopped_private_text_retry_is_recovered(make_app, case):
+    from dom.agent import NoFinalAnswer
+    from test_artifact_journey import request_turn
+
+    ctx = await request_turn(make_app(), 1, text="Help me make a plan.")
+    if case == "tainted":
+        ctx.taint.outside = True
+    if case == "opener":
+        ctx = replace(ctx, reply_turn=False)
+    if case == "group":
+        ctx = replace(ctx, scope="group", chat_id=-200)
+    if case == "unnamed":
+        ctx = replace(ctx, sender_id=None)
+    text = {
+        "duplicate": '{"bubbles":["Hi"],"bubbles":["Hello"]',
+        "media": '{"bubbles":["[voice] Hello"]',
+        "nested": '{"bubbles":["<think>private</think>Hello"]',
+        "too_many": '{"bubbles":["a","b","c","d","e","f","g","h","i","j","k","l"]',
+        "blank": '{"bubbles":[" "]',
+        "object": '{"bubbles":[{"text":"Hello","delete_after":3}]',
+        "quoted": 'Example: {"bubbles":["Hello"]',
+        "action": '{"react":"👍","bubbles":["Hello"]',
+        "private": '{"private":true,"bubbles":["Hello"]',
+        "cut": '{"bubbles":["Hel',
+        "example": '{"bubbles":["message text"]',
+    }.get(case, '{"bubbles":["Hello"]')
+    reason = {"filtered": "content_filter", "length": "length", "no-reason": None}.get(case, "stop")
+    message = {"role": "assistant", "content": text}
+    if case == "tool":
+        message["tool_calls"] = [call("message_chat", {})]
+    script = Script(reply(content="plaintext"),
+                    httpx.Response(200, json={"choices": [{"message": message, "finish_reason": reason}]}))
+    if case == "stop":
+        answer = await run_turn(make_client(script), [], [], ctx)
+        assert [b.text for b in answer.bubbles] == ["Hello"]
+    else:
+        with pytest.raises(NoFinalAnswer):
+            await run_turn(make_client(script), [], [], ctx)
+    assert len(script.requests) == 2
+
+
 async def test_explicit_judge_rejection_cannot_fall_through(env):
     assert await play(env) == ([ANSWER], 2)
     judge = AsyncMock(return_value=None)
