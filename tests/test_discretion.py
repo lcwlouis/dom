@@ -309,6 +309,26 @@ async def test_secrecy_from_the_owner_is_never_promised(make_app):
     assert [bubble.text for bubble in checked.bubbles] == [f"Good luck with it.\n{discretion.NO_PROMISE_OF_SECRECY}"]
 
 
+@pytest.mark.parametrize("text, hint", [
+    (MIXED, True),
+    ("tell Kai yes for 7. keep the interview between us", False),
+    ("yes, but keep it between us", False),
+    ("please don't tell Rowan about the interview", False),
+    ("Rowan's joining us at 7", False),
+])
+async def test_only_an_explicit_note_for_the_owner_gets_the_relay_hint(make_app, text, hint):
+    from test_usage import deliver, online
+    from tghelpers import tg, turn_requests
+
+    app = await make(make_app, contents=('{"bubbles":["Okay."]}',))
+    await online(app, FRIEND)
+    await deliver(app, tg(FRIEND, FRIEND, text))
+    context = turn_requests(app)[0]["messages"][-1]["content"]
+    assert ("Use tell_owner once" in context) is hint
+    assert context.count("interview") == text.count("interview")
+    assert not await stored(app)  # a prompt hint files nothing by itself
+
+
 async def test_an_unbacked_promise_is_put_back_and_the_note_is_then_really_queued(make_app):
     app = await make(make_app)
     await said(app, "tell Rowan yes for 7")

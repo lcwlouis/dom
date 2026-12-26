@@ -194,13 +194,12 @@ def reply_note(state: str) -> str:
     `state_line`'s measure of how much Dom has been talking, or "" when it couldn't be taken."""
     measured = f" {state}" if state else ""
     return (
-        'group manners: silence is the default here ({"no_response":true}). Stay out when people are talking between '
-        "themselves, the point is already answered, it is only an acknowledgment or the chat is winding down. Answer "
-        "when someone seeks your input by name, tags you, replies with a question or clearly follows up with you. "
-        "A passing mention or a closing thanks needs no reply. Speak up with "
-        "fresh, useful help or an important correction. The more you have already said, the higher that bar. One short "
-        "message is your whole turn for a point: once you have made it, leave it to them, and put no reaction, sticker "
-        "or GIF on top of words unless they ask for one. If someone tells you to stop, stop." + measured
+        "group manners: check who the latest messages are for. An earlier invitation ends when you answer it. "
+        "Answer a new request by name or tag, a question in replies to you, or a clear follow-up to you. "
+        "Otherwise, only step in for important new information or a correction. One short message is enough, "
+        f"with no reaction, sticker or GIF on top unless asked. Stop when told.{measured} "
+        'If they carry on discussing your answer with each other, thank you, or wind down, return only '
+        '{"no_response":true}. No last word, no reaction, no tools.'
     )
 
 

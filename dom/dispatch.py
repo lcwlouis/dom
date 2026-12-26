@@ -4513,6 +4513,7 @@ class Dispatcher:
                 note += f"\n{pac_turn.block}"
         elif pac == "owner" and (carried := await app.active_context.owner_block()):
             note += f"\n{carried}"
+        relay = None if scope == "owner_dm" else await discretion.relay_state(app.store, chat_id, self.now())
         if attempt is not None:
             if scope != "owner_dm":
                 note += f"\n{FACT_INSTRUCTION}"
@@ -4531,8 +4532,18 @@ class Dispatcher:
                     note += f"\n{cue}"
             if across := await self.mind.block_for(chat_id, scope, self.now(), follow_ups=check_back):
                 note += f"\n{across}"
-            if scope == "friend_dm" and (waiting := await self.cross_chat.questions.note(chat_id)):
-                note += f"\n{waiting}"
+            if scope == "friend_dm":
+                if waiting := await self.cross_chat.questions.note(chat_id):
+                    note += f"\n{waiting}"
+                elif (answers_unread and "tell_owner" in offered and relay and relay.asked and relay.guarded
+                      and not relay.pending and newest is not None and newest.sender_user_id == chat_id
+                      and not newest.forwarded and not newest.is_bot and discretion.holds(newest.text or "")):
+                    # The request and the aside are already in this DM. No names or private words in the hint.
+                    note += (
+                        "\nThey asked for a note to your owner and kept something else back. Use tell_owner once "
+                        "for just the part they asked to pass on. Leave the aside out of every field, including "
+                        "reason and elsewhere. Say it's queued only if the tool confirms it. Don't promise secrecy."
+                    )
             if scope == "owner_dm" and answers_unread:
                 own = [item for item in unread if item.authored]
                 try:
@@ -4576,7 +4587,6 @@ class Dispatcher:
         )
         if attachments:
             messages[-1]["attachments"] = attachments
-        relay = None if scope == "owner_dm" else await discretion.relay_state(app.store, chat_id, self.now())
         ctx = TurnCtx(
             scope, chat_id, sender_id, app.home, app.store, app.owner_id, self.presence, habits, relay=relay,
             model_allowed=partial(self.turn_allowed, chat_id, scope), reminders=self.reminders,
