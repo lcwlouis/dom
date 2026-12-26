@@ -435,13 +435,14 @@ async def test_a_follow_up_never_carries_what_was_held(make_app, gist, kept):
     assert bool(found) is kept and not told(repr(gists))
 
 
-async def test_a_request_made_after_something_was_noted_still_holds_it_back(make_app):
+@pytest.mark.parametrize("reason", ["They asked", "question", discretion.SHARE_REASON])
+async def test_a_request_made_after_something_was_noted_still_holds_it_back(make_app, reason):
     app = await make(make_app)
     await said(app, "I have a museum interview on Friday", ago=40)
     now = app.dispatch.now()
     await app.dispatch.mind.add_happening(FRIEND, "friend_dm", "Sora", "Sora has a museum interview", now, msg_id=1)
     assert told(await app.dispatch.mind.block_for(OWNER, "owner_dm", now))
-    assert (await note(app, "Sora has a museum interview on Friday.")).startswith(SENT)
+    assert (await note(app, "Sora has a museum interview on Friday.", reason)).startswith(SENT)
     due = (now + timedelta(days=2)).strftime("%Y-%m-%dT18:00")
     [follow_up] = await app.dispatch.follow_ups.notice(
         FRIEND, "friend_dm",

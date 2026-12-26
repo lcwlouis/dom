@@ -1414,10 +1414,10 @@ class CrossChat:
                             raise DeliveryRefused(refusal)
                     if reported is not None and not await self.store.question_report_due(reported, target):
                         raise DeliveryRefused("the question was closed")
-                    # asked to be kept back since it was queued; code's own quote of what to pass on stands
-                    if row["kind"] == "owner_note" and reported is None and row["reason"] != discretion.SHARE_REASON:
+                    # A model-supplied reason never exempts a note. A later hold also covers an exact quote.
+                    if row["kind"] == "owner_note" and reported is None:
                         held = await discretion.for_chat(self.store, row["source_chat_id"], self.now())
-                        if held.leaks(row["text"]):
+                        if held.leaks(row["text"]) or held.leaks(row["reason"]):
                             raise DeliveryRefused(discretion.KEPT_BACK)
                     if follow_up:  # checked again as a follow-up: still live, still allowed, still its moment
                         refusal, wait = await self.dispatch.follow_ups.still_wanted(row["mind_id"])
