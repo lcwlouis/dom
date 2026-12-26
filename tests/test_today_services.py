@@ -1,5 +1,6 @@
 """Today's read-only sources: settings, the fixed GET requests, what is shown and what is never repeated."""
 
+import asyncio
 import json
 import ssl
 from types import SimpleNamespace
@@ -246,8 +247,6 @@ async def test_transport_errors_are_not_repeated(app, monkeypatch, caplog, error
 
 
 async def test_a_source_has_an_overall_deadline(app, monkeypatch):
-    import asyncio
-
     async def slow(request):
         await asyncio.sleep(5)
         return httpx.Response(200, json={})
@@ -369,6 +368,114 @@ async def test_home_assistant_stops_after_a_rejected_token(app, monkeypatch):
     requests = serve(monkeypatch, lambda request: httpx.Response(401))
     assert (await today_services.read(app, "home_assistant"))["status"] == "disconnected"
     assert len(requests) == 1
+
+
+THREE = ("sensor.one", "sensor.two", "sensor.three")
+
+
+def three_sensors(app, monkeypatch, second):
+    """Three listed sensors where only the middle one is answered by `second`."""
+    write_env(app.config.home, {**ENV, "DOM_TODAY_HA_ENTITIES": ",".join(THREE)})
+    good = ha_handler({entity: sensor(entity, "1", friendly_name=entity[-5:]) for entity in THREE})
+    return serve(monkeypatch, lambda request: second(request) if request.url.path.endswith(".two") else good(request))
+
+
+def raising(error):
+    def handle(request):
+        raise error
+
+    return handle
+
+
+@pytest.mark.parametrize("bad", [
+    httpx.Response(200, content=b"x" * (today_services.MAX_SENSOR_BYTES + 1)),
+    httpx.Response(200, text="not json"),
+    httpx.Response(200, json=["not", "a", "state"]),
+    httpx.Response(200, json=sensor("sensor.someone_else", "1")),
+    httpx.Response(200, json={"entity_id": "sensor.two", "state": 5, "attributes": {}}),
+    httpx.Response(200, content=b"x", headers={"content-encoding": "br"}),
+    httpx.Response(400), httpx.Response(500),
+])
+async def test_home_assistant_skips_one_bad_sensor(app, monkeypatch, bad):
+    requests = three_sensors(app, monkeypatch, lambda request: httpx.Response(
+        bad.status_code, headers=bad.headers, content=bad.content))
+    result = await today_services.read(app, "home_assistant")
+    assert_contract(result)
+    assert result["status"] == "partial" and result["detail"] == "1 listed sensor couldn't be read."
+    assert [item["title"] for item in result["items"]] == ["r.one", "three"]
+    assert len(requests) == 3
+
+
+@pytest.mark.parametrize("second, words", [
+    (raising(httpx.ConnectError("secret-host")), "reach"),
+    (raising(httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED]")), "certificate"),
+    (raising(httpx.ReadTimeout("secret-host")), "in time"),
+    (raising(httpx.RemoteProtocolError("secret-host")), "reach"),
+    (lambda request: httpx.Response(502), "error"),
+    (lambda request: httpx.Response(503), "error"),
+    (lambda request: httpx.Response(429), "limiting"),
+    (lambda request: httpx.Response(301), "redirect"),
+])
+async def test_home_assistant_stops_on_a_host_failure_and_keeps_rows(app, monkeypatch, second, words):
+    requests = three_sensors(app, monkeypatch, second)
+    result = await today_services.read(app, "home_assistant")
+    assert result["status"] == "partial" and words in result["detail"] and "secret-host" not in result["detail"]
+    assert [item["title"] for item in result["items"]] == ["r.one"]
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("code", [401, 403])
+async def test_home_assistant_drops_rows_when_the_token_is_rejected(app, monkeypatch, code):
+    requests = three_sensors(app, monkeypatch, lambda request: httpx.Response(code))
+    result = await today_services.read(app, "home_assistant")
+    assert result["status"] == "disconnected" and not result["items"]
+    assert len(requests) == 2
+
+
+async def test_home_assistant_keeps_rows_when_the_time_runs_out(app, monkeypatch):
+    async def handle(request):
+        if not request.url.path.endswith(".one"):
+            await asyncio.sleep(30)
+        return ha_handler({"sensor.one": sensor("sensor.one", "1", friendly_name="First")})(request)
+
+    write_env(app.config.home, {**ENV, "DOM_TODAY_HA_ENTITIES": ",".join(THREE)})
+    monkeypatch.setattr(today_services, "DEADLINE", 1.0)
+    monkeypatch.setattr(today_services, "_transport", lambda context: httpx.MockTransport(handle))
+    result = await today_services.read(app, "home_assistant")
+    assert result["status"] == "partial" and result["detail"] == "Home Assistant didn't answer in time."
+    assert [item["title"] for item in result["items"]] == ["First"]
+
+
+async def test_home_assistant_does_not_swallow_cancellation(app, monkeypatch):
+    waiting = asyncio.Event()
+
+    async def handle(request):
+        if request.url.path.endswith(".one"):
+            return httpx.Response(200, json=sensor("sensor.one", "1"))
+        waiting.set()
+        await asyncio.sleep(30)
+
+    write_env(app.config.home, {**ENV, "DOM_TODAY_HA_ENTITIES": ",".join(THREE)})
+    monkeypatch.setattr(today_services, "_transport", lambda context: httpx.MockTransport(handle))
+    task = asyncio.create_task(today_services.read(app, "home_assistant"))
+    await asyncio.wait_for(waiting.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+class Revoked(Exception):
+    pass
+
+
+@pytest.mark.parametrize("error", [Revoked(), TimeoutError()])
+async def test_the_sensor_loop_lets_the_callers_refusal_through(app, monkeypatch, error):
+    requests = three_sensors(app, monkeypatch, raising(error))
+    settings = today_services._settings(app.config, "home_assistant")
+    async with today_services._client(settings, {}) as client:
+        with pytest.raises(type(error)):
+            await today_services._home_assistant(client, settings)
+    assert len(requests) == 2
 
 
 # ---- Proxmox ------------------------------------------------------------------------------------------------------

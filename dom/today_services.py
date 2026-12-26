@@ -38,6 +38,7 @@ REQUEST_TIMEOUT = 8.0
 DEADLINE = 15.0  # one source, all its requests
 MAX_BYTES = 2 * 1024 * 1024
 MAX_SENSOR_BYTES = 64 * 1024
+SENSOR_SHARE = 0.9  # of DEADLINE: the sensor loop stops itself first, so the rows already read are kept
 MAX_RESOURCES = 5000
 
 GITHUB_API = "https://api.github.com"
@@ -76,6 +77,10 @@ class _Problem(Exception):
     def __init__(self, status: str, detail: str, code: int = 0) -> None:
         super().__init__(detail)
         self.status, self.detail, self.code = status, detail, code
+
+
+class _BadReply(_Problem):
+    """One reply Dom can't use, from a server that did answer."""
 
 
 @dataclass(frozen=True)
@@ -239,7 +244,7 @@ def _certificate_failed(exc: BaseException | None) -> bool:
 async def _get(
     client: httpx.AsyncClient, name: str, path: str, params: dict[str, str] | None = None, limit: int = MAX_BYTES,
 ) -> Any:
-    unusable = _Problem("failed", f"{name} sent a reply Dom couldn't use.")
+    unusable = _BadReply("failed", f"{name} sent a reply Dom couldn't use.")
     try:
         async with client.stream("GET", path, params=params) as response:
             if response.status_code != 200:
@@ -412,10 +417,10 @@ def _reading(state: str, attributes: dict, binary: bool) -> tuple[str, str, date
 def _sensor_row(data: object, entity: str, number: int) -> dict | None:
     """A row from the state and four named attributes, or None when the sensor turns out to report something private."""
     if not isinstance(data, dict) or data.get("entity_id") != entity:
-        raise _Problem("failed", "Home Assistant sent a reply Dom couldn't use.")
+        raise _BadReply("failed", "Home Assistant sent a reply Dom couldn't use.")
     state, attributes = data.get("state"), data.get("attributes")
     if not isinstance(state, str) or not isinstance(attributes, dict):
-        raise _Problem("failed", "Home Assistant sent a reply Dom couldn't use.")
+        raise _BadReply("failed", "Home Assistant sent a reply Dom couldn't use.")
     kind = attributes.get("device_class")
     if _PLACE_ATTRIBUTES.intersection(attributes) or (isinstance(kind, str) and kind in _PRIVATE_CLASSES):
         return None
@@ -427,33 +432,48 @@ def _sensor_row(data: object, entity: str, number: int) -> dict | None:
 
 
 async def _home_assistant(client: httpx.AsyncClient, settings: _Settings) -> dict:
+    """Sensors one at a time. A bad one is skipped; a failure that would hit them all ends the read, keeping the rows
+    already read. A rejected token ends it with none."""
     rows: list[dict] = []
-    missing = refused = 0
+    missing = refused = unreadable = 0
+    defect: _Problem | None = None
     failure: _Problem | None = None
-    for number, entity in enumerate(settings.entities, 1):
-        try:
-            data = await _get(client, "Home Assistant", f"/api/states/{entity}", limit=MAX_SENSOR_BYTES)
-            row = _sensor_row(data, entity, number)
-        except _Problem as problem:
-            if problem.code == 404:
-                missing += 1
-                continue
-            # A wrong token or a dead host fails every sensor alike: stop (Home Assistant may ban repeated bad logins).
-            if problem.status == "disconnected" or not rows:
-                raise
-            failure = problem
-            break
-        if row is None:
-            refused += 1
-        else:
-            rows.append(row)
+    try:
+        async with asyncio.timeout(DEADLINE * SENSOR_SHARE) as budget:
+            for number, entity in enumerate(settings.entities, 1):
+                try:
+                    data = await _get(client, "Home Assistant", f"/api/states/{entity}", limit=MAX_SENSOR_BYTES)
+                    row = _sensor_row(data, entity, number)
+                except _Problem as problem:
+                    if problem.code == 404:
+                        missing += 1
+                    elif isinstance(problem, _BadReply) or problem.code in (400, 500):
+                        unreadable, defect = unreadable + 1, problem
+                    elif problem.status == "disconnected":  # Home Assistant may ban repeated bad logins
+                        raise
+                    else:  # no connection, too slow, a redirect, a gateway error or a rate limit
+                        failure = problem
+                        break
+                    continue
+                if row is None:
+                    refused += 1
+                else:
+                    rows.append(row)
+    except TimeoutError:
+        if not budget.expired():  # someone else's timeout, not this loop's
+            raise
+        failure = _Problem("failed", "Home Assistant didn't answer in time.")
     notes = []
     if missing:
         notes.append(f"{_count(missing, 'listed sensor')} not found.")
     if refused:
         notes.append(f"{_count(refused, 'listed sensor')} left out for reporting a place or presence.")
+    if unreadable:
+        notes.append(f"{_count(unreadable, 'listed sensor')} couldn't be read.")
     if failure:
         notes.append(failure.detail)
+    elif defect and not rows:
+        notes.append(defect.detail)
     if not notes:
         return _result("ok", f"{_count(len(rows), 'sensor')}.", rows)
     return _result("partial" if rows else "failed", " ".join(notes), rows)
