@@ -160,6 +160,20 @@ def quiet_here(app):
     app.active_context.directive = directive
 
 
+@pytest.mark.parametrize("jev", [None, FakeJev("reply", confidence=0.7)])
+async def test_an_answered_invitation_does_not_follow_him_through_a_group_discussion(setup_dispatch, jev):
+    # The voice benchmark starts at composition. This is the routing decision before it.
+    app, _, clock = await online_with(setup_dispatch, YES, jev=jev)
+    await seed(
+        app, clock, (10, OTHER, "ridge loop or the flat one for saturday?", 6),
+        (11, FRIEND, "Dom, you pick a side", 5), (12, "dom", "ridge loop. worth it for the view", 4),
+        (13, OTHER, "my knees have filed a complaint", 3),
+    )
+    await say(app, 20, sender=FRIEND, text="flat is fine but then there is nothing to look at")
+    assert not out(app) and not reacted(app) and not turn_requests(app)
+    assert (await app.store.get_unread(GROUP))[0] == 0
+
+
 @pytest.mark.parametrize(("action", "confidence"), [("reply", 0.7), ("react", 0.95), ("ignore", 0.1)])
 async def test_after_his_say_more_talk_gets_no_message_and_no_reaction(setup_dispatch, action, confidence):
     app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev(action, confidence=confidence))

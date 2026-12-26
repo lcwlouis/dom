@@ -744,7 +744,7 @@ async def run_turn(
             # This also covers the final receipt or a rewrite that kept only the words of a private draft.
             if not actions.private:
                 turn_log.step("Private audience retained")
-            actions = actions.model_copy(update={"private": True, "elsewhere": None, "side_summary": None})
+            actions = actions.owner_only()
         trace.append("final")
         turn_log.step("final")
         turn_log.event("actions", actions=actions.model_dump(mode="json", exclude_none=True))

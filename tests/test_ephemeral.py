@@ -38,6 +38,40 @@ async def test_a_rewrite_cannot_make_an_owner_only_draft_public(make_app, first,
     assert all(row.role != "assistant" for row in window)
 
 
+@pytest.mark.parametrize("text, sender, owner_only", [
+    ("Dom, how should I word a sick-day email to my manager?", OWNER, True),
+    ("Dom, help me draft a text for my doctor", OWNER, True),
+    ("Dom, reply to me privately please", OWNER, True),
+    ("Dom, I’m not sure what to do, reply privately", OWNER, True),
+    ("Dom, what time are we leaving? Just DM me.", OWNER, True),
+    ("Dom, draft a message for the group about our meeting", OWNER, False),
+    ("Dom, don’t DM me, tell the group here", OWNER, False),
+    ("Dom, my manager asked about dinner. Any ideas?", OWNER, False),
+    ("Dom, how should I word a sick-day email to my manager?", FRIEND, False),
+])
+async def test_an_explicit_private_reply_or_personal_draft_does_not_depend_on_a_model_flag(
+    make_app, text, sender, owner_only,
+):
+    app = make_app(contents=('{"private":false,"bubbles":[{"text":"Here is the wording."}]}',))
+    app.config = app.config.model_copy(update={"ephemeral_replies": True})
+    await online(app, GROUP)
+    await deliver(app, tg(GROUP, sender, text))
+    [sent] = app.bot.of("send", GROUP)
+    assert sent[2] == "Here is the wording."
+    audience = EphemeralMessageParameters(receiver_user_id=OWNER) if owner_only else None
+    assert sent[3].get("ephemeral_message_parameters") == audience
+    window = await app.store.get_recent_chat_window(GROUP)
+    assert any(row.role == "assistant" for row in window) is not owner_only
+
+
+async def test_private_reply_request_is_never_an_invitation_to_post_when_the_option_is_off(make_app):
+    app = make_app(contents=('{"bubbles":["Only for you."]}',))
+    await online(app, GROUP)
+    await deliver(app, tg(GROUP, OWNER, "Dom, reply to me privately please"))
+    assert not app.bot.of("send", GROUP)
+    assert any("Held back a private reply" in row["text"] for row in await events(app))
+
+
 def own_book_sticker(app):
     """A sticker Dom really has (what `sendable` offers): a pick he has none for is put back, not dropped quietly."""
     from dom.stickers import StickerItem

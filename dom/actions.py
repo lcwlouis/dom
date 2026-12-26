@@ -758,6 +758,10 @@ class Actions(BaseModel):
             return {**data, "bubbles": kept}
         raise ValueError("a text reply needs a nonblank bubble")
 
+    def owner_only(self) -> "Actions":
+        """A private reply cannot feed a summary or a mention in another chat."""
+        return self.model_copy(update={"private": True, "elsewhere": None, "side_summary": None})
+
     @staticmethod
     def marked_private(data: object) -> bool:
         """The audience is meaningful even when the rest of a draft fails validation."""

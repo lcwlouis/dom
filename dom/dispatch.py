@@ -3315,6 +3315,9 @@ class Dispatcher:
     ) -> TurnResult:
         """Run one turn and send its result."""
         app = self.app
+        if (scope == "group" and newest.sender_user_id == app.owner_id
+                and restraint.owner_only(newest, enabled=app.config.ephemeral_replies)):
+            attempt.repair_state.private_reply = True
         if attempt.escalation_retry is not None:
             away_count = attempt.escalation_retry.away_count
             skill = attempt.escalation_retry.skill
@@ -3458,6 +3461,9 @@ class Dispatcher:
                                     log.info("reply in chat %s dropped: its activity lines changed twice", chat_id)
                                     turn_log.outcome("Dropped: what this chat may know changed")
                                     return TurnResult(answered=False)
+                            # A direct time answer and other code-written replies do not go through run_turn.
+                            if scope == "group" and attempt.repair_state.private_reply and not actions.private:
+                                actions = actions.owner_only()
                             if attempt.unasked:
                                 actions = restraint.one_contribution(actions, asked_media(newest.text or ""))
                             if await self._hushed(chat_id, newest.thread_id):

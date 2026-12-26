@@ -90,6 +90,31 @@ def calls_him(message: StoredMessage, rows: Sequence[StoredMessage], username: s
     )
 
 
+_PRIVATE_ANSWER = re.compile(
+    r"\b(?:dm|pm)\s+me\b|\b(?:answer|reply|respond|tell|send|show)(?:\s+(?:to|me|it|this|that)){0,3}"
+    r"\s+(?:privately|in private|in (?:my )?dms?|only to me|just to me)\b|\bkeep (?:this|it) between us\b",
+    re.I,
+)
+_PERSONAL_DRAFT = re.compile(
+    r"\b(?:write|draft|compose|phrase|word|reword|rewrite)\b[^.?!\n]{0,72}"
+    r"\b(?:e-?mail|text|letter|message|note|reply)\s+(?:to|for)\s+my\s+\w+",
+    re.I,
+)
+
+
+def owner_only(message: StoredMessage, *, enabled: bool) -> bool:
+    """On an owner's group turn, narrow the answer before the model writes it. A request for a private answer
+    stays private even if delivery is off. With owner-only replies enabled, include personal correspondence too."""
+    if not message.authored or message.is_bot or message.forwarded:
+        return False
+    words = " ".join(message.text.split())
+    explicit = any(
+        not re.search(r"\b(?:never|not|don['’]?t|no)(?: (?:please|just|ever))? $", words[:match.start()], re.I)
+        for match in _PRIVATE_ANSWER.finditer(words)
+    )
+    return explicit or (enabled and bool(_PERSONAL_DRAFT.search(words)))
+
+
 def stop_words(text: str, username: str = "") -> bool:
     """Whether the whole message, his name and tag aside, asks to stop."""
     username = (username or "").strip().lstrip("@")

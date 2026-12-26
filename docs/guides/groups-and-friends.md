@@ -103,7 +103,9 @@ outside a reply, drafts that fail the check and drafts from a reply that read
 [outside content](../concepts/privacy.md#outside-content) (web pages, mail, files) ask for approval, unless
 [your own message asked for that send](../concepts/privacy.md#a-send-you-asked-for). See [Privacy](../concepts/privacy.md#between-chats).
 
-If you enable `ephemeral_replies`, Dom can send a group reply only you can see when the bot is a group
-administrator. Without that permission, a private reply goes to your DM with a note explaining why.
+With `ephemeral_replies` on, Dom can answer you privately in a group. Try “Dom, reply to me privately” or
+“Dom, help me draft a text for my doctor.” Only you see the reply. If Dom is not a group administrator,
+he sends it to your DM and explains why. When the setting is off, an explicit request like “DM me”
+holds the reply back. You can still ask in your DM. Your original group message remains visible to the group.
 
 For the limited status lines you can share with selected chats, see [Activity sharing](activity-sharing.md).
