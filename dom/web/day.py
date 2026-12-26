@@ -126,8 +126,7 @@ def _handoffs(tasks: list[dict], waiting_on: list[dict]) -> list[dict]:
         {
             "id": f"task:{task['public_id']}",
             # a task a group or a friend asked for is named without their words
-            "title": "A task for a chat needs you" if task.get("guest_chat_id") is not None
-                     else preview(f"Desktop task needs you: {task['brief']}"),
+            "title": "A task for another chat" if task.get("guest_chat_id") is not None else preview(task["brief"]) or "Desktop task",
             "href": f"{WORK_HREF}?task={task['public_id']}",
         }
         for task in tasks if task["status"] == "waiting_owner" and task["id"] not in asked

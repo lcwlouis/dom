@@ -7,6 +7,7 @@
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import SlidersHorizontal from "@lucide/svelte/icons/sliders-horizontal";
   import type { CalendarData, HomeData, PersonalDay } from "$lib/api";
+  import { lifecycleLabel } from "$lib/components/work/build-inspector";
   import { rowsForDay, type DayRow } from "./day";
   import { Connections } from "./connections.svelte";
   import DaySources from "./DaySources.svelte";
@@ -93,8 +94,11 @@
             {@const summary = waiting.items.find(row => row.target.type === "proposal" && item.id === "proposal:" + row.target.publicId)}
             <li>
               <a href={item.href} class="handoff flex items-center justify-between gap-2 py-2 text-sm font-medium"
-                aria-label={task ? "Active task · Waiting for you · " + item.title : "Open: " + item.title}>
+                aria-label={task ? undefined : "Open: " + item.title}>
                 <span class="min-w-0">
+                  {#if task}
+                    <span class="block text-meta text-muted-foreground">Active task · {lifecycleLabel("waiting_owner")}</span>
+                  {/if}
                   <span class="block">{item.title}</span>
                   {#if summary?.detail && summary.detail !== item.title}
                     <span class="line-clamp-2 font-normal text-muted-foreground">{summary.detail}</span>

@@ -130,8 +130,8 @@ async def test_handoffs_name_what_waits_without_its_words_and_match_the_queue(ma
     handoffs = body["day"]["handoffs"]
     refs = {key: await app.store.public_id("d", key) for key in (older, guest, asking)}
     assert [(row["id"].partition(":")[0], row["title"]) for row in handoffs] == [
-        ("task", "A task for a chat needs you"),
-        ("task", "Desktop task needs you: Sign in to the library"),
+        ("task", "A task for another chat"),
+        ("task", "Sign in to the library"),
         ("permission", "Permission: Download files from desktop"),
         ("secret", "Secret requested"),
         ("proposal", "Memory imported from ChatGPT (2 facts)"),
