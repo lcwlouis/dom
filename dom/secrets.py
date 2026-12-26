@@ -57,6 +57,10 @@ RESERVED_ENV_VARS = frozenset((
     PREVIOUS_KEY_ENV,
     "TELEGRAM_BOT_TOKEN",
     "SANDBOX_API_KEY",
+    # Today's read-only sources (dom.today_services): where their tokens go is set by hand, never from the web or by Dom.
+    "DOM_TODAY_GITHUB_TOKEN",
+    "DOM_TODAY_HA_URL", "DOM_TODAY_HA_TOKEN", "DOM_TODAY_HA_ENTITIES", "DOM_TODAY_HA_CA_FILE",
+    "DOM_TODAY_PVE_URL", "DOM_TODAY_PVE_TOKEN", "DOM_TODAY_PVE_CA_FILE",
 ))
 _DANGEROUS_ENV_EXACT = frozenset((
     "PATH", "IFS", "HOME", "SHELL", "USER", "LOGNAME", "TZ", "TMPDIR", "NO_PROXY",
