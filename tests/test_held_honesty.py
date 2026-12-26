@@ -122,6 +122,10 @@ async def test_refused_chat_message_does_not_claim_success_or_a_card(make_app, c
     ("Message the hikers: pickup at 11am", "Got it, which hikers?"),
     ("Message Sora about lunch", "Noted, but I still need the time."),
     ("Message from Sora: lunch at 11am", "Noted, lunch at 11am"),
+    ("Message in 111", "Got it"),
+    ("Message in the hikers chat: see you there", "Got it"),
+    ("Text on the invitation: 11am pickup", "Noted, 11am pickup"),
+    ("Message about Sora: 11am pickup", "Got it"),
     ("Draft an email for my manager", "Got it, here's my suggestion."),
 ])
 async def test_a_question_or_an_unrelated_ack_is_not_a_reason_to_send(make_app, words, answer):

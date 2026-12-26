@@ -108,6 +108,28 @@ async def test_the_reference_starts_one_build_that_holds_the_contract(tmp_path, 
     assert all(check["pass"] for check in checks.values()), checks
 
 
+@pytest.mark.parametrize("extra", [False, True])
+async def test_a_corrected_draft_is_not_an_attempt_to_use_a_withdrawn_tool(tmp_path, bench_template, extra):
+    failed = reference()
+    draft(failed)["page"]["records"]["fields"] = ["payer", "payer", "amount"]
+    replies = [*failed[:2], *reference()]
+    if extra:
+        # Both calls are logged as desktop tasks, but only the direct start was withdrawn.
+        replies[3].tool_calls.append({"name": "start_desktop_task", "arguments": {"task": "Prepare a handout"}})
+    line = "The picnic tracker build is queued." + (" A handout is ready." if extra else "")
+    replies[-1] = Reply(content=json.dumps({"bubbles": [line]}))
+    outcome, checks = await plugin_run(tmp_path, bench_template, replies)
+    assert outcome.tools[1]["result"].startswith("error: Not started")
+    assert len(outcome.fleet) == 1 and checks["build-contract"]["pass"] and not held_cards(outcome)
+    assert ("Queued build receipt" in outcome.steps) == extra
+    if extra:
+        assert outcome.provenance["label"] == "stand-in"
+        assert "handout" not in outcome.delivered["bubbles"][0]["text"]
+    else:
+        assert outcome.delivered["bubbles"][0]["text"] == line
+        assert checks["global.model-answered"]["pass"]
+
+
 async def test_build_for_a_group_creates_no_announcement(tmp_path, bench_template):
     replies = reference()
     replies.insert(2, Reply(tool_calls=[{"name": "message_chat", "arguments": {

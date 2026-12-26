@@ -1847,10 +1847,10 @@ _DELIVERY_FIELDS = {
 MESSAGE_CHAT = Tool(
     name="message_chat",
     description=(
-        "Draft a message, voice or video note for an approved group or friend's DM, never here. "
-        "Put local media in your reply. Write as yourself, credit the owner only if requested. In owner DM "
-        "privacy-cleared text previews then auto-sends after an undo window unless cancelled. Outside content "
-        "read this turn requires approval unless the owner asked to send to that chat. Check the result. "
+        "Draft text, voice or video for an approved group or friend, never here. Put local media in your reply. "
+        "Write as yourself. Credit the owner only if asked. No extra instructions or motives. In owner DM "
+        "privacy-cleared text auto-sends after preview and undo window. Outside content read this turn "
+        "requires approval unless the owner asked to send to that chat. Check the result. "
         "Never claim sent until confirmed. A draft hasn't asked anyone."
     ),
     schema={

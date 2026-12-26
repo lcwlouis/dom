@@ -294,6 +294,17 @@ def single_chat_message(words: str) -> bool:
     ))
 
 
+def addressed_message(words: str) -> bool:
+    """An explicit 'Message NAME: TEXT' can make a bare acknowledgement misleading.
+    'Message in the group' and 'Text on the invitation' describe content instead."""
+    if not single_chat_message(words):
+        return False
+    return bool(re.match(
+        _DIRECT + r"(?:message|text)\s+(?!(?:in|on|at|from|for|to|about|with|by|is|was|says?|reads?)\b)"
+        r"@?[\w'’-][\w '’-]{0,79}:\s+\S", words, re.I,
+    ))
+
+
 def single_plan(words: str) -> bool:
     """Planning together with an optional time and topic list, without a second instruction."""
     lead = _PLAN_TOGETHER.match(words)

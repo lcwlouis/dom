@@ -50,6 +50,7 @@ def test_draft_preview_omits_detailed_examples_in_both_encodings():
 def test_compact_descriptions_keep_evidence_requirements():
     tools = {tool.name: tool.description.lower() for tool in _declared_tools()}
     assert "last_fired" in tools["remind"] and "unconfirmed" in tools["remind"]
+    assert "no extra instructions or motives" in tools["message_chat"]
     assert "approval" in tools["message_chat"] and "never claim sent until confirmed" in tools["message_chat"]
     assert "only when the receipt confirms" in tools["start_desktop_task"]
     assert "approval" in tools["start_desktop_task"] and "handoff" in tools["start_desktop_task"]

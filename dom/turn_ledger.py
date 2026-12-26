@@ -378,6 +378,22 @@ class TurnLedger:
         """The desktop tasks this turn really queued (a held one is pending too, but only on its card)."""
         return [item for item in self.match("start_desktop_task", "run", outcome="pending") if not item.facts.get("held_task")]
 
+    def only_build_after_withdrawal(self, withdrawn: set[str]) -> bool:
+        """One plugin was queued and a call to a withdrawn tool was refused. Use the original name:
+        draft_plugin and start_desktop_task share the same receipt type, but only one may be withdrawn."""
+        queued = self.queued_tasks()
+        if len(queued) != 1 or "plugin_name" not in queued[0].facts:
+            return False
+        refused = False
+        for (name, _, _), entry in self.by_call.items():
+            if entry is queued[0] or name == "page_capabilities":
+                continue
+            if entry.outcome != "refused" or (name not in withdrawn and name != "draft_plugin"):
+                return False
+            if name in withdrawn:
+                refused = True
+        return refused
+
     def goal_changed(self) -> bool:
         """Whether this turn changed a goal: a goals call, or a reminder set, moved or cancelled on a goal (S7)."""
         return bool(_goal_changes(self))
@@ -1929,7 +1945,7 @@ def _verdict(
         # Ask for a correction only. This check never requires a send or supplies a recipient.
         if (CHAT_ACK.match(clean) and not ledger.entries and any(a.kind == "send" for a in requested)
                 and ctx.answers_owner_request() and len(ctx.owner_texts or ()) == 1
-                and not ctx.contextual and not ctx.date_only and intent.single_chat_message(owner_text)):
+                and not ctx.contextual and not ctx.date_only and intent.addressed_message(owner_text)):
             return False, "missing chat draft"
         # Even when intent classification missed the request, a refused edit is no basis for "done".
         # A later successful retry or a pending card still owns its normal, more specific checks.

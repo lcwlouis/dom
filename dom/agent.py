@@ -725,13 +725,9 @@ async def run_turn(
             ]})
         # A stale parallel call may still be narrated as a prepared card. When
         # the build was the only effect, answer from its receipt in that case.
-        if toolset.withdrawn and any(e.tool in toolset.withdrawn and e.outcome == "refused" for e in ledger.entries):
-            queued = ledger.queued_tasks()
-            if (len(queued) == 1 and "plugin_name" in queued[0].facts
-                    and all(e is queued[0] or e.tool == "page_capabilities" or e.tool in toolset.withdrawn
-                            and e.outcome == "refused" for e in ledger.entries)):
-                turn_log.step("Queued build receipt")
-                actions = Actions(bubbles=[Bubble(text=QUEUED_BUILD)])
+        if toolset.withdrawn and ledger.only_build_after_withdrawal(toolset.withdrawn):
+            turn_log.step("Queued build receipt")
+            actions = Actions(bubbles=[Bubble(text=QUEUED_BUILD)])
         if required_reminder and not (ledger.reminder_created() or ledger.job_proposed()):
             turn_log.step("Reminder not set")
             log.info("chat %s: reminder not set", ctx.chat_id)
