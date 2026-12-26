@@ -1,4 +1,4 @@
-"""`dom bench` (spec §11.2): probe, quick, full, score, compare and cases.
+"""`dom bench` (spec §11.2): probe, quick, full, score, compare, cases and tailor (`dom.bench.tailor`).
 
 A run goes in the order of spec §5 and §7.1: the checks that need no network (the out root, the key, the checkout's
 identity, the cases), a run folder whose manifest says `running`, the probes (the fingerprint's listing and its
@@ -100,6 +100,13 @@ def add_parser(sub: Any) -> None:
     cases = commands.add_parser("cases", help="list the cases; run some scripted and offline; print registry ids")
     cases.add_argument("--check", nargs="+", metavar="ID", help="run these cases on their scripted replies")
     cases.add_argument("--registry", action="store_true", help="print the coverage registry's ids")
+    tailor = commands.add_parser("tailor", help="measure which reply hints help the configured local chat model")
+    tailor.add_argument("home", type=Path, help="the Dom home whose [models.chat] is tried (read only, never changed)")
+    tailor.add_argument("--provider", type=int, default=0, help="0: models.chat itself (default); 1..: its fallbacks")
+    tailor.add_argument("--repeat", type=int, default=3, help="paired held-out runs per case (default 3, at least 2)")
+    tailor.add_argument("--smoke", action="store_true", help="one pass over a few cases: proves nothing, no config")
+    tailor.add_argument("--out-root", default=DEFAULT_OUT_ROOT,
+                        help=f"where run folders go (default {DEFAULT_OUT_ROOT})")
 
 
 def _endpoint(parser: argparse.ArgumentParser) -> None:
@@ -129,6 +136,8 @@ def main(argv: list[str] | argparse.Namespace, *, http_factory: Factory | None =
         if command in ("probe", "quick", "full"):
             return run_command(args, http_factory or httpx.AsyncHTTPTransport, nav_runner=nav_runner,
                                sim_runner=sim_runner)
+        if command == "tailor":
+            return tailor_command(args, http_factory or httpx.AsyncHTTPTransport)
         if command == "score":
             return score_command(args)
         if command == "compare":
@@ -489,6 +498,50 @@ def _write_error(run: Path, key: str) -> None:
 
 def _rate(value: float | None) -> str:
     return "-" if value is None else f"{value:g}"
+
+
+# ---- tailor ---------------------------------------------------------------------------------------------------------
+
+
+def tailor_command(args: argparse.Namespace, factory: Factory) -> int:
+    from dom import fsutil
+    from dom.bench import tailor
+    from dom.bench.world import NO_KEY_ENV
+    from dom.config import load_config
+
+    if args.repeat < tailor.MIN_REPEATS and not args.smoke:
+        raise Refused(f"--repeat is at least {tailor.MIN_REPEATS}")
+    root = Path(args.out_root).expanduser()
+    try:
+        fsutil.check_target(root)
+    except fsutil.UnsafeTarget:
+        raise Refused("--out-root must be private, outside git work trees, iCloud, Desktop and Documents") from None
+    if os.environ.get(NO_KEY_ENV):
+        raise Refused(f"{NO_KEY_ENV} is set: unset it, the bench's blocked roles must have no key")
+    try:
+        config = load_config(args.home.expanduser())
+    except (OSError, ValueError):
+        raise Refused("the home's config.toml could not be read") from None
+    providers = config.providers("chat")
+    if not 0 <= args.provider < len(providers):
+        raise Refused(f"models.chat has {len(providers)} provider(s): --provider is 0 to {len(providers) - 1}")
+    endpoint = providers[args.provider]
+    key = config.secret(endpoint.api_key_env) if endpoint.api_key_env else None
+    if endpoint.api_key_env and not key:
+        raise Refused("the provider's key variable has no value in the home's .env or the environment")
+    run = tailor.new_run(root, smoke=args.smoke)
+    print(f"run {run}")
+    try:
+        report = asyncio.run(tailor.run_trial(
+            tailor.Target(endpoint, args.provider, key), factory, run, repeats=args.repeat, smoke=args.smoke))
+    except tailor.Unproven as exc:
+        raise Refused(str(exc)) from None
+    except KeyboardInterrupt:
+        print("dom bench tailor: interrupted; keep stock")
+        return EXIT_INTERRUPTED
+    for line in tailor.lines(report, run):
+        print(line)
+    return tailor.EXIT_CODES[report["verdict"]]
 
 
 # ---- score and compare ----------------------------------------------------------------------------------------------

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 
 import httpx
 
-from dom import modalities, turn_log
+from dom import modalities, tuning, turn_log
 from dom.acp import AcpError, acp_clients
 from dom.adapters import ListedModel, WireRequest, WithheldTools, adapter_for, openrouter_host  # noqa: F401  (openrouter_host: other modules import it from here)
 from dom.config import ACP_ROLES, AUTO_EFFORT, Config, ModelRole, ProviderEndpoint, TruncatedToolCallsError
@@ -440,6 +440,7 @@ class ChatClient:
         """POST /chat/completions and return the assistant message. A message may carry `attachments` (see
         dom.modalities): the ones this model takes go as content parts, the rest as their description. If the server
         refuses the request with media in it, it is sent once more with every attachment described."""
+        messages = await tuning.tuned(self.http, self.endpoint, self.api_key, messages)  # this provider's own copy
         if not modalities.has_attachments(messages):
             return await self._post(messages, messages, tools, fallback, once, max_tokens, timeout)
         wire, native = await modalities.prepare(messages, self.inputs)
@@ -850,6 +851,8 @@ def routed_client(
         endpoints += config.providers("chat")
     elif role == "escalation":
         endpoints = endpoints or config.providers("drafting")
+    if role != "chat":  # reply hints are the chat route's: a chat provider borrowed by another role stays stock
+        endpoints = tuple(endpoint.model_copy(update={"tuning": None}) for endpoint in endpoints)
     kind: Kind = role if role in ("media", "escalation") else "chat"
     providers = [
         ChatClient(endpoint, config.secret(endpoint.api_key_env) if endpoint.api_key_env else None, http,

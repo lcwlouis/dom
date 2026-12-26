@@ -20,6 +20,7 @@ from dom.models import Scope
 from dom.skills import prompt_block
 from dom.style import scrub_dashes
 from dom.traits import Preset, normalise
+from dom.tuning import SLOT_KEY as TUNING_SLOT_KEY
 
 MEMORY_REFRESH_INTERVAL = timedelta(hours=1)
 NOTES_REFRESH_INTERVAL = timedelta(hours=1)
@@ -436,6 +437,7 @@ def build_messages(
     notes_blocks: list[str] | None = None,
     capabilities: str = "",
     window_cuts: Sequence[int] = (),
+    tunable: bool = False,
 ) -> list[dict]:
     """OpenAI chat messages for one turn.
 
@@ -445,6 +447,9 @@ def build_messages(
     weekly) after the window, and live persona and turn context follow, so none of them can invalidate
     the cached prefix.
     The private/ boundary is enforced by Home: it refuses private reads unless opened for owner_dm.
+
+    `tunable` (a normal reply) marks the place a provider's measured hints go (dom.tuning): after the cached parts and
+    before the reply's format line. The mark changes no text and is dropped from every request.
     """
     home = home.scoped(allow_private=False)
     meta, soul_body = home.soul()
@@ -468,11 +473,14 @@ def build_messages(
         notes = list(notes_blocks)
 
     # Keep the format close to generation even after a long conversation, outside cached window blocks.
-    tail = [recent_life(home, scope), *persona, f"After any tools, return only JSON. For text use {TEXT_REPLY}", turn_note]
-    content, plan = _user_content(notes, window_xml, window_cuts, tail)
+    live = [recent_life(home, scope), *persona]
+    ask = [f"After any tools, return only JSON. For text use {TEXT_REPLY}", turn_note]
+    content, plan = _user_content(notes, window_xml, window_cuts, [*live, *ask])
     user: dict = {"role": "user", "content": content}
     if plan is not None:
         user[CACHE_PLAN_KEY] = plan
+    if tunable:
+        user[TUNING_SLOT_KEY] = len(content) - len("\n\n".join(filter(None, ask)))
     return [
         {"role": "system", "content": "\n\n".join(prefix)},
         # One system message only: Qwen-family chat templates reject a second one. The notes vary per

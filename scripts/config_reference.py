@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator, Set
 
 from pydantic import BaseModel
 
-from dom.config import AcpAgent, ActiveContextConfig, AskFirstConfig, AssistantConfig, BetweenChatsConfig, BuildsConfig, Config, SubscriptionBuildsConfig, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, PagesConfig, PluginsConfig, KnowledgeConfig, MemoryConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, SelfTestConfig, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
+from dom.config import AcpAgent, ActiveContextConfig, AskFirstConfig, AssistantConfig, BetweenChatsConfig, BuildsConfig, Config, SubscriptionBuildsConfig, DesktopConfig, DispatchConfig, DesktopHost, GuestDesktopConfig, JobsConfig, ModelEndpoint, PagesConfig, PluginsConfig, KnowledgeConfig, MemoryConfig, OpenersConfig, PresenceConfig, ProviderEndpoint, ProviderSetup, TuningPin, SelfTestConfig, SelfWorkConfig, SttConfig, StudioConfig, StudioFallback, StudioLimits, StudioTier, StudioTimeouts, T3Config, TracerConfig, UpdateConfig, VideoLinksConfig, WebConfig, WorkspaceConfig, WorldConfig, starter_config
 
 MODEL_ROLES = {
     "chat": ("Required", "Primary chat and desktop worker model."),
@@ -67,6 +67,9 @@ def render() -> str:
         "Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud providers. "
         "A local OpenAI-compatible provider can use an HTTP URL such as `http://localhost:8000/v1`.",
         table(fields(ProviderEndpoint, "models.<name>.")),
+        "A `tuning` table turns measured reply hints on for one chat provider "
+        "(see [Tune the chat model's replies](../guides/models-and-providers.md#tune-the-chat-models-replies)).",
+        table(fields(TuningPin, "models.chat.tuning.")),
         "Chat, media, drafting, search, escalation, embedding and triage can also list additional providers. Escalation is the exception to failing over: the card pins the first provider whose key is set and calls only that one. A subscription agent is the one case that goes on: if the pinned agent fails (refused, not installed, signed out, timed out), the task goes once to the next provider and Dom tells you in your DM (see [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot)).",
         table(fields(ModelEndpoint, "models.<name>.", exclude=ProviderEndpoint.model_fields.keys())),
         "Add a `[[models.<role>.fallbacks]]` table for each additional provider. It takes the same provider keys. "

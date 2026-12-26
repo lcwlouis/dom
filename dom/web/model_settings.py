@@ -47,6 +47,7 @@ from dom.config import (
     MAX_BOT_REPLY_INTERVAL_SECONDS,
     MAX_DESKTOP_STEPS,
     MAX_TRIAGE_CONFIDENCE,
+    TuningPin,
     MEDIA_ADDRESS_RULE,
     MEDIA_KEY_RULE,
     MEDIA_PROVIDER_KEY_RULE,
@@ -172,6 +173,13 @@ class ProviderInput(ProviderEndpoint):
     def _model(cls, value: str) -> str:
         if any(char.isspace() or not char.isprintable() for char in value) or _looks_like_secret(value):
             raise ValueError("Enter a model ID without spaces or credentials.")
+        return value
+
+    @field_validator("tuning")
+    @classmethod
+    def _tuning(cls, value: object) -> object:
+        if value is not None:
+            raise ValueError("Add measured reply hints in config.toml.")
         return value
 
     @field_validator("api_key_env")
@@ -532,8 +540,8 @@ def _dump_slot(role: SettingsRole, provider: ProviderEndpoint) -> dict:
 
 
 def _kept(table) -> dict[tuple[str, str], dict]:
-    """The `input` and `stream_draft_page` overrides in a role's saved table (and its fallbacks), by provider address
-    and model: the dashboard's forms don't carry them, so a save puts them back on the providers that stay. A later
+    """The `input`, `stream_draft_page` and `tuning` settings in a role's saved table (and its fallbacks), by provider
+    address and model: the dashboard's forms don't carry them, so a save puts them back on the providers that stay. A later
     entry for the same provider wins, field by field."""
     found: dict[tuple[str, str], dict] = {}
     if table is None:
@@ -546,6 +554,8 @@ def _kept(table) -> dict[tuple[str, str], dict]:
             overrides["input"] = tuple(entry["input"])
         if isinstance(entry.get("stream_draft_page"), bool):
             overrides["stream_draft_page"] = entry["stream_draft_page"]
+        if entry.get("tuning") is not None:
+            overrides["tuning"] = TuningPin.model_validate(dict(entry["tuning"]))
         if overrides:
             key = (str(entry["base_url"]), str(entry.get("model", "")))
             found[key] = found.get(key, {}) | overrides

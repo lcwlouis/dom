@@ -65,6 +65,16 @@ Each `[models.<name>]` table defines its primary provider. Use HTTPS for cloud p
 | `models.<name>.provider` | Unset | Search provider for models.search: searxng, openrouter, deepseek or tavily. |
 | `models.<name>.input` | Unset | What this model accepts as input, for example ["text", "image"]. Omit it to use the provider's model list (OpenRouter lists each model's input types) or, for other OpenAI-compatible servers, a one-off test with a tiny generated image. Dom sends a photo, voice note or video to the model itself only when this says the model takes it; with nothing known the model is treated as text-only. Set it to override what the list or the test found. |
 | `models.<name>.stream_draft_page` | Unset | Send `draft_plugin.page` as JSON text on streamed local chat requests so buffering parsers (such as vLLM's Qwen parser) stream it incrementally. Unset infers from Qwen model metadata; set `true` to opt in for an opaque local alias such as `default`, or `false` to opt out. Ignored on hosted and non-chat routes. |
+| `models.<name>.tuning` | Unset | Measured reply hints for this model, on models.chat and its fallbacks only, as printed by `dom bench tailor`; add it by hand. They apply only to normal replies, and only while the address, the model and what a server on your own network says it serves are unchanged. Otherwise, and on hosted endpoints, the request is the same as without it. |
+
+A `tuning` table turns measured reply hints on for one chat provider (see [Tune the chat model's replies](../guides/models-and-providers.md#tune-the-chat-models-replies)).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `models.chat.tuning.catalogue` | Required | Version of the hint catalogue the hints were measured with. |
+| `models.chat.tuning.hints` | Required | One or two hint IDs from the catalogue. |
+| `models.chat.tuning.route` | Required | Digest of the address and model measured. |
+| `models.chat.tuning.identity` | Required | Digest of what the server's model list said it was serving. |
 
 Chat, media, drafting, search, escalation, embedding and triage can also list additional providers. Escalation is the exception to failing over: the card pins the first provider whose key is set and calls only that one. A subscription agent is the one case that goes on: if the pinned agent fails (refused, not installed, signed out, timed out), the task goes once to the next provider and Dom tells you in your DM (see [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot)).
 

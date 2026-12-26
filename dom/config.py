@@ -123,6 +123,28 @@ def routing_preferences(policy: DataPolicy) -> dict:
     return {}
 
 
+class TuningPin(BaseModel):
+    """Reply hints measured for one model (dom.tuning, `dom bench tailor`)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    catalogue: int = Field(description="Version of the hint catalogue the hints were measured with.")
+    hints: tuple[Annotated[str, Field(pattern=r"^[a-z][a-z-]{0,39}$")], ...] = Field(
+        min_length=1, max_length=2, description="One or two hint IDs from the catalogue.",
+    )
+    route: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", description="Digest of the address and model measured.")
+    identity: str = Field(
+        pattern=r"^sha256:[0-9a-f]{64}$", description="Digest of what the server's model list said it was serving.",
+    )
+
+    @field_validator("hints")
+    @classmethod
+    def _distinct(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("Name each hint once.")
+        return value
+
+
 class ProviderEndpoint(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -154,6 +176,12 @@ class ProviderEndpoint(BaseModel):
         None, description="Send `draft_plugin.page` as JSON text on streamed local chat requests so buffering parsers "
         "(such as vLLM's Qwen parser) stream it incrementally. Unset infers from Qwen model metadata; set `true` to "
         "opt in for an opaque local alias such as `default`, or `false` to opt out. Ignored on hosted and non-chat routes.",
+    )
+    tuning: TuningPin | None = Field(
+        None, description="Measured reply hints for this model, on models.chat and its fallbacks only, as printed by "
+        "`dom bench tailor`; add it by hand. They apply only to normal replies, and only while the address, the model "
+        "and what a server on your own network says it serves are unchanged. Otherwise, and on hosted endpoints, the "
+        "request is the same as without it.",
     )
 
     @model_validator(mode="after")
@@ -1658,6 +1686,8 @@ class Config(BaseModel):
             endpoints = (endpoint, *endpoint.fallbacks)
             if name != "chat" and any(item.reasoning_effort == AUTO_EFFORT for item in endpoints):
                 raise ValueError(AUTO_EFFORT_ERROR)
+            if name != "chat" and any(item.tuning is not None for item in endpoints):
+                raise ValueError(f"models.{name} cannot set tuning; only models.chat can")
             if name != "search":
                 for item in endpoints:
                     if item.provider is not None:

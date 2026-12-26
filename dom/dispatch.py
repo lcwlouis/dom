@@ -4558,6 +4558,8 @@ class Dispatcher:
             build_messages, app.home, scope, chat_id, participants, rendered.xml, note,
             sliders=sliders, preset=preset, memory_text=snap.memory_text, notes_blocks=snap.notes_blocks,
             capabilities=sheet, window_cuts=rendered.cuts,
+            # A normal reply to someone, the only kind of turn measured hints go to (dom.tuning).
+            tunable=attempt is not None and not (final_bot_turn or scheduled_job or tool_free or second_look or opener),
         )
         if attachments:
             messages[-1]["attachments"] = attachments
