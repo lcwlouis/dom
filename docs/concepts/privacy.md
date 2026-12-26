@@ -922,12 +922,15 @@ beyond the models listed above.
   goals, Own work and R13-filtered notes (never friends' DMs or unapproved
   chats). Any group reference is restricted in code to a one-line paraphrase
   with no verbatim group text, handles or raw R13 tags. Tapping **Let's do it**
-  acts through existing tools, reminders or Own work, and always routes
-  anything targeting another chat through an approval card; **Not now**
-  dismisses the item and feeds Dom's preference history for future nights. The
-  tap covers what that card describes, once. It doesn't let the follow-up in
-  your DM set or change a reminder of its own choosing: a reminder is set only
-  from the text and time on the card, or from your own answer.
+  sets the card's reminder, plans its Own work or follows up in your DM, and
+  always routes anything targeting another chat through an approval card; **Not
+  now** dismisses the item and feeds Dom's preference history for future nights.
+  The tap covers what that card describes, once. In the follow-up in your DM,
+  code lets Dom read and search, write the one brief or file the one approval
+  card that a card of that kind is for, and nothing else: no reminders, goals,
+  files, calendar, desktop tasks or plugins. Ask him in a message for those. The
+  follow-up is sent only while the card still exists and the owner who tapped it
+  is still the owner.
 
 ## Outside content
 

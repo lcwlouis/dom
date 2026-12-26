@@ -42,10 +42,12 @@ sheet, not on it, so no chat is told it on every turn: like his other places, it
 ## Things he noticed
 
 After the journal, Dom may offer you a few things he noticed about your goals and your chats, as cards in your DM:
-**Let's do it** acts through his usual tools (anything for another chat still asks you on a card), and **Not now**
-dismisses it and teaches him what you don't want. A tap either gets you help, a question for the one thing he's missing
-(such as a reminder's time), or a plain "I couldn't finish it". If Dom restarts in the middle, he picks up a follow-up
-he hadn't started when the tap is under a day old. One he may already have started he doesn't repeat: he tells you. These are owner-only: they exist only in your DM and on your
+**Let's do it** sets the card's reminder, plans its Own work or has him follow up in your DM (anything for another chat
+still asks you on a card), and **Not now** dismisses it and teaches him what you don't want. A tap either gets you help,
+a question for the one thing he's missing (such as a reminder's time), or a plain "I couldn't finish it", which says
+whether anything may already have changed. In that follow-up he only reads and searches, apart from the brief or
+approval card the card is for, so ask him in a message for anything else. If Dom restarts in the middle, he picks up a
+follow-up he hadn't started when the tap is under a day old. One he had started he doesn't repeat: he tells you. These are owner-only: they exist only in your DM and on your
 dashboard ([Goals and noticings](../concepts/privacy.md#between-chats)).
 
 When you keep asking him for something he can't do, on at least two different days in your DM, and a small plugin

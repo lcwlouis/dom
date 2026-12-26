@@ -4163,7 +4163,7 @@ class Dispatcher:
         *, extra_note: str = "", attempt: TurnAttempt | None = None, skill: str | None = None,
         tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None, opener: bool = False,
         allow_media: bool = True, second_look: bool = False, may_speak_here: Callable[[], bool] | None = None,
-        keep_promises: bool = False,
+        tap_tools: Callable[[list[Tool]], list[Tool]] | None = None,
     ) -> Actions:
         """`second_look` is the deep look after a quick answer (dom.think_more): a model that gives no usable answer
         raises NoFinalAnswer, with no owner event and no stand-in line, since the quick answer already went out.
@@ -4174,8 +4174,9 @@ class Dispatcher:
         withholds studio media for this turn (for example, any opener while `studio.proactive` is off). `may_speak_here`,
         read at each tool call, says whether a tool may put something in the chat itself (`Tool.speaks_here`): an
         opener in a group or a friend's DM only while its level is still Allow (K2), not when it waits for the owner's
-        approval or was switched off meanwhile. `keep_promises` (a turn for a tap the owner made, with no message to
-        answer) puts back an "i'll do it" with no tool behind it, as on a reply."""
+        approval or was switched off meanwhile. `tap_tools` (a turn for a tap the owner made, with no message to
+        answer) holds the offered tools to what the tap covers, and an "i'll do it" with no tool behind it is put back,
+        as on a reply."""
         app = self.app
         prompt_started = monotonic()
         now = self.now().astimezone(self.presence.tz)
@@ -4190,6 +4191,8 @@ class Dispatcher:
             offered_tools = await enabled_tools(app, scope)
             recent_builds = await self._recent_builds(chat_id) if read_builds else []
         tools = [] if tool_free else offered_tools
+        if tap_tools is not None:
+            tools = tap_tools(tools)
         if not scheduled_job:
             await self.native.accepted()  # so the capability sheet knows what his chat model takes as it is
         sheet = await capability_sheet(app, scope, offered_tools)  # what the scope offers even on a tool-free turn, so the cached prefix holds
@@ -4560,7 +4563,7 @@ class Dispatcher:
             )
         # What every attempt at this turn is held to, on whichever model it runs.
         asked = dict(
-            rescue=rescue, media_offered=offered_fields, keep_word=keep_word or keep_promises,
+            rescue=rescue, media_offered=offered_fields, keep_word=keep_word or tap_tools is not None,
             required_tool=required_tool, style=style,
             media_nudge=bool(media.nudge), media_requested=media_requested, media_asked=media_asked, intent=turn_intent,
             stickers=stickers,

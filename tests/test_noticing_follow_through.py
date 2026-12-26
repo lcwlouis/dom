@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 import httpx
@@ -14,10 +15,44 @@ from aiogram.exceptions import TelegramBadRequest
 from dom import noticings
 from test_owner_events import texts as owner_events
 from test_usage import chat
-from tghelpers import FINAL, OWNER
+from tghelpers import GROUP, OWNER
 
 REPLY = json.dumps({"no_response": False, "bubbles": [{"text": "here's a short packing list: socks, charger"}]})
-NOT_DONE = "don't count it as done"
+NOTHING_CHANGED = "Nothing was changed"
+MAY_HAVE = "may already have gone through"
+BRIEF = {"title": "Quieter openers", "problem": "they repeat", "proposal": "vary them", "acceptance": "a week with no repeat"}
+
+
+def answer(text):
+    content = json.dumps({"no_response": False, "bubbles": [{"text": text}]})
+    return {"role": "assistant", "content": content}
+
+
+SILENT = {"role": "assistant", "content": json.dumps({"no_response": True})}
+
+
+def uses(tool, /, **arguments):
+    return {"role": "assistant", "content": None, "tool_calls": [{
+        "id": f"call_{tool}", "type": "function", "function": {"name": tool, "arguments": json.dumps(arguments)},
+    }]}
+
+
+@asynccontextmanager
+async def scripted(app, *steps):
+    """A model that answers with `steps` in turn, repeating the last; a step that is a coroutine function is awaited
+    first and gives the message. Yields the requests made."""
+    requests = []
+
+    async def respond(request):
+        requests.append(json.loads(request.content))
+        step = steps[min(len(requests), len(steps)) - 1]
+        if callable(step):
+            step = await step()
+        return httpx.Response(200, json={"choices": [{"message": step}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        app.client = chat(http, app)
+        yield requests
 
 
 async def card(app, *, action="chat", payload=None, title="Draft packing list", body="Want a quick packing list?"):
@@ -77,7 +112,7 @@ async def test_no_usable_answer_is_said_and_never_left_as_success(make_app, cont
     await tap(app, item)
 
     assert await outcome(app, item) == noticings.FOLLOW_FAILED
-    assert len(said(app)) == 1 and NOT_DONE in said(app)[0] and "Draft packing list" in said(app)[0]
+    assert len(said(app)) == 1 and NOTHING_CHANGED in said(app)[0] and "Draft packing list" in said(app)[0]
 
 
 async def test_a_model_that_errors_is_said(make_app):
@@ -92,7 +127,7 @@ async def test_a_model_that_errors_is_said(make_app):
         await tap(app, item)
 
     assert await outcome(app, item) == noticings.FOLLOW_FAILED
-    assert len(said(app)) == 1 and NOT_DONE in said(app)[0]
+    assert len(said(app)) == 1 and NOTHING_CHANGED in said(app)[0]
 
 
 async def test_paused_model_calls_are_said_without_calling_the_model(make_app, monkeypatch):
@@ -138,32 +173,180 @@ async def test_a_promise_with_no_tool_behind_it_is_put_back(make_app):
     assert said(app) == ["here's a short packing list: socks, charger"]
 
 
-async def test_the_tap_grants_the_follow_up_turn_no_reminder_of_its_own_choosing(make_app):
+@pytest.mark.parametrize("call", [
+    uses("remind", action="create", text="Pack", when="2030-01-01T09:00"),
+    uses("goals", action="create", text="Travel more", category="interests"),
+    uses("message_chat", chat="Weekend Crew", text="Count us in", reason="rsvp"),
+    uses("write_brief", **BRIEF),
+    uses("task_mode", action="start", reason="packing"),
+    uses("set_preferred_name", name="Boss"),
+], ids=["reminder", "goal", "another-chat", "brief", "task-mode", "name"])
+async def test_a_tap_on_a_chat_card_changes_nothing_whatever_the_model_calls(make_app, call):
     app = make_app()
-    guess = {"id": "call_1", "type": "function", "function": {
-        "name": "remind",
-        "arguments": json.dumps({"action": "create", "text": "Pack", "when": "2030-01-01T09:00"}),
-    }}
-    ask = json.dumps({"no_response": False, "bubbles": [{"text": "what day and time should i remind you?"}]})
-    requests = []
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Weekend Crew")
+    item = await card(app, body="Want a quick packing list?")
 
-    async def respond(request):
-        requests.append(json.loads(request.content))
-        message = {"role": "assistant", "content": ask}
-        if len(requests) == 1:
-            message = {"role": "assistant", "content": None, "tool_calls": [guess]}
-        return httpx.Response(200, json={"choices": [{"message": message}]})
-
-    item = await card(app, body="Want a reminder to pack?")
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
-        app.client = chat(http, app)
+    async with scripted(app, call, answer("say the word in a message and i'll do that")) as requests:
         await tap(app, item)
 
-    assert "does not authorize changing reminders" in str(requests)  # the model was told the call did nothing
-
-    assert await app.dispatch.reminders.active() == []
+    assert "tapping this card doesn't allow that" in str(requests[1]["messages"])
+    assert await app.dispatch.reminders.active() == [] and await app.store.list_goals() == []
+    assert await app.proposals.pending() == []
+    assert app.bot.of("send", GROUP) == [] and app.bot.of("document") == []
     assert await outcome(app, item) == noticings.FOLLOW_REPLIED
-    assert said(app) == ["what day and time should i remind you?"]
+
+
+async def test_a_tap_on_a_chat_card_can_still_read(make_app):
+    app = make_app()
+    await app.goals.create("Run a half marathon", category="health")
+    item = await card(app)
+
+    async with scripted(app, uses("goals", action="list"), answer("your half marathon is the one open goal")) as requests:
+        await tap(app, item)
+
+    assert "Run a half marathon" in str(requests[1]["messages"])
+    assert said(app) == ["your half marathon is the one open goal"]
+
+
+async def test_a_message_to_another_chat_only_files_one_approval_card(make_app):
+    app = make_app()
+    await app.store.set_chat_auth_status(GROUP, "approved", title="Weekend Crew")
+    item = await card(app, action="cross_chat", payload={"chat": "Weekend Crew"}, title="RSVP")
+    send = uses("message_chat", chat="Weekend Crew", text="Count us in", reason="rsvp")
+
+    async with scripted(app, send, send, answer("it's waiting for your approval")):
+        await tap(app, item)
+
+    assert len([p for p in await app.proposals.pending() if p["kind"] == "cross_chat"]) == 1
+    assert app.bot.of("send", GROUP) == []
+    assert await outcome(app, item) == noticings.FOLLOW_REPLIED
+
+
+async def test_a_brief_card_writes_its_brief_and_replies(make_app):
+    app = make_app()
+    item = await card(app, action="brief", title="Quieter openers")
+
+    async with scripted(app, uses("write_brief", **BRIEF), answer("sent you the brief")):
+        await tap(app, item)
+
+    assert len(app.bot.of("document")) == 1
+    assert said(app) == ["sent you the brief"]
+    assert await outcome(app, item) == noticings.FOLLOW_REPLIED
+
+
+async def test_a_failure_after_the_write_does_not_invite_doing_it_again(make_app):
+    app = make_app()
+    item = await card(app, action="brief", title="Quieter openers")
+
+    async with scripted(app, uses("write_brief", **BRIEF), SILENT):
+        await tap(app, item)
+
+    assert len(app.bot.of("document")) == 1
+    [notice] = said(app)
+    assert MAY_HAVE in notice and NOTHING_CHANGED not in notice and "still want it" not in notice
+    assert await outcome(app, item) == noticings.FOLLOW_UNSURE
+    assert any("check before redoing" in event for event in await owner_events(app))
+
+
+async def test_a_write_the_tool_refused_leaves_nothing_changed(make_app):
+    app = make_app()
+    item = await card(app, action="brief", title="Quieter openers")
+
+    async with scripted(app, uses("write_brief", title="only a title"), SILENT):
+        await tap(app, item)
+
+    assert app.bot.of("document") == []
+    assert NOTHING_CHANGED in said(app)[0]
+    assert await outcome(app, item) == noticings.FOLLOW_FAILED
+
+
+async def test_a_restart_after_the_write_is_told_as_unsure_and_not_run_again(make_app):
+    app = make_app()
+    item = await card(app, action="brief", title="Quieter openers")
+
+    async def stop():
+        raise asyncio.CancelledError
+
+    async with scripted(app, uses("write_brief", **BRIEF), stop) as requests:
+        await tap(app, item)
+        assert await outcome(app, item) == noticings.FOLLOW_ACTING
+        await app.noticings.recover()
+        await settled(app)
+
+    assert len(requests) == 2 and len(app.bot.of("document")) == 1
+    assert len(said(app)) == 1 and MAY_HAVE in said(app)[0]
+    assert await outcome(app, item) == noticings.FOLLOW_UNSURE
+
+
+async def test_a_card_action_that_broke_part_way_is_unsure(make_app, monkeypatch):
+    app = make_app()
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("after the write")
+
+    monkeypatch.setattr(app.store, "public_id", broken)
+    item = await card(app, action="reminder", payload={"text": "Renew ID card", "when": "2030-04-01T09:00"})
+
+    ok, message, _ = await tap(app, item)
+
+    assert message == noticings.FOLLOW_UNSURE == await outcome(app, item)
+    assert len(said(app)) == 1 and MAY_HAVE in said(app)[0]
+
+
+# ---- the card and its owner, read again after every wait --------------------------------------------------------
+
+
+async def delete(app, item):
+    ok, _ = await app.noticings.delete(item["id"], item["created_at"])
+    assert ok
+
+
+async def test_a_card_deleted_before_its_follow_up_is_not_followed_up(make_app):
+    app = make_app()
+    item = await left_behind(app, noticings.FOLLOW_QUEUED)
+    row = await app.store.get_noticing(item["id"])
+    await delete(app, item)
+
+    await app.noticings._follow_up(row)
+
+    assert app.script.requests == [] and said(app) == []
+
+
+@pytest.mark.parametrize("change", ["deleted", "new owner"])
+@pytest.mark.parametrize("then", [answer("here you go"), uses("write_brief", **BRIEF)], ids=["reply", "write"])
+async def test_nothing_goes_out_for_a_card_that_stopped_standing_while_the_model_wrote(make_app, change, then):
+    app = make_app()
+    item = await card(app, action="brief", title="Quieter openers")
+
+    async def meanwhile():
+        if change == "deleted":
+            await delete(app, item)
+        else:
+            await app.store.kv_set(noticings.TAPPED_BY_KEY.format(item["id"]), "4242")
+        return then
+
+    async with scripted(app, meanwhile, answer("here you go")):
+        await tap(app, item)
+
+    assert said(app) == [] and app.bot.of("document") == []
+    if change == "new owner":
+        assert await outcome(app, item) == noticings.FOLLOW_WITHDRAWN
+
+
+@pytest.mark.parametrize("state", [
+    noticings.CLAIMED, noticings.FOLLOW_QUEUED, noticings.FOLLOW_WORKING, noticings.FOLLOW_ACTING,
+])
+async def test_a_card_another_owner_accepted_is_left_alone_after_a_restart(make_app, state):
+    app = make_app()
+    item = await left_behind(app, state)
+    await app.store.kv_set(noticings.TAPPED_BY_KEY.format(item["id"]), "4242")
+
+    await app.noticings.recover()
+    await settled(app)
+
+    assert app.script.requests == [] and said(app) == []
+    assert not any("Draft packing list" in event for event in await owner_events(app))
+    assert await outcome(app, item) == noticings.FOLLOW_WITHDRAWN
 
 
 async def test_a_clear_reminder_card_is_set_once_and_the_receipt_says_when(make_app):
@@ -226,6 +409,7 @@ async def test_a_set_reminder_stays_set_when_its_goal_link_breaks(make_app, monk
 async def left_behind(app, state, *, action="chat"):
     """A card accepted and left in `state`, as a stopped process leaves it."""
     item = await card(app, action=action)
+    await app.store.kv_set(noticings.TAPPED_BY_KEY.format(item["id"]), str(OWNER))
     await app.store.decide_noticing(item["id"], "accepted", state, app.dispatch.now().isoformat())
     return item
 
@@ -244,10 +428,13 @@ async def test_a_follow_up_that_never_started_runs_once_after_a_restart(make_app
     assert await outcome(app, item) == noticings.FOLLOW_REPLIED
 
 
-@pytest.mark.parametrize(("state", "action"), [
-    (noticings.FOLLOW_WORKING, "chat"), (noticings.CLAIMED, "reminder"), (noticings.CLAIMED, "cross_chat"),
+@pytest.mark.parametrize(("state", "action", "came_to", "words"), [
+    (noticings.FOLLOW_WORKING, "chat", noticings.FOLLOW_STOPPED, NOTHING_CHANGED),
+    (noticings.FOLLOW_ACTING, "brief", noticings.FOLLOW_UNSURE, MAY_HAVE),
+    (noticings.CLAIMED, "reminder", noticings.FOLLOW_UNSURE, MAY_HAVE),
+    (noticings.CLAIMED, "cross_chat", noticings.FOLLOW_UNSURE, MAY_HAVE),
 ])
-async def test_work_that_may_have_started_is_not_repeated_and_is_said_once(make_app, state, action):
+async def test_work_that_had_started_is_not_repeated_and_is_said_once(make_app, state, action, came_to, words):
     app = make_app()
     item = await left_behind(app, state, action=action)
 
@@ -257,8 +444,8 @@ async def test_work_that_may_have_started_is_not_repeated_and_is_said_once(make_
 
     assert app.script.requests == []
     assert await app.dispatch.reminders.active() == []
-    assert await outcome(app, item) == noticings.FOLLOW_INTERRUPTED
-    assert len(said(app)) == 1 and "haven't repeated it" in said(app)[0]
+    assert await outcome(app, item) == came_to
+    assert len(said(app)) == 1 and words in said(app)[0]
 
 
 async def test_an_old_tap_is_not_revived(make_app):
