@@ -4513,7 +4513,9 @@ class Dispatcher:
                 note += f"\n{pac_turn.block}"
         elif pac == "owner" and (carried := await app.active_context.owner_block()):
             note += f"\n{carried}"
-        relay = None if scope == "owner_dm" else await discretion.relay_state(app.store, chat_id, self.now())
+        relay = None if scope == "owner_dm" else await discretion.relay_state(
+            app.store, chat_id, self.now(), newest=(newest.text or "") if newest and scope == "friend_dm" else "",
+        )
         if attempt is not None:
             if scope != "owner_dm":
                 note += f"\n{FACT_INSTRUCTION}"
@@ -4535,15 +4537,15 @@ class Dispatcher:
             if scope == "friend_dm":
                 if waiting := await self.cross_chat.questions.note(chat_id):
                     note += f"\n{waiting}"
-                elif (answers_unread and "tell_owner" in offered and relay and relay.asked and relay.guarded
-                      and not relay.pending and newest is not None and newest.sender_user_id == chat_id
-                      and not newest.forwarded and not newest.is_bot and discretion.holds(newest.text or "")):
-                    # The request and the aside are already in this DM. No names or private words in the hint.
+                elif (answers_unread and "tell_owner" in offered and relay and relay.asked_now and not relay.pending
+                      and newest is not None and newest.sender_user_id == chat_id and not newest.forwarded and not newest.is_bot):
+                    # Never echo the request or any private words into the hint.
                     note += (
-                        "\nThey asked for a note to your owner and kept something else back. Use tell_owner once "
-                        "for just the part they asked to pass on. Leave the aside out of every field, including "
-                        "reason and elsewhere. Say it's queued only if the tool confirms it. Don't promise secrecy."
+                        "\nThey asked for a note to your owner. Use tell_owner once for just the part they asked "
+                        "to pass on. Say it's queued only if the tool confirms it."
                     )
+                    if relay.guarded:
+                        note += " Leave the aside out of every field, including reason and elsewhere. Don't promise secrecy."
             if scope == "owner_dm" and answers_unread:
                 own = [item for item in unread if item.authored]
                 try:

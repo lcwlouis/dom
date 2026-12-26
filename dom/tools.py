@@ -61,6 +61,7 @@ class Taint:
 
     outside: bool = False
     sent_as_asked: set[int] = field(default_factory=set)  # chats a held message went to without a card (dom.asked_send)
+    retry_questions: set[int] = field(default_factory=set)  # a failed question must not turn into an ordinary send
     cancel_card: bool = False  # the owner has this turn's task Cancel buttons (dom.desktop.cancel_intent): one card a turn
 
 
@@ -1697,9 +1698,9 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
         undo=ctx.reply_turn, held=ctx.tainted,
         owner_texts=ctx.owner_texts if ctx.owner_texts_unread and ctx.sender_id == ctx.owner_id else None,
         sent_as_asked=ctx.taint.sent_as_asked, ask=args.get("ask"),
-        reply_by=args.get("reply_by"), times=args.get("times"),
+        reply_by=args.get("reply_by"), times=args.get("times"), retry_questions=ctx.taint.retry_questions,
         # A question is bound to the message asking for it, so no other kind of turn can start one.
-        source_request=await ctx.owner_request_stamp() if args.get("reply_by") or args.get("times") else None,
+        source_request=await ctx.owner_request_stamp() if args.get("reply_by") is not None or args.get("times") else None,
     )
 
 
@@ -1758,11 +1759,11 @@ _DELIVERY_FIELDS = {
 MESSAGE_CHAT = Tool(
     name="message_chat",
     description=(
-        "Draft one message, voice or video note for an approved group or friend's DM. Never target this chat. "
+        "Draft a message, voice or video note for an approved group or friend's DM, never here. "
         "Put local media in your reply. Write as yourself, credit the owner only if requested. In owner DM "
         "privacy-cleared text previews then auto-sends after an undo window unless cancelled. Outside content "
         "read this turn requires approval unless the owner asked to send to that chat. Check the result. "
-        "Never claim sent until confirmed."
+        "Never claim sent until confirmed. A draft hasn't asked anyone."
     ),
     schema={
         "type": "object",
@@ -1772,9 +1773,9 @@ MESSAGE_CHAT = Tool(
             "voice": {"type": "boolean", "description": "Send as a voice note instead of plain text (uses Studio TTS)"},
             "video_note": {"type": "boolean", "description": "Send as a round video note / telebubble (uses Studio video)"},
             "scene": {"type": "string", "maxLength": 200, "description": "Optional scene description when video_note=true"},
-            "ask": {"type": "integer", "description": "When this passes on the owner's answer to an ask, its number"},
-            "reply_by": {"type": "string", "description": "Ask a friend; Yes/No/Maybe taps come back. Deadline YYYY-MM-DD HH:MM"},
-            "times": {"type": "array", "items": {"type": "string"}, "description": "reply_by: extra choices, like 8 pm"},
+            "ask": {"type": "integer", "description": "Answer an existing ask by ID. Omit for new questions"},
+            "reply_by": {"type": "string", "description": "Ask one friend by YYYY-MM-DD HH:MM. Yes/No/Maybe taps come back. Omit ask"},
+            "times": {"type": "array", "items": {"type": "string"}, "description": "reply_by: extra times only, like 8 pm"},
         },
         "required": ["chat", "text", "reason"],
     },

@@ -190,6 +190,21 @@ async def test_only_a_signed_question_brings_an_answer_back(make_app, entry):
     assert "i'll let you know" not in await checked(ctx, saved, "i'll let you know when Sora replies.")
 
 
+@pytest.mark.parametrize("result", [*HELD_ASKS, QUEUED_ASK])
+@pytest.mark.parametrize("line, truthful", [
+    ("Asked Sora, waiting on your tap to send it.", False),
+    ("I've asked Sora if dinner works.", False),
+    ("i just asked her.", False),
+    ("You asked Sora about dinner.", True),
+    ("I haven't asked Sora yet.", True),
+    ("I asked for your approval.", True),
+    ("Once you approve, Sora will get the question.", True),
+])
+async def test_a_drafted_question_does_not_prove_the_friend_has_been_asked(make_app, result, line, truthful):
+    ctx = owner_ctx(make_app(), "ask Sora about dinner")
+    assert (line in await checked(ctx, ledger_of(asked(result)), line)) == truthful
+
+
 @pytest.mark.parametrize("result", HELD_ASKS)
 async def test_a_question_on_its_card_is_said_to_wait_for_approval(make_app, result):
     ctx = owner_ctx(make_app(), "ask Sora about dinner")

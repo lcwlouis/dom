@@ -546,6 +546,7 @@ class CrossChat:
         voice: bool = False, video_note: bool = False, scene: str = "", undo: bool = False, held: bool = False,
         owner_texts: tuple[str, ...] | None = None, sent_as_asked: set[int] | None = None, ask: object = None,
         reply_by: object = None, times: object = None, source_request: RequestStamp | None = None,
+        retry_questions: set[int] | None = None,
     ) -> str:
         """File a message Dom drafted for another chat. It waits for the owner's Approve on a card, unless `undo` (a
         draft made while answering the owner in his DM) and `cross_chat_auto_send` let it go out by itself after the
@@ -566,11 +567,16 @@ class CrossChat:
         if video_note and len(text) > 200:
             raise ValueError("Write a video note script of up to 200 characters.")
         target, title = await self.resolve_chat(chat, partial=True)
-        question = self._question(
-            target, title, text, reply_by, times, source_request, voice or video_note or ask is not None,
-        ) if reply_by or times else None
-        if question is not None:
+        question = None
+        if reply_by is not None or times:
+            if retry_questions is not None:
+                retry_questions.add(target)
+            question = self._question(
+                target, title, text, reply_by, times, source_request, voice or video_note or ask is not None,
+            )
             text = await self._question_text(question)
+        elif retry_questions and target in retry_questions:
+            raise ValueError("Keep reply_by when fixing that question. A plain message would lose the answer buttons.")
         mind_id = await self._answer_for(ask, target) if ask is not None else None
         config = self.app.config
         asked = None
@@ -608,9 +614,11 @@ class CrossChat:
             receipt = HELD_RESULT if held else "Waiting for the owner's OK on a card; it goes out once approved."
         if question is None:
             return receipt
+        if retry_questions is not None:
+            retry_questions.discard(target)
         closes = questions.when(datetime.fromisoformat(question["closes_at"]), self.dispatch.presence.tz)
         return FiledQuestion(
-            f"{receipt} Once delivered, their chosen answer comes back automatically. If nobody answers, he gets "
+            f"{receipt} They haven't been asked yet. Once delivered, their chosen answer comes back. If nobody answers, he gets "
             f"one note after {closes}. Nothing else they write is passed on."
         )
 
@@ -628,7 +636,7 @@ class CrossChat:
         if target < 0:
             raise ValueError("A question with answer buttons goes to one friend's DM, never a group.")
         if other:
-            raise ValueError("A question is a plain text message: no voice, video note or ask.")
+            raise ValueError("Keep reply_by. Omit ask, voice and video_note. Only use ask to answer an existing request.")
         closes, choices = questions.spec(reply_by, times, self.dispatch.presence.tz, self.now())
         return {
             "friend": title, "question": text, "choices": choices, "closes_at": closes.isoformat(),

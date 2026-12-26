@@ -822,6 +822,11 @@ _SENT = re.compile(
     r"|\b(?:sent|delivered)(?=\W*$)",
     re.I,
 )
+# "Asked Sora if dinner works" asserts delivery. The "if" introduces the question, not a condition on sending.
+_ASKED_OTHER = re.compile(
+    r"(?:^\W*(?:(?:ok(?:ay)?|yep|sure|done)\b\W*)*|\bi(?:'ve| have)?\s+)(?:(?:just|already|also|now)\s+)?"
+    r"asked\s+@?([\w-]+)\b", re.I,
+)
 # The same for a held desktop task: nothing is queued or running.
 _TASK_BEGUN = re.compile(
     r"(?:^\W*(?:(?:ok(?:ay)?|yep|yup|yeah|ya|sure|alright|cool|done)\b\W*)*(?:i(?:'ve| have|'m| am)?\s+)?(?:(?:just|already|now)\s+)?"
@@ -1628,6 +1633,12 @@ def _chat_claim(clean: str, ledger: TurnLedger) -> bool | None:
     messages = [item for item in ledger.entries if item.tool == "message_chat"]
     if not messages:
         return None
+    for match in _said(_ASKED_OTHER, clean):
+        who = match[1].casefold()
+        if who in {"him", "her", "them"} or any(
+            who in str(item.facts.get("to", "")).casefold().lstrip("@").split() for item in messages
+        ):
+            return False
     if _claims_held(_SENT, clean):
         if ledger.match("gmail", "send") and re.fullmatch(r"(?:i )?sent (?:the |your )?email[.! ]*", clean, re.I):
             return True

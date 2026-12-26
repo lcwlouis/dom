@@ -311,6 +311,9 @@ async def test_secrecy_from_the_owner_is_never_promised(make_app):
 
 @pytest.mark.parametrize("text, hint", [
     (MIXED, True),
+    ("tell Rowan yes for 7", True),
+    ("7 is too early. tell Rowan I could do 8 pm instead", True),
+    ("tell Kai yes for 7", False),
     ("tell Kai yes for 7. keep the interview between us", False),
     ("yes, but keep it between us", False),
     ("please don't tell Rowan about the interview", False),

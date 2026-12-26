@@ -168,6 +168,7 @@ class Relay:
     told: bool  # a note or ping from this chat reached the owner lately
     pending: bool  # one is queued or reached him
     him: str  # a regex for who "him" may be: a pronoun or the owner's names
+    asked_now: bool = False  # the newest message itself asks for the note
 
 
 def _stems(words: Iterable[str]) -> frozenset[str]:
@@ -599,11 +600,13 @@ async def screened(store: Store, chat_id: int, line: str, now: datetime) -> str:
     return "" if held.recent or held.current or held.leaks(line) else line
 
 
-async def relay_state(store: Store, chat_id: int, now: datetime) -> Relay:
+async def relay_state(store: Store, chat_id: int, now: datetime, *, newest: str = "") -> Relay:
     held = await for_chat(store, chat_id, now)
     told, pending = await store.owner_heard_from(chat_id, now - BACKED)
-    names = [re.escape(name) for name in await _owner_names(store)]
-    return Relay(bool(held.share), held.any, told, pending, "(?:" + "|".join(["him", "her", "them", *names]) + ")")
+    names = await _owner_names(store)
+    him = "(?:" + "|".join(["him", "her", "them", *map(re.escape, names)]) + ")"
+    asked_now = bool(newest and held.share and read([(chat_id, "", newest)], names).share)
+    return Relay(bool(held.share), held.any, told, pending, him, asked_now)
 
 
 def _relay_claims(him: str) -> tuple[re.Pattern[str], re.Pattern[str]]:

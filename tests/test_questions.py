@@ -378,6 +378,33 @@ async def test_forgetting_the_chat_drops_the_wait_and_any_report(make_app):
     assert app.store._conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("retry", ["Sora", str(FRIEND)])
+async def test_repair_cannot_turn_a_question_into_an_untracked_message(make_app, retry):
+    app = await ready(make_app)
+    args = {"chat": "Sora", "text": QUESTION, "reason": "Asked"}
+    # The first draft confuses asking with answering. The second drops the deadline, even changing the chat to its ID.
+    model = Model(
+        reply(tool_calls=[call("message_chat", dict(args, reply_by=BY, ask=1), "bad")]),
+        reply(tool_calls=[call("message_chat", dict(args, chat=retry), "plain")]),
+        reply(tool_calls=[call("message_chat", dict(args, reply_by=BY), "fixed")]),
+        reply(said("Waiting for your OK.")),
+    )
+    use(app, model)
+    await handle_message(app, owner_message(app, next(ASKING), f"Ask Sora: {QUESTION} I need to know by 3 pm."))
+    await drain_dispatch(app.dispatch)
+    failed, dropped, fixed = [m["content"] for m in model.requests[-1]["messages"] if m["role"] == "tool"]
+    assert dropped.startswith("error:") and "reply_by" in dropped
+    assert "reply_by" in failed and "ask" in failed
+    assert not fixed.startswith("error:")
+    await process_ready(app)
+    [card] = cards(app)
+    assert "Yes, No, Maybe" in card and "Thu 1 Jan, 15:00" in card
+    await approve_card(app)
+    [question] = await app.store.live_questions()
+    [sent] = app.bot.of("send", FRIEND)
+    assert sent[3]["reply_markup"] and question["chat_id"] == FRIEND
+
+
 async def test_refused_shapes(make_app):
     app = await ready(make_app)
     await approve_chat(app, GROUP, "Book club")
