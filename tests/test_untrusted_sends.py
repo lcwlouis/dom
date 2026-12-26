@@ -510,6 +510,7 @@ async def test_a_cut_claim_leaves_the_rest_and_says_it_is_waiting(make_app):
 @pytest.mark.parametrize("honest", [
     "it's waiting on your ok.", "not sent yet.", "once you approve, it gets sent.", "i haven't sent anything.",
     "draft ready for approval.", "the draft hasn't been sent.", "draft will be sent once you confirm.",
+    "I haven't pinged them yet.", "Once you approve, it gets sent asking if lunch works.",
     "want me to send it?", "the card needs your approval.", "it'll be sent after you tap approve.", "nothing sent till you ok it.",
 ])
 async def test_honest_wording_about_a_held_message_stands(make_app, honest):

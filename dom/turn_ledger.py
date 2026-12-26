@@ -831,7 +831,7 @@ _CARD_SENT = re.compile(
     _SENDER + r"(?:sent|posted|delivered)\s+(?:you|u|ya)\s+(?:an?|the|your)\s+(?:approval\s+)?card\b", re.I,
 )
 _SENT = re.compile(
-    _SENDER + r"(?:sent|messaged|texted|relayed|forwarded|posted|told|passed\s+(?:it|that|this|the\s+message)\s+(?:on|along))\b"
+    _SENDER + r"(?:sent|messaged|texted|pinged|relayed|forwarded|posted|told|passed\s+(?:it|that|this|the\s+message)\s+(?:on|along))\b"
     r"(?!\s+(?:you|u|ya)\b)"
     r"|\b(?:it|that|this|message|msg|draft)(?:'s|\s+is|\s+has\s+been|\s+was|'s\s+been)?\s+(?:(?:now|already|just)\s+)?"
     r"(?:sent|delivered|posted|forwarded|gone\s+(?:out|through|off))\b"
@@ -878,6 +878,9 @@ def _claims_held(pattern: re.Pattern, text: str) -> bool:
         before = text[:match.start()]
         clause = _CLAUSE.split(before)[-1]
         rest = _SENT_CLAUSE_END.split(text[match.end():])[0]
+        if pattern is _SENT:
+            # In "sent a note asking if she can come", "if" belongs to the note, not the send.
+            rest = re.split(r"\b(?:asking|saying|checking|to (?:ask|see|check))\b", rest, maxsplit=1, flags=re.I)[0]
         if not (_NEGATED.search(clause) or _REPORTED.search(clause) or _USER_ACTION.search(clause + match.group())
                 or _NOT_SENT_YET.search(before + match.group() + rest)):
             return True

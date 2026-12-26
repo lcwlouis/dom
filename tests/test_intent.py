@@ -454,6 +454,27 @@ def test_only_a_single_shared_tracker_closes_the_build_tools(words, single):
 
 
 @pytest.mark.parametrize("words, single", [
+    ("Tell the group I'm running 10 minutes late", True),
+    ("Please text Juniper: I'm on my way.", True),
+    ("Let the club know we're here.", True),
+    ("Ask Sora if she can arrive by 3pm today.", True),
+    ("Send a note to the team about tomorrow.", True),
+    ("Tell Sora and Juniper I'm on my way", False),
+    ("Tell @Sora @Milo the time", False),
+    ("Message both groups separately.", False),
+    ("Tell Sora twice", False),
+    ("Ask Milo on Saturday. Tell him the time too.", False),
+    ("Tell Sora: I'm late. Remind me to call her at 4", False),
+    ("Text Juniper plus the hikers", False),
+    ("Send two notes to the team", False),
+    ("Tell me when to message the club", False),
+    ("She said to tell Sora the time", False),
+])
+def test_only_a_standalone_message_retires_the_chat_tool(words, single):
+    assert intent.single_chat_message(words) is single
+
+
+@pytest.mark.parametrize("words, single", [
     ("Plan the entire weekend with me", True),
     ("Could you plan the whole trip with me this afternoon: route, food and costs?", True),
     ("Plan the whole break with me and book the tickets", False),

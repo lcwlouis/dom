@@ -13,13 +13,67 @@ from test_cross_chat import approve_chat, process_ready
 from test_cross_chat_undo import DELAY, client, only_item  # noqa: F401 (fixture)
 from test_untrusted_sends import owner_app, owner_said
 from test_usage import deliver
-from tghelpers import GROUP, OWNER, tg
+from tghelpers import FRIEND, GROUP, OWNER, tg
 
 SEND = {"chat": "Hikers", "text": "running 10 min behind", "reason": "asked me to tell them"}
 
 
+@pytest.mark.parametrize("same_batch", [True, False])
+@pytest.mark.parametrize("auto", [True, False])
+async def test_one_request_cannot_send_a_rewording_as_well(make_app, client, same_batch, auto):
+    first = call("message_chat", SEND, "first")
+    again = call("message_chat", dict(SEND, text="ten minutes late", reason="late bus"), "again")
+    batches = [[first, again]] if same_batch else [[first], [call("remind", {"action": "list"}, "read")], [again]]
+    app, script = await owner_app(make_app, client, *(reply(tool_calls=batch) for batch in batches), reply(said("Drafted.")))
+    await approve_chat(app, GROUP, "Hikers")
+    app.config = app.config.model_copy(update={"cross_chat_auto_send": auto})
+    await deliver(app, tg(OWNER, OWNER, text="tell the hikers I'm 10 min late", msg_id=1))
+    row = await only_item(app)
+    assert row["text"] == SEND["text"] and row["target_chat_id"] == GROUP
+    assert row["status"] == ("queued" if auto else "awaiting_approval")
+    assert len(await app.proposals.pending()) == (0 if auto else 1)
+    assert not app.bot.of("send", GROUP)
+    for request in script.requests[1:]:
+        offered = {tool["function"]["name"] for tool in request.get("tools", [])}
+        assert "message_chat" not in offered
+    if not same_batch:
+        assert "remind" in {t["function"]["name"] for t in script.requests[1]["tools"]}
+    if auto:
+        await process_ready(app)
+        app.dispatch.now.advance(seconds=DELAY)
+        await process_ready(app)
+        assert [msg[2] for msg in app.bot.of("send", GROUP)] == [SEND["text"]]
+
+
+@pytest.mark.parametrize(("ask", "first_chat"), [
+    ("Tell the hikers I'm late and tell Sora I'm late too.", "Hikers"),
+    ("Tell the hikers and Sora I'm running late.", "Hikers"),
+    ("Send two messages to the hikers, first the delay, then the reason.", "Hikers"),
+    ("Please tell the hikers I'm late.", "Unknown chat"),
+])
+async def test_multiple_messages_and_corrected_recipients_can_still_be_filed(make_app, client, ask, first_chat):
+    retry = first_chat == "Unknown chat"
+    second = "Hikers" if retry or "two messages" in ask else "Sora"
+    app, script = await owner_app(
+        make_app, client, reply(tool_calls=[call("message_chat", dict(SEND, chat=first_chat))]),
+        reply(tool_calls=[call("message_chat", dict(SEND, chat=second, text="Missed the bus."), "next")]),
+        reply(said("Waiting for approval.")),
+    )
+    await approve_chat(app, GROUP, "Hikers")
+    await approve_chat(app, FRIEND, "Sora")
+    app.config = app.config.model_copy(update={"cross_chat_auto_send": False})
+    await deliver(app, tg(OWNER, OWNER, text=ask, msg_id=1))
+    assert "message_chat" in {t["function"]["name"] for t in script.requests[1]["tools"]}
+    rows = await app.store.cross_chat_items()
+    assert len(rows) == len(await app.proposals.pending()) == (1 if retry else 2)
+    assert {r["target_chat_id"] for r in rows} == ({GROUP, FRIEND} if second == "Sora" else {GROUP})
+    assert any(r["text"] == "Missed the bus." for r in rows)
+
+
 @pytest.mark.parametrize(("ask", "claim"), [
     ("tell the hikers i'm running late", "Sent a note to the hikers saying you’re 10 min behind, just needs your tap first"),
+    ("ask the hikers if 3 pm works", "Just pinged the hikers, waiting on your OK for the message to go through."),
+    ("ask the hikers if 3 pm works", "Sent the hikers a note asking if 3pm works, just tap OK on the card."),
     ("let the hikers know", "sent it to the hikers for your OK first"),
     ("send a message to the hikers", "sent it to the hikers."),
 ])

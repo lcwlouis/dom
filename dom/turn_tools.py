@@ -10,7 +10,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from dom import contextual
-from dom.intent import single_plan, single_shared_tracker
+from dom.intent import single_chat_message, single_plan, single_shared_tracker
 from dom.tools import (
     DESKTOP_TASK_CONTROL, JOBS_TOOL, MESSAGE_CHAT, REMIND_TOOL, Tool, TurnCtx, question_for_turn,
     reminder_create_schema, single_reminder_subject,
@@ -55,7 +55,7 @@ class TurnTools:
     def __init__(self, tools: list[Tool], ctx: TurnCtx):
         self.ctx = ctx
         self.offered: dict[str, Tool] = {t.name: t for t in tools if ctx.scope in t.scopes}
-        self.single_question = False
+        self.single_message = False
         self.single_plan = ("task_mode" in self.offered and ctx.answers_owner_request() and len(ctx.owner_texts or ()) == 1
                             and not ctx.contextual and not ctx.date_only and single_plan(ctx.owner_texts[0]))
         self.single_reminder = self.offered.get("remind") is REMIND_TOOL and single_reminder_subject(ctx) is not None
@@ -84,11 +84,13 @@ class TurnTools:
         if chat and chat.handler is MESSAGE_CHAT.handler:
             question = await question_for_turn(chat, self.ctx)
             self.offered["message_chat"] = question
-            self.single_question = question is not chat
+            standalone = len(self.ctx.owner_texts or ()) == 1 and not self.ctx.contextual and not self.ctx.date_only
+            self.single_message = question is not chat or (
+                standalone and self.ctx.answers_owner_request() and single_chat_message(self.ctx.owner_texts[0])
+            )
             # A tracked question already has an answer or timeout. A deadline on that
             # question alone asks for no extra reminder, job or message to the owner.
-            if (self.single_question and len(self.ctx.owner_texts or ()) == 1
-                    and not self.ctx.contextual and not self.ctx.date_only):
+            if question is not chat and standalone:
                 self.retain({"message_chat", "search"})
         if self.offered.get("jobs") is JOBS_TOOL:
             await self.ctx.job_selection.select(self.ctx)
@@ -135,7 +137,7 @@ class TurnTools:
         """A reworded request in this batch or a later one cannot repeat a single accepted action."""
         if self.single_plan and ledger.match("task_mode", "start"):
             return {"task_mode"}
-        if self.single_question and ledger.question_filed():
+        if self.single_message and ledger.filed_messages():
             return {"message_chat"}
         # A tracker can be queued or waiting for approval. Its name may change between calls.
         if self.single_tracker and any(

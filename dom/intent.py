@@ -275,6 +275,25 @@ _OTHER_ACTION = re.compile(
 )
 
 
+_CHAT_REQUEST = re.compile(
+    _DIRECT + r"(?:tell|ask|message|text|ping|notify|let(?= .+\bknow\b)|send (?:a|one|the) (?:message|note|text) to)"
+    r"\s+(?!me\b)", re.I,
+)
+
+
+def single_chat_message(words: str) -> bool:
+    """Limit only a direct, standalone message. Lists of people and separate instructions keep the tool."""
+    request = words.strip().rstrip(".?!")
+    lead = _CHAT_REQUEST.match(request)
+    if not lead or request.count("@") > 1 or re.search(r"[,.;?!\n&+/]", request):
+        return False
+    rest = request[lead.end():]
+    return bool(rest and not _OTHER_ACTION.search(rest) and not re.search(
+        r"\b(?:and|or|as well as|along with|too|each|every|everyone|all|separately|individually|twice|again|"
+        r"messages|notes|texts|times|groups|people|multiple)\b", rest, re.I,
+    ))
+
+
 def single_plan(words: str) -> bool:
     """Planning together with an optional time and topic list, without a second instruction."""
     lead = _PLAN_TOGETHER.match(words)
