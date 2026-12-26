@@ -797,7 +797,7 @@ async def test_lets_do_it_with_an_unknown_chat_falls_back_instead_of_sticking(ma
         "source_kind": "owner_dm", "source_chat_id": str(OWNER), "source_msg_id": 1, "source_label": "Your DM",
     }], now.isoformat())
     ok, outcome, row = await app.noticings.decide(item["id"], True, settle_telegram=False)
-    assert ok and outcome == "Following up in your DM." and row["status"] == "accepted"
+    assert ok and outcome == noticings.FOLLOW_QUEUED and row["status"] == "accepted"
 
 
 async def test_for_you_counts_and_opens_every_waiting_card(make_app, browser):

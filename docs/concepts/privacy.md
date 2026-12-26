@@ -924,7 +924,10 @@ beyond the models listed above.
   with no verbatim group text, handles or raw R13 tags. Tapping **Let's do it**
   acts through existing tools, reminders or Own work, and always routes
   anything targeting another chat through an approval card; **Not now**
-  dismisses the item and feeds Dom's preference history for future nights.
+  dismisses the item and feeds Dom's preference history for future nights. The
+  tap covers what that card describes, once. It doesn't let the follow-up in
+  your DM set or change a reminder of its own choosing: a reminder is set only
+  from the text and time on the card, or from your own answer.
 
 ## Outside content
 

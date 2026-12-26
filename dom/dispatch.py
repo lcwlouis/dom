@@ -4163,6 +4163,7 @@ class Dispatcher:
         *, extra_note: str = "", attempt: TurnAttempt | None = None, skill: str | None = None,
         tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None, opener: bool = False,
         allow_media: bool = True, second_look: bool = False, may_speak_here: Callable[[], bool] | None = None,
+        keep_promises: bool = False,
     ) -> Actions:
         """`second_look` is the deep look after a quick answer (dom.think_more): a model that gives no usable answer
         raises NoFinalAnswer, with no owner event and no stand-in line, since the quick answer already went out.
@@ -4173,7 +4174,8 @@ class Dispatcher:
         withholds studio media for this turn (for example, any opener while `studio.proactive` is off). `may_speak_here`,
         read at each tool call, says whether a tool may put something in the chat itself (`Tool.speaks_here`): an
         opener in a group or a friend's DM only while its level is still Allow (K2), not when it waits for the owner's
-        approval or was switched off meanwhile."""
+        approval or was switched off meanwhile. `keep_promises` (a turn for a tap the owner made, with no message to
+        answer) puts back an "i'll do it" with no tool behind it, as on a reply."""
         app = self.app
         prompt_started = monotonic()
         now = self.now().astimezone(self.presence.tz)
@@ -4558,7 +4560,8 @@ class Dispatcher:
             )
         # What every attempt at this turn is held to, on whichever model it runs.
         asked = dict(
-            rescue=rescue, media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool, style=style,
+            rescue=rescue, media_offered=offered_fields, keep_word=keep_word or keep_promises,
+            required_tool=required_tool, style=style,
             media_nudge=bool(media.nudge), media_requested=media_requested, media_asked=media_asked, intent=turn_intent,
             stickers=stickers,
         )

@@ -76,6 +76,8 @@ FULL = [  # (case, words of the module's own note in the request, the caller on 
      False),
     ("composed.noticing-act", ['tapped "Let\'s do it" on something you noticed'],
      ("dom/noticings.py", "Noticings._act_in_chat"), False),
+    ("composed.noticing-missing-detail", ["ask for just that and never guess it"],
+     ("dom/noticings.py", "Noticings._act_in_chat"), False),
 ]
 
 

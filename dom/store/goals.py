@@ -545,6 +545,26 @@ class GoalsMixin:
             (outcome, noticing_id),
         )
 
+    async def move_noticing_outcome(self, noticing_id: int, was: str, to: str) -> bool:
+        """Move an accepted noticing from one outcome to the next, only if it is still at `was`: one caller wins."""
+        def update() -> bool:
+            with self._tx() as conn:
+                cur = conn.execute(
+                    "UPDATE noticings SET outcome = ? WHERE id = ? AND status = 'accepted' AND outcome = ?",
+                    (to, noticing_id, was),
+                )
+                return cur.rowcount == 1
+
+        return await self._run(update)
+
+    async def noticings_left_at(self, outcomes: tuple[str, ...]) -> list[dict[str, Any]]:
+        """The accepted noticings whose outcome is one of `outcomes`, oldest first. A plugin build keeps its own."""
+        return await self._run(lambda: [dict(row) for row in self._conn.execute(
+            "SELECT * FROM noticings WHERE status = 'accepted' AND kind != 'plugin' "
+            f"AND outcome IN ({', '.join('?' * len(outcomes))}) ORDER BY id",
+            outcomes,
+        )])
+
     # ---- plugin pitches (plugins-as-builds spec §6): noticings of kind 'plugin' -------------------------------------
 
     async def owner_dm_evidence(self, start: datetime, end: datetime, limit: int) -> list[dict[str, Any]]:

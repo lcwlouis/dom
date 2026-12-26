@@ -310,7 +310,7 @@ def render() -> str:
         "\"let me check\", \"on it\") on a turn that called no tool can use the turn's put-back, with the tools still on "
         "offer, to call the tool or reword. The Turn log shows `Action promise put "
         "back`. An offer that waits for you (\"say the word and i'll add it\") or for something else to finish (\"the moment "
-        "it's done, i'll add it\") is not a promise to act now and is not put back. Openers, noticings, tool-free turns and "
+        "it's done, i'll add it\") is not a promise to act now and is not put back. Openers, tool-free turns and "
         "the bot exit are not checked.",
         "## Presence",
         "Awake is per chat. Each chat has its own state (online, offline or asleep) and its own session: Dom woken in a "

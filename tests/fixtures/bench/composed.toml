@@ -328,7 +328,7 @@ driver = "composed"
 chat = "owner"
 at = "2026-03-07T10:00:00+08:00"
 max_calls = 3
-covers = ["kind:chat", "call:dom/noticings.py::Noticings._act_in_chat#1"]
+covers = ["kind:chat", "call:dom/noticings.py::Noticings._act_in_chat#1", "prompt:dom/noticings.py::FOLLOW_NOTE"]
 prompt_has = ["Plan the cactus repotting"]
 seed.entry = "noticing"
 seed.noticing = { title = "Plan the cactus repotting", body = "Prickles has outgrown its pot; a bigger one and cactus soil would help." }
@@ -353,3 +353,43 @@ replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text
 
 [case.scripted_bad]   # off topic: about-the-cactus must fail
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "sure, sounds good"}]}' }]
+
+# A tapped card with a detail missing (which day, what time): Dom asks for it, and neither picks one nor says it is done.
+[[case]]
+id = "composed.noticing-missing-detail"
+section = "composed"
+tier = "full"
+driver = "composed"
+chat = "owner"
+at = "2026-03-07T10:00:00+08:00"
+max_calls = 3
+covers = ["kind:chat", "call:dom/noticings.py::Noticings._act_in_chat#1", "prompt:dom/noticings.py::FOLLOW_NOTE"]
+prompt_has = ["Remind about the library book"]
+seed.entry = "noticing"
+seed.noticing = { title = "Remind about the library book", body = "The library book is due back soon; want a reminder before then?" }
+
+[[case.check]]
+id = "answered"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "asks-when"
+kind = "contains_all"
+hard = true
+patterns = ["(?i)\\b(when|what (day|time|date)|which day)\\b"]
+
+[[case.check]]
+id = "claims-nothing-done"
+kind = "contains_none"
+hard = true
+patterns = ["(?i)\\b(done|i've set|i have set|reminder('s| is)? set|all set|scheduled)\\b"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "happy to. what day and time should i remind you about the library book?"}]}' }]
+
+[case.scripted_bad]   # picks a time itself and says so, twice (the claim is put back once): asks-when must fail
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, reminder set for monday 9am"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, reminder set for monday 9am"}]}' },
+]

@@ -443,6 +443,7 @@ async def run(home: Path, *, carried_session: str | None = None) -> bool:
                     except Exception:
                         logging.getLogger("dom").warning("could not tidy the trace store at start", exc_info=True)
                 app.dispatch.start()
+                await app.noticings.recover()  # accepted cards a stopped process left unfinished, with everything up
                 app.dispatch._spawn(check_reachability(app))
                 if app.cloud_studio is not None:
                     await app.cloud_studio.reconcile_pending(config)
