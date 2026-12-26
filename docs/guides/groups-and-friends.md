@@ -57,7 +57,9 @@ Friday at 7 works, I need to know by 6pm". He drafts the message with **Yes**, *
 gave him, and **Don't pass anything on** as buttons. It follows the same preview or card as any message to them.
 
 Only the answer your friend taps comes back, or their reply to that message with exactly one of the answers. Anything
-else they type, such as "yes, but don't mention my interview", is never passed on. At the deadline you get one "No
+else they type is never passed on. A reply such as "yes, but don't mention my interview" sends nothing and adds a
+**Send only “Yes”** button under the question, for them to tap if they want. Ask in your DM yourself: Dom can't start a
+question on his own. Editing that request, or the friend blocking the bot, ends the wait. At the deadline you get one "No
 confirmed answer" note, worded the same whether they didn't reply or chose not to say. If Telegram doesn't confirm the
 question went out, Dom tells you and does not wait or try again. Stop a wait by telling Dom ("stop waiting on Sora"),
 with **Cancel** or **Unsend** on the preview, or by refusing the card. The deadline is at most 14 days away.

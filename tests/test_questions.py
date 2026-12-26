@@ -1,34 +1,51 @@
 """The owner asks one friend and gets one bounded answer back (dom.questions): the whole path through the tool, the card,
 the delivery worker, the friend's tap or exact reply, and the report, with the ways it must refuse."""
 
+import itertools
 import json
 from datetime import timedelta
 
 import pytest
+from aiogram.types import MessageEntity, TextQuote, User
 
 from dom import pings
 from dom.telegram.convert import to_incoming
-from dom.telegram.handlers import handle_callback, handle_message
+from dom.telegram.handlers import handle_callback, handle_edited_message, handle_message
+from test_agent import call, reply, said
 from test_cross_chat import approve_chat, call_tool, process_ready
 from test_owner_controls import callback
+from test_turn_delivery import owner_message
+from test_turn_effects import Model, restart, use
+from test_usage import online
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, ref, rev, tg
 
 OTHER = 333
 QUESTION = "Dinner on Friday at 7 pm?"
 BY = "2026-01-01 15:00"  # the test clock starts at 12:00 UTC on 1 Jan
-
+ASKING = itertools.count(200)  # the owner's message ids
 
 async def ready(make_app):
     app = make_app()
     await approve_chat(app, FRIEND, "Sora")
     await approve_chat(app, OTHER, "Kai")
-    await app.store.resolve_person(OWNER, None, "Rowan")
+    await online(app, OWNER)
     return app
 
 
 async def ask(app, chat="Sora", text=QUESTION, reply_by=BY, **args):
-    return await call_tool(app, "owner_dm", OWNER, "message_chat", chat=chat, text=text, reason="He asked",
-                           reply_by=reply_by, **args)
+    """The owner asks in their DM and Dom calls the tool in the turn answering that message: the tool's result."""
+    model = Model(
+        reply(tool_calls=[call("message_chat", {"chat": chat, "text": text, "reason": "Asked", "reply_by": reply_by, **args})]),
+        reply(said("Okay.")),
+    )
+    use(app, model)
+    await handle_message(app, owner_message(app, next(ASKING), f"Ask {chat}: {text}"))
+    await drain_dispatch(app.dispatch)
+    return [message["content"] for message in model.requests[-1]["messages"] if message["role"] == "tool"][-1]
+
+
+def cards(app):
+    return [call[2] for call in app.bot.of("send", OWNER) if "Expires in" in call[2]]
 
 
 async def approve_card(app):
@@ -63,10 +80,16 @@ async def reports(app):
     return [call[2] for call in app.bot.of("send", OWNER) if "Your question" in call[2]]
 
 
-async def friend_says(app, question, text, *, reply=True, msg_id=70, sender=FRIEND):
-    quoted = tg(chat_id=FRIEND, sender=999, msg_id=question["message_id"], text="q") if reply else None
-    await handle_message(app, tg(chat_id=FRIEND, sender=sender, text=text, msg_id=msg_id, reply_to=quoted))
+async def friend_says(app, question, text, *, linked=True, msg_id=70, **update):
+    asked = tg(chat_id=FRIEND, sender=999, msg_id=question["message_id"], text="q") if linked else None
+    message = tg(chat_id=FRIEND, sender=FRIEND, text=text, msg_id=msg_id, reply_to=asked)
+    await handle_message(app, message.model_copy(update=update) if update else message)
     await drain_dispatch(app.dispatch)
+
+
+def shown(app):
+    """The button labels last drawn on the friend's message."""
+    return [[button.text for button in row] for row in app.bot.of("markup", FRIEND)[-1][3].inline_keyboard]
 
 
 async def state(app, question):
@@ -77,14 +100,15 @@ async def test_ask_approve_tap_returns_only_the_choice_once(make_app):
     app = await ready(make_app)
     await ask(app, times=["8 pm"])
     await process_ready(app)
-    [card] = app.bot.of("send", OWNER)
-    assert QUESTION in card[2] and "Yes, No, Maybe, 8 pm" in card[2] and "Thu 1 Jan, 15:00" in card[2]
+    [card] = cards(app)
+    assert QUESTION in card and "Yes, No, Maybe, 8 pm" in card and "Thu 1 Jan, 15:00" in card
     assert not app.bot.of("send", FRIEND)
     assert await app.store.question_pending(FRIEND, app.dispatch.now()) is False  # not sent yet
     await approve_card(app)
     [question] = await app.store.live_questions()
     [sent] = app.bot.of("send", FRIEND)
-    assert sent[2].startswith(QUESTION) and "goes back to Rowan" in sent[2]
+    [owner, *_] = await app.store.person_labels(OWNER, preferred=False)
+    assert sent[2].startswith(QUESTION) and f"goes back to {owner}." in sent[2]
     assert [[b.text for b in row] for row in sent[3]["reply_markup"].inline_keyboard] == [
         ["Yes", "No", "Maybe"], ["8 pm"], ["Don't pass anything on"],
     ]
@@ -158,8 +182,7 @@ async def test_no_reply_is_reported_once_at_the_deadline(make_app):
     app.dispatch.now.advance(hours=3, minutes=1)
     assert await reports(app) == [f"No confirmed answer from Sora.\nYour question: {QUESTION}"]
     assert (await state(app, question))["state"] == "expired"
-    [closed] = [call for call in app.bot.of("markup", FRIEND)]
-    assert closed[3].inline_keyboard[0][0].text == "Closed"
+    assert shown(app) == [["Closed"]]
 
 
 @pytest.mark.parametrize("text,answered", [
@@ -180,7 +203,7 @@ async def test_only_an_exact_reply_to_the_question_counts_as_a_tap(make_app, tex
 async def test_an_unlinked_answer_is_never_guessed_and_the_friend_turn_cannot_tell_the_owner(make_app):
     app = await ready(make_app)
     question, _ = await delivered(app)
-    await friend_says(app, question, "yes", reply=False)
+    await friend_says(app, question, "yes", linked=False)
     assert (await state(app, question))["answer"] is None and await reports(app) == []
 
     told = await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="Sora says yes, has an interview", reason="x")
@@ -202,10 +225,10 @@ async def test_arrival_pings_carry_nothing_while_a_question_waits(make_app, monk
         for_owner_confidence = 0.99
         owner_call = confident_owner_call = "asking"
 
-    msg = to_incoming(tg(chat_id=FRIEND, sender=FRIEND, text="yes tell Rowan", msg_id=80))
+    msg = to_incoming(tg(chat_id=FRIEND, sender=FRIEND, text="yes tell them", msg_id=80))
     await app.dispatch.cross_chat.noticed(msg, Verdict())
     assert not [row for row in await app.store.cross_chat_items() if row["kind"] == "alert"]
-    other = to_incoming(tg(chat_id=OTHER, sender=OTHER, text="need Rowan", msg_id=81))
+    other = to_incoming(tg(chat_id=OTHER, sender=OTHER, text="need the owner", msg_id=81))
     await app.dispatch.cross_chat.noticed(other, Verdict())  # the control: a friend with no question still pings
     assert [row["source_chat_id"] for row in await app.store.cross_chat_items() if row["kind"] == "alert"] == [OTHER]
 
@@ -226,8 +249,6 @@ async def test_arrival_pings_carry_nothing_while_a_question_waits(make_app, monk
 
 @pytest.mark.parametrize("cut", ["sending", "sent", "answered"])
 async def test_restart_keeps_the_wait_and_never_repeats_a_send_or_report(make_app, cut):
-    from test_turn_effects import Model, restart
-
     app = await ready(make_app)
     if cut == "sending":  # killed after Telegram may have taken it, before Dom saw it confirmed
         await ask(app)
@@ -378,3 +399,248 @@ async def test_an_open_question_report_is_not_lost_to_the_note_limits(make_app):
             (OTHER, OWNER, app.dispatch.now().isoformat(), app.dispatch.now().isoformat())))
     await press(app, question, 0)
     assert await reports(app) == [f"Sora answered: Yes\nYour question: {QUESTION}"]
+
+
+# --- the question stays bound to who asked it, in which message, of whom ---
+
+async def source_change(app, how):
+    """What happens to the message the owner asked in, as Telegram or a forget would do it."""
+    [source] = [m for m in await app.store.get_recent_chat_window(OWNER, 30) if m.text.startswith("Ask Sora")]
+    if how == "edited":
+        message = owner_message(app, source.msg_id, "Actually never mind that")
+        await handle_edited_message(app, message)
+    elif how == "removed":
+        await app.store.record_message_delete(str(OWNER), [source.msg_id])
+    else:  # the same id holds another message now, as after a change of bot
+        await app.store.pac_tx(lambda conn: conn.execute(
+            "UPDATE messages SET id = id + 1000000 WHERE chat_id = ? AND msg_id = ?", (str(OWNER), source.msg_id)))
+    await drain_dispatch(app.dispatch)
+
+
+async def test_a_turn_with_no_message_of_the_owners_cannot_start_a_question(make_app):
+    app = await ready(make_app)
+    # An opener, a follow-up or a job has no message of the owner's to bind to.
+    said_so = await call_tool(app, "owner_dm", OWNER, "message_chat", chat="Sora", text=QUESTION, reason="x", reply_by=BY)
+    assert said_so.startswith("error:") and "ask you" in said_so
+    assert await app.store.cross_chat_items() == [] and await app.store.live_questions() == []
+    assert not (await ask(app)).startswith("error:")
+    [question] = await app.store.live_questions()
+    [source] = [m for m in await app.store.get_recent_chat_window(OWNER, 30) if m.text.startswith("Ask Sora")]
+    assert question["owner_id"] == OWNER
+    assert json.loads(question["source"])["versions"][0][0] == source.msg_id
+    assert "Dinner" not in question["source"]  # versions only, no words
+
+
+@pytest.mark.parametrize("how", ["edited", "removed", "replaced"])
+async def test_a_changed_request_sends_nothing(make_app, how):
+    app = await ready(make_app)
+    await ask(app)
+    await process_ready(app)
+    await source_change(app, how)
+    await approve_card(app)
+    assert not app.bot.of("send", FRIEND) and await app.store.live_questions() == []
+    [report] = await reports(app)
+    assert report.startswith("Your question to Sora didn't go out (the message you asked it in was changed or removed).")
+
+
+@pytest.mark.parametrize("how", ["edited", "removed"])
+@pytest.mark.parametrize("then", ["tap", "typed", "deadline", "queued_report"])
+async def test_a_request_changed_after_the_send_brings_nothing_back(make_app, how, then):
+    app = await ready(make_app)
+    question, _ = await delivered(app)
+    if then == "queued_report":
+        await press(app, question, 0)
+    await source_change(app, how)
+    restart(app, Model(), minutes=1)
+    if then == "tap":
+        await press(app, question, 0)
+        assert toast(app) == "This question is closed."
+    elif then == "typed":
+        await friend_says(app, question, "yes")
+    elif then == "deadline":
+        app.dispatch.now.advance(hours=4)
+    lines = await reports(app)
+    assert not [line for line in lines if "answered" in line or "No confirmed answer" in line]
+    if then != "queued_report":  # they are told it stopped, once, so they aren't left waiting
+        assert lines == [f"I stopped waiting on Sora: the message you asked me in changed. Ask again if you still want "
+                         f"to know.\nYour question: {QUESTION}"]
+        assert (await state(app, question))["answer"] is None
+
+
+@pytest.mark.parametrize("how", ["blocked_the_bot", "unapproved"])
+@pytest.mark.parametrize("when", ["card", "sent", "queued_report"])
+async def test_a_chat_closed_even_for_a_moment_ends_the_question(make_app, how, when):
+    app = await ready(make_app)
+    if when == "card":
+        await ask(app)
+        await process_ready(app)
+    else:
+        question, _ = await delivered(app)
+        if when == "queued_report":
+            await press(app, question, 0)
+    if how == "blocked_the_bot":
+        await app.store.set_chat_reachable(FRIEND, False, "blocked")
+        await app.store.set_chat_reachable(FRIEND, True)
+    else:
+        await app.store.set_chat_auth_status(FRIEND, "blocked")
+        await app.store.set_chat_auth_status(FRIEND, "approved")
+    restart(app, Model(), minutes=1)
+    assert not await app.store.question_pending(FRIEND, app.dispatch.now())
+    if when == "card":
+        await approve_card(app)
+        assert not app.bot.of("send", FRIEND)
+        [report] = await reports(app)
+        assert report.startswith("Your question to Sora didn't go out (their chat was closed to me).")
+    else:
+        if when == "sent":
+            await press(app, question, 0)
+            assert toast(app) == "This question is closed."
+        app.dispatch.now.advance(hours=4)
+        assert await reports(app) == []
+    assert await app.store.live_questions() == []
+
+
+@pytest.mark.parametrize("queued", ["answered", "stopped"])
+async def test_only_the_owner_who_asked_ever_gets_the_report(make_app, queued):
+    app = await ready(make_app)
+    question, _ = await delivered(app)
+    if queued == "stopped":
+        await source_change(app, "edited")
+    await press(app, question, 0)  # the report is queued for them
+    await app.store.set_owner(OTHER)
+    assert app.owner_id == OTHER
+    app.dispatch.now.advance(hours=4)
+    await process_ready(app)
+    assert not [call for call in app.bot.of("send") if "Your question" in call[2]]
+    assert await app.store.live_questions() == []
+
+
+# --- a reply that says more than the answer ---
+
+async def test_a_mixed_reply_offers_that_answer_alone_and_copies_nothing(make_app):
+    app = await ready(make_app)
+    question, _ = await delivered(app, times=["8 pm"])
+    await friend_says(app, question, "Yes, but keep the interview to yourself")
+    assert await reports(app) == [] and (await state(app, question))["answer"] is None
+    assert shown(app) == [["Send only “Yes”"], ["Yes", "No", "Maybe"], ["8 pm"], ["Don't pass anything on"]]
+    offer = app.bot.of("markup", FRIEND)[-1][3].inline_keyboard[0][0]
+    assert offer.callback_data == f"q:{question['id']}:0"  # the same press as the Yes button
+    assert "Send only “Yes”" not in QUESTION and "“Yes” is now under the question" in (
+        await app.dispatch.cross_chat.questions.note(FRIEND))
+    await press(app, question, 0, sender=OTHER)  # no one else gains anything by it
+    assert await reports(app) == []
+
+    await handle_callback(app, callback(app, FRIEND, offer.callback_data,
+                                        tg(chat_id=FRIEND, sender=999, msg_id=question["message_id"], text="q")))
+    assert await reports(app) == [f"Sora answered: Yes\nYour question: {QUESTION}"]
+    assert shown(app) == [["Answered: Yes"]]
+
+
+@pytest.mark.parametrize("text,offered", [
+    ("No, sorry - long week", "No"), ("Maybe but I need to check", "Maybe"), ("8 pm; earlier is hard", "8 pm"),
+    ("Yes. But don't tell them why", "Yes"), ("Yes, but don’t mention my interview", "Yes"),
+    ("Yes but do not answer them", None), ("Yes, but please don't pass this on", None), ("Yes, wait", None),
+    ("Yes, don't even reply", None), ("Yes, keep it between us", None), ("Yes and no", None),
+    ("No, maybe later", None), ("yesterday was long", None), ("Yes? what for", None), ("I think yes, but", None),
+    ("Yes please", None),
+])
+async def test_which_longer_replies_get_the_button(make_app, text, offered):
+    app = await ready(make_app)
+    question, _ = await delivered(app, times=["8 pm"])
+    await friend_says(app, question, text)
+    await process_ready(app)
+    assert await reports(app) == []
+    drawn = app.bot.of("markup", FRIEND)
+    assert (shown(app)[0] == [f"Send only “{offered}”"]) if offered else not drawn
+
+
+async def test_a_later_stop_takes_the_button_away_and_the_others_still_work(make_app):
+    app = await ready(make_app)
+    question, _ = await delivered(app)
+    await friend_says(app, question, "Yes, I think so")
+    await process_ready(app)
+    assert shown(app)[0] == ["Send only “Yes”"]
+    await friend_says(app, question, "actually wait, don't send anything", linked=False, msg_id=71)
+    await process_ready(app)
+    assert shown(app) == [["Yes", "No", "Maybe"], ["Don't pass anything on"]]
+    app.dispatch.now.advance(hours=4)
+    assert await reports(app) == [f"No confirmed answer from Sora.\nYour question: {QUESTION}"]
+
+
+# --- what never counts as their own words ---
+
+def _not_their_own(how):
+    if how == "forwarded":
+        return {"forward_origin": {"type": "hidden_user", "date": 0, "sender_user_name": "x"}}
+    if how == "inline":
+        return {"via_bot": User(id=555, is_bot=True, first_name="Inline")}
+    if how == "quoting_the_question":
+        return {"quote": TextQuote(text="Yes", position=0, is_manual=True)}
+    return {"entities": [MessageEntity(type="blockquote", offset=0, length=3)]}
+
+
+@pytest.mark.parametrize("how", ["forwarded", "inline", "quoting_the_question", "blockquote"])
+@pytest.mark.parametrize("text", ["Yes", "Yes, but not before 8"])
+async def test_forwards_and_quotes_are_never_read_as_an_answer(make_app, how, text):
+    app = await ready(make_app)
+    question, _ = await delivered(app)
+    message = tg(chat_id=FRIEND, sender=FRIEND, text=text, msg_id=70,
+                 reply_to=tg(chat_id=FRIEND, sender=999, msg_id=question["message_id"], text="q"))
+    extra = _not_their_own(how)
+    if how == "forwarded":
+        message = type(message).model_validate({**message.model_dump(exclude_none=True), **extra}).as_(app.bot)
+    else:
+        message = message.model_copy(update=extra)
+    await handle_message(app, message)
+    await drain_dispatch(app.dispatch)
+    assert (await state(app, question))["answer"] is None and await reports(app) == []
+    assert not app.bot.of("markup", FRIEND)
+
+
+# --- one typed answer, one response ---
+
+async def test_an_exact_typed_answer_gets_no_reply_of_its_own(make_app):
+    app = await ready(make_app)
+    question, _ = await delivered(app)
+    await online(app, FRIEND)
+    model = Model(reply(said("Noted!")))
+    use(app, model)
+    await friend_says(app, question, "yes")
+    await app.dispatch.tick()
+    await drain_dispatch(app.dispatch)
+    assert not model.requests and len(app.bot.of("send", FRIEND)) == 1  # only the question itself
+    assert not await app.store.has_unread_human(FRIEND)
+    assert await reports(app) == [f"Sora answered: Yes\nYour question: {QUESTION}"]
+    await friend_says(app, question, "how are you?", linked=False, msg_id=71)
+    assert len(model.requests) == 1  # their next message is answered as usual
+
+
+async def test_a_typed_answer_does_not_swallow_an_earlier_unanswered_message(make_app, monkeypatch):
+    app = await ready(make_app)
+    question, _ = await delivered(app)
+    await online(app, FRIEND)
+    model = Model(reply(said("Sure.")))
+    use(app, model)
+    with monkeypatch.context() as patch:  # recorded, and no turn has run for it yet
+        patch.setattr(app.dispatch, "notify", lambda msg: None)
+        await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, text="can you find that recipe?", msg_id=69))
+    await friend_says(app, question, "yes")
+    assert len(model.requests) == 1 and "recipe" in json.dumps(model.requests[0]["messages"])
+    assert await reports(app) == [f"Sora answered: Yes\nYour question: {QUESTION}"]
+
+
+async def test_a_typed_answer_touches_no_network_while_it_is_being_recorded(make_app, monkeypatch):
+    app = await ready(make_app)
+    question, _ = await delivered(app)
+    locked = []
+    real = app.bot.edit_message_reply_markup
+
+    async def edit(**kw):
+        locked.append(app.ingest_locks[FRIEND].locked())
+        return await real(**kw)
+
+    monkeypatch.setattr(app.bot, "edit_message_reply_markup", edit)
+    await friend_says(app, question, "yes")
+    assert locked == []
+    await process_ready(app)
+    assert locked == [False]

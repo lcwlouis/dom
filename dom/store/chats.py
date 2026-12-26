@@ -642,7 +642,7 @@ class ChatsMixin:
             conn.execute("DELETE FROM pending_turns WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM pending_sends WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM turn_effects WHERE chat_id = ?", (chat_id,))
-            conn.execute("DELETE FROM questions WHERE chat_id = ?", (chat_id,))
+            conn.execute("DELETE FROM questions WHERE chat_id = ? OR owner_id = ?", (chat_id, chat_id))
             conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM video_watched WHERE chat_id = ?", (chat_id,))

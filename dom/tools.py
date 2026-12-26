@@ -1690,6 +1690,8 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
         owner_texts=ctx.owner_texts if ctx.owner_texts_unread and ctx.sender_id == ctx.owner_id else None,
         sent_as_asked=ctx.taint.sent_as_asked, ask=args.get("ask"),
         reply_by=args.get("reply_by"), times=args.get("times"),
+        # A question is bound to the message asking for it, so no other kind of turn can start one.
+        source_request=await ctx.owner_request_stamp() if args.get("reply_by") or args.get("times") else None,
     )
 
 

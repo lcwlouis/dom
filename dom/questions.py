@@ -10,6 +10,7 @@ No model call reads or writes an answer."""
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 
@@ -30,6 +31,14 @@ REPORT_PREFIX = "question:"  # a report's `cross_chat.source_message`, one per q
 CHOICES = ("Yes", "No", "Maybe")
 MAX_TIMES, MAX_LABEL = 3, 24
 SOONEST, LATEST = timedelta(minutes=5), timedelta(days=14)
+# A reply that asks to hold off or pass nothing on. Read only to offer nothing: it is fine for it to match too much.
+_STOP = re.compile(
+    r"\b(?:wait|hold on|hang on|not yet|stop|never ?mind|scratch that|keep (?:it|this|that) (?:to yourself|between us))\b"
+    r"|\b(?:do not|don't|dont|never)(?: \w+)? (?:answer|reply|respond|send|pass|forward|share|report)\b"
+    r"|\b(?:do not|don't|dont|never)(?: \w+)? (?:tell (?:him|her|them)\b(?! (?:about|why|that|what))|let \w+ know\b)"
+)
+# What may follow the answer a longer reply opens with: punctuation, or a turn of the sentence.
+_THEN = re.compile(r"(?:\s*[,.;:!\u2013\u2014]|\s+-\s|\s+(?:but|and|though|although)\b)")
 
 
 def spec(reply_by: object, times: object, tz: tzinfo, now: datetime) -> tuple[datetime, list[str]]:
@@ -67,17 +76,46 @@ def message_text(question: str, choices: list[str], owner: str, closes: datetime
     )
 
 
-def keyboard(question_id: int, choices: list[str]) -> InlineKeyboardMarkup:
+def keyboard(question_id: int, choices: list[str], offered: int | None = None) -> InlineKeyboardMarkup:
     def button(label: str, key: object) -> InlineKeyboardButton:
         return InlineKeyboardButton(text=label, callback_data=f"{CALLBACK}:{question_id}:{key}")
 
     buttons = [button(label, index) for index, label in enumerate(choices)]
     rows = [buttons[:len(CHOICES)], buttons[len(CHOICES):], [button(PRIVATE_LABEL, PRIVATE)]]
+    if offered is not None:  # the same press as that answer's own button
+        rows.insert(0, [button(f"Send only “{choices[offered]}”", offered)])
     return InlineKeyboardMarkup(inline_keyboard=[row for row in rows if row])
 
 
+def _buttons(question: dict) -> InlineKeyboardMarkup:
+    """The buttons a sent question should show now."""
+    if question["state"] == "open":
+        return keyboard(question["id"], question["choices"], question["offered"])
+    label = {"answered": f"Answered: {question['answer']}", "withheld": "Nothing passed on"}.get(question["state"], "Closed")
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, callback_data="noop")]])
+
+
 def _plain(text: str) -> str:
-    return " ".join(text.casefold().split()).rstrip(".!")
+    return " ".join(text.casefold().replace("\u2019", "'").split()).rstrip(".!")
+
+
+def asks_to_hold(text: str) -> bool:
+    return _STOP.search(_plain(text)) is not None
+
+
+def opening_choice(text: str, choices: list[str]) -> int | None:
+    """The one answer a longer reply plainly opens with ("Yes, but..."), or None: no other answer is named in the rest
+    and nothing asks to hold off."""
+    plain = _plain(text)
+    if asks_to_hold(plain):
+        return None
+    for index, label in enumerate(choices):
+        lead = _plain(label)
+        if plain.startswith(lead) and (then := _THEN.match(plain, len(lead))):
+            rest = plain[then.end():]
+            if not any(re.search(rf"(?<!\w){re.escape(_plain(other))}(?!\w)", rest) for other in choices):
+                return index
+    return None
 
 
 def typed_choice(text: str, choices: list[str]) -> int | None:
@@ -88,6 +126,11 @@ def typed_choice(text: str, choices: list[str]) -> int | None:
 
 def answer_report(friend: str, question: str, answer: str) -> str:
     return f"{friend} answered: {answer}\nYour question: {question}"
+
+
+def changed_report(friend: str, question: str) -> str:
+    """The owner edited or removed the message they asked it in."""
+    return f"I stopped waiting on {friend}: the message you asked me in changed. Ask again if you still want to know.\nYour question: {question}"
 
 
 def no_answer_report(friend: str, question: str) -> str:
@@ -124,49 +167,59 @@ class Questions:
             int(number), message.chat.id, user.id, message.message_id, None if key == PRIVATE else int(key),
         )
 
-    async def typed(self, msg: IncomingMessage) -> None:
-        """A friend's reply to the question message that is exactly one label counts as that tap. Anything else they
-        write, a mixed or unlinked answer included, is never read as one."""
-        if msg.chat_type != "private" or msg.sender_id != msg.chat_id or msg.is_bot or msg.forwarded \
-                or msg.media is not None or msg.reply_to is None:
-            return
-        for question in await self.store.live_questions(msg.chat_id):
-            if question["message_id"] == msg.reply_to and question["state"] == "open":
-                if (index := typed_choice(msg.text, question["choices"])) is not None:
-                    await self._answer(question["id"], msg.chat_id, msg.sender_id, msg.reply_to, index)
-                return
+    async def typed(self, msg: IncomingMessage) -> bool:
+        """A friend's own reply to the question message that is exactly one label counts as that tap; True when their
+        message was only that. A longer one that opens with a label gets a button for that label alone. Nothing else is
+        read as an answer: not an unlinked, quoted or forwarded one. Runs under the chat's ingest lock, so it only
+        writes; the worker draws the buttons."""
+        if msg.chat_type != "private" or msg.sender_id != msg.chat_id or msg.is_bot:
+            return False
+        waiting = [q for q in await self.store.live_questions(msg.chat_id) if q["state"] == "open"]
+        if not waiting:
+            return False
+        if asks_to_hold(msg.text) and await self.store.drop_offers(msg.chat_id):
+            self.cross_chat.wake()
+        question = next((q for q in waiting if q["message_id"] == msg.reply_to), None)
+        if question is None:
+            return False
+        own = not (msg.forwarded or msg.quoted or msg.media is not None)
+        if own and (index := typed_choice(msg.text, question["choices"])) is not None:
+            outcome, _ = await self.store.answer_question(
+                question["id"], msg.chat_id, msg.sender_id, msg.reply_to, index, self.cross_chat.now(),
+            )
+            self.cross_chat.wake()
+            return outcome == "answered"
+        offered = opening_choice(msg.text, question["choices"]) if own else None
+        if await self.store.offer_answer(question["id"], msg.reply_to, offered):
+            self.cross_chat.wake()
+        return False
 
     async def _answer(self, question_id: int, chat_id: int, user_id: int, message_id: int, choice: int | None) -> str:
         outcome, question = await self.store.answer_question(
             question_id, chat_id, user_id, message_id, choice, self.cross_chat.now(),
         )
+        self.cross_chat.wake()
         if outcome == "answered":
-            self.cross_chat.wake()
-            await self._close_buttons(question, f"Answered: {question['answer']}")
             return f"Got it. Only “{question['answer']}” goes back."
         if outcome == "withheld":
-            await self._close_buttons(question, "Nothing passed on")
             return "Okay, nothing goes back."
         return {"early": "One moment, then tap again.", "closed": "This question is closed."}.get(outcome, "not allowed")
 
-    async def _close_buttons(self, question: dict, label: str) -> None:
-        if question["message_id"] is None:
-            return
-        try:
-            await self.app.bot.edit_message_reply_markup(
-                chat_id=question["chat_id"], message_id=question["message_id"],
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, callback_data="noop")]]),
-            )
-        except Exception:  # a tap on a button left behind is refused anyway, and the worker must go on
-            log.info("could not close the buttons of question %s", question["id"])
+    async def redraw(self) -> None:
+        """Bring the buttons on sent questions up to what each has become."""
+        for question in await self.store.stale_question_buttons():
+            try:
+                await self.app.bot.edit_message_reply_markup(
+                    chat_id=question["chat_id"], message_id=question["message_id"], reply_markup=_buttons(question),
+                )
+            except Exception:  # a tap on a button left behind is refused anyway, and the worker must go on
+                log.info("could not redraw the buttons of question %s", question["id"])
+            await self.store.question_buttons_drawn(question["id"], question["buttons_due"])
 
     async def expire(self) -> bool:
         """Close what is past its deadline; True when something changed."""
         now = self.cross_chat.now()
-        sent, unsent = await self.store.expire_questions(now)
-        for question in sent:
-            await self._close_buttons(question, "Closed")
-        changed = bool(sent)
+        changed, unsent = await self.store.expire_questions(now)
         for question in unsent:
             row = await self.store.cross_chat_item(question["delivery_id"])
             if row is None or row["status"] in ("sent", "dropped"):
@@ -196,7 +249,7 @@ class Questions:
             raise ValueError(f"No question is waiting on {title}.")
         for question in cancelled:
             await self.cross_chat.withdraw(question["delivery_id"])
-            await self._close_buttons(question, "Closed")
+        self.cross_chat.wake()
         return f"Stopped waiting on {title}. Their buttons are closed; a message already delivered stays there."
 
     async def waiting_lines(self) -> list[str]:
@@ -211,10 +264,15 @@ class Questions:
         """The friend's turn's note while a question waits on them."""
         if not await self.store.question_pending(chat_id, self.cross_chat.now()):
             return ""
+        offered = [q["choices"][q["offered"]] for q in await self.store.live_questions(chat_id) if q["offered"] is not None]
+        button = (
+            f"A button to send only “{offered[0]}” is now under the question. If that is what they mean, say once that "
+            "tapping it sends just that and nothing else they wrote.\n"
+        ) if offered else ""
         return (
             "<waiting_question>\nThe message here with answer buttons is a question from your owner to them. "
             "Only a button tap, or their reply to that message with exactly one of its answers, goes back, and code "
-            "does that. Nothing else they say goes to the owner: don't tell him anything, and don't promise to. If "
+            "does that; if they did either, it has gone. Nothing else they say goes to the owner: don't tell him anything, and don't promise to. If "
             "they seem to be answering in their own words, say once that the buttons send it. If they say wait, or not "
-            "to share, just say okay.\n</waiting_question>"
+            "to share, just say okay.\n" + button + "</waiting_question>"
         )

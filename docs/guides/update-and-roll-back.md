@@ -130,3 +130,7 @@ does not know about it: it would send a question still waiting to go without its
 already sent, and never report a deadline. Before rolling back, ask Dom what he carries between chats,
 which lists the questions waiting, and tell him to stop waiting on each. Upgrading again picks up what is left, and
 reports a passed deadline once.
+
+The migration also adds a trigger on `chats` that marks a friend's questions revoked when their chat is closed to Dom.
+It stays active on an older release and changes only the `questions` table, so a chat closed while rolled back stays
+closed to those questions after upgrading.

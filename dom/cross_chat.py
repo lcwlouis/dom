@@ -33,6 +33,7 @@ from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 RELAY_SETTING = "Send messages to other chats without a card"
 
 if TYPE_CHECKING:
+    from dom.contextual import RequestStamp
     from dom.dispatch import Dispatcher
     from dom.triage import Triage
     from dom.models import IncomingMessage
@@ -523,7 +524,7 @@ class CrossChat:
         self, source: int, chat: object, text: object, reason: object, *,
         voice: bool = False, video_note: bool = False, scene: str = "", undo: bool = False, held: bool = False,
         owner_texts: tuple[str, ...] | None = None, sent_as_asked: set[int] | None = None, ask: object = None,
-        reply_by: object = None, times: object = None,
+        reply_by: object = None, times: object = None, source_request: RequestStamp | None = None,
     ) -> str:
         """File a message Dom drafted for another chat. It waits for the owner's Approve on a card, unless `undo` (a
         draft made while answering the owner in his DM) and `cross_chat_auto_send` let it go out by itself after the
@@ -533,7 +534,8 @@ class CrossChat:
         send to this very chat (dom.asked_send). Then it goes the way an unheld draft would, undo window and checks
         included, once per chat per turn (`sent_as_asked`, shared by the turn's compositions). `ask` (the id of an ask
         the owner's message answers, dom.answers) links it to that ask, which closes once it is sent. `reply_by` (with
-        `times`) makes it a question to one friend, whose tapped answer comes back by itself (dom.questions)."""
+        `times`) makes it a question to one friend, whose tapped answer comes back by itself (dom.questions); it needs
+        `source_request`, the owner's own message asking for it."""
         if source != self.app.owner_id:
             raise ValueError("Only the owner can publish messages to other chats.")
         if voice and video_note:
@@ -543,8 +545,9 @@ class CrossChat:
         if video_note and len(text) > 200:
             raise ValueError("Write a video note script of up to 200 characters.")
         target, title = await self.resolve_chat(chat, partial=True)
-        question = self._question(target, title, text, reply_by, times, voice or video_note or ask is not None) \
-            if reply_by or times else None
+        question = self._question(
+            target, title, text, reply_by, times, source_request, voice or video_note or ask is not None,
+        ) if reply_by or times else None
         if question is not None:
             text = await self._question_text(question)
         mind_id = await self._answer_for(ask, target) if ask is not None else None
@@ -584,15 +587,26 @@ class CrossChat:
             + self._comes_back(question)
 
     def _question(
-        self, target: int, title: str, text: str, reply_by: object, times: object, other: bool,
+        self, target: int, title: str, text: str, reply_by: object, times: object, request: RequestStamp | None,
+        other: bool,
     ) -> dict:
-        """The stored terms of a question: its words, who may answer, the labels and the deadline."""
+        """The stored terms of a question: who asked and in which message, its words, who may answer, the labels and the
+        deadline."""
+        if request is None or request.owner != self.app.owner_id:
+            raise ValueError(
+                "A question with answer buttons starts only from the owner asking for it in their DM, in the turn that "
+                "answers that message. Ask them to ask you there."
+            )
         if target < 0:
             raise ValueError("A question with answer buttons goes to one friend's DM, never a group.")
         if other:
             raise ValueError("A question is a plain text message: no voice, video note or ask.")
         closes, choices = questions.spec(reply_by, times, self.dispatch.presence.tz, self.now())
-        return {"friend": title, "question": text, "choices": choices, "closes_at": closes.isoformat()}
+        return {
+            "friend": title, "question": text, "choices": choices, "closes_at": closes.isoformat(),
+            "owner_id": request.owner,
+            "source": {"thread": request.thread, "versions": [list(version) for version in request.versions]},
+        }
 
     async def _question_text(self, question: dict) -> str:
         labels = await self.store.person_labels(self.app.owner_id, preferred=False)
@@ -932,6 +946,7 @@ class CrossChat:
         await self.settle_previews()
         if await self.questions.expire():
             return True
+        await self.questions.redraw()
         if (closes := await self.questions.next_close()) is not None:
             self._look_again_by(closes)
         rows = await self.store.cross_chat_items(work=True)
@@ -1373,13 +1388,12 @@ class CrossChat:
                             current[key] != row[key] for key in fields
                         ):
                             raise DeliveryRefused("message changed after approval")
-                    if body.get("question"):  # still wanted: not cancelled, and still time to answer
-                        current = await self.store.question_for_delivery(item_id)
-                        if current is None or current["state"] != "filed":
+                    if body.get("question"):  # still wanted, by the owner who asked, and still time to answer
+                        if question is None:
                             raise DeliveryRefused("the question was closed")
-                        if datetime.fromisoformat(current["closes_at"]) <= self.now():
-                            raise DeliveryRefused("the deadline passed")
-                    if reported is not None and not await self.store.question_report_due(reported):
+                        if refusal := await self.store.question_refusal(question["id"], self.now()):
+                            raise DeliveryRefused(refusal)
+                    if reported is not None and not await self.store.question_report_due(reported, target):
                         raise DeliveryRefused("the question was closed")
                     if follow_up:  # checked again as a follow-up: still live, still allowed, still its moment
                         refusal, wait = await self.dispatch.follow_ups.still_wanted(row["mind_id"])

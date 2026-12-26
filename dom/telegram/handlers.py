@@ -435,9 +435,10 @@ async def _record(
             app.active_context.group_message(row_id, msg)
     if new_media:
         app.dispatch.describe_media(msg)
-    if notify and not existed:
-        await app.dispatch.cross_chat.questions.typed(msg)
-    if notify:
+    # A typed answer to the owner's question is sent on by code; a reply that was only that gets no turn of its own.
+    answered = notify and not existed and await app.dispatch.cross_chat.questions.typed(msg) \
+        and await app.store.read_lone_answer(msg.chat_id, msg.msg_id, msg.thread_id)
+    if notify and not answered:
         app.dispatch.notify(msg)
     await app.store.set_chat_title(msg.chat_id, msg.chat_title)
     if notify and msg.mentions_owner:

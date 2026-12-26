@@ -704,13 +704,21 @@ beyond the models listed above.
   only logs that your message would have been taken as the answer.
 - **A question to one friend.** When you ask Dom to check something with an approved friend by a deadline, the
   message, its answer labels, the deadline, the ID of the sent message and the label they tapped are kept in
-  `state.db` (table `questions`), and removed with their chat or with old between-chats history. The answer that comes
-  back to you is that label and your own question. Code brings it back: a tap by that person on that message, or their
-  reply to it with exactly one label. No model reads or writes it, and nothing else they type is passed on. While the
-  question waits, and for ten minutes after it closes with an answer or none, Dom can't send you a note from that chat,
-  and writes no ping in his own words about it (an urgent ask still sends the fixed line, which quotes nothing). This
-  limits what Dom brings to you by himself. It does not hide the chat from you: as the person who runs Dom you can still
-  read it on the dashboard, and Dom's usual memory notes from that chat still apply.
+  `state.db` (table `questions`), and removed with their chat or with old between-chats history. With them go your
+  Telegram ID and a fingerprint of the DM message you asked in, not its words. Only a turn answering your own DM
+  message can start a question, and only you get the report. If you edit or remove that message, the question stops
+  and Dom says so. If the friend blocks the bot or you withdraw their approval, even briefly, nothing from that
+  question is sent, answered or reported afterwards.
+
+  The answer that comes back is the label and your own question. Code brings it back: a tap by that person on that
+  message, or their reply to it with exactly one label. Forwards, quotes and inline bot text are never read as an
+  answer. A reply that opens with one label and says more ("Yes, but...") sends nothing; it adds a **Send only “Yes”**
+  button that they can tap, unless they asked to hold off or not to answer. No model reads or writes the answer that
+  comes back, and nothing else they type is passed on. While the question waits, and for ten minutes after it closes
+  with an answer or none, Dom can't send you a note from that chat, and writes no ping in his own words about it (an
+  urgent ask still sends the fixed line, which quotes nothing). This limits what Dom brings to you by himself. It does
+  not hide the chat from you: as the person who runs Dom you can still read it on the dashboard, and Dom's usual memory
+  notes from that chat still apply.
 - **Your rules.** What you tell Dom about pings and passing things on ("stop
   pinging me from the book club") is kept in `state.db` (table `mind_rules`):
   the chat or person (Telegram IDs), never / ask me first / fine, and, when you
