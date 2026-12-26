@@ -4603,7 +4603,7 @@ class Dispatcher:
             scope, chat_id, sender_id, app.home, app.store, app.owner_id, self.presence, habits, relay=relay,
             model_allowed=partial(self.turn_allowed, chat_id, scope), reminders=self.reminders,
             desktop=app.desktop_worker, app=app, participant_ids=tuple(dict.fromkeys(participants)),
-            reply_turn=attempt is not None, may_speak_here=may_speak_here,
+            reply_turn=attempt is not None, may_speak_here=may_speak_here, noticing_tap=tap_tools is not None,
             owner_texts=tuple(item.text for item in unread if item.authored),
             owner_texts_unread=answers_unread and attempt is not None,
             owner_words_now=partial(

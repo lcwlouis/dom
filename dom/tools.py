@@ -182,6 +182,7 @@ class TurnCtx:
     contextual: tuple[contextual.Action, ...] = ()
     date_only: bool = False
     change: contextual.Change | None = None  # set only while a pinned call of one of those runs
+    noticing_tap: bool = False  # the owner accepted a card, with no new chat message to infer the request from
     _request_token: object = field(default_factory=object, repr=False, compare=False)
 
     def request_key(self) -> tuple:

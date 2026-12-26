@@ -159,6 +159,19 @@ async def test_a_reply_and_a_notice_that_cannot_be_sent_are_not_called_told(make
     assert await outcome(app, item) == noticings.FOLLOW_UNTOLD
 
 
+@pytest.mark.parametrize("claim", ["Done deal.", "Done!", "All set."])
+async def test_a_tap_asking_for_the_missing_date_never_reports_success(make_app, claim):
+    app = make_app()
+    item = await card(app, title="Library return", body="Want a reminder to return your book?")
+    question = "When's the book due back?"
+    async with scripted(app, answer(f"{claim} {question}")):
+        await tap(app, item)
+
+    assert said(app) == [question]
+    assert await app.dispatch.reminders.active() == []
+    assert await outcome(app, item) == noticings.FOLLOW_REPLIED
+
+
 async def test_a_promise_with_no_tool_behind_it_is_put_back(make_app):
     app = make_app()
     app.script.contents = [

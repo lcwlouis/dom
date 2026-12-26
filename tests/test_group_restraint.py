@@ -272,6 +272,7 @@ async def test_an_invited_answer_keeps_the_game_going(setup_dispatch, said_last,
 
 @pytest.mark.parametrize("stop", [
     "@dombot stop", "stop", "Dom, shut up", "dom stop lah", "别说了", "@dombot not funny today", "enough, dom",
+    "Dom, calm down. Let us sort this out.", "not funny today, Dom. stop.", "Dom, stop, we've got it",
 ])
 async def test_a_stop_is_obeyed_without_a_word_or_a_reaction(setup_dispatch, stop):
     app, _, _ = await after_his_say(setup_dispatch, YES, said("back"), jev=FakeJev("reply", confidence=1))
@@ -376,6 +377,10 @@ async def test_a_reply_he_was_asked_for_keeps_its_bubbles_and_reaction(setup_dis
 @pytest.mark.parametrize(("text", "username", "stops"), [
     ("@dombot STOP!", "dombot", True), ("ok dom that's enough", "", True), ("cállate", "", True),
     ("Dom, calm down", "", True), ("Dominic, give it a rest lah", "", True), ("keep calm and stop by", "", False),
+    ("Dom, calm down — let us handle it", "", True), ("@dombot stop. Leave it to us.", "dombot", True),
+    ("Dom, chill out, we’ve got this.", "", True), ("Dom, calm down. And tell us the time", "", False),
+    ("Please don't stop", "", False), ("Dom, stop. What time is it?", "", False),
+    ("we've got this", "", False), ("Dom, calm down. Let us sort this out tomorrow at 8.", "", False),
     ("stop sign", "", False), ("@dombot stop the build", "dombot", False), ("", "", False),
 ])
 def test_only_a_whole_message_asking_to_stop_is_a_stop(text, username, stops):
@@ -426,6 +431,7 @@ def to_dom(app, msg_id=5001):
 @pytest.mark.parametrize(("stop", "replying"), [
     ("@dombot stop", False), ("Dom, calm down", False), ("Dominic, knock it off", False), ("not funny today", False),
     ("enough", False), ("stop", False), ("calm down", False), ("stop", True),
+    ("Dom, calm down. Let us sort this out.", False),
 ])
 async def test_a_stop_between_bubbles_drops_the_rest_and_the_gif(setup_dispatch, monkeypatch, stop, replying):
     app, dispatch, release = await mid_send(setup_dispatch, monkeypatch, two_bubbles(gif="stairs"))

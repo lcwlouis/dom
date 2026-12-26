@@ -1116,9 +1116,12 @@ async def run_turn(
     if google := offered.keys() & {"calendar", "drive"}:
         from dom import google_pick
     for rounds_left in reversed(range(max_steps)):
-        # A repair that still needs its search or task mode narrows both the model request and execution for this step only.
-        only_required = bool(repairing and required_tool and required_tool[0] in ("search", "task_mode")
-                             and required_tool_missing())
+        # Narrow this correction only, both what the model sees and what it may run. A compound request may
+        # still need a different tool alongside the reminder.
+        only_required = bool(
+            repairing and required_tool and required_tool_missing()
+            and (required_tool[0] in ("search", "task_mode") or (required_reminder and toolset.single_reminder))
+        )
         round_tools, round_schemas = toolset.for_step(
             required_tool, only_required=only_required, revision=revision, pick=pick,
             remind_create=correcting_reminder, reminder_saved=toolset.single_reminder and ledger.reminder_created(),

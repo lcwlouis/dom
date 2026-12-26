@@ -306,6 +306,23 @@ async def test_a_repaired_reply_with_a_real_reminder_goes_out_as_written(make_ap
     assert sent_texts(app) == ["set. i'll ping you at 1:30pm"]
 
 
+async def test_a_missed_single_timed_reminder_retries_only_with_its_create_tool(make_app):
+    app, model = await turn_of(
+        make_app,
+        reply(said("All set, dog at 1:30.")),
+        reply(tool_calls=[call("remind", CREATE)]),
+        reply(said("Walk the dog, set for 1:30pm.")),
+        text="Remind me to walk the dog at 1:30pm",
+    )
+    first, repair, final = model.requests
+    assert len(first["tools"]) > 1
+    assert [t["function"]["name"] for t in repair["tools"]] == ["remind"]
+    assert schema_of(repair)["required"] == ["action", "text", "when"]
+    assert all(t["function"]["name"] != "remind" for t in final.get("tools", []))
+    [row] = await reminders(app)
+    assert row["text"] == "Walk the dog" and sent_texts(app) == ["Walk the dog, set for 1:30pm."]
+
+
 async def test_a_single_timed_create_ends_with_its_receipt_even_if_the_model_tries_another_write(make_app):
     app, model = await turn_of(
         make_app,

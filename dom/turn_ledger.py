@@ -694,7 +694,7 @@ _MEMORY_COMPLETION = re.compile(
     r"\b(?:noted|saved|forgot|forgotten|removed|deleted|gone)\b|^\s*(?:both done|nothing kept)\b", re.I,
 )
 _NOTE_OBJECT = re.compile(r"\b(?:notes?|memory)\b", re.I)
-_BARE_DONE = re.compile(r"^\s*(?:all\s+)?(?:done|sorted|all set)[.! ,]*$", re.I)
+_BARE_DONE = re.compile(r"^\s*(?:all\s+)?(?:done(?: deal)?|sorted|all set)[.! ,]*$", re.I)
 _EDIT_CONFIRMATION = re.compile(
     r"^(?:(?:all )?(?:done|sorted|all set)[,!:\u2014]\s+.+|"
     r"(?:(?:ok(?:ay)?|yep|done)[,! ]+)?(?:i(?:'ve| have)?\s+)?(?:just )?"
@@ -2043,6 +2043,11 @@ def _verdict(
         if _claimed(pattern, clean):
             return (None if ledger.match(tool, *actions) else False), kind
 
+    # A tap can start a turn without any requested_actions. A bare success still needs a real change.
+    if ctx.noticing_tap and _BARE_DONE.fullmatch(clean) and not any(
+        item.mutation and item.outcome == "done" for item in ledger.entries
+    ):
+        return False, "noticing"
     if note_request and _NOTE_PROMISE.search(clean):
         return True, ""
     if keep_word and (promised_action(clean) or (_HOLD_ON.search(clean) and requested)):

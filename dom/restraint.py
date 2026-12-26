@@ -47,6 +47,10 @@ _STOP = re.compile(
     r"(?:[\s,]+(?:please|pls|lah|la|already|now))*",
     re.IGNORECASE,
 )
+_HAND_BACK = re.compile(
+    r"let us (?:sort (?:this|it) out|handle (?:this|it)|talk)|leave (?:this|it) to us|we(?:['’]ve| have) got (?:this|it)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -121,7 +125,14 @@ def stop_words(text: str, username: str = "") -> bool:
     if username:
         text = re.sub(rf"@{re.escape(username)}(?!\w)", " ", text, flags=re.IGNORECASE)
     text = _NAME.sub(" ", text).strip(" \t\n,.!。！，…:-")
-    return _STOP.fullmatch(" ".join(text.split())) is not None
+    words = " ".join(text.split())
+    if _STOP.fullmatch(words):
+        return True
+    # "Calm down. Let us sort this out." is still a stop. A question or a different request anywhere isn't.
+    parts = [part.strip() for part in re.split(r"[,.!。！，…:;\u2013\u2014]+", words) if part.strip()]
+    if len(parts) < 2 or not _STOP.fullmatch(parts[0]):
+        return False
+    return all(_STOP.fullmatch(part) or _HAND_BACK.fullmatch(part) for part in parts[1:])
 
 
 def stopped(
