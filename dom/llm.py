@@ -440,6 +440,10 @@ class ChatClient:
         """POST /chat/completions and return the assistant message. A message may carry `attachments` (see
         dom.modalities): the ones this model takes go as content parts, the rest as their description. If the server
         refuses the request with media in it, it is sent once more with every attachment described."""
+        if self.endpoint.tuning is not None:  # reading what the server serves is a request too: allowed calls only
+            await check_model_allowed()
+            if not self.available:
+                raise MissingProviderKey("Set the provider's API key in .env.")
         messages = await tuning.tuned(self.http, self.endpoint, self.api_key, messages)  # this provider's own copy
         if not modalities.has_attachments(messages):
             return await self._post(messages, messages, tools, fallback, once, max_tokens, timeout)

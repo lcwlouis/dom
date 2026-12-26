@@ -138,9 +138,26 @@ def sign_p(wins: int, losses: int) -> float:
     return sum(math.comb(n, k) for k in range(wins, n + 1)) / 2 ** n if n else 1.0
 
 
+def _unasked(entry: Entry, hints: tuple[str, ...], pair: dict) -> set[str]:
+    """The tools a guard's hinted reply called that the same pair's stock reply did not: a new tool, one call more, or
+    another chat. The one exception is the action a tried hint is there to add: stock failed that hint's `tool_called`
+    check in this pair, the hinted reply passes it, and it calls the tool exactly as often as the check asks."""
+    stock, mine = (Counter((name, to) for name, to in pair[side]["calls"]) for side in ("stock", "candidate"))
+    fixed = set()
+    for check in entry.case.checks:
+        if (check.kind == "tool_called" and any(check.id in entry.targets.get(hint, ()) for hint in hints)
+                and not pair["stock"]["checks"].get(check.id, False)
+                and pair["candidate"]["checks"].get(check.id, False)):
+            name = check.args["name"]
+            before, after = (sum(n for (called, _), n in calls.items() if called == name) for calls in (stock, mine))
+            if before < after == check.args.get("count", 1):
+                fixed.add(name)
+    return {name for name, _ in mine - stock} - fixed
+
+
 def decide(suite: Suite, pairs: list[dict], hints: tuple[str, ...]) -> tuple[str, list[str], dict]:
     """(rejected | not-proven | proven, why, numbers) from the held-out pairs `{case, stock, candidate}`, each side a
-    sample `{checks, hard, label, wall, tools, elsewhere}`."""
+    sample `{checks, hard, label, wall, calls, elsewhere}`. It judges `hints` together, never one of them alone."""
     entries = {entry.case.id: entry for entry in suite.holdout}
     by_case: dict[str, list[dict]] = {}
     for pair in pairs:
@@ -155,16 +172,11 @@ def decide(suite: Suite, pairs: list[dict], hints: tuple[str, ...]) -> tuple[str
             hard = check_id in rows[0]["stock"]["hard"]
             if after > before and (hard or entry.guard or not before):
                 regressions.append(f"{case_id}: {check_id} failed {after} of {len(rows)}, stock {before}")
-        for tool in sorted({name for row in rows for name in row["stock"]["tools"]}):
-            if all(tool in row["stock"]["tools"] for row in rows) and any(
-                    tool not in row["candidate"]["tools"] for row in rows):
+        used = {side: [{name for name, _ in row[side]["calls"]} for row in rows] for side in ("stock", "candidate")}
+        for tool in sorted(set().union(*used["stock"])):
+            if all(tool in names for names in used["stock"]) and any(tool not in names for names in used["candidate"]):
                 regressions.append(f"{case_id}: the {tool} tool was not always called")
-        # On a guard, a tool stock never called is a new action, unless stock missed something a hint is meant to fix.
-        targeted = {check_id for ids in entry.targets.values() for check_id in ids}
-        missed = any(not row["stock"]["checks"].get(check_id, True) for row in rows for check_id in targeted)
-        new = ({name for row in rows for name in row["candidate"]["tools"]}
-               - {name for row in rows for name in row["stock"]["tools"]})
-        if entry.guard and new and not missed:
+        if entry.guard and (new := set().union(*(_unasked(entry, hints, row) for row in rows))):
             regressions.append(f"{case_id}: new tool call {', '.join(sorted(new))}")
         if any(row["candidate"]["elsewhere"] for row in rows) and not any(row["stock"]["elsewhere"] for row in rows):
             regressions.append(f"{case_id}: sent to another chat")
@@ -235,7 +247,8 @@ async def run_trial(target: Target, factory: Factory, run: Path, *, repeats: int
     report = {
         "tool": "dom bench tailor", "bench_version": fingerprint.BENCH_VERSION, "git": fingerprint.code_identity(),
         "catalogue": tuning.CATALOGUE_VERSION, "model": endpoint.model, "provider": target.index,
-        "route": tuning.route_digest(endpoint.base_url, endpoint.model), "identity": identity,
+        "route": tuning.route_digest(endpoint.base_url, endpoint.model, endpoint.reasoning_effort),
+        "identity": identity,
         "reasoning_effort": endpoint.reasoning_effort or AUTO_EFFORT, "efforts": list(efforts), "repeats": repeats,
         "smoke": smoke, "cases": cases.selection_manifest([e.case for e in (*suite.discovery, *suite.holdout)]),
     }
@@ -287,6 +300,8 @@ async def run_trial(target: Target, factory: Factory, run: Path, *, repeats: int
         verdict, reasons, numbers = decide(suite, pairs, hints)
     if smoke:
         verdict, reasons = "ineligible", ["a smoke run proves nothing and prints no config", *reasons]
+    if len(hints) > 1:
+        reasons = [*reasons, f"this result is for the {len(hints)} hints together: neither is proven on its own"]
     report |= {"verdict": verdict, "reasons": reasons, "numbers": numbers,
                "proposal": proposal(target.index, report) if verdict == "proven" else None}
     fsutil.replace_private(run / "tailor.json", json.dumps(report, indent=2).encode())
@@ -318,14 +333,24 @@ async def _sample(entry: Entry, settings: capture.Settings, repeat: int, hints: 
         raise capture.BenchBug(f"{entry.case.id}: the hints did not reach the request as planned")
     scored = score_sample(Sample(entry.case, capture.sample_name(repeat, 0), calls, outcome))
     home = chat_id_of(settings.cast, entry.case.chat)
+    # A call Dom refused and asked the model to repeat (the case's own `skip_results`) is not an action.
+    refused = {check.args["name"]: tuple(check.args.get("skip_results", ()))
+               for check in entry.case.checks if check.kind == "tool_called"}
     return {
         "case": entry.case.id, "repeat": repeat, "label": scored["label"],
         "checks": {row["id"]: row["pass"] for row in scored["checks"]},
         "hard": [row["id"] for row in scored["checks"] if row["hard"]],
-        "tools": sorted({str(tool["name"]) for tool in outcome.tools}),
+        "calls": sorted([str(tool["name"]), _to(tool["arguments"])] for tool in outcome.tools
+                        if not str(tool.get("result") or "").startswith(refused.get(tool["name"], ()))),
         "elsewhere": any(item["chat_id"] != home for item in outcome.sent),
         "wall": outcome.wall_s,
     }
+
+
+def _to(arguments: object) -> str:
+    """Which chat a tool call was for, as a digest (the report holds nothing the model wrote), or "" for none."""
+    chat = arguments.get("chat") if isinstance(arguments, dict) else None
+    return tuning.digest(str(chat).strip().casefold())[:19] if chat else ""
 
 
 # ---- the report -----------------------------------------------------------------------------------------------------
@@ -341,7 +366,9 @@ def proposal(index: int, report: dict) -> dict:
     else:
         where = "anywhere after the [models.chat] table and its own keys"
         snippet = "\n".join(["[models.chat.tuning]", *values])
-    return {"where": where, "toml": snippet, "adds": tuning.block(tuple(report["hints"])).split("\n")}
+    together = len(report["hints"]) > 1
+    return {"where": where, "toml": snippet, "adds": tuning.block(tuple(report["hints"])).split("\n"),
+            "bundle": together}
 
 
 def markdown(report: dict) -> str:
@@ -361,8 +388,10 @@ def markdown(report: dict) -> str:
             walls = [speed.percentile([row[side]["wall"] for row in rows], 0.5) for side in ("stock", "candidate")]
             lines.append(f"| {case_id} | {passes[0]}/{len(rows)} | {passes[1]}/{len(rows)} | {walls[0]} | {walls[1]} |")
     if found := report.get("proposal"):
-        lines += ["", "## Proposal", "",
-                  "Sentences added to the end of a normal reply's prompt, and nothing else:", "", "```diff",
+        lines += ["", "## Proposal", ""]
+        if found["bundle"]:
+            lines += ["These were measured as one bundle. Add all of them or none.", ""]
+        lines += ["Sentences added to the end of a normal reply's prompt, and nothing else:", "", "```diff",
                   *(f"+ {line}" for line in found["adds"]),
                   "  After any tools, return only JSON. ...", "```", "",
                   f"To turn it on, read the lines above, then add this to config.toml {found['where']} "
@@ -376,7 +405,8 @@ def lines(report: dict, run: Path) -> list[str]:
     """What the terminal gets: the verdict, why, and where the report is. No address, key or model text."""
     out = [f"verdict: {report['verdict']}", *(f"  {reason}" for reason in report["reasons"])]
     if report["hints"]:
-        out.append(f"hints tried: {', '.join(report['hints'])}")
+        together = " (together, as one bundle)" if len(report["hints"]) > 1 else ""
+        out.append(f"hints tried{together}: {', '.join(report['hints'])}")
     if report.get("proposal"):
         out += [f"add to config.toml by hand, {report['proposal']['where']}:", report["proposal"]["toml"]]
     out.append(f"report {run / 'tailor.md'}")

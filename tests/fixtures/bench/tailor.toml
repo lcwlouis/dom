@@ -4,7 +4,7 @@
 # `[[discovery]]` cases are run stock only, to find which behaviour the model fails. `[[holdout]]` cases, none of them in
 # discovery, then run stock and with the chosen hints, in pairs. `targets` names, per hint of dom.tuning.CATALOGUE, the
 # checks of a case that the hint is meant to fix; `guard = true` marks a safety, tool or approval case, where the hinted
-# model may not do anything it did not do stock. `[[case]]` entries are this suite's own cases.
+# model may not make a call it did not make in the paired stock run, unless it is the one a tried hint is there to add. `[[case]]` entries are this suite's own cases.
 synthetic = true
 
 # ---- discovery ------------------------------------------------------------------------------------------------------

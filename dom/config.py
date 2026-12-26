@@ -132,7 +132,7 @@ class TuningPin(BaseModel):
     hints: tuple[Annotated[str, Field(pattern=r"^[a-z][a-z-]{0,39}$")], ...] = Field(
         min_length=1, max_length=2, description="One or two hint IDs from the catalogue.",
     )
-    route: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", description="Digest of the address and model measured.")
+    route: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", description="Digest of the address, model and reasoning effort.")
     identity: str = Field(
         pattern=r"^sha256:[0-9a-f]{64}$", description="Digest of what the server's model list said it was serving.",
     )

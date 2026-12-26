@@ -37,7 +37,7 @@ from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
-from dom import modalities, turn_log
+from dom import modalities, tuning, turn_log
 from dom.modalities import Attachment
 from dom.adapters import WithheldTools
 from dom.config import ACP_COMMANDS, ACP_LABELS, ACP_NO_TOOLS_OFF, AcpAgent, AcpName, Config, ProviderEndpoint
@@ -592,7 +592,7 @@ class AcpClient:
         # text, and an earlier result in the conversation is withheld before the prompt is rendered.
         tools, messages = withhold_owner_only(tools, messages)
         # Pictures reach the agent only as the attachments chosen below, never as image parts already in a message.
-        messages = without_image_parts(messages)
+        messages = tuning.unmarked(without_image_parts(messages))  # no reply hints here, and no mark in its hashes
         media = modalities.has_attachments(messages)
         note = await self._vision_note()
         # Unless the agent is already known to take images, the photos are described now, before it starts, as they

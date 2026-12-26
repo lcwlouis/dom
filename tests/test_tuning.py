@@ -10,13 +10,14 @@ import httpx
 import pytest
 import tomlkit
 
-from dom import tuning
+from dom import tuning, turn_log
 from dom.adapters import ADAPTERS, adapter_for
 from dom.anthropic_api import CACHE_PLAN_KEY
-from dom.config import ProviderEndpoint, TuningPin, load_config, validate_config
+from dom.config import ProviderEndpoint, TuningPin, validate_config
 from dom.home import Home, init_home
-from dom.llm import ChatClient, FallbackClient, routed_client
+from dom.llm import ChatClient, FallbackClient, MissingProviderKey, routed_client
 from dom.prompt import build_messages
+from dom.usage import ModelCallSkipped, model_request
 from dom.web.model_settings import ProviderInput, set_role
 
 URL = "http://home:8080/v1"
@@ -55,8 +56,11 @@ class Server:
         return sum(r.url.path.endswith("/models") for r in self.requests)
 
 
-def pin(base_url: str = URL, model: str = "default", entry: dict = ENTRY, **over) -> TuningPin:
-    values = {"catalogue": tuning.CATALOGUE_VERSION, "hints": HINTS, "route": tuning.route_digest(base_url, model),
+def pin(
+    base_url: str = URL, model: str = "default", entry: dict = ENTRY, effort: str | None = None, **over,
+) -> TuningPin:
+    values = {"catalogue": tuning.CATALOGUE_VERSION, "hints": HINTS,
+              "route": tuning.route_digest(base_url, model, effort),
               "identity": tuning.entry_identity(entry)}
     return TuningPin(**{**values, **over})
 
@@ -156,6 +160,8 @@ async def test_a_call_that_is_not_a_normal_reply_stays_stock_without_a_request(h
     (endpoint("http://elsewhere:8080/v1", tuning=pin()), ENTRY),
     (endpoint(tuning=pin(catalogue=tuning.CATALOGUE_VERSION + 1)), ENTRY),
     (endpoint(tuning=pin(hints=("retired-hint",))), ENTRY),
+    (endpoint(reasoning_effort="high", tuning=pin(effort="low")), ENTRY),  # measured at another effort
+    (endpoint(reasoning_effort="high", tuning=pin()), ENTRY),  # measured at auto
 ])
 async def test_a_stale_or_unproven_pin_is_stock(home, target, entry):
     server = Server(entry)
@@ -170,6 +176,73 @@ async def test_a_hosted_endpoint_is_stock_and_never_probed(home, model):
     target = endpoint(url, model, tuning=pin(url, model, {**ENTRY, "id": model}))
     content = await sent(server, target, messages(home))
     assert server.lists == 0 and tuning.HEADING not in body_text(content)
+
+
+@pytest.mark.parametrize("measured,now", [("low", "low"), (None, "auto"), ("auto", None)])
+async def test_a_pin_holds_at_the_effort_it_was_measured_at(home, measured, now):
+    server = Server()
+    content = await sent(server, endpoint(reasoning_effort=now, tuning=pin(effort=measured)), messages(home))
+    assert tuning.block(HINTS) in body_text(content)
+
+
+# ---- only an allowed call reads the server ---------------------------------------------------------------------------
+
+
+async def revoked() -> bool:
+    return False
+
+
+async def approved() -> bool:
+    return True
+
+
+async def test_a_revoked_chat_or_a_missing_key_sends_nothing_at_all(home):
+    server = Server()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as http:
+        with model_request("chat", 111, revoked), pytest.raises(ModelCallSkipped):
+            await ChatClient(endpoint(tuning=pin()), None, http).complete(messages(home), [])
+        keyless = ChatClient(endpoint(api_key_env="CHAT_KEY", tuning=pin()), None, http)
+        with pytest.raises(MissingProviderKey):
+            await keyless.complete(messages(home), [])
+    assert server.requests == []
+
+
+async def test_approval_lost_while_the_server_is_read_stops_the_call(home):
+    server = Server()
+
+    async def until_probed() -> bool:
+        return not server.lists
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as http:
+        with model_request("chat", 111, until_probed), pytest.raises(ModelCallSkipped):
+            await ChatClient(endpoint(tuning=pin()), None, http, kind="media").complete(messages(home), [])
+    assert server.lists == 1 and server.chats == []
+
+
+async def test_a_pinned_provider_without_its_key_still_falls_back(home):
+    primary, backup = Server(), Server()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(primary)) as first, \
+            httpx.AsyncClient(transport=httpx.MockTransport(backup)) as second:
+        client = FallbackClient(ChatClient(endpoint(api_key_env="CHAT_KEY", tuning=pin()), None, first, kind="media"),
+                                ChatClient(endpoint(model="b"), None, second, kind="media"))
+        await client.complete(messages(home), [])
+    assert primary.requests == [] and len(backup.chats) == 1
+
+
+# ---- the mark leaves no trace ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("target", [endpoint(), endpoint(tuning=pin(effort="low"))], ids=["unconfigured", "stale"])
+async def test_a_call_with_no_hints_is_traced_and_hashed_as_stock(home, target):
+    hashes = []
+    for prompt in (messages(home), messages(home, tunable=False)):
+        trace = turn_log.TurnTrace()
+        with turn_log.track(trace), model_request("chat", 111, approved):  # a chat call: its user turn is hashed
+            await sent(Server(), target, prompt)
+        [call] = trace.model_calls
+        assert call.user_hash
+        hashes.append((call.system_hash, call.user_hash, call.user_prefix_hash))
+    assert hashes[0] == hashes[1]
 
 
 def test_identity_ignores_what_a_restart_changes_and_keeps_no_path():
@@ -232,24 +305,53 @@ def test_a_pin_holds_catalogue_ids_and_digests_only(change):
         TuningPin.model_validate({**pin().model_dump(mode="json"), **change})
 
 
-def test_a_dashboard_save_keeps_the_pin_and_its_forms_cannot_set_one(tmp_path):
-    init_home(tmp_path, "UTC")
-    path = tmp_path / "config.toml"
-    document = tomlkit.parse(path.read_text())
-    table = pin().model_dump(mode="json")
-    set_role(document, "chat", [endpoint(tuning=pin()), endpoint(model="second", tuning=pin(model="second"))])
-    path.write_text(tomlkit.dumps(document))
-    assert load_config(tmp_path).providers("chat")[0].tuning == pin()
+def saved_chain(*providers: ProviderEndpoint) -> tomlkit.TOMLDocument:
+    """A config document whose chat chain the owner wrote by hand, pins and all."""
+    primary, *rest = [each.model_dump(mode="json", exclude_none=True, exclude={"fallbacks"}) for each in providers]
+    return tomlkit.parse(tomlkit.dumps({"models": {"chat": primary | ({"fallbacks": rest} if rest else {})}}))
 
-    set_role(document, "chat", [endpoint(model="second"), endpoint(reasoning_effort="low")])  # reordered by a save
-    path.write_text(tomlkit.dumps(document))
-    saved = load_config(tmp_path).providers("chat")
-    assert [each.tuning for each in saved] == [pin(model="second"), pin()]
 
-    set_role(document, "chat", [endpoint(model="renamed")])  # another model: its old pin is dropped
-    assert "tuning" not in tomllib.loads(tomlkit.dumps(document))["models"]["chat"]
+def pins(document: tomlkit.TOMLDocument) -> list[bool]:
+    chat = tomllib.loads(tomlkit.dumps(document))["models"]["chat"]
+    return ["tuning" in entry for entry in (chat, *chat.get("fallbacks", ()))]
+
+
+def unpinned(*providers: ProviderEndpoint) -> list[ProviderEndpoint]:
+    return [each.model_copy(update={"tuning": None}) for each in providers]  # what the dashboard's forms send
+
+
+A, B = endpoint(api_key_env="KEY_A", tuning=pin()), endpoint(api_key_env="KEY_B")  # one address and model, two keys
+C = endpoint(model="c", tuning=pin(model="c"))
+
+
+@pytest.mark.parametrize("before,after,kept", [
+    ((A, B), unpinned(A, B), [True, False]),  # saved unchanged: the other key never gets the approval
+    ((B, A), unpinned(B, A), [False, True]),
+    ((A, B), unpinned(B, A), [False, False]),  # reordered
+    ((A, C), unpinned(C, A), [False, False]),
+    ((B, C), unpinned(C), [False]),  # moved up by a removal
+    ((C, A), unpinned(C), [True]),  # a removal below leaves it in place
+    ((A, A), unpinned(A, A), [False, False]),  # ambiguous before and after
+    ((A,), unpinned(A, A), [False, False]),  # ambiguous after
+    ((A, A), unpinned(A), [False]),  # ambiguous before
+    ((A,), unpinned(B), [False]),  # another key
+    ((A,), [A.model_copy(update={"api_key_env": "KEY_B"})], [False]),  # a provider moved, carrying its pin along
+    ((A,), [A.model_copy(update={"model": "renamed"})], [False]),
+    ((B,), [B.model_copy(update={"tuning": pin()})], [False]),  # a save never adds one
+])
+def test_a_dashboard_save_keeps_a_pin_only_on_its_own_route(before, after, kept):
+    document = saved_chain(*before)
+    set_role(document, "chat", list(after))
+    assert pins(document) == kept
+
+
+def test_a_save_keeps_the_pin_beside_other_changes_and_forms_cannot_set_one():
+    document = saved_chain(A, B)
+    set_role(document, "chat", [endpoint(api_key_env="KEY_A", reasoning_effort="low"), endpoint(model="new")])
+    chat = tomllib.loads(tomlkit.dumps(document))["models"]["chat"]
+    assert TuningPin.model_validate(chat["tuning"]) == pin() and chat["reasoning_effort"] == "low"  # inert until back
     with pytest.raises(ValueError, match="config.toml"):
-        ProviderInput(base_url=URL, model="default", tuning=table)
+        ProviderInput(base_url=URL, model="default", tuning=pin().model_dump(mode="json"))
 
 
 def test_a_word_changed_in_the_catalogue_needs_a_new_version():

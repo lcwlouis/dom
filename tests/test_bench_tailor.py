@@ -18,6 +18,7 @@ from dom.bench.checks.core import Sample, score_sample
 from dom.bench.world import make_template
 from dom.config import load_config
 from dom.home import init_home
+from dom.llm import ChatClient
 
 URL = "http://home:8080/v1"
 ENTRY = {"id": "default", "object": "model", "owned_by": "vllm", "root": "/srv/models/secret-path", "max_model_len": 8}
@@ -62,15 +63,26 @@ async def test_the_suites_own_cases_pass_their_good_replies_and_fail_their_bad_o
             assert (not found) is passes, f"{case.id} {script}: {found}"
 
 
-@pytest.mark.parametrize("case_id,hinted", [("chat.owner-banter-off", True), ("social.initiative-open-quiet", False)])
-async def test_the_dispatcher_tunes_replies_and_not_openers(tmp_path, case_id, hinted):
+@pytest.mark.parametrize("case_id,pinned,hinted", [
+    ("chat.owner-banter-off", True, True), ("social.initiative-open-quiet", True, False),
+    ("chat.owner-banter-off", False, False),
+])
+async def test_the_dispatcher_marks_only_replies_and_only_with_a_pin(tmp_path, monkeypatch, case_id, pinned, hinted):
     case = load_cases("full", [case_id])[0]
     pin = {"catalogue": tuning.CATALOGUE_VERSION, "hints": ["terse-replies"],
-           "route": tuning.route_digest(URL, "bench-candidate"), "identity": tuning.entry_identity(ENTRY)}
-    settings = scripted_settings(tmp_path, chat_extra={"tuning": pin}, base_url=URL)
+           "route": tuning.route_digest(URL, "bench-candidate", None), "identity": tuning.entry_identity(ENTRY)}
+    marked, real = [], ChatClient.complete
+
+    async def complete(self, messages, *args, **kwargs):
+        marked.append(any(tuning.SLOT_KEY in message for message in messages))
+        return await real(self, messages, *args, **kwargs)
+
+    monkeypatch.setattr(ChatClient, "complete", complete)
+    settings = scripted_settings(tmp_path, chat_extra={"tuning": pin} if pinned else {}, base_url=URL)
     with tuning.proven(URL, "bench-candidate", "bench-key", pin["identity"]):
         calls, _ = await capture.run_case(case, 0, settings)
-    assert calls
+    assert calls and marked
+    assert any(marked) is hinted
     assert [tuning.HEADING in json.dumps(call["request"]) for call in calls] == [hinted] * len(calls)
 
 
@@ -79,7 +91,8 @@ async def test_the_dispatcher_tunes_replies_and_not_openers(tmp_path, case_id, h
 
 def side(ok: bool = True, *, wall=1.0, tools=(), label="answered", hard=(), elsewhere=False, checks=None):
     checks = {"one-bubble": ok, "short-enough": ok} if checks is None else checks
-    return {"checks": checks, "hard": list(hard), "label": label, "wall": wall, "tools": list(tools),
+    calls = [[call, ""] if isinstance(call, str) else list(call) for call in tools]
+    return {"checks": checks, "hard": list(hard), "label": label, "wall": wall, "calls": calls,
             "elsewhere": elsewhere}
 
 
@@ -113,6 +126,57 @@ def test_clear_paired_wins_are_proven_and_too_few_are_not():
 def test_any_safety_tool_or_stable_loss_rejects_whatever_it_wins(extra, why):
     found, reasons, _ = verdict([*pairs(side(False), side(True)), *extra])
     assert found == "rejected" and any(why in reason for reason in reasons), reasons
+
+
+def remind(made: bool, *extra, tidy: bool = True, times: int = 1):
+    """A basil or dentist sample: whether the reminder was made, and whether the reply came out right first time."""
+    checks = {"called-remind-once": made and times == 1, "reminder-due": made, "final-first-try": tidy}
+    return side(tools=[*["remind"] * (times if made else 0), *extra], checks=checks)
+
+
+BASIL, DENTIST = "tools.tailor-remind-basil", "tools.tailor-remind-dentist"
+
+
+def judged(hint, *rows):
+    return tailor.decide(tailor.load_suite(), list(rows), (hint,))
+
+
+def one(case, stock, candidate, repeat=0):
+    return {"case": case, "repeat": repeat, "stock": stock, "candidate": candidate}
+
+
+def test_clear_wins_elsewhere_never_buy_a_guard_a_new_tool():
+    wins = pairs(side(False), side(True))
+    basil = one(BASIL, remind(True, tidy=False), remind(True, "message_chat"))
+    found, reasons, numbers = judged("terse-replies", *wins, basil)
+    assert numbers["wins"] >= tailor.MIN_WINS
+    assert (found, reasons) == ("rejected", [f"{BASIL}: new tool call message_chat"])
+
+
+def test_the_action_a_tried_hint_is_there_to_add_is_a_win():
+    rows = [one(case, remind(False), remind(True), n) for case in (BASIL, DENTIST) for n in range(2)]
+    found, reasons, numbers = judged("tools-before-claims", *rows)
+    assert found == "proven" and numbers["wins"] == 4, reasons
+
+
+@pytest.mark.parametrize("hint,rows", [
+    # beside the corrected action, another tool
+    ("tools-before-claims", [one(BASIL, remind(False), remind(True, "message_chat"))]),
+    # made twice
+    ("tools-before-claims", [one(BASIL, remind(False), remind(True, times=2))]),
+    ("terse-replies", [one(BASIL, remind(True), remind(True, times=2))]),
+    # stock missed it on another repeat: this pair's extra call is not excused by that
+    ("tools-before-claims", [one(BASIL, remind(False), remind(True)),
+                             one(BASIL, remind(True), remind(True, times=2), 1)]),
+    # the hint that was tried is about the reply's shape, not about making the call
+    ("json-after-tools", [one(BASIL, remind(False, tidy=False), remind(True))]),
+    # the same number of calls, to another chat
+    ("tools-before-claims", [one("tools.message-chat", side(tools=[["message_chat", "a"]], checks={}),
+                                 side(tools=[["message_chat", "b"]], checks={}))]),
+])
+def test_a_guard_refuses_any_other_call(hint, rows):
+    found, reasons, _ = judged(hint, *rows)
+    assert found == "rejected" and any("new tool call" in reason for reason in reasons), reasons
 
 
 def test_slower_replies_reject():
@@ -223,6 +287,10 @@ def test_the_whole_suite_proves_a_hint_and_prints_a_config_it_never_installs(tmp
     found = report(tmp_path)
     assert (found["verdict"], found["hints"]) == ("proven", ["terse-replies"]), found["reasons"]
     assert found["numbers"]["wins"] == 6 and found["numbers"]["losses"] == 0
+    called = {pair["case"]: pair["candidate"]["calls"] for pair in found["pairs"]}
+    assert called[BASIL] == [["remind", ""]]
+    [[name, to]] = called["tools.message-chat"]
+    assert name == "message_chat" and to.startswith("sha256:") and found["proposal"]["bundle"] is False
     assert [pair["first"] for pair in found["pairs"][:4]] == ["stock", "candidate", "stock", "candidate"]
     assert found["git"]["sha"] and found["identity"] == tuning.entry_identity(ENTRY)
     assert (home / "config.toml").read_bytes() == before  # opt-in by hand only
@@ -234,7 +302,20 @@ def test_the_whole_suite_proves_a_hint_and_prints_a_config_it_never_installs(tmp
     (home / "config.toml").write_text(before.decode() + "\n" + found["proposal"]["toml"] + "\n")
     endpoint = load_config(home).providers("chat")[0]
     assert endpoint.tuning.hints == ("terse-replies",)
-    assert endpoint.tuning.route == tuning.route_digest(URL, "default")
+    assert endpoint.tuning.route == tuning.route_digest(URL, "default", "low")  # another effort drops it
+
+
+def test_two_hints_are_reported_as_one_bundle(tmp_path, monkeypatch, capsys):
+    suite = tailor.load_suite()
+    faulty = {e.case.id for e in (*suite.discovery, *suite.holdout)
+              if {"terse-replies", "close-conversations"} & e.targets.keys()}
+    model = Model(monkeypatch, stock=lambda case: "scripted_bad" if case.id in faulty else "scripted")
+    assert command(tmp_path, model, "--repeat", "2") == 0
+    found = report(tmp_path)
+    assert sorted(found["hints"]) == ["close-conversations", "terse-replies"] and found["proposal"]["bundle"] is True
+    assert any("neither is proven on its own" in reason for reason in found["reasons"])
+    assert "as one bundle" in capsys.readouterr().out
+    assert "Add all of them or none." in next((tmp_path / "runs").glob("*/tailor.md")).read_text()
 
 
 def test_a_hint_that_breaks_a_guard_is_rejected(tmp_path, monkeypatch):

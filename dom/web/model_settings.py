@@ -540,9 +540,9 @@ def _dump_slot(role: SettingsRole, provider: ProviderEndpoint) -> dict:
 
 
 def _kept(table) -> dict[tuple[str, str], dict]:
-    """The `input`, `stream_draft_page` and `tuning` settings in a role's saved table (and its fallbacks), by provider
-    address and model: the dashboard's forms don't carry them, so a save puts them back on the providers that stay. A later
-    entry for the same provider wins, field by field."""
+    """The `input` and `stream_draft_page` settings in a role's saved table (and its fallbacks), by provider address and
+    model: the dashboard's forms don't carry them, so a save puts them back on the providers that stay. A later entry for
+    the same provider wins, field by field."""
     found: dict[tuple[str, str], dict] = {}
     if table is None:
         return found
@@ -554,12 +554,27 @@ def _kept(table) -> dict[tuple[str, str], dict]:
             overrides["input"] = tuple(entry["input"])
         if isinstance(entry.get("stream_draft_page"), bool):
             overrides["stream_draft_page"] = entry["stream_draft_page"]
-        if entry.get("tuning") is not None:
-            overrides["tuning"] = TuningPin.model_validate(dict(entry["tuning"]))
         if overrides:
             key = (str(entry["base_url"]), str(entry.get("model", "")))
             found[key] = found.get(key, {}) | overrides
     return found
+
+
+def _kept_pins(table, slots: list[ProviderEndpoint]) -> list[TuningPin | None]:
+    """The reply-hint pin each new slot keeps from the saved chain `table`. A pin is an approval of one route (address,
+    model and key variable), so it stays only where that route is named once before and once after, at the same place.
+    Anything moved, renamed, removed from above, or ambiguous loses it: run `dom bench tailor` again."""
+    old = [] if table is None else [table, *table.get("fallbacks", ())]
+    before = [(str(entry.get("base_url", "")), str(entry.get("model", "")), str(entry.get("api_key_env") or ""))
+              for entry in old]
+    after = [(slot.base_url, slot.model, slot.api_key_env or "") for slot in slots]
+    pins: list[TuningPin | None] = []
+    for index, route in enumerate(after):
+        pin = None
+        if index < len(before) and before[index] == route and before.count(route) == 1 and after.count(route) == 1:
+            pin = old[index].get("tuning")
+        pins.append(None if pin is None else TuningPin.model_validate(dict(pin)))
+    return pins
 
 
 def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[ProviderEndpoint]) -> None:
@@ -571,6 +586,7 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
         return document["models"]
 
     kept = _kept(models().get(role))
+    saved = models().get(role)
     legacy = [name for name in ("fallback", "chat_fallback") if name in models()]
     if legacy:
         # The backup chat role of earlier versions is read as chat's last fallbacks (fold_legacy_fallback), and any
@@ -579,6 +595,7 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
         for name in legacy:
             models().pop(name)
         if role == "chat":
+            saved = fold_legacy_fallback(plain).get("chat")
             for name in legacy:
                 for key, overrides in _kept(plain[name]).items():
                     kept[key] = overrides | kept.get(key, {})
@@ -599,7 +616,9 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
         updates = {field: value for field, value in overrides.items() if getattr(slot, field) is None}
         return slot.model_copy(update=updates) if updates else slot
 
-    slots = [restore(slot) for slot in slots]
+    # A pin carried in on a slot (a provider moved to a new address or key) is never written: only the saved one is.
+    slots = [restore(slot).model_copy(update={"tuning": pin})
+             for slot, pin in zip(slots, _kept_pins(saved, slots), strict=True)]
     if not slots:
         models().pop(role, None)
     else:

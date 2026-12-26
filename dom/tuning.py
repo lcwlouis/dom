@@ -6,10 +6,10 @@ help. Nothing here writes a prompt: a hint is chosen from the catalogue by id, a
 value or a model is ever inserted. It never replaces SOUL, the frame, a tool, a policy or a spending or disclosure
 check.
 
-The pin holds only while it names exactly what it was measured on: the catalogue version, the endpoint's address and
-model, and what the server says it is serving. Anything missing, changed or unreadable means stock: the request is the
-same bytes as with no `tuning` table. Only a server on the owner's own network can be proven, from its own `/models`
-entry, so a hosted endpoint is always stock. A provider with no `tuning` table costs no request at all.
+The pin holds only while it names exactly what it was measured on: the catalogue version, the endpoint's address, model
+and reasoning effort, and what the server says it is serving. Anything missing, changed or unreadable means stock: the
+request is the same bytes as with no `tuning` table. Only a server on the owner's own network can be proven, from its
+own `/models` entry, so a hosted endpoint is always stock. A provider with no `tuning` table costs no request at all.
 
 `dom.prompt.build_messages` marks where the lines go (`SLOT_KEY`, an offset in the last message's text, after the
 cached parts), and `dom.llm.ChatClient` inserts them into a copy for its own provider, so one provider's hints never
@@ -30,7 +30,7 @@ from types import MappingProxyType
 
 import httpx
 
-from dom.config import ProviderEndpoint
+from dom.config import AUTO_EFFORT, ProviderEndpoint
 from dom.usage import is_local_url
 
 log = logging.getLogger("dom.tuning")
@@ -74,8 +74,9 @@ def digest(*parts: str) -> str:
     return "sha256:" + hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
-def route_digest(base_url: str, model: str) -> str:
-    return digest(base_url.rstrip("/"), model)
+def route_digest(base_url: str, model: str, reasoning_effort: str | None) -> str:
+    """What a pin was measured on, as config names it. Unset is auto, which is how the chat route runs it."""
+    return digest(base_url.rstrip("/"), model, reasoning_effort or AUTO_EFFORT)
 
 
 def block(hints: tuple[str, ...]) -> str:
@@ -92,6 +93,13 @@ def apply(messages: list[dict], hints: tuple[str, ...]) -> list[dict]:
             message["content"] = f"{content[:offset]}{block(hints)}\n\n{content[offset:]}"
         out.append(message)
     return out
+
+
+def unmarked(messages: list[dict]) -> list[dict]:
+    """`messages` without the slot mark (itself when there is none), so a call with no hints is the stock call."""
+    if not any(SLOT_KEY in message for message in messages):
+        return messages
+    return [{key: value for key, value in message.items() if key != SLOT_KEY} for message in messages]
 
 
 # ---- what the server is serving -------------------------------------------------------------------------------------
@@ -170,8 +178,8 @@ def _stale(endpoint: ProviderEndpoint) -> str | None:
     pin = endpoint.tuning
     if pin.catalogue != CATALOGUE_VERSION or any(name not in CATALOGUE for name in pin.hints):
         return "the hint catalogue changed"
-    if pin.route != route_digest(endpoint.base_url, endpoint.model):
-        return "the address or model changed"
+    if pin.route != route_digest(endpoint.base_url, endpoint.model, endpoint.reasoning_effort):
+        return "the address, model or reasoning effort changed"
     if not is_local_url(endpoint.base_url):
         return "only a model server on your own network can be proven"
     return None
@@ -197,9 +205,9 @@ async def active_hints(http: httpx.AsyncClient, endpoint: ProviderEndpoint, api_
 async def tuned(
     http: httpx.AsyncClient, endpoint: ProviderEndpoint, api_key: str | None, messages: list[dict],
 ) -> list[dict]:
-    """`messages` as this provider is sent them: itself, unchanged and at no cost, unless the provider has a pin that
-    holds and the messages are a normal reply's."""
-    if endpoint.tuning is None or not any(SLOT_KEY in message for message in messages):
+    """`messages` as this provider is sent, traced and hashed: a normal reply's without the slot mark, with the hints
+    in its place when the provider has a pin that holds. Any other messages are returned as they are, at no cost."""
+    if not any(SLOT_KEY in message for message in messages):
         return messages
     hints = await active_hints(http, endpoint, api_key)
-    return apply(messages, hints) if hints else messages
+    return apply(messages, hints) if hints else unmarked(messages)

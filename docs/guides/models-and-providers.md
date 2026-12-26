@@ -130,7 +130,7 @@ It reads that home's endpoint and key and nothing else: the messages are made up
 
 `--smoke` runs one pass over a few cases, to check that the command works. It proves nothing and prints no config.
 
-Dom first tries the model without hints and picks at most two, only for faults it saw more than once. It then runs a second set of cases with and without them.
+Dom first tries the model without hints and picks at most two, only for faults it saw more than once. It then runs a second set of cases with and without them. When it picks two, the verdict is for the pair: neither is proven on its own, so add both or neither.
 
 | Verdict | Exit code | What it means |
 |---|---|---|
@@ -154,13 +154,13 @@ route = "sha256:..."
 identity = "sha256:..."
 ```
 
-To go back, delete the table. Saving model settings in the dashboard keeps it.
+To go back, delete the table. Saving model settings in the dashboard keeps it only while that provider stays in the same place with the same address, model and key variable, and no other entry in the chat chain has all three.
 
 The hints are added to the end of the prompt of a normal reply, after everything Dom already says. They never change Dom's character, its rules, its tools, what it spends or who may be told what. Openers, reminders, scheduled messages and every other background job are sent without them, and so is a fallback that has no table of its own.
 
 ### When hints switch off by themselves
 
-The table is tied to the address, the model name and what the server says it serves. Dom asks the server's `/models` again at most every 5 minutes, and sends the plain prompt when any of these changed, the server can't be read, or a new version of Dom changed the hint list. It logs one line saying why. Run the trial again after changing models.
+The table is tied to the address, the model name, the reasoning effort setting and what the server says it serves. Dom asks the server's `/models` again at most every 5 minutes, and sends the plain prompt when any of these changed, the server can't be read, or a new version of Dom changed the hint list. It logs one line saying why. Run the trial again after changing models.
 
 - Only a server on your own network can be tried. Cloud models are always sent the plain prompt.
 - The server has to show what is behind the model name: `root` (vLLM) or the weight details (llama.cpp) for that exact name in `/models`. A gateway that lists a name like `default` with nothing behind it is refused.

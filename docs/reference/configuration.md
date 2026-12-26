@@ -73,7 +73,7 @@ A `tuning` table turns measured reply hints on for one chat provider (see [Tune 
 | --- | --- | --- |
 | `models.chat.tuning.catalogue` | Required | Version of the hint catalogue the hints were measured with. |
 | `models.chat.tuning.hints` | Required | One or two hint IDs from the catalogue. |
-| `models.chat.tuning.route` | Required | Digest of the address and model measured. |
+| `models.chat.tuning.route` | Required | Digest of the address, model and reasoning effort. |
 | `models.chat.tuning.identity` | Required | Digest of what the server's model list said it was serving. |
 
 Chat, media, drafting, search, escalation, embedding and triage can also list additional providers. Escalation is the exception to failing over: the card pins the first provider whose key is set and calls only that one. A subscription agent is the one case that goes on: if the pinned agent fails (refused, not installed, signed out, timed out), the task goes once to the next provider and Dom tells you in your DM (see [Subscription agents](../guides/models-and-providers.md#subscription-agents-pilot)).
