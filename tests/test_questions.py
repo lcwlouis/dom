@@ -470,6 +470,47 @@ async def test_ordinary_questions_still_allow_the_requested_message(make_app, ta
     assert card["kind"] == "cross_chat" and not json.loads(card["body_json"]).get("question")
 
 
+@pytest.mark.parametrize("order", ["before", "together", "later", "requested"])
+async def test_the_question_deadline_does_not_request_a_second_alert(make_app, order):
+    app = await ready(make_app)
+    words = "Ask Sora if she can cover the book stall on Sunday, I need to know by 3pm today."
+    contact = call("message_chat", {"chat": "Sora", "text": "Can you cover the book stall on Sunday?",
+                                    "reason": "Book stall", "reply_by": BY}, "ask")
+    reminder = call("remind", {"action": "create", "text": "Review the rota", "when": "2026-01-01 14:30"}, "alert")
+    if order == "requested":
+        words += " Also remind me to review the rota at 2:30pm."
+    rounds = {"before": [[reminder], [contact]], "together": [[contact, reminder]]}.get(order, [[contact], [reminder]])
+    model = Model(*(reply(tool_calls=batch) for batch in rounds), reply(said("Waiting for your OK.")))
+    use(app, model)
+    await handle_message(app, owner_message(app, next(ASKING), words))
+    await drain_dispatch(app.dispatch)
+    assert len(await app.store.list_reminders(OWNER)) == (1 if order == "requested" else 0)
+    [card] = await app.proposals.pending()
+    assert json.loads(card["body_json"])["question"]["closes_at"] == "2026-01-01T15:00:00+00:00"
+    assert not app.bot.of("send", FRIEND)
+    if order != "requested":
+        for request in model.requests:
+            assert {t["function"]["name"] for t in request.get("tools", [])} <= {"message_chat", "search"}
+
+
+@pytest.mark.parametrize("same_batch", [True, False])
+async def test_rewording_a_single_question_cannot_file_another_card(make_app, same_batch):
+    app = await ready(make_app)
+    words = "Ask Sora if dinner on Friday works, I need to know by 3pm today."
+    args = {"chat": "Sora", "text": QUESTION, "reason": "Dinner", "reply_by": BY}
+    first = call("message_chat", args, "first")
+    second = call("message_chat", dict(args, text="Does Friday dinner work for you?"), "again")
+    rounds = [[first, second]] if same_batch else [[first], [second]]
+    model = Model(*(reply(tool_calls=batch) for batch in rounds), reply(said("Waiting for your OK.")))
+    use(app, model)
+    await handle_message(app, owner_message(app, next(ASKING), words))
+    await drain_dispatch(app.dispatch)
+    [card] = await app.proposals.pending()
+    assert json.loads(card["body_json"])["question"]["question"] == QUESTION
+    assert not app.bot.of("send", FRIEND)
+    assert len([m for m in model.requests[-1]["messages"] if m["role"] == "tool"]) == 2
+
+
 @pytest.mark.parametrize("mismatch", [{"chat": "Kai"}, {"reply_by": "2026-01-01 19:00"}])
 async def test_a_clear_deadline_needs_the_right_contact_and_reply_cutoff(make_app, mismatch):
     app = await ready(make_app)

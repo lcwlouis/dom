@@ -55,6 +55,7 @@ class TurnTools:
     def __init__(self, tools: list[Tool], ctx: TurnCtx):
         self.ctx = ctx
         self.offered: dict[str, Tool] = {t.name: t for t in tools if ctx.scope in t.scopes}
+        self.single_question = False
         self.single_reminder = self.offered.get("remind") is REMIND_TOOL and single_reminder_subject(ctx) is not None
         self.single_tracker = (TRACKER_TOOLS <= self.offered.keys() and ctx.answers_owner_request()
                                and len(ctx.owner_texts or ()) == 1 and single_shared_tracker(ctx.owner_texts[0]))
@@ -80,7 +81,14 @@ class TurnTools:
         """Look up what the schemas name (jobs, running tasks), then write them."""
         chat = self.offered.get("message_chat")
         if chat and chat.handler is MESSAGE_CHAT.handler:
-            self.offered["message_chat"] = await question_for_turn(chat, self.ctx)
+            question = await question_for_turn(chat, self.ctx)
+            self.offered["message_chat"] = question
+            self.single_question = question is not chat
+            # A tracked question already has an answer or timeout. A deadline on that
+            # question alone asks for no extra reminder, job or message to the owner.
+            if (self.single_question and len(self.ctx.owner_texts or ()) == 1
+                    and not self.ctx.contextual and not self.ctx.date_only):
+                self.retain({"message_chat", "search"})
         if self.offered.get("jobs") is JOBS_TOOL:
             await self.ctx.job_selection.select(self.ctx)
         if self.offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
@@ -125,6 +133,7 @@ class TurnTools:
     def for_step(
         self, required_tool: tuple[str, str] | None, *, only_required: bool, revision: Any = None, pick: Any = None,
         remind_create: bool = False, reminder_saved: bool = False, tracker_filed: bool = False,
+        question_filed: bool = False,
     ) -> tuple[dict[str, Tool], list[dict]]:
         """The tools one step may run, and the schemas it reads. `only_required` narrows both to the required tool, and
         a single reminder needs only its create fields and no more reminder calls after its receipt. Other creates
@@ -136,6 +145,8 @@ class TurnTools:
             tools = {required_tool[0]: self.offered[required_tool[0]]}
         if self.single_reminder and reminder_saved:
             tools = {key: tool for key, tool in tools.items() if key != "remind"}
+        if self.single_question and question_filed:
+            tools = {key: tool for key, tool in tools.items() if key != "message_chat"}
         if self.single_tracker and tracker_filed:
             tools = {key: tool for key, tool in tools.items() if key not in TRACKER_TOOLS}
         if tools is not self.offered:

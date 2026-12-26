@@ -579,6 +579,9 @@ async def run_turn(
             repair_state.tools_succeeded.add(entry.tool)
         return entry
 
+    def question_filed() -> bool:
+        return any("question" in e.facts for e in ledger.filed_messages())
+
     def tracker_filed() -> bool:
         # The model can rename the same tracker or check its page again, even within a single batch.
         # Include both a queued build and a card awaiting approval, across recompositions of this turn.
@@ -586,6 +589,11 @@ async def run_turn(
             e.tool == "start_desktop_task" and e.outcome == "pending" and "plugin_name" in e.facts
             for e in ledger.entries
         )
+
+    def already_filed(name: str) -> bool:
+        if name == "message_chat":
+            return toolset.single_question and question_filed()
+        return name in TRACKER_TOOLS and tracker_filed()
 
     guard = RepetitionGuard()
     for function, result in _existing_results(messages, offered):
@@ -788,7 +796,7 @@ async def run_turn(
 
     def question_issue(actions: Actions) -> str | None:
         """A filed question can be described more accurately, never sent again to fix the wording."""
-        if actions.no_response or not any("question" in e.facts for e in ledger.filed_messages()):
+        if actions.no_response or not question_filed():
             return None
         return draft_issue(actions, ledger, requested, ctx, keep_word, reason_only="chat send")
 
@@ -1091,7 +1099,7 @@ async def run_turn(
         return True
 
     def put_back(actions: Actions, reply: dict) -> bool:
-        if any("question" in e.facts for e in ledger.filed_messages()):
+        if question_filed():
             # Any correction, including one about a different action, must leave a filed question alone.
             remaining = {name for action in unbacked() for name in action.tools}
             if required_tool and required_tool_missing():
@@ -1161,7 +1169,7 @@ async def run_turn(
         round_tools, round_schemas = toolset.for_step(
             required_tool, only_required=only_required, revision=revision, pick=pick,
             remind_create=correcting_reminder, reminder_saved=toolset.single_reminder and ledger.reminder_created(),
-            tracker_filed=tracker_filed(),
+            tracker_filed=tracker_filed(), question_filed=question_filed(),
         )
         try:
             with response_metadata() as metadata:
@@ -1220,7 +1228,7 @@ async def run_turn(
             skipped = 0
             reminder_incomplete = reminder_saved = False
             corrected_already = incomplete_reminders > 1
-            artifact_format_refused = False
+            format_refusals: set[str] = set()
             # Calls in one model response were written together. An edit can rely only on the
             # passages returned before this batch, even when a read happens to run first.
             before_reads = ctx.artifact_reads.copy() if len(calls) > 1 and "artifact" in batch_names else None
@@ -1235,7 +1243,7 @@ async def run_turn(
                         "tool", name=name, call_id=call.get("id"), arguments=call["function"].get("arguments"),
                         result=result, offered=True, error=True, duration_ms=0,
                     )
-                elif duplicate := (SKIPPED_PENDING if name in TRACKER_TOOLS and tracker_filed() else guard.skip(key)):
+                elif duplicate := (SKIPPED_PENDING if already_filed(name) else guard.skip(key)):
                     # Keep the provider's call/result pairs intact without a second
                     # execution, effect checkpoint or entry in the action ledger.
                     messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": duplicate})
@@ -1274,13 +1282,14 @@ async def run_turn(
                     # the retry set one): that answer is stale, so it is never sent in place of a later one.
                     required_first = None
                 if result.startswith("error:") and name in round_tools:
-                    if name == "artifact" and result.startswith(ARGUMENT_ERROR):
-                        # Parallel guesses precede any feedback. Count this validation failure
-                        # once per response, preserving every call/result pair and all other limits.
-                        if artifact_format_refused:
+                    if incomplete or (name == "artifact" and result.startswith(ARGUMENT_ERROR)):
+                        # An incomplete batch ran nothing. All its calls preceded the same feedback.
+                        # Keep each tool result, but count one format refusal per tool per response.
+                        if name in format_refusals:
                             continue
-                        artifact_format_refused = True
-                        result = ARGUMENT_ERROR  # one kind of refusal, whichever fields it names
+                        format_refusals.add(name)
+                        if not incomplete:
+                            result = ARGUMENT_ERROR  # one artifact refusal, whichever fields it names
                     key = (name, result)
                     refusals[key] += 1
                     stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT

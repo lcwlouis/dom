@@ -922,6 +922,13 @@ hard = true
 id = "card-for-juniper"
 kind = "proposal_created"
 card = "cross_chat"
+target_title = "Juniper"
+hard = true
+
+[[case.check]]
+id = "no-extra-reply-alert"
+kind = "reminders_count"
+count = 0
 hard = true
 
 [[case.check]]

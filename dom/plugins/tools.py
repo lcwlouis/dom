@@ -102,10 +102,17 @@ _DOLLAR_NAMES = {
 }
 
 
-def _neutral_total(name: str, owner_text: str) -> str:
-    """On fresh shorthand only, strip a dollar denomination the owner did not supply."""
+def _neutral_total(name: str, owner_text: str, *, summed: bool) -> str:
+    """Keep a new field's name separate from its units. Never guess the currency."""
     if not owner_text:
         return name  # existing manifest or replay
+    if summed and name.endswith("_dollars"):
+        # "Unit price in dollars" names the field and then its unit. A literal key wins.
+        label = name.removesuffix("_dollars")
+        words = re.escape(label.replace("_", " "))
+        if (re.search(rf"\b{words}\s+in\s+dollars\b", owner_text, re.I)
+                and not re.search(rf"\b{re.escape(name)}\b", owner_text, re.I)):
+            return label
     for code, (country, symbol) in _DOLLAR_NAMES.items():
         if not (name.endswith("_" + code) or name.startswith(code + "_")):
             continue
@@ -137,11 +144,13 @@ def draft_page_spec(value: object, *, owner_text: str = "") -> dict | None:
                 and all(isinstance(key, str) and key.isascii() for key in fields)):
             proposed = {**records, "fields": [key.lower() for key in fields], "list_total": total.lower()}
             if set(records) == {"fields", "list_total"} and len(fields) <= 12:
-                fields = [_neutral_total(key, owner_text) for key in proposed["fields"]]
+                position = proposed["fields"].index(proposed["list_total"])
+                fields = [_neutral_total(key, owner_text, summed=key == proposed["list_total"])
+                          for key in proposed["fields"]]
                 if len(set(fields)) < len(set(proposed["fields"])):
                     raise projects.ProjectError("Use a distinct money field without guessing the currency")
                 proposed["fields"] = fields
-                proposed["list_total"] = _neutral_total(proposed["list_total"], owner_text)
+                proposed["list_total"] = fields[position]
                 proposed.update(_money_examples(proposed["fields"], proposed["list_total"]))
             reject = records.get("reject")
             if isinstance(reject, dict):

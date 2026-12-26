@@ -167,6 +167,30 @@ async def test_money_short_form_requires_a_matching_check(tmp_path, bench_templa
     assert records["reject"][0]["values"][0] == ""
 
 
+@pytest.mark.parametrize("bad_rounds", [1, 3])
+async def test_incomplete_drafts_cost_one_refusal_per_batch(tmp_path, bench_template, bad_rounds):
+    replies = reference()
+    # These four alternatives were written before Dom could give feedback. Even the complete
+    # one must wait for a corrected batch. A third rejected response still ends the loop.
+    bad = Reply(tool_calls=[replies[1].tool_calls[0], *[
+        {"name": "draft_plugin", "arguments": {"name": f"ledger_{n}"}} for n in range(3)
+    ]])
+    refused = Reply(content='{"no_response":false,"react":null,"bubbles":[{"text":"No build started."}]}')
+    tail = replies[1:] if bad_rounds == 1 else [refused]
+    sequence = [replies[0], *[bad.model_copy(deep=True) for _ in range(bad_rounds)], *tail]
+    calls, outcome = await run_case(case_by_id(PLUGIN), 0, scripted_settings(tmp_path, bench_template, replies=sequence))
+    assert len(calls) == len(sequence)
+    last = calls[-1]["request"]
+    assert not last.get("tools") or last.get("tool_choice") == "none"
+    assert not held_cards(outcome)
+    errors = [m for m in last["messages"] if m["role"] == "tool" and "incomplete tool arguments" in m["content"]]
+    assert len(errors) == 4 * bad_rounds
+    assert len(outcome.fleet) == (1 if bad_rounds == 1 else 0)
+    if bad_rounds == 1:
+        assert draft_parameters(calls[2]) == draft_parameters(calls[1])
+        assert outcome.fleet[0]["build"]["page"]["records"]["list_total"] == "amount"
+
+
 @pytest.mark.parametrize("another", [False, True])
 async def test_page_schema_loads_once_then_closes_or_resets(tmp_path, bench_template, another):
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL
