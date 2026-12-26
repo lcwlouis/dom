@@ -1,9 +1,9 @@
 """Arrival and cutoff questions ("will I make it?"): code does the arithmetic.
 
 `explain` answers only a message it can account for completely: every clause is one of the forms below, with one
-cutoff and one way to get the arrival time. The model is then not asked, so the result can't be reversed and no tool can
-run. Anything else (another language, a repeating timetable, a second request, a time of day that could be either half
-of the day) returns None and takes the usual path. `compares_times` is the much wider test that only keeps such a
+cutoff and one way to get the arrival time. The times are clock times, minutes counted from now, or a fixed interval
+after a stated departure. The model is then not asked, so the result can't be reversed and no tool can run. Anything
+else (another language, a second request, a time of day that could be either half of the day) returns None and takes the usual path. `compares_times` is the much wider test that only keeps such a
 question from being answered with thinking off (dom.effort).
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 _CLOCK = r"\d{1,2}(?::\d\d(?: ?[ap]m)?| ?[ap]m)"  # a bare number is never a time
 _NUMBERS = {
@@ -21,6 +22,9 @@ _NUMBERS = {
 _COUNT = rf"(?:\d{{1,3}}|{'|'.join(_NUMBERS)})"
 _MINUTES = r"(?:min|mins|minute|minutes)"
 _NOUN = r"[a-z]+(?:-[a-z]+)?(?: [a-z]+(?:-[a-z]+)?)?"
+_VEHICLE = r"(?:bus|train|tram|ferry)"
+# Where someone heads to catch it, besides the thing itself.
+_BOARDS_AT = {"train": ("platform", "station"), "bus": ("stop",), "tram": ("stop",), "ferry": ("pier", "terminal")}
 # Words that would tie a time to another day or a repeating or remote deadline, which a clock comparison can't settle.
 _OTHER_DAY = re.compile(
     r"\b(?:today|tonight|tomorrow|yesterday|next|last|every|each|online|mon|tue|wed|thu|fri|sat|sun|"
@@ -40,17 +44,34 @@ _LEAD = re.compile(
 _ARRIVE = re.compile(
     rf"(?:if )?i(?:'ll| will)? (?:reach|get to|arrive at|arrive)(?: (?:the )?(?P<place>{_NOUN}?))??(?: at)? (?P<at>{_CLOCK})"
 )
+_TO = re.compile(rf"(?:it's |i'm )?(?P<n>{_COUNT}) {_MINUTES} (?:away|to (?:the )?(?P<to>{_NOUN}))")
+# "train in three": only a vehicle may go without a verb (or without "minutes"), since "boarding in three" is no cutoff.
+_IN = re.compile(
+    rf"(?:the |my )?(?:(?P<vehicle>{_VEHICLE})|(?P<noun>{_NOUN}) (?P<verb>leaves|departs|closes)) "
+    rf"in (?P<n>{_COUNT})(?P<unit> {_MINUTES})?"
+)
+_EVERY = re.compile(
+    rf"(?:the )?(?P<noun>{_VEHICLE}|buses|trains|trams|ferries) (?:come|comes|run|runs|leave|leaves) "
+    rf"every (?P<n>{_COUNT}) {_MINUTES}"
+)
+_LEFT = re.compile(rf"(?:a |the |one )?(?P<noun>{_VEHICLE}) left at (?P<at>{_CLOCK})")
+_ASK_NEXT = re.compile(
+    r"(?:so )?(?:(?:tell me|say) )?(?:(?:i've|i have|have i) missed|(?:i'll|i will|will i|can i|do i) (?:catch|make)) "
+    rf"the (?:very )?next (?:one|{_VEHICLE})(?: after the (?P<after>\d{{1,2}}:\d\d))?(?: (?:right|yeah))?"
+)
 # The questions the comparison answers, whichever way they lean. Anything that asks for more matches none of these.
 _STATE = r"(?:already |going to be |gonna be )?(?:too )?(?:late|safe|ok|okay|good|fine|in time)"
 _ASK = re.compile(
     r"(?:so )?(?:(?:tell me|say|my friend says) )?(?:"
-    r"(?:can|will|would) i (?:still )?(?:make it|catch it)(?: at (?:a )?normal pace)?|"
+    r"(?:can|will|would|do) i (?:still )?(?:make it|catch it)(?: at (?:a )?normal pace)?|"
     r"i can (?:still )?make it(?: at (?:a )?normal pace)?|"
     rf"(?:i'm|i am|am i) {_STATE}|"
-    r"(?:i've|i have|have i) missed it(?: already)?)"
+    r"(?:i've|i have|have i) missed it(?: already)?|"
+    r"(?:(?:there's )?no way i(?: can|'ll)?|i won't|(?:i'm|i am) not (?:going to|gonna)) (?:make|catch) it)"
     r"(?: (?:right|yeah))?"
 )
-_TAG = re.compile(r"(?:is (?:that|this) )?(?:right|true|correct|yeah)")
+_TAG = re.compile(r"(?:is (?:that|this) )?(?:right|true|correct|yeah)|am i")
+_DEMAND = re.compile(r"(?:so )?(?:tell me|say) ")  # asks without a question mark
 
 _MOST_MINUTES = 180  # a wider gap may cross midnight or mix up morning and evening
 
@@ -63,18 +84,22 @@ class _Time:
 
 @dataclass(frozen=True)
 class TimeCheck:
-    """One settled comparison. Every time is as the message gave it, on one local clock (no zone is assumed)."""
+    """One settled comparison. `cutoff` and `arrival` are minutes of the day as the message gave them, on one local clock
+    (no zone is assumed), or for "from_now" minutes counted from the moment of asking."""
 
     what: str  # the cutoff's noun: "check-in", "train"
     verb: str  # "leaves", "departs" or "closes"
-    cutoff: int  # minutes of the day
+    cutoff: int
     arrival: int
     margin: int  # cutoff minus arrival: positive is time to spare, negative is late
-    twelve_hour: bool
+    kind: Literal["clock", "from_now", "interval"] = "clock"
+    twelve_hour: bool = False
     departure: int | None = None  # the departure the cutoff was counted back from
     lead: int = 0
     now: int | None = None  # the start the travel was added to
     travel: tuple[tuple[str, int], ...] = ()
+    every: int = 0  # the interval, and the departure it counts from
+    last: int = 0
 
     def text(self) -> str:
         clock = lambda minutes: _clock(minutes, self.twelve_hour)
@@ -83,7 +108,27 @@ class TimeCheck:
             else f"You'd be {-self.margin} min late." if self.margin < 0
             else "You'd arrive exactly at the cutoff, with no time to spare."
         )
-        cutoff = f"{self.what.capitalize()} {self.verb} at {clock(self.cutoff)}"
+        margin = f"Margin {self.margin:+d} min" if self.margin else "Margin 0 min"
+        departs = self.departure is None and self.verb != "closes" and self.margin >= 0
+        caveat = " That's measured to departure; doors or boarding may close sooner." if departs else ""
+        if self.kind == "interval":
+            text = (
+                f"{verdict}\nThe {self.what} after {clock(self.last)} is due at {clock(self.cutoff)} (every {self.every} "
+                f"min); you'd get there at {clock(self.arrival)}. {margin}, if they keep exactly to that interval."
+            )
+            if self.margin < 0:
+                following = self.cutoff - self.margin // self.every * self.every
+                text += f" The one you can catch is due at {clock(following)}."
+            return text + caveat
+        cutoff = f"{self.what.capitalize()} {self.verb}"
+        if self.kind == "from_now":
+            parts = " + ".join(str(minutes) for _, minutes in self.travel)
+            takes = f"{parts} = {self.arrival}" if len(self.travel) > 1 else parts
+            return (
+                f"{verdict}\n{cutoff} in {self.cutoff} min; getting there takes {takes} min. {margin}, "
+                f"counting both from now.{caveat}"
+            )
+        cutoff += f" at {clock(self.cutoff)}"
         if self.departure is not None:
             cutoff += f" ({self.lead} min before the {clock(self.departure)} departure)"
         if self.travel:
@@ -91,11 +136,7 @@ class TimeCheck:
             there = f"{clock(self.now)} + {legs} gets you there at {clock(self.arrival)}"
         else:
             there = f"you'd get there at {clock(self.arrival)}"
-        margin = f"{self.margin:+d}" if self.margin else "0"
-        text = f"{verdict}\n{cutoff}; {there}. Margin {margin} min, going by your times in the same time zone."
-        if self.departure is None and self.verb != "closes" and self.margin >= 0:
-            text += " That's measured to departure; doors or boarding may close sooner."
-        return text
+        return f"{verdict}\n{cutoff}; {there}. {margin}, going by your times in the same time zone.{caveat}"
 
 
 def _clock(minutes: int, twelve_hour: bool) -> str:
@@ -126,17 +167,63 @@ def _normal(text: str) -> str:
     return re.sub(r"\b([ap])\.m\.", r"\1m", text)
 
 
+def _heads_for(noun: str, places: list[str]) -> bool:
+    """Whether every place named is where this cutoff is: arriving somewhere else says nothing about it."""
+    return all(place == noun or place in _BOARDS_AT.get(noun, ()) for place in places)
+
+
+def _next_departure(clauses: list[str]) -> TimeCheck | None:
+    """"Every N minutes, one left at T, I get there at A: the next one?": the departure after T against A."""
+    every = left = arrive = ask = None
+    for clause in clauses:
+        if every is None and (found := _EVERY.fullmatch(clause)):
+            every = found
+        elif left is None and (found := _LEFT.fullmatch(clause)):
+            left = found
+        elif arrive is None and (found := _ARRIVE.fullmatch(clause)):
+            arrive = found
+        elif ask is None and (found := _ASK_NEXT.fullmatch(clause)):
+            ask = found
+        elif not _TAG.fullmatch(clause):
+            return None
+    if every is None or left is None or arrive is None or ask is None:
+        return None
+    noun = left["noun"]
+    if every["noun"] not in (noun, f"{noun}s", f"{noun}es", f"{noun[:-1]}ies"):
+        return None
+    if arrive["place"] and not _heads_for(noun, [arrive["place"]]):
+        return None
+    last, arrival, interval = _time(left["at"]), _time(arrive["at"]), _count(every["n"])
+    if last is None or arrival is None or last.marked != arrival.marked or not 0 < interval <= _MOST_MINUTES:
+        return None
+    if ask["after"] and ask["after"] != _clock(last.minutes, last.marked).split()[0]:
+        return None  # "after the 6:10" beside a 6:04 departure
+    due = last.minutes + interval
+    if not 0 <= arrival.minutes - last.minutes <= _MOST_MINUTES or due >= 24 * 60:
+        return None
+    return TimeCheck(
+        what=noun, verb="leaves", cutoff=due, arrival=arrival.minutes, margin=due - arrival.minutes, kind="interval",
+        twelve_hour=last.marked, every=interval, last=last.minutes,
+    )
+
+
 def explain(message: str) -> TimeCheck | None:
     """The comparison a message asks for, or None unless every clause of it is understood."""
     text = _normal(message).strip()
-    if not text.endswith("?") or len(text) > 300 or _OTHER_DAY.search(text):
+    if len(text) > 300:
         return None
     clauses = [
         clause.strip()
         for clause in re.split(r"[.?!;](?=\s|$)|,| and (?=(?:the )?(?:check-in|gate|boarding|bag drop) )", text)
         if clause.strip()
     ]
-    now = cutoff = lead = arrive = None
+    if not text.endswith("?") and not any(_DEMAND.match(clause) for clause in clauses):
+        return None
+    if (check := _next_departure(clauses)) is not None:
+        return check
+    if _OTHER_DAY.search(text):
+        return None
+    now = cutoff = lead = arrive = soon = None
     legs: list[tuple[str, int]] = []
     places: list[str] = []
     asked, units = False, False
@@ -149,6 +236,11 @@ def explain(message: str) -> TimeCheck | None:
                 return None
         elif found := _WALK.fullmatch(clause):
             legs.append((found["leg"], _count(found["n"])))
+            units = True
+            if found["to"]:
+                places.append(found["to"])
+        elif found := _TO.fullmatch(clause):
+            legs.append((found["to"] or "away", _count(found["n"])))
             units = True
             if found["to"]:
                 places.append(found["to"])
@@ -167,26 +259,46 @@ def explain(message: str) -> TimeCheck | None:
             if cutoff is not None:
                 return None
             cutoff = found
+        elif found := _IN.fullmatch(clause):
+            if soon is not None:
+                return None
+            soon = found
+            units = units or found["unit"] is not None
         elif _ASK.fullmatch(clause):
             asked = True
         elif not _TAG.fullmatch(clause):
             return None
-    if not asked or cutoff is None or (arrive is None) == (not legs):
+    if not asked or (cutoff is None) == (soon is None) or (arrive is None) == (not legs):
         return None
-    if legs and (now is None or not units or len({leg for leg, _ in legs}) != len(legs)):
+    if legs and (not units or len({leg for leg, _ in legs}) != len(legs)):
+        return None
+    travel = sum(minutes for _, minutes in legs)
+    if soon is not None:
+        noun = soon["vehicle"] or soon["noun"]
+        closes = _count(soon["n"])
+        if now is not None or lead is not None or not legs or not _heads_for(noun, places):
+            return None
+        if max(closes, travel) > _MOST_MINUTES or not (soon["unit"] or re.fullmatch(_VEHICLE, noun)):
+            # "flight leaves in 3" may be hours; a local bus or train "in three" is minutes
+            return None
+        return TimeCheck(
+            what=noun, verb=soon["verb"] or "leaves", cutoff=closes, arrival=travel, margin=closes - travel,
+            kind="from_now", travel=tuple(legs),
+        )
+    if legs and now is None:
         return None
     noun = lead["noun"] if lead else cutoff["noun"]
     if arrive is not None and arrive["place"]:
         places.append(arrive["place"])
-    if any(place != noun and not (place == "platform" and noun == "train") for place in places):
-        return None  # arriving somewhere else says nothing about this cutoff
+    if not _heads_for(noun, places):
+        return None
     deadline = _time(cutoff["at"])
     arrival = _time(arrive["at"]) if arrive else None
     if deadline is None or (arrive and arrival is None):
         return None
     if len({time.marked for time in (now, deadline, arrival) if time is not None}) > 1:
         return None  # "4:45" beside "5 pm" could be morning or evening
-    arrives = arrival.minutes if arrival else now.minutes + sum(minutes for _, minutes in legs)
+    arrives = arrival.minutes if arrival else now.minutes + travel
     closes = deadline.minutes - (_count(lead["n"]) if lead else 0)
     margin = closes - arrives
     start = now.minutes if now else arrives
@@ -200,10 +312,16 @@ def explain(message: str) -> TimeCheck | None:
 
 
 def compares_times(message: str) -> bool:
-    """Whether a message is a question that sets one clock time against another, or against a number of minutes. It only
-    reads the shape, so it works for times in any language, and all it does is keep thinking on."""
+    """Whether a message asks to set one time against another: two clock times, a clock time and a number of minutes, or
+    two amounts of time ("five minutes away, it goes in three"). It only reads the shape, and all it does is keep
+    thinking on, so it is much wider than `explain`."""
     text = _normal(message)
-    if "?" not in text:
+    if "?" not in text and re.search(rf"(?:^|[.,!;] ){_DEMAND.pattern}", text) is None:
         return False
     clocks = len(re.findall(_CLOCK, text))
-    return clocks >= 2 or (clocks == 1 and re.search(rf"\b{_COUNT}[- ]?{_MINUTES}\b", text) is not None)
+    minutes = rf"\b{_COUNT}[- ]?{_MINUTES}\b"
+    if clocks >= 2:
+        return True
+    if re.search(minutes, text) is None:
+        return False
+    return clocks == 1 or len(re.findall(rf"{minutes}|\bin {_COUNT}\b", text)) >= 2

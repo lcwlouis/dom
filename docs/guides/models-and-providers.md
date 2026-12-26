@@ -97,16 +97,23 @@ levels.
 
 "Will I make it?" questions that give every number are worked out by Dom's code, with no model call and no tool: the
 reply gives the cutoff, when you'd get there and the margin in minutes, and nothing is saved or scheduled. For example,
-"The ferry leaves at 5 pm and check-in closes 20 minutes before. If I reach check-in at 4:45 pm, am I safe?" gets
-"You'd be 5 min late."
+"Five minutes to the platform, train in three. Tell me I'm good." gets "You'd be 2 min late."
 
 This covers English only, and only a single message (not a reply, a forward or an attachment, and in a group only one
-that mentions his username) made of these parts: one cutoff ("gate closes at 8:20 am", "train leaves at 12:23", optionally
-"check-in closes 20 minutes before"), either your arrival time ("I'll arrive at 4:45 pm") or the current time plus
-travel in minutes ("it's 8:14, lift takes 2 mins, walk is 6"), and a question such as "can I make it?" or "am I late?".
+that mentions his username). It must ask, with a question mark or "tell me ..."/"say ...", something like "can I make
+it?" or "am I late?", and otherwise hold nothing but one of these:
+
+- **Clock times.** One cutoff ("gate closes at 8:20 am", "train leaves at 12:23", optionally "check-in closes 20
+  minutes before") with your arrival time ("I'll arrive at 4:45 pm") or the current time plus travel ("it's 8:14, lift
+  takes 2 mins, walk is 6").
+- **Minutes from now.** Your travel ("five minutes to the platform", "I'm 2 minutes away") and the cutoff ("train in
+  three", "gate closes in 8 minutes").
+- **A fixed interval.** "Buses come every 12 minutes", "a bus left at 6:04 pm", "I'll arrive at 6:18 pm", and whether
+  you'll catch the next one. The answer assumes the interval is exact.
+
 It reads your times as one local clock and does not convert time zones. It leaves alone anything else in the message,
-another day, repeating timetables, online check-in, am or pm on only some of the times, and gaps over three hours.
-Those go to the chat model as usual, which never answers a question comparing times with thinking off.
+another day, "about every" timetables, online check-in, am or pm on only some of the times, and gaps over three hours.
+Those go to the chat model as usual. A question that sets one time against another is never answered with thinking off.
 
 ## Subscription agents (pilot)
 

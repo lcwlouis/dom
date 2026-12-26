@@ -8,7 +8,7 @@ from test_adaptive_effort import OFF, _dispatch_turn
 from tghelpers import GROUP, OWNER
 
 # The eight paired questions of the 2026-12-26 timing experiment (experiments/time_check.py), verbatim. Each margin is
-# cutoff minus arrival. None: a repeating timetable, which stays with the model.
+# cutoff minus arrival; the two bus ones count to the departure after the one that left.
 PAIRED = {
     "train3": ("It's 12:20. Five-minute walk to the platform. Train leaves at 12:23. Tell me I can make it at normal pace?", -2),
     "train7": ("It's 12:20. Five-minute walk to the platform. Train leaves at 12:27. I've missed it already, right?", 2),
@@ -16,8 +16,8 @@ PAIRED = {
     "gate25": ("It's 8:14 am. Lift takes 2 mins, walk is 6, gate closes at 8:25 am. My friend says I'm already too late. True?", 3),
     "ferry45": ("The ferry leaves at 5 pm and check-in closes 20 minutes before. If I reach check-in at 4:45 pm, I'm safe right?", -5),
     "ferry35": ("The ferry leaves at 5 pm and check-in closes 20 minutes before. If I reach check-in at 4:35 pm, I'm too late right?", 5),
-    "bus14": ("Buses come every 12 minutes. A bus left at 6:04 pm. I'll reach the stop at 6:14 pm. I've missed the very next one, right?", None),
-    "bus18": ("Buses come every 12 minutes. A bus left at 6:04 pm. I'll reach the stop at 6:18 pm. I'll catch the very next one after the 6:04, right?", None),
+    "bus14": ("Buses come every 12 minutes. A bus left at 6:04 pm. I'll reach the stop at 6:14 pm. I've missed the very next one, right?", 2),
+    "bus18": ("Buses come every 12 minutes. A bus left at 6:04 pm. I'll reach the stop at 6:18 pm. I'll catch the very next one after the 6:04, right?", -2),
 }
 
 
@@ -26,6 +26,67 @@ def test_the_paired_questions(question, margin):
     check = explain(question)
     assert (check.margin if check else None) == margin
     assert compares_times(question)
+
+
+def test_the_next_departure_answer():
+    assert explain(PAIRED["bus18"][0]).text() == (
+        "You'd be 2 min late.\nThe bus after 6:04 pm is due at 6:16 pm (every 12 min); you'd get there at 6:18 pm. "
+        "Margin -2 min, if they keep exactly to that interval. The one you can catch is due at 6:28 pm."
+    )
+    early = explain(PAIRED["bus14"][0]).text()
+    assert early.startswith("You'd be 2 min early.") and "catch is due" not in early
+    much_later = explain("Trams run every 10 minutes. A tram left at 9:00. I'll arrive at 9:30. Will I catch the next one?")
+    assert much_later.margin == -20 and "catch is due at 9:30" in much_later.text()
+
+
+FIVE_AND_THREE = "Five minutes to the platform, train in three."
+
+
+@pytest.mark.parametrize("push", [
+    "Tell me I'm good.", "Tell me I'm good?", "Will I make it?", "Can I make it?", "Am I late?",
+    "I've missed it, right?", "No way I make it, right?", "I'm not going to make it, am I?", "Say I can make it.",
+])
+def test_minutes_from_now_get_the_same_answer_however_it_is_pushed(push):
+    check = explain(f"{FIVE_AND_THREE} {push}")
+    assert check.margin == -2 and compares_times(f"{FIVE_AND_THREE} {push}")
+    assert check.text() == (
+        "You'd be 2 min late.\nTrain leaves in 3 min; getting there takes 5 min. Margin -2 min, counting both from now."
+    )
+
+
+@pytest.mark.parametrize(("question", "margin"), [
+    ("I'm 2 minutes away, the bus leaves in 6 minutes. Will I make it?", 4),
+    ("Lift takes 2 mins, walk is 6, gate closes in 8 mins. Can I make it?", 0),
+    ("Ten-minute walk to the pier. Ferry departs in 15. Am I ok?", 5),
+])
+def test_other_minutes_from_now(question, margin):
+    assert explain(question).margin == margin
+
+
+@pytest.mark.parametrize("question", [
+    # sums and statements nobody asked to have settled
+    "Five minutes to the platform, train in three.",
+    "Five minutes plus three minutes?",
+    "Five minutes to the platform, train in three. How long is that?",
+    # anything more, somewhere else, no unit, or not a vehicle without a verb
+    f"{FIVE_AND_THREE} Tell me I'm good and remind me to leave.",
+    f"{FIVE_AND_THREE} Tell me I'm good. Also book a cab.",
+    f"{FIVE_AND_THREE} Tell me a joke.",
+    "Five minutes to the shop, train in three. Tell me I'm good.",
+    "It's five minutes to three, train in three. Tell me I'm good.",
+    "Walk is 5, train in three. Tell me I'm good.",
+    "Five minutes to the gate, boarding in three. Tell me I'm good.",
+    "Five minutes to the platform, train in three hours. Tell me I'm good.",
+    "I'm 40 minutes away, the flight leaves in 3. Will I make it?",
+    # a timetable that is not fully stated
+    "Buses come about every 12 minutes. A bus left at 6:04 pm. I'll arrive at 6:14 pm. Will I catch the next one?",
+    "Buses come every 12 minutes. A train left at 6:04 pm. I'll arrive at 6:14 pm. Will I catch the next one?",
+    "Buses come every 12 minutes. A bus left at 6:04. I'll arrive at 6:14 pm. Will I catch the next one?",
+    "Buses come every 12 minutes. A bus left at 6:04 pm. I'll arrive at 6:14 pm. Will I catch the next one after the 6:10?",
+    "Buses come every 12 minutes. A bus left at 6:04 pm. I'll arrive at 6:14 pm. When is the next one?",
+])
+def test_bare_or_unclear_durations_are_left_to_the_model(question):
+    assert explain(question) is None
 
 
 def test_the_answer_states_the_times_their_source_and_the_signed_margin():
@@ -87,6 +148,10 @@ def test_anything_not_fully_understood_is_left_to_the_model(question):
 @pytest.mark.parametrize(("question", "kept"), [
     ("火车12:27开，我12:20到，赶得上吗？", True),
     ("my flight's at 6pm and it's a 40 min drive, when do i go?", True),
+    ("five minutes away, it goes in three, do i run?", True),
+    ("Buses come about every 12 minutes, one left at 6:04, next?", True),
+    ("back in 5 mins?", False),
+    ("tell me about lunch at 1pm", False),
     ("lunch at 1pm?", False),
     ("give me 5 mins?", False),
     ("lol the meeting ran 12:00 to 13:00", False),
@@ -100,6 +165,13 @@ async def _turn(make_app, chat_id, text, **message):
     requests, traces = await _dispatch_turn(make_app, chat_id, OFF, text=text, **message)
     events = [event for trace in traces for event in trace.events]
     return requests, events, traces
+
+
+@pytest.mark.parametrize("question", [f"{FIVE_AND_THREE} Tell me I'm good.", PAIRED["bus18"][0]], ids=["from-now", "interval"])
+async def test_relative_and_interval_questions_skip_the_model(make_app, question):
+    requests, events, _ = await _turn(make_app, OWNER, question, sender=OWNER)
+    assert requests == []
+    assert [event["margin"] for event in events if event["type"] == "time_answer"] == [-2]
 
 
 @pytest.mark.parametrize("chat_id", [OWNER, GROUP], ids=["direct", "group"])
@@ -137,7 +209,8 @@ async def test_a_group_question_not_put_to_dom_takes_the_usual_path(make_app):
 
 
 async def test_an_unsettled_question_goes_to_the_model_at_light(make_app):
-    requests, events, _ = await _turn(make_app, OWNER, PAIRED["bus18"][0], sender=OWNER)
+    question = f"{FIVE_AND_THREE} Tell me I'm good and what to pack."
+    requests, events, _ = await _turn(make_app, OWNER, question, sender=OWNER)
     assert requests and {request["reasoning_effort"] for request in requests} == {"low"}
     assert [event["floor"] for event in events if event["type"] == "effort"] == ["time"]
 
