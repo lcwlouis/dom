@@ -4445,6 +4445,8 @@ class Dispatcher:
                     note += f"\n{cue}"
             if across := await self.mind.block_for(chat_id, scope, self.now(), follow_ups=check_back):
                 note += f"\n{across}"
+            if scope == "friend_dm" and (waiting := await self.cross_chat.questions.note(chat_id)):
+                note += f"\n{waiting}"
             if scope == "owner_dm" and answers_unread:
                 own = [item for item in unread if item.authored]
                 try:

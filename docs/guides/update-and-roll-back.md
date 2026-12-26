@@ -122,3 +122,11 @@ current instance home aside and use the old release's
 `backups/pre-update/`, named in the update's report) before starting
 the old service. Preserve the moved home for recovery of data written after the
 update. Keep the bot stopped during the restore.
+
+### Rolling back past questions to a friend
+
+The `questions` table (migration 0087) only adds, so an older release runs on the migrated database. That release
+does not know about it: it would send a question still waiting to go without its buttons, ignore taps on buttons
+already sent, and never report a deadline. Before rolling back, ask Dom what he carries between chats,
+which lists the questions waiting, and tell him to stop waiting on each. Upgrading again picks up what is left, and
+reports a passed deadline once.

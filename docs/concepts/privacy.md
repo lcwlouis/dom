@@ -702,6 +702,15 @@ beyond the models listed above.
   hours (Telegram's limit): it deletes Dom's message in that chat and hides it
   from his own history there; people may already have read it. In shadow Dom
   only logs that your message would have been taken as the answer.
+- **A question to one friend.** When you ask Dom to check something with an approved friend by a deadline, the
+  message, its answer labels, the deadline, the ID of the sent message and the label they tapped are kept in
+  `state.db` (table `questions`), and removed with their chat or with old between-chats history. The answer that comes
+  back to you is that label and your own question. Code brings it back: a tap by that person on that message, or their
+  reply to it with exactly one label. No model reads or writes it, and nothing else they type is passed on. While the
+  question waits, and for ten minutes after it closes with an answer or none, Dom can't send you a note from that chat,
+  and writes no ping in his own words about it (an urgent ask still sends the fixed line, which quotes nothing). This
+  limits what Dom brings to you by himself. It does not hide the chat from you: as the person who runs Dom you can still
+  read it on the dashboard, and Dom's usual memory notes from that chat still apply.
 - **Your rules.** What you tell Dom about pings and passing things on ("stop
   pinging me from the book club") is kept in `state.db` (table `mind_rules`):
   the chat or person (Telegram IDs), never / ask me first / fine, and, when you

@@ -135,6 +135,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (85, "0084_private_artifacts.sql"),
     (86, "0085_thread_messages.sql"),
     (87, "0086_started_messages.sql"),
+    (88, "0087_questions.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -318,6 +319,10 @@ def forget_old_bot_cards(conn: sqlite3.Connection, chats: Iterable[str], now: st
         conn.execute("DELETE FROM turn_effects WHERE chat_id = ?", (chat_id,))
         conn.execute("DELETE FROM menu_cards WHERE chat_id = ?", (chat_id,))
         conn.execute("UPDATE cross_chat SET sent_msg_id = NULL WHERE target_chat_id = ?", (chat_id,))
+        conn.execute(  # a new bot can't see taps on the old one's buttons
+            "UPDATE questions SET state = 'cancelled', updated_at = ? "
+            "WHERE chat_id = ? AND state IN ('filed', 'open', 'withheld')", (now, chat_id),
+        )
         if chat_id == owner_chat:
             _forget_owner_cards(conn, now)
 
@@ -852,6 +857,7 @@ from dom.store.memory import MemoryMixin  # noqa: E402
 from dom.store.jobs import JobsMixin  # noqa: E402
 from dom.store.goals import GoalsMixin  # noqa: E402
 from dom.store.credentials import CredentialsMixin  # noqa: E402
+from dom.store.questions import QuestionsMixin  # noqa: E402
 
 
 class Store(
@@ -867,6 +873,7 @@ class Store(
     JobsMixin,
     GoalsMixin,
     CredentialsMixin,
+    QuestionsMixin,
 ):
     @classmethod
     def read_only(cls, home: Path | str, owner_id: int | None) -> Store:

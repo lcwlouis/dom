@@ -50,6 +50,18 @@ for now; nothing from a DM is ever passed on). All three start in **Shadow**, wh
 done on **Today → Between chats**. See [Between chats](between-chats.md) to switch them on, answer a ping, and tell Dom
 what not to pass on.
 
+## Ask a friend one question
+
+In your DM, ask Dom to check something with one approved friend and say when you need it by: "ask Sora if dinner on
+Friday at 7 works, I need to know by 6pm". He drafts the message with **Yes**, **No**, **Maybe**, any other times you
+gave him, and **Don't pass anything on** as buttons. It follows the same preview or card as any message to them.
+
+Only the answer your friend taps comes back, or their reply to that message with exactly one of the answers. Anything
+else they type, such as "yes, but don't mention my interview", is never passed on. At the deadline you get one "No
+confirmed answer" note, worded the same whether they didn't reply or chose not to say. If Telegram doesn't confirm the
+question went out, Dom tells you and does not wait or try again. Stop a wait by telling Dom ("stop waiting on Sora"),
+with **Cancel** or **Unsend** on the preview, or by refusing the card. The deadline is at most 14 days away.
+
 ## Relays
 
 Send `/relay <chat> <text>` in your DM using the approved group's exact title. With `cross_chat_auto_send` on and

@@ -52,7 +52,7 @@ from dom.jev import JevClient, decisions_client
 from dom.knowledge import KnowledgeIndex
 from dom.chat_titles import ChatTitles
 from dom.place_photos import PlacePhotos
-from dom import preferred_name
+from dom import preferred_name, questions
 from dom.preferred_name import NameCards
 from dom.world import World
 from dom.llm import ChatClient, FallbackClient, routed_client
@@ -435,6 +435,8 @@ async def _record(
             app.active_context.group_message(row_id, msg)
     if new_media:
         app.dispatch.describe_media(msg)
+    if notify and not existed:
+        await app.dispatch.cross_chat.questions.typed(msg)
     if notify:
         app.dispatch.notify(msg)
     await app.store.set_chat_title(msg.chat_id, msg.chat_title)
@@ -1499,6 +1501,9 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         return
     if action in ("leave", "leaveyes", "status"):
         await _handle_leave(app, query, action, raw_chat_id)
+        return
+    if action == questions.CALLBACK:  # the one button a friend may press: the store checks it is their question
+        await _toast(app, query, await app.dispatch.cross_chat.questions.tap(query, raw_chat_id))
         return
     owner_id = app.owner_id
     if owner_id is None or query.from_user.id != owner_id:

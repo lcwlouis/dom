@@ -109,6 +109,7 @@ CHAT_COLUMNS: dict[tuple[str, str], _Move | str] = {
     ("pac_events", "target"): _LOG,
     ("pending_sends", "chat_id"): "a reply cut off in the old chat stays with it: the old id takes no messages",
     ("pending_turns", "chat_id"): _HISTORY,
+    ("questions", "chat_id"): "a friend's DM: private chats are never upgraded",
     ("turn_effects", "chat_id"): "a change cut off in the old chat is told there: the old id takes no messages",
     ("side_threads", "chat_id"): _HISTORY,
     ("studio_stills", "chat_id"): _LOG,
@@ -641,6 +642,7 @@ class ChatsMixin:
             conn.execute("DELETE FROM pending_turns WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM pending_sends WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM turn_effects WHERE chat_id = ?", (chat_id,))
+            conn.execute("DELETE FROM questions WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM video_watched WHERE chat_id = ?", (chat_id,))

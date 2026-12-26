@@ -258,7 +258,7 @@ class ProposalsMixin:
             return f"not sent: you wrote in this chat in the last {minutes} minutes"
         recent = conn.execute(
             "SELECT kind, source_chat_id, sender_user_id, created_at FROM cross_chat "
-            "WHERE kind IN ('alert', 'owner_note') AND created_at > ?", (hour,),
+            "WHERE kind IN ('alert', 'owner_note') AND COALESCE(source_message, '') NOT LIKE 'question:%' AND created_at > ?", (hour,),
         ).fetchall()
         if len(recent) >= 6:
             return "not sent: six pings or notes to you in the last hour already"
@@ -400,6 +400,8 @@ class ProposalsMixin:
                      "approved" if auto_approved else "pending", at if auto_approved else None),
                 ).fetchone()
                 proposal_id = proposal_row[0]
+                if asked_question := body.get("question"):
+                    self.add_question(conn, body["item_id"], target, asked_question, at)
                 # read after the insert: RETURNING shows the row before the AFTER INSERT trigger gave it its public id
                 proposal_ref = conn.execute("SELECT public_id FROM proposals WHERE id = ?", (proposal_id,)).fetchone()[0]
                 conn.execute("UPDATE cross_chat SET proposal_id = ? WHERE id = ?", (proposal_id, body["item_id"]))
@@ -493,6 +495,7 @@ class ProposalsMixin:
                     "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE id = ? AND status = 'approved'",
                     (at, row["proposal_id"]),
                 )
+                self._follow_question(conn, item_id, "queued", "dropped", "cancelled", None, at)
                 if row["mind_id"] is not None:  # an ask waits for another try; a follow-up is over
                     self._follow_delivery(conn, row["mind_id"], "message", "dropped", "cancelled", at)
                 title = row["target_title"] or str(row["target_chat_id"])
@@ -699,6 +702,8 @@ class ProposalsMixin:
                     event = note
                 if event and self.owner_id is not None:
                     self._insert_owner_event(conn, event, at)
+                if row["kind"] == "message" and status in ("sent", "dropped"):
+                    self._follow_question(conn, item_id, before, status, why, sent_msg_id, at)
                 if row["mind_id"] is not None and status in ("sent", "dropped"):
                     self._follow_delivery(conn, row["mind_id"], row["kind"], status, why, at, held=held)
             if event:
@@ -818,6 +823,10 @@ class ProposalsMixin:
                         "1, 600) WHERE id = ?", (_iso(at), "the owner unsent it", "the owner unsent it",
                                                  row["mind_id"]),
                     )
+                conn.execute(  # the question went with its message
+                    "UPDATE questions SET state = 'cancelled', updated_at = ? "
+                    "WHERE delivery_id = ? AND state IN ('open', 'withheld')", (_iso(at), item_id),
+                )
                 title = row["target_title"] or str(row["target_chat_id"])
                 event = f'Unsent the message to "{title}": {" ".join(row["text"].split())[:80]}'
                 if self.owner_id is not None:
@@ -843,6 +852,9 @@ class ProposalsMixin:
                     body["send_outcome"] = {"status": row["status"], "drop_reason": row["drop_reason"]}
                     conn.execute("UPDATE proposals SET body_json = ? WHERE id = ?", (json.dumps(body), row["id"]))
                 conn.execute("DELETE FROM cross_chat WHERE created_at < ? AND status IN ('sent', 'dropped')", (cutoff,))
+                conn.execute(
+                    "DELETE FROM questions WHERE updated_at < ? AND state NOT IN ('filed', 'open', 'withheld')", (cutoff,),
+                )
 
         await self._run(prune)
 

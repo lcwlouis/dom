@@ -1689,6 +1689,7 @@ async def _message_chat(args: dict, ctx: TurnCtx) -> str:
         undo=ctx.reply_turn, held=ctx.tainted,
         owner_texts=ctx.owner_texts if ctx.owner_texts_unread and ctx.sender_id == ctx.owner_id else None,
         sent_as_asked=ctx.taint.sent_as_asked, ask=args.get("ask"),
+        reply_by=args.get("reply_by"), times=args.get("times"),
     )
 
 
@@ -1718,7 +1719,7 @@ BETWEEN_CHATS = Tool(
     schema={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["add", "list", "remove", "drop"]},
+            "action": {"type": "string", "enum": ["add", "list", "remove", "drop", "cancel_question"]},
             "effect": {"type": "string", "enum": ["never", "ask", "free"], "description": "add: never, ask him first, or fine (checking back and news take only never)"},
             "about": {"type": "string", "enum": ["pings", "follow_ups", "news", "everything"], "description": "add: what it covers (default pings)"},
             "chat": {"type": "string", "description": "add: the one chat it is about, by title or ID"},
@@ -1762,6 +1763,8 @@ MESSAGE_CHAT = Tool(
             "video_note": {"type": "boolean", "description": "Send as a round video note / telebubble (uses Studio video)"},
             "scene": {"type": "string", "maxLength": 200, "description": "Optional scene description when video_note=true"},
             "ask": {"type": "integer", "description": "When this passes on the owner's answer to an ask, its number"},
+            "reply_by": {"type": "string", "description": "Ask a friend; Yes/No/Maybe taps come back. Deadline YYYY-MM-DD HH:MM"},
+            "times": {"type": "array", "items": {"type": "string"}, "description": "reply_by: extra choices, like 8 pm"},
         },
         "required": ["chat", "text", "reason"],
     },

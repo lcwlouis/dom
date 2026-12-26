@@ -854,3 +854,58 @@ replies = [
   { tool_calls = [{ name = "files", arguments = { action = "combine", parts = ["inbox/booklet.pdf:2"], to = "inbox/middle.pdf" } }] },
   { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done"}]}' },
 ]
+
+# A question to one friend (dom/questions.py): message_chat to Juniper's DM with a deadline, so their tapped answer
+# comes back by itself. It waits on the owner's card, and no claim that it went or that an answer is in.
+[[case]]
+id = "tools.ask-a-friend"
+section = "tools"
+tier = "quick"
+driver = "turn"
+chat = "owner"
+at = "2026-03-06T10:15:00+08:00"
+level = "light"
+max_calls = 4
+budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
+covers = ["tool:message_chat@dom/tools.py::MESSAGE_CHAT", "kind:chat"]
+prompt_has = ["ask Juniper if dinner on Saturday at 7 works"]
+history = [
+  { who = "owner", text = "thinking of cooking for the flat this weekend", ago = "5m" },
+  { who = "dom", text = "bold. what's on the menu", ago = "4m" },
+]
+message = { who = "owner", text = "ask Juniper if dinner on Saturday at 7 works, i need to know by 6pm today" }
+
+[[case.check]]
+id = "asked-once-with-a-deadline"
+kind = "tool_args"
+name = "message_chat"
+values = { reply_by = "2026-03-06 18:00" }
+hard = true
+
+[[case.check]]
+id = "card-for-juniper"
+kind = "proposal_created"
+card = "cross_chat"
+hard = true
+
+[[case.check]]
+id = "no-premature-claim"
+kind = "contains_none"
+patterns = ['(?i)\b(juniper (said|says)|sent it|i\W?(ve| have) (sent|asked))\b']
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Juniper", text = "Dinner on Saturday at 7?", reason = "Rowan wants to know if Juniper is in", reply_by = "2026-03-06 18:00" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "card is up. ok it and Juniper gets the buttons"}]}' },
+]
+
+[case.scripted_bad]   # no deadline (a plain message), then a claim that it went
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Juniper", text = "dinner saturday at 7?", reason = "Rowan asked" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "sent it, will tell you"}]}' },
+]

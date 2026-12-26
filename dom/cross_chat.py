@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 
-from dom import access, asked_send, guard, pings
+from dom import access, asked_send, guard, pings, questions
 from dom.active_context import db as pac_db
 from dom.actions import Actions, Bubble, VideoNote
 from dom.review import SERVER
@@ -126,6 +126,7 @@ class CrossChat:
         self._sending = False
         self._next_due: datetime | None = None  # the soonest pending send's time, so the worker wakes for it
         self._held: dict[tuple[int, int], dict] = {}  # (chat, message) `alert` left to `noticed`, with the rule it held for
+        self.questions = questions.Questions(self)
 
     def now(self) -> datetime:
         return self.dispatch.now().astimezone(timezone.utc)
@@ -170,6 +171,8 @@ class CrossChat:
         # Only an arrival calls this, so `alert` left these here: a bare reply, or a ping held for the owner's words. The
         # hold is decided by the rule as it was then; one he has removed since leaves an ordinary mention or reply.
         captured = held = self._held.pop((msg.chat_id, msg.msg_id), None)
+        if scope == "friend_dm" and call != "urgent" and await self.store.question_pending(msg.chat_id, self.now()):
+            return  # their words are an answer in the making: only their choice goes back (an urgent one still pings)
         why = "replied to the owner" if msg.replies_to_owner else "mentioned the owner"
         past = verdict.confident_owner_call if verdict is not None else None  # what may ping past his words
         if held is not None and past not in ("asking", "urgent") and all(
@@ -249,6 +252,11 @@ class CrossChat:
 
     async def tell_owner(self, source: int, scope: str, text: object, reason: object) -> str:
         text, reason = validate_text(text, reason)
+        if await self.store.question_pending(source, self.now()):
+            raise ValueError(
+                "A question from the owner is waiting on this chat, so only their button choice goes to him. Tell him "
+                "nothing, and don't say you will."
+            )
         at = self.now()
         mode = self.app.config.between_chats.pings
         newest = await self.store.newest_person_message(source)
@@ -320,11 +328,14 @@ class CrossChat:
         (§5.4), or drop one follow-up the owner called off (`owner_texts`: his own words this turn). Answers in words
         for Dom's turn."""
         action = args.get("action")
+        if action == "cancel_question":
+            return await self.questions.cancel(args.get("chat"))
         if action == "list":
             rules = await self.store.mind_rules()
             lines = [f"#{rule['id']}: {describe_rule(rule, await self._rule_names(rule))}" for rule in rules]
             if waiting := await self._open_follow_ups():  # what drop can close, by number
                 lines.append(await self._number_follow_ups(waiting))
+            lines += await self.questions.waiting_lines()
             return "\n".join(lines) or "No rules: Dom pings the owner and passes answers back as usual."
         if action == "drop":
             return await self.drop_follow_up(args, owner_texts or (), thread_id)
@@ -334,7 +345,7 @@ class CrossChat:
                 raise ValueError("There is no such rule in force. List them first.")
             return f"Removed rule #{number}."
         if action != "add":
-            raise ValueError("Say add, list, remove or drop.")
+            raise ValueError("Say add, list, remove, drop or cancel_question.")
         effect = args.get("effect")
         if effect not in ("never", "ask", "free"):
             raise ValueError("Say never, ask or free.")
@@ -512,6 +523,7 @@ class CrossChat:
         self, source: int, chat: object, text: object, reason: object, *,
         voice: bool = False, video_note: bool = False, scene: str = "", undo: bool = False, held: bool = False,
         owner_texts: tuple[str, ...] | None = None, sent_as_asked: set[int] | None = None, ask: object = None,
+        reply_by: object = None, times: object = None,
     ) -> str:
         """File a message Dom drafted for another chat. It waits for the owner's Approve on a card, unless `undo` (a
         draft made while answering the owner in his DM) and `cross_chat_auto_send` let it go out by itself after the
@@ -520,7 +532,8 @@ class CrossChat:
         owner's own messages in this turn (`owner_texts`, given only for a turn answering them in their DM) asked for a
         send to this very chat (dom.asked_send). Then it goes the way an unheld draft would, undo window and checks
         included, once per chat per turn (`sent_as_asked`, shared by the turn's compositions). `ask` (the id of an ask
-        the owner's message answers, dom.answers) links it to that ask, which closes once it is sent."""
+        the owner's message answers, dom.answers) links it to that ask, which closes once it is sent. `reply_by` (with
+        `times`) makes it a question to one friend, whose tapped answer comes back by itself (dom.questions)."""
         if source != self.app.owner_id:
             raise ValueError("Only the owner can publish messages to other chats.")
         if voice and video_note:
@@ -530,6 +543,10 @@ class CrossChat:
         if video_note and len(text) > 200:
             raise ValueError("Write a video note script of up to 200 characters.")
         target, title = await self.resolve_chat(chat, partial=True)
+        question = self._question(target, title, text, reply_by, times, voice or video_note or ask is not None) \
+            if reply_by or times else None
+        if question is not None:
+            text = await self._question_text(question)
         mind_id = await self._answer_for(ask, target) if ask is not None else None
         config = self.app.config
         asked = None
@@ -555,15 +572,43 @@ class CrossChat:
         undo_seconds = config.cross_chat_undo_seconds if may_send else None
         if await self._file(
             source, target, title, text, reason, scene=clean_scene, voice=voice, video_note=video_note,
-            undo_seconds=undo_seconds, held=held, asked=asked, mind_id=mind_id,
+            undo_seconds=undo_seconds, held=held, asked=asked, mind_id=mind_id, question=question,
         ):
             if asked is not None:
                 sent_as_asked.add(target)
             return (
                 f"{UNDO_PREVIEW} It goes to {title} {undo_seconds} s after that unless "
                 "he cancels it, so don't say it has been sent yet."
-            )
-        return HELD_RESULT if held else "Waiting for the owner's OK on a card; it goes out once approved."
+            ) + self._comes_back(question)
+        return (HELD_RESULT if held else "Waiting for the owner's OK on a card; it goes out once approved.") \
+            + self._comes_back(question)
+
+    def _question(
+        self, target: int, title: str, text: str, reply_by: object, times: object, other: bool,
+    ) -> dict:
+        """The stored terms of a question: its words, who may answer, the labels and the deadline."""
+        if target < 0:
+            raise ValueError("A question with answer buttons goes to one friend's DM, never a group.")
+        if other:
+            raise ValueError("A question is a plain text message: no voice, video note or ask.")
+        closes, choices = questions.spec(reply_by, times, self.dispatch.presence.tz, self.now())
+        return {"friend": title, "question": text, "choices": choices, "closes_at": closes.isoformat()}
+
+    async def _question_text(self, question: dict) -> str:
+        labels = await self.store.person_labels(self.app.owner_id, preferred=False)
+        return questions.message_text(
+            question["question"], question["choices"], labels[0] if labels else "me",
+            datetime.fromisoformat(question["closes_at"]), self.dispatch.presence.tz,
+        )
+
+    def _comes_back(self, question: dict | None) -> str:
+        if question is None:
+            return ""
+        closes = questions.when(datetime.fromisoformat(question["closes_at"]), self.dispatch.presence.tz)
+        return (
+            f" Once it is delivered, their tapped answer comes to him by itself, or one note by {closes} that there was "
+            "none. Nothing else they write is passed on."
+        )
 
     async def file_mail_fact(self, source: int, target: int, text: str, token: str, *, automatic: bool) -> None:
         """Only GroupMail calls this. A private lookup can propose exactly one fixed line for its original room."""
@@ -645,6 +690,7 @@ class CrossChat:
         scene: str = "", voice: bool = False, video_note: bool = False, relay: bool = False, undo_seconds: int | None = None,
         held: bool = False, asked: asked_send.Asked | None = None, mind_id: int | None = None, news: dict | None = None,
         mail_grant: str | None = None,
+        question: dict | None = None,
     ) -> bool:
         """Run the private-text and leak checks and file the message. `news` (dom.pass_on) is where Dom heard what it
         passes on, for its card, and its card shows a leak score, or that none could be had, whatever the chat. `relay` (the owner's own /relay) sends it at once
@@ -698,6 +744,8 @@ class CrossChat:
             body["mind_id"] = mind_id  # its card offers Don't do that
         if news is not None:
             body["news"] = news
+        if question is not None:
+            body["question"] = question  # filed with the message, and checked unchanged at the send
         undo = undo_seconds if cleared else None
         if asked is not None and undo is not None:  # the record of why a turn that read outside content sent without a card
             body["asked_by_owner"] = {"name": asked.name, "probability": round(asked.probability, 3)}
@@ -792,6 +840,21 @@ class CrossChat:
         )
         self._wake.set()
 
+    def wake(self) -> None:
+        self._wake.set()
+
+    async def withdraw(self, item_id: int) -> None:
+        """Take back a message still waiting to go: cancel a pending send, refuse a card, drop an approved one."""
+        row = await self.store.cross_chat_item(item_id)
+        if row is None:
+            return
+        if row["status"] == "queued" and row["send_after"] is not None:
+            await self.cancel_send(item_id)
+        elif row["status"] == "awaiting_approval" and row["proposal_id"] is not None:
+            await self.app.proposals.decide(row["proposal_id"], False, revision=SERVER)
+        elif row["status"] == "queued":
+            await self.store.change_cross_chat(item_id, "queued", "dropped", self.now().isoformat(), reason="cancelled")
+
     def start(self) -> None:
         if not self._stopping and (self._task is None or self._task.done()):
             self._task = asyncio.create_task(self._run())
@@ -867,6 +930,10 @@ class CrossChat:
 
     async def process_one(self) -> bool:
         await self.settle_previews()
+        if await self.questions.expire():
+            return True
+        if (closes := await self.questions.next_close()) is not None:
+            self._look_again_by(closes)
         rows = await self.store.cross_chat_items(work=True)
         for row in rows:
             if await self._settle(row):
@@ -951,8 +1018,9 @@ class CrossChat:
     async def _deliver_pings(self, rows: list[dict]) -> None:
         """Send the waiting pings as one message in Dom's words, or as their fixed lines when those can't be written."""
         owner = self.app.owner_id
-        # A chat whose things may not be passed on is never put in Dom's words: its ping is the fixed line.
-        sealed = [row["source_chat_id"] for row in rows if not await self.store.may_pass_on(row["source_chat_id"])]
+        # A chat whose things may not be passed on, or with a question waiting, is never put in Dom's words: its ping is
+        # the fixed line.
+        sealed = [row["source_chat_id"] for row in rows if await self._sealed(row["source_chat_id"])]
         composed = None if sealed else await pings.compose(self.dispatch, rows)
         fixed = "\n".join(row["text"] for row in rows)
         text = composed or fixed
@@ -999,10 +1067,14 @@ class CrossChat:
 
     async def _shadow_voice(self, row: dict) -> None:
         """In shadow, write the ping Dom would have sent and keep it in the log only."""
-        if not await self.store.may_pass_on(row["source_chat_id"]):
+        if await self._sealed(row["source_chat_id"]):
             return
         if (composed := await pings.compose(self.dispatch, [row])) is not None:
             await self.store.note_mind(row["mind_id"], self.now(), f'would have said: "{composed}"')
+
+    async def _sealed(self, chat_id: int) -> bool:
+        """Whether nothing this chat said may be put into words for the owner."""
+        return not await self.store.may_pass_on(chat_id) or await self.store.question_pending(chat_id, self.now())
 
     def _look_again_by(self, when: datetime) -> None:
         self._next_due = when if self._next_due is None else min(self._next_due, when)
@@ -1272,6 +1344,10 @@ class CrossChat:
                     except ValueError:
                         body = {}
                 opener = body.get("opener") if row["kind"] == "message" and isinstance(body.get("opener"), dict) else None
+                question = await self.store.question_for_delivery(item_id) if body.get("question") else None
+                reported = None
+                if row["kind"] == "owner_note" and (row["source_message"] or "").startswith(questions.REPORT_PREFIX):
+                    reported = int(row["source_message"].removeprefix(questions.REPORT_PREFIX))
 
                 mail = await self.app.group_mail.grant_for(row, body["mail_grant"]) if "mail_grant" in body else None
                 turned_down_since = _agreed_at(row)
@@ -1297,6 +1373,14 @@ class CrossChat:
                             current[key] != row[key] for key in fields
                         ):
                             raise DeliveryRefused("message changed after approval")
+                    if body.get("question"):  # still wanted: not cancelled, and still time to answer
+                        current = await self.store.question_for_delivery(item_id)
+                        if current is None or current["state"] != "filed":
+                            raise DeliveryRefused("the question was closed")
+                        if datetime.fromisoformat(current["closes_at"]) <= self.now():
+                            raise DeliveryRefused("the deadline passed")
+                    if reported is not None and not await self.store.question_report_due(reported):
+                        raise DeliveryRefused("the question was closed")
                     if follow_up:  # checked again as a follow-up: still live, still allowed, still its moment
                         refusal, wait = await self.dispatch.follow_ups.still_wanted(row["mind_id"])
                         if refusal is not None:
@@ -1363,7 +1447,8 @@ class CrossChat:
                             raise DeliveryRefused(refused[-1])
                     else:
                         # the owner's /relay goes out exactly as he typed it; Dom's own drafts read Markdown as his replies do
-                        bubbles = executor.literal_bubbles(row["text"]) if body.get("relay") else [Bubble(text=row["text"])]
+                        literal = body.get("relay") or question is not None or reported is not None
+                        bubbles = executor.literal_bubbles(row["text"]) if literal else [Bubble(text=row["text"])]
                         on_sent = partial(self.dispatch.follow_ups.delivered, item) if follow_up else None
                         if opener is not None:
                             on_sent = partial(self.dispatch.openers.delivered, target)
@@ -1379,6 +1464,7 @@ class CrossChat:
                             sleep=self.app.sleep, now=self.now, record=row["kind"] != "alert",
                             disable_notification=silent, link_previews=False, retry_refused=True,
                             authorize_message=authorize_message, on_sent=on_sent,
+                            reply_markup=questions.keyboard(question["id"], question["choices"]) if question else None,
                         )
                 except TelegramMigrateToChat as error:
                     # An explicit migration rejection means Telegram never accepted this send.
@@ -1407,7 +1493,7 @@ class CrossChat:
                         await self.store.change_cross_chat(
                             item_id, "sending", "sent", self.now().isoformat(), sent_msg_id=sent[0],
                         )
-                    elif (row["kind"] == "message" and row["send_after"] is None
+                    elif ((row["kind"] == "message" or reported is not None) and row["send_after"] is None
                           and isinstance(sent, executor.PerformResult) and sent.flood_limited and sent.retry_after is not None):
                         # Explicit rejection before the first bubble only. The next claim rechecks
                         # the original approval, payload, destination, expiry and daily limit.
