@@ -30,7 +30,8 @@ has the details; this one shows how the parts fit.
    uses an allowance you made earlier ([Security](security.md#chat-access-and-approvals)). Once a reply has read
    anything written outside the conversation, code makes those actions ask you
    ([Outside content](privacy.md#outside-content)).
-5. **Check and send.** Style checks and the privacy check run on the finished text. The privacy check can hold a
+5. **Check and send.** Claims of work done, and [promises about later](../guides/reminders-and-assistant.md#promises-about-later),
+   are held against what the tools really did. Style checks and the privacy check run on the finished text. The privacy check can hold a
    reply that seems to reveal something from another chat ([The privacy check](privacy.md#the-privacy-check)). Then
    Telegram delivers it. With `[dispatch] think_more` on, a quick answer can get a follow-up once Dom has thought it
    over ([Answer now, think more](../reference/providers.md#answer-now-think-more-dispatch-think_more)).

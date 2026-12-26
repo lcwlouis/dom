@@ -10,7 +10,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from dom import contextual
-from dom.tools import DESKTOP_TASK_CONTROL, JOBS_TOOL, Tool, TurnCtx
+from dom.tools import DESKTOP_TASK_CONTROL, JOBS_TOOL, Tool, TurnCtx, reminder_create_schema
 from dom.turn_ledger import reminder_management_requested
 
 if TYPE_CHECKING:
@@ -95,9 +95,10 @@ class TurnTools:
 
     def for_step(
         self, required_tool: tuple[str, str] | None, *, only_required: bool, revision: Any = None, pick: Any = None,
+        remind_create: bool = False,
     ) -> tuple[dict[str, Tool], list[dict]]:
-        """The tools one step may run, and the schemas it reads. `only_required` narrows both to the required tool, for
-        this step only. `revision` and `pick` add the one draft, or the one Google item, this turn may change."""
+        """The tools one step may run, and the schemas it reads. `only_required` narrows both to the required tool, and
+        `remind_create` shows `remind` as a plain create (its one correction), for this step only. `revision` and `pick` add the one draft, or the one Google item, this turn may change."""
         tools, schemas = self.offered, self.schemas
         if required_tool and required_tool[0] == "search" and "web_search" in self.offered:
             tools = {key: tool for key, tool in self.offered.items() if key != "web_search"}
@@ -105,6 +106,8 @@ class TurnTools:
             tools = {required_tool[0]: self.offered[required_tool[0]]}
         if tools is not self.offered:
             schemas = [s for s in schemas if s["function"]["name"] in tools]
+        if remind_create:
+            schemas = [reminder_create_schema(s) if s["function"]["name"] == "remind" else s for s in schemas]
         if revision is not None:
             schemas = revision.schemas(schemas)
         if pick is not None and pick.tool in tools:

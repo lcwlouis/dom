@@ -1,0 +1,281 @@
+"""A promise about later needs something that will really do it, and a failed one-time reminder gets one narrow
+correction. Each test holds the receipts, the database and what is delivered, beside the case that must still pass."""
+
+import json
+from dataclasses import replace
+
+import pytest
+
+import dom.turn_ledger as ledger_module
+from dom.actions import Actions, Bubble, later_commitments
+from dom.telegram import handlers
+from dom.tool_feedback import SKIPPED_FAILURE
+from dom.tools import JUST_SET_REMINDER, REMIND_TOOL, STILL_MISSING_REMINDER, TurnCtx
+from dom.turn_ledger import NO_FOLLOW_UP, NOT_PASSED, QUEUED_LINE, REMINDER_OFFER, UNSET_REMINDER, TurnLedger, later_claim, verify
+from test_agent import call, reply, said
+from test_confirmed_action_survives import owner_ctx
+from test_turn_effects import CREATE, Model, owner_message, reminders, sent_texts, use
+from test_usage import online
+from tghelpers import FRIEND, OWNER, drain_dispatch
+
+NO_WATCH = f"{NO_FOLLOW_UP} {REMINDER_OFFER}"
+WHEN = "2026-01-01T13:30"  # the test clock is Thu 1 Jan 2026, at noon
+
+
+# ---- what counts as a commitment about later ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("line", [
+    "I'll let you know when they reply.", "i'll pass it along", "I'll tell Rowan.", "will keep an eye on the price",
+    "i'll check the site tomorrow", "i'll ask Mei and let you know", "I'll keep you posted.", "i'm keeping an eye on it",
+    "When Mei replies, I'll tell you.", "i'll chase them on friday", "if anything changes i'll let you know",
+    "i'll ping you at 5, cool?",
+    "i'll watch the fare for you", "i'll look into it tomorrow", "let me check back tomorrow",
+])
+def test_a_later_promise_is_read(line):
+    assert later_commitments(line)
+
+
+@pytest.mark.parametrize("line", [
+    "I'm here.", "I'll be rooting for you", "i'll be here when you get back", "i'll check now", "I'll check the calendar.",
+    "want me to keep an eye on it?", "say the word and i'll keep an eye on it", "if you want, i'll remind you tomorrow",
+    "send it over and i'll check it later", "when you send it, i'll pass it on", "she said 'i'll let you know'",
+    "i'll pass on that one", "i can remind you at 5", "let me know when they reply", "I'll keep my fingers crossed",
+    "i won't chase them", "i'll remember that", "i'll tell you what, pizza.", "i'll ping you at 5?",
+    "mum will let you know", "i'll tell you when you're back", "i'll watch it tonight", "i'll ask you one thing: did you sleep?",
+    "I'll tell you the truth, i hated it", "i'll see you tomorrow", "i'll send you a pic", "i'll keep that in mind next time",
+    "let me check again", "lemme check on that",
+])
+def test_support_offers_and_questions_promise_nothing(line):
+    assert not later_commitments(line)
+
+
+# ---- what backs one ---------------------------------------------------------------------------------------------------
+
+
+def ledger_of(*entries: tuple[str, dict, str]) -> TurnLedger:
+    ledger = TurnLedger()
+    for number, (name, args, result) in enumerate(entries):
+        ledger.record({"name": name, "arguments": json.dumps(args)}, result, (name, str(number), 1))
+    return ledger
+
+
+def made(text="Walk the dog", when="2026-01-01T13:30:00+00:00", action="create") -> tuple[str, dict, str]:
+    return ("remind", {"action": action}, json.dumps({"id": "r1", "when": when, "text": text, "repeat": ""}))
+
+
+async def checked(ctx, ledger, text: str) -> str:
+    answer = await verify(Actions(bubbles=[Bubble(text=text)]), ledger, (), ctx, True)
+    return "\n".join(bubble.text for bubble in answer.bubbles)
+
+
+@pytest.mark.parametrize(("entries", "line", "stands"), [
+    ([made()], "i'll ping you at 1:30pm.", True),
+    ([made()], "Set for 1:30pm. When it goes off I'll ping you.", True),
+    ([made()], "i'll remind you to walk the dog", True),
+    ([], "i'll ping you at 1:30pm.", False),  # nothing
+    ([made()], "i'll ping you at 4pm.", False),  # another time
+    ([made()], "i'll remind you to call the dentist", False),  # another thing
+    ([made()], "i'll check the ferry price tomorrow", False),  # a reminder can't check
+    ([made()], "i'll tell you when the flight lands", False),  # nor fire on an event
+    ([made()], "i'll tell Mei on friday", False),  # nor tell anyone else
+    ([made(action="cancel")], "i'll ping you at 1:30pm.", False),  # wrong action
+    ([("remind", {"action": "create"}, "error: when is missing")], "i'll ping you at 1:30pm.", False),
+    ([("goals", {"action": "create"}, '{"id": "g1", "text": "Read"}')], "i'll check in with you on friday", False),
+])
+async def test_only_a_matching_reminder_backs_reaching_the_owner(make_app, entries, line, stands):
+    ctx = owner_ctx(make_app(), "remind me to walk the dog")
+    assert (line in await checked(ctx, ledger_of(*entries), line)) == stands
+
+
+async def test_an_active_reminder_backs_only_what_it_says_or_when_it_fires(make_app):
+    # The later check alone: the older claim check still wants a reminder call in the same turn for "i'll remind you".
+    ctx = replace(owner_ctx(make_app(), "did you set it?"), active_reminders=(
+        {"id": "r1", "text": "Water the cactus", "when": "2026-01-02T10:00:00+00:00"},))
+    for line, stands in [
+        ("yep, i'll remind you at 10am", True), ("yep, i'll remind you to water the cactus", True),
+        ("yep, i'll remind you at 9am", False), ("i'll remind you to call mum", False), ("i'll keep an eye on it", False),
+    ]:
+        assert (later_claim(line, TurnLedger(), ctx) is None) == stands, line
+
+
+@pytest.mark.parametrize(("entries", "line", "stands"), [
+    ([("start_desktop_task", {}, "Started desktop task 7.")], "i'll let you know how it goes.", True),
+    ([("start_desktop_task", {}, "Started desktop task 7.")], "i'll let you know when they reply.", False),
+    ([("start_desktop_task", {}, "Started desktop task 7.")], "i'll tell you when the flight lands", False),
+    ([("start_desktop_task", {}, "error: desktop is off")], "i'll let you know how it goes.", False),
+    ([("start_desktop_task", {}, "Started desktop task 7.")], "i'll keep an eye on it.", True),
+    ([("start_desktop_task", {}, "Started desktop task 7.")], "i'll keep an eye on the price.", False),  # unrelated
+    ([("message_chat", {"chat": "Mei"}, "Queued it")], "i'll tell Mei.", True),
+    ([("message_chat", {"chat": "Mei"}, "Queued it")], "i'll tell Juniper.", False),  # someone else
+    ([("message_chat", {"chat": "Mei"}, "error: no such chat")], "i'll tell Mei.", False),
+    ([("message_chat", {"chat": "Mei"}, "Queued it")], "i'll let you know when Mei replies.", False),
+    ([("propose_job", {}, "Asked the owner to approve.")], "once you approve, i'll check every morning.", True),
+    ([("propose_job", {}, "Asked the owner to approve.")], "i'll check every morning.", False),
+    ([("jobs", {"action": "resume"}, '{"id": "j1", "status": "active"}')], "i'll check it tomorrow", True),
+    ([("between_chats", {"action": "add"}, "saved rule #1: no pings")], "i'll ping you less from now on", True),
+])
+async def test_only_the_mechanism_that_does_it_backs_it(make_app, entries, line, stands):
+    ctx = owner_ctx(make_app(), "please sort that")
+    assert (line in await checked(ctx, ledger_of(*entries), line)) == stands
+
+
+async def test_a_queued_message_is_told_as_queued_and_the_wait_for_its_answer_is_not_promised(make_app):
+    ctx = owner_ctx(make_app(), "ask Mei about dinner")
+    ledger = ledger_of(("message_chat", {"chat": "Mei"}, "Shown to the owner in his DM once this turn ends."))
+    said_back = await checked(ctx, ledger, "asking her now. i'll let you know when she replies.")
+    assert said_back.startswith("asking her now.") and NO_WATCH in said_back and QUEUED_LINE in said_back
+    assert "when she replies" not in said_back
+
+
+async def test_a_filed_ask_for_an_answer_backs_only_its_own_reply(make_app, monkeypatch):
+    """The hook for the bounded ask: its tool in ANSWER_WAIT_TOOLS, its JSON result naming whose answer it brings."""
+    monkeypatch.setattr(ledger_module, "ANSWER_WAIT_TOOLS", frozenset({"ask_contact"}))
+    ctx = owner_ctx(make_app(), "ask Mei about dinner")
+    waiting = ledger_of(("ask_contact", {}, '{"status": "queued", "awaiting_answer_from": "Mei"}'))
+    for line, stands in [
+        ("i'll let you know when Mei replies.", True), ("i'll tell you what she says.", True),
+        ("i'll let you know when Juniper replies.", False), ("i'll let you know when the flight lands.", False),
+        ("i'll keep an eye on the ferry price.", False),
+    ]:
+        assert (await checked(ctx, waiting, line) == line) == stands, line
+    refused = ledger_of(("ask_contact", {}, "error: no such contact"))
+    assert await checked(ctx, refused, "i'll let you know when Mei replies.") != "i'll let you know when Mei replies."
+
+
+async def test_a_note_to_the_owner_is_passed_on_only_once_it_is_filed(make_app):
+    app = make_app()
+    ctx = TurnCtx("friend_dm", FRIEND, FRIEND, app.home, app.store, OWNER, app=app, owner_texts=())
+    line = "got it, i'll pass that on to Rowan"
+    for entries, stands in [
+        ([("tell_owner", {}, "Sent to the owner.")], True),
+        ([("tell_owner", {}, "error: You already told the owner about this person's ask and he hasn't answered yet.")], True),
+        ([("tell_owner", {}, "error: The owner asked not to be told about this.")], False),
+        ([], False),
+    ]:
+        answer = await checked(ctx, ledger_of(*entries), line)
+        assert (answer == line) == stands
+        if not stands:
+            assert answer == NOT_PASSED  # no reminder is offered outside the owner's DM
+
+
+@pytest.mark.parametrize("line", ["I'm here.", "that sounds rough, i'm with you", "i'll be rooting for you"])
+async def test_support_is_left_alone(make_app, line):
+    assert await checked(owner_ctx(make_app(), "rough day"), TurnLedger(), line) == line
+
+
+# ---- whole turns: the put-back, the database and what is delivered ----------------------------------------------------
+
+
+async def turn_of(make_app, *responses, text: str) -> tuple:
+    app = make_app()
+    await online(app, OWNER)
+    model = Model(*responses)
+    use(app, model)
+    await handlers.handle_message(app, owner_message(app, 1, text))
+    await drain_dispatch(app.dispatch)
+    return app, model
+
+
+def schema_of(request: dict) -> dict:
+    return next(t["function"]["parameters"] for t in request["tools"] if t["function"]["name"] == "remind")
+
+
+def results(request: dict) -> list[str]:
+    return [m["content"] for m in request["messages"] if m["role"] == "tool"]
+
+
+async def test_an_unbacked_promise_is_put_back_and_never_delivered(make_app):
+    promise = said("sure, i'll keep an eye on the price and let you know")
+    app, model = await turn_of(make_app, reply(promise), reply(promise), text="watch the ferry price for me")
+    assert "nothing will do it" in model.requests[1]["messages"][-1]["content"]
+    assert await app.store.list_reminders(OWNER) == []
+    [delivered] = sent_texts(app)
+    assert delivered == NO_WATCH
+
+
+async def test_a_repaired_reply_with_a_real_reminder_goes_out_as_written(make_app):
+    app, model = await turn_of(
+        make_app,
+        reply(said("i'll ping you at 1:30pm")),
+        reply(tool_calls=[call("remind", CREATE)]),
+        reply(said("set. i'll ping you at 1:30pm")),
+        text="ping me at 1:30pm to walk the dog",
+    )
+    assert len(await reminders(app)) == 1
+    assert sent_texts(app) == ["set. i'll ping you at 1:30pm"]
+
+
+async def test_a_reminder_missing_its_text_gets_one_narrow_correction(make_app):
+    app, model = await turn_of(
+        make_app,
+        reply(tool_calls=[call("remind", {"action": "create", "when": WHEN})]),
+        reply(tool_calls=[call("remind", CREATE)]),
+        reply(said("set for 1:30pm.")),
+        text="remind me to walk the dog at 1:30pm",
+    )
+    first, second, third = model.requests
+    assert set(schema_of(second)["properties"]) == {"action", "text", "when", "importance"}
+    assert schema_of(second)["required"] == ["action", "text", "when"]
+    assert schema_of(third) == schema_of(first) and "cancel" in schema_of(third)["properties"]["action"]["enum"]
+    assert len(await reminders(app)) == 1 and sent_texts(app) == ["set for 1:30pm."]
+
+
+async def test_an_unchanged_invalid_call_is_not_run_again(make_app):
+    bad = call("remind", {"action": "create", "when": WHEN})
+    app, model = await turn_of(
+        make_app, reply(tool_calls=[bad]), reply(tool_calls=[bad]),
+        *[reply(said("i haven't set it. what should it say?"))] * 2, text="remind me at 1:30pm",  # asked again once
+    )
+    refused, repeated = results(model.requests[2])
+    assert refused.startswith("error: text is missing") and repeated == SKIPPED_FAILURE
+    assert await app.store.list_reminders(OWNER) == []
+    assert sent_texts(app) == ["i haven't set it. what should it say?"]
+
+
+async def test_after_one_failed_correction_no_more_incomplete_creates_run(make_app):
+    app, model = await turn_of(
+        make_app,
+        reply(tool_calls=[call("remind", {"action": "create", "when": WHEN})]),
+        reply(tool_calls=[call("remind", {"action": "create", "when": WHEN, "text": " "})]),
+        reply(tool_calls=[call("remind", {"action": "create", "text": "Walk the dog"})]),
+        reply(said("set!")), reply(said("set!")),
+        text="remind me to walk the dog at 1:30pm",
+    )
+    assert results(model.requests[3])[-1] == STILL_MISSING_REMINDER
+    assert "repeat" in schema_of(model.requests[2])["properties"]  # the narrow schema was for one step only
+    assert await app.store.list_reminders(OWNER) == []
+    assert sent_texts(app) == [UNSET_REMINDER]
+
+
+async def test_two_reminders_in_one_reply_both_survive_a_correction(make_app):
+    other = {**CREATE, "text": "Feed the cat"}
+    app, model = await turn_of(
+        make_app,
+        reply(tool_calls=[call("remind", CREATE, "a"), call("remind", {"action": "create", "when": WHEN}, "b")]),
+        reply(tool_calls=[call("remind", other)]),
+        reply(said("both set for 1:30pm.")),
+        text="remind me to walk the dog and to feed the cat at 1:30pm",
+    )
+    rows = await app.store.list_reminders(OWNER)
+    assert sorted(row["text"] for row in rows) == ["Feed the cat", "Walk the dog"]
+    assert sent_texts(app) == ["both set for 1:30pm."]
+
+
+async def test_a_reminder_just_set_is_not_cancelled_unasked_but_is_when_asked(make_app):
+    app = make_app()
+    for owner_text, cancelled in [("remind me to walk the dog at 1:30pm", False), ("actually cancel that", True)]:
+        ctx = owner_ctx(app, "remind me to walk the dog at 1:30pm")
+        made_now = json.loads(await REMIND_TOOL.handler({**CREATE, "importance": "critical" if cancelled else "normal"}, ctx))
+        result = await REMIND_TOOL.handler({"action": "cancel", "id": made_now["id"]}, replace(ctx, owner_texts=(owner_text,)))
+        assert (result != JUST_SET_REMINDER) == cancelled
+        row = await app.store.get_reminder(OWNER, await app.store.resolve("r", made_now["id"]))
+        assert row["status"] == ("cancelled" if cancelled else "active")
+
+
+async def test_an_older_reminder_is_still_cancelled_on_request(make_app):
+    app = make_app()
+    old = json.loads(await REMIND_TOOL.handler(CREATE, owner_ctx(app)))
+    later = owner_ctx(app, "stop the dog one")
+    result = json.loads(await REMIND_TOOL.handler({"action": "cancel", "id": old["id"]}, later))
+    assert result["action"] == "cancel"

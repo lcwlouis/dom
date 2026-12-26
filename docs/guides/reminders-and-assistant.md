@@ -27,6 +27,27 @@ applies at once, with no restart. On, Dom keeps your day in view, in your DM onl
 Settings shows both times and, for each message, when it was last sent or why not. When assistant mode is off, the morning plan and evening wrap-up stop.
 Nothing from assistant mode reaches groups or friends' DMs. Booking is separate: see [Booking within your windows](../guides/google.md#booking-within-your-windows).
 
+## Promises about later
+
+A line such as "I'll let you know when they reply", "I'll keep an eye on the price" or "I'll tell Rowan" only goes out
+when something will really do it:
+
+| Said | What has to be behind it |
+|---|---|
+| He'll remind or ping you | A reminder that matches what was said, or its time. It can't wait for something to happen |
+| He'll bring you news | A desktop task, for how that task ends. A reminder you asked about, at its time |
+| He'll watch or chase something | A scheduled job that is running, or one on a card for your yes if he says it starts then |
+| He'll tell someone | A message this turn queued, or a note to you from another chat |
+
+A goal, a plan in a chat, a failed call or a receipt for something else does not count. Dom is asked to say it again
+once. If the promise is still there, that sentence is replaced with what is true, such as "i can't watch for that or
+come back to you on my own", with the offer of a reminder in your DM. Lines of support ("I'm here", "I'll be rooting
+for you") and offers ("want me to remind you?") are left alone. This reads English only.
+
+When a one-off reminder is refused because its text or time is missing, Dom gets one correction that can only create
+a reminder, and otherwise asks you. A reminder he has just set is not cancelled and set again unless you ask him to
+call something off.
+
 ## When a reminder arrives
 
 Dom sets a timer for the next reminder or retry. Creating, approving or moving a reminder updates the timer.

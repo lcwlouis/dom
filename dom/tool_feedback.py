@@ -46,13 +46,14 @@ class RepetitionGuard:
     reads: set[tuple[str, str]] = field(default_factory=set)
     requests: set[tuple[str, str]] = field(default_factory=set)
     last_failure: tuple[str, str] | None = None
+    invalid: set[tuple[str, str]] = field(default_factory=set)  # reminder calls refused before any write
 
     def skip(self, key: tuple[str, str]) -> str | None:
         if key in self.requests:
             return SKIPPED_PENDING
         if key in self.reads:
             return SKIPPED_READ
-        if key == self.last_failure:
+        if key == self.last_failure or key in self.invalid:
             return SKIPPED_FAILURE
         return None
 
@@ -61,6 +62,10 @@ class RepetitionGuard:
         if not lookup:
             self.reads.clear()
         self.last_failure = None
+        if entry.mutation and entry.outcome == "done":
+            self.invalid.clear()  # what was refused may stand now (a cancel freed a slot)
+        if entry.facts.get("invalid"):
+            self.invalid.add(key)
         if entry.facts.get("uncertain"):
             self.requests.add(key)
         elif entry.outcome == "refused":

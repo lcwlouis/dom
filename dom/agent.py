@@ -26,9 +26,12 @@ from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
 from dom import style as tone
-from dom.tools import JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, FileView, Taint, Tool, TurnCtx
+from dom.tools import (
+    JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, STILL_MISSING_REMINDER, FileView, Taint, Tool, TurnCtx,
+    missing_reminder_fields, one_time_create,
+)
 from dom.turn_ledger import (
-    UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, memory_request, verify,
+    UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, later_issue, memory_request, verify,
 )
 from dom.turn_tools import TASK_TOOLS, TurnTools
 from dom.usage import ModelCallSkipped
@@ -410,6 +413,23 @@ def completion_request(sentence: str, *, tools_available: bool, tools: Sequence[
     return correction + f"If you can't do it, say what is still needed. {FINAL_FORMAT}"
 
 
+def later_request(sentence: str, *, tools_available: bool) -> str:
+    """What the model is told when a bubble takes on something for later that nothing this turn will do."""
+    correction = (
+        f'Your reply takes on something for later ("{sentence}"), and nothing will do it: nothing runs after your '
+        "answer. A reminder only sends its note at its time; it can't check, watch, chase or tell anyone else. "
+    )
+    if tools_available:
+        correction += (
+            "If one of your tools really does it and the owner asked or agreed, call it now; don't repeat a call that "
+            "already ran or whose outcome is unsure. "
+        )
+    return correction + (
+        "Otherwise take the promise out, say plainly what you can't do and offer what you can, such as a reminder. "
+        f"{FINAL_FORMAT}"
+    )
+
+
 def watched_request(sentence: str, *, tools_available: bool) -> str:
     """What the model is told when a bubble says it watched a video that no result this turn shows it did."""
     correction = (
@@ -730,7 +750,11 @@ async def run_turn(
         for reason in ("video", "picture"):
             if issue := draft_issue(actions, ledger, requested, ctx, keep_word, reason_only=reason):
                 return issue
-        return actions.completion_claim(unbacked())
+        return actions.completion_claim(unbacked()) or later_issue(actions, ledger, ctx)
+
+    def actions_claim(sentence: str) -> bool:
+        """Whether a sentence claims a requested action done, which is put back as that rather than as a promise."""
+        return Actions(bubbles=[Bubble(text=sentence)]).completion_claim(unbacked()) is not None
 
     def completion_put_back(sentence: str, reply: dict | None, *, tools_available: bool) -> list[dict]:
         repair_state.put_back_used = True
@@ -751,6 +775,8 @@ async def run_turn(
         elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
                          reason_only="picture"):
             correction = picture_request(sentence)
+        elif (not actions_claim(sentence)) and later_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, ctx):
+            correction = later_request(sentence, tools_available=tools_available)
         else:
             # "your tool can do it" alone left a chat model answering with empty JSON (#418): name the tool
             named = sorted({name for action in unbacked() for name in action.tools if name in offered})
@@ -1034,6 +1060,8 @@ async def run_turn(
     stuck = False
     duplicate_rounds = 0
     repairing = False
+    incomplete_reminders = 0  # rounds in which a one-time create lacked its text or time, with none saved since
+    correcting_reminder = False  # the next step is the one correction of the first such round
     revision = None  # the draft version revise_artifact would change, once this turn has read enough of it
     draft_saved = False
     if "artifact" in offered:
@@ -1051,6 +1079,7 @@ async def run_turn(
                              and required_tool_missing())
         round_tools, round_schemas = toolset.for_step(
             required_tool, only_required=only_required, revision=revision, pick=pick,
+            remind_create=correcting_reminder,
         )
         try:
             with response_metadata() as metadata:
@@ -1107,6 +1136,8 @@ async def run_turn(
                 called.update(invoked)
             statuses = []
             skipped = 0
+            reminder_incomplete = reminder_saved = False
+            corrected_already = incomplete_reminders > 1
             artifact_format_refused = False
             # Calls in one model response were written together. An edit can rely only on the
             # passages returned before this batch, even when a read happens to run first.
@@ -1130,6 +1161,10 @@ async def run_turn(
                     statuses.append("duplicate skipped, use earlier result")
                     turn_log.step("duplicate tool call skipped")
                     continue
+                elif (corrected_already and name == "remind" and one_time_create(key[1])
+                      and not all(str(json.loads(key[1]).get(part) or "").strip() for part in ("text", "when"))):
+                    result = STILL_MISSING_REMINDER
+                    turn_log.step("Reminder still incomplete")
                 else:
                     call_ctx = ctx
                     if before_reads is not None and name == "artifact" and json.loads(key[1]).get("action") == "revise":
@@ -1141,6 +1176,10 @@ async def run_turn(
                 if not incomplete and name in round_tools:
                     guard.observe(key, entry)
                 draft_saved = draft_saved or (entry.tool == "artifact" and entry.mutation and entry.outcome == "done")
+                if name == "remind" and name in round_tools:
+                    reminder_saved = reminder_saved or (entry.action == "create" and entry.outcome == "done")
+                    reminder_incomplete = reminder_incomplete or (
+                        missing_reminder_fields(result) and one_time_create(key[1]))
                 statuses.append(feedback(entry))
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
                 if name in round_tools and not result.startswith("error:"):
@@ -1158,6 +1197,8 @@ async def run_turn(
                     key = (name, result)
                     refusals[key] += 1
                     stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT
+            incomplete_reminders = 0 if reminder_saved else incomplete_reminders + reminder_incomplete
+            correcting_reminder = reminder_incomplete and incomplete_reminders == 1
             if task_calls or "desktop_task_control" in batch_names or (offered.get("jobs") is JOBS_TOOL and ctx.job_selection.ref):
                 toolset.refresh()
             # After tool results the model tends to answer in prose, so say the format again here.

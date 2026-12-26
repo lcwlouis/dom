@@ -175,6 +175,7 @@ class TurnCtx:
     google_reads: GoogleReads = field(default_factory=GoogleReads)  # the events and the linked file read this turn
     google_pick: Pick | None = None  # on one call only: the item its change is bound to (dom.google_pick)
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
+    reminders_made: set[int] = field(default_factory=set)  # set by this turn: not cancelled again unless the owner asks
     # What the owner's message points at, each with its own tool (`dom.contextual`), found by code when the turn is composed.
     contextual: tuple[contextual.Action, ...] = ()
     date_only: bool = False
@@ -402,6 +403,12 @@ _REPEAT_REQUEST = {
 _REPEAT_REFUSAL = re.compile(
     r"\b(?:no repeat|once only|just once|one[- ]off|do(?:n't| not) repeat|stop repeating|not (?:daily|weekly|every))\b", re.I,
 )
+# The owner's own words calling something off, which alone lets a turn cancel the reminder it just set.
+_CALLS_OFF = re.compile(r"\b(?:cancel|delete|remove|scrap|drop|never\s?mind|forget\s+(?:it|that))\b", re.I)
+JUST_SET_REMINDER = (
+    "error: you set this reminder just now and it is saved, so it was not cancelled. Report it from its receipt; to "
+    "change it use update with its id. Cancel it only when the owner asks."
+)
 _ENGLISH_REMINDER = re.compile(r"\b(?:remind|reminders?|ping|nudge|me\s+at)\b", re.I)
 _QUOTED_CADENCE = {
     "daily": re.compile(r"\b(?:cada (?:mañana|noche)|chaque (?:jour|matin|soir)|tous les jours|jeden Tag|täglich)\b", re.I),
@@ -454,6 +461,9 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         row = await ctx.store.get_reminder(ctx.owner_id, reminder_id) if reminder_id is not None else None
         if row is None or (isinstance(ref, str) and ref.startswith("r") and row["public_id"] != ref):
             return "error: reminder not found; use list to find its id"
+        if (action == "cancel" and reminder_id in ctx.reminders_made
+                and not any(_CALLS_OFF.search(text) for text in ctx.owner_texts or ())):
+            return JUST_SET_REMINDER
         if action == "update":
             if "when" in args and _day_not_named(ctx, args["when"]):
                 return PAST_DAY_REMINDER
@@ -503,6 +513,8 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
             "Use this error to decide what to do and speak in your own words."
         )
     reminder_ref = await ctx.app.store.public_id("r", reminder_id) if ctx.app is not None else str(reminder_id)
+    if created:
+        ctx.reminders_made.add(reminder_id)
     result = {"action": action, "id": reminder_ref, "when": due.isoformat(), "day": day_label(due, clock=True),
               "text": text.strip(), "repeat": repeat}
     if ctx.owner_texts is not None and any(UNSUPPORTED_NAG.search(text) for text in ctx.owner_texts):
@@ -555,8 +567,40 @@ PAST_DAY_REMINDER = (
 )
 MISSING_REMINDER_FIELD = (
     "error: {fields} {verb} missing, so nothing was saved. create needs text (the note sent to the owner) and when "
-    "(the local date and time, ISO-8601 such as 2026-12-10T21:30). Call remind again with both."
+    "(the local date and time, ISO-8601 such as 2026-12-10T21:30). Correct it once: call remind again with action "
+    "create, text and when, taken from the owner's words. If a detail isn't in them, ask the owner instead."
 )
+STILL_MISSING_REMINDER = (
+    "error: this reminder was corrected once and still lacks a field, so nothing was saved and no more tries this "
+    "turn. Ask the owner for what is missing."
+)
+
+
+def missing_reminder_fields(result: str) -> bool:
+    """A create refused before anything was written because text or when was not given."""
+    return result.startswith("error:") and "so nothing was saved. create needs text" in result
+
+
+def one_time_create(arguments: str) -> bool:
+    """Whether a remind call asks for a plain one-time reminder: no repeat and no goal to link."""
+    try:
+        args = json.loads(arguments or "{}")
+    except (ValueError, TypeError, RecursionError):
+        return False
+    return (isinstance(args, dict) and args.get("action", "create") == "create" and not args.get("repeat")
+            and _placeholder(args.get("goal_id")))
+
+
+def reminder_create_schema(schema: dict) -> dict:
+    """`remind` as its one correction reads it: only what a one-time create needs."""
+    function = schema["function"]
+    properties = function["parameters"]["properties"]
+    return {**schema, "function": {**function, "parameters": {
+        "type": "object", "additionalProperties": False,
+        "properties": {"action": {"type": "string", "enum": ["create"]},
+                       **{key: properties[key] for key in ("text", "when", "importance")}},
+        "required": ["action", "text", "when"],
+    }}}
 # What a model writes into the optional goal_id when it means no goal; anything else must name a real goal.
 _NO_GOAL = frozenset({"", "auto", "none", "null", "0", "n/a", "-"})
 
