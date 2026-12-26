@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 
-from dom import access, asked_send, guard, pings, questions
+from dom import access, asked_send, discretion, guard, pings, questions
 from dom.active_context import db as pac_db
 from dom.actions import Actions, Bubble, VideoNote
 from dom.review import SERVER
@@ -262,6 +262,19 @@ class CrossChat:
         mode = self.app.config.between_chats.pings
         newest = await self.store.newest_person_message(source)
         title = (await self.store.get_chat_auth_status(str(source)))["title"] or ""
+        held = await discretion.for_chat(self.store, source, at)
+        queued = "Queued for the owner, not delivered yet. Don't say it was sent or that he has it."
+        if held.any and held.share:
+            # Something here is held back: code quotes only what they asked to pass on, so no words of the model's go.
+            where = "in a DM with me" if scope == "friend_dm" else f'in "{" ".join(title.split())[:80] or "a group"}"'
+            share = held.share.replace("](", "] (")  # their words are no link of Dom's
+            text = f'{held.speaker or "Someone"} {where} asked me to pass this on: "{share}"'[:MAX_TEXT]
+            reason = discretion.SHARE_REASON
+            queued += f' Only what they asked to pass on is in it: "{share}"'
+        elif held.current:
+            raise ValueError(discretion.NOT_QUEUED_ASK)
+        elif held.leaks(text) or held.leaks(reason):
+            raise ValueError(discretion.NOT_QUEUED_REWRITE)
         ask, again, rule = await self.dispatch.mind.ask_fields(
             source, scope, title, msg_id=newest["msg_id"] if newest else None,
             said_by=newest["sender_user_id"] if newest else None, gist=ask_gist(text), why="Dom told the owner",
@@ -281,7 +294,7 @@ class CrossChat:
         if not await self.store.add_owner_delivery("owner_note", source, text, reason, at, ask=ask):
             raise ValueError("You've already let the owner know recently. Give him some time.")
         self._wake.set()
-        return "Sent to the owner."
+        return queued
 
     async def resolve_chat(self, query: object, *, partial: bool = False) -> tuple[int, str]:
         """The one approved chat (never the owner's DM) a title or an ID names, or with `partial` part of only one

@@ -252,7 +252,7 @@ async def test_non_owner_note_and_tool_results_keep_machinery_out(make_app, scop
     assert note.endswith("you were just in another conversation")
     assert not re.search(r"\b(loop|queue|visit|card|timing)\b", "\n".join([note, *results]), re.IGNORECASE)
     assert "secret" not in note and "across_chats" not in note
-    assert results[0] == "Sent to the owner." and results[1].startswith("error:")
+    assert results[0].startswith("Queued for the owner") and results[1].startswith("error:")
 
 
 async def test_items_of_a_chat_an_older_build_forgot_are_dropped_at_start(tmp_path):

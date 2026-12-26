@@ -18,7 +18,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 from xml.sax.saxutils import escape
 
-from dom import turn_log
+from dom import discretion, turn_log
 from dom.attention import filter_fact
 from dom.models import Scope
 from dom.store import Store
@@ -157,7 +157,7 @@ class Mind:
         self, chat_id: int, scope: Scope, title: str, gist: str, at: datetime, *, msg_id: int | None = None,
     ) -> int | None:
         """Note what Dom just did in a group or friend's DM. The owner's DM notes nothing other chats could read."""
-        if scope == "owner_dm" or not gist:
+        if scope == "owner_dm" or not gist or not (gist := await discretion.screened(self.store, chat_id, gist, at)):
             return None
         return await self.store.add_mind_item(
             "happening", chat_id, scope, gist[:160], at, at + HAPPENING_LIFETIME,

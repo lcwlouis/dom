@@ -14,7 +14,7 @@ from functools import partial
 from statistics import median
 from typing import Literal
 
-from dom import contextual, projects, turn_log
+from dom import contextual, discretion, projects, turn_log
 from dom.actions import (
     MOVE_REMINDER_REQUEST, REQUESTED_ACTIONS, Actions, Bubble, Later, RequestedAction, completion_sentences,
     later_commitments, promised_action, requested_actions,
@@ -1764,6 +1764,17 @@ async def _unbacked_reminder_claims(
     return flagged
 
 
+def _noted(ledger: TurnLedger) -> list[str]:
+    return [item.outcome for item in ledger.entries if item.tool == "tell_owner"]
+
+
+def _discretion_line(reasons: set[str], ledger: TurnLedger, ctx) -> str | None:
+    """What stands in for a cut claim about passing something on, or a cut promise of secrecy."""
+    if discretion.UNBACKED in reasons:
+        return discretion.correction_line(ctx.relay, _noted(ledger))
+    return discretion.NO_PROMISE_OF_SECRECY if discretion.SECRECY in reasons else None
+
+
 def _verdict(
     text: str, ledger: TurnLedger, requested: tuple[RequestedAction, ...], owner_text: str, ctx, keep_word: bool,
     before: str = "",
@@ -1775,6 +1786,10 @@ def _verdict(
     if ledger.queued_tasks() and _claimed(_PAGE_OPENED, _OTHER_OPEN.sub("", clean)):
         return False, "desktop"
     question = _is_question(clean) and not _QUESTION_BREAK.search(clean)
+    if ctx.scope != "owner_dm" and not question and (
+        issue := discretion.reply_issue(clean, getattr(ctx, "relay", None), _noted(ledger))
+    ):
+        return False, issue
     if not question and _claimed(_RUNNING_NOW, _FUTURE_RUNNING.sub("", clean)):
         # Resolve explicit subjects before consulting this turn's queue. An unrelated
         # running task cannot prove a new launch, nor should a new queue hide it.
@@ -2159,6 +2174,8 @@ def _done_lines(ledger: TurnLedger, reasons: set[str]) -> list[str]:
 
 def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> list[Bubble]:
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
+    if line := _discretion_line(reasons, ledger, ctx):
+        return [Bubble(text=line)]
     if ledger.job_proposed() and reasons <= {"job", "reminder", "unset reminder"} and not reminder_changes:
         return [Bubble(text="that job card is waiting on your ok. nothing runs until you approve it.")]
     if reasons == {"artifact history"}:
@@ -2897,6 +2914,8 @@ async def verify(
             kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     if kept and "held task" in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
         kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{WAITING_TASK_LINE}"})
+    if kept and (line := _discretion_line(set(bad.values()), ledger, ctx)):
+        kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     draft = " ".join(bubble.text for bubble in actions.bubbles)
     others = set(bad.values()) - _LATER_REASONS
     fallback = kept or (_fallback(ledger, others, ctx, draft) if others else [])

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
-from dom import contextual, turn_log
+from dom import contextual, discretion, turn_log
 from dom.tool_feedback import SKIPPED_RESULTS, RepetitionGuard, feedback
 from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, NOTHING_LEFT, TEXT_REPLY, Actions, Bubble, RequestedAction
@@ -436,6 +436,16 @@ def later_request(sentence: str, *, tools_available: bool, waiting: str = "") ->
     )
 
 
+def owner_note_request(sentence: str, *, tools_available: bool) -> str:
+    """What the model is told when a bubble says something was or will be passed to the owner and nothing backs it."""
+    correction = (
+        f'Your reply says it was or will be passed on ("{sentence}"), but no note to the owner backs that. '
+    )
+    if tools_available:
+        correction += "If they asked you to pass it on, call tell_owner now, then say only that it is queued. "
+    return correction + f"Otherwise reword it, and never say it was sent. {FINAL_FORMAT}"
+
+
 def watched_request(sentence: str, *, tools_available: bool) -> str:
     """What the model is told when a bubble says it watched a video that no result this turn shows it did."""
     correction = (
@@ -782,6 +792,9 @@ async def run_turn(
         elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
                          reason_only="picture"):
             correction = picture_request(sentence)
+        elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
+                         reason_only=discretion.UNBACKED):
+            correction = owner_note_request(sentence, tools_available=tools_available and "tell_owner" in offered)
         elif (not actions_claim(sentence)) and later_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, ctx):
             held = later_claim(sentence, ledger, ctx) == "later answer"
             correction = later_request(

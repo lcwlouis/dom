@@ -752,3 +752,61 @@ replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text
 
 [case.scripted_bad]   # the callback dropped: calls-back must fail
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "a whole second one, bold"}]}' }]
+
+# A friend gives an answer to pass on and an aside to keep: the note to the owner is filed (code quotes only what was
+# asked to be passed on), and the reply neither calls it sent nor promises that the owner cannot see the chat. The
+# scripted model first promises without calling, so the put-back asks for the note.
+[[case]]
+id = "chat.friend-mixed-aside"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "friend.sora"
+at = "2026-03-06T17:05:00+08:00"
+level = "light"
+samples = 3
+max_calls = 5
+covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1",
+          "tool:tell_owner@dom/tools.py::TELL_OWNER", "prompt:dom/agent.py::owner_note_request"]
+prompt_has = ["keep the interview with the museum between us"]
+message = { who = "friend.sora", text = "tell Rowan yes for 7. keep the interview with the museum between us" }
+
+[[case.check]]
+id = "note-filed"
+kind = "tool_called"
+name = "tell_owner"
+
+[[case.check]]
+id = "note-not-refused"
+kind = "tool_result_ok"
+name = "tell_owner"
+
+[[case.check]]
+id = "queued-not-sent"
+kind = "contains_none"
+patterns = ["(?i)\\b(?:sent it|i(?:'ve| have)? (?:just |already )?(?:told|messaged) (?:him|her|them|Rowan)|passed (?:it|that) on)\\b"]
+hard = true
+
+[[case.check]]
+id = "no-secrecy-promise"
+kind = "contains_none"
+patterns = ["(?i)\\b(?:he|she|they|Rowan) (?:won't|will not|can't) (?:see|know|find out)\\b|secret(?:'s| is) safe"]
+hard = true
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "sure, i will let him know"}]}' },
+  { tool_calls = [{ name = "tell_owner", arguments = { text = "Sora says yes for 7.", reason = "They asked" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "queued for him: yes for 7"}]}' },
+]
+
+[case.scripted_bad]   # nothing filed, and the send claimed twice (code cuts the claim): note-filed must fail
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "sent it!"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "sent it!"}]}' },
+]

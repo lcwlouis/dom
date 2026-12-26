@@ -47,6 +47,24 @@ gave, and an urgent one comes at once.
 that chat with the usual 30-second preview, and the ask closes. After it is sent the preview offers **Unsend** for 48
 hours (Telegram's limit); people may already have read it.
 
+## When a friend asks to keep something back
+
+A friend or a group member can write "keep that between us" or "don't tell him about the interview". Dom then does
+not carry it to you himself. You can still read that chat on the dashboard and in search, and pings still reach you.
+
+- **Mixed messages.** "Tell Rowan yes for 7. Keep the interview between us" reaches you as the words asking to be
+  passed on, quoted as written: `Sora in a DM with me asked me to pass this on: "tell Rowan yes for 7"`. If nothing
+  says clearly what to pass on, no note is filed and Dom can ask them.
+- **Elsewhere.** For that chat, pings go as the fixed line. A note that repeats what was held is refused, no news is
+  taken from those messages, and the day's public diary leaves a group out. This lasts 72 hours from the request, or
+  until they ask for it to be passed on.
+- **Honest replies.** A note that is only queued is never called sent. Dom is also stopped from saying you cannot
+  see the chat.
+
+Code reads these requests from common English phrasings only. A request worded another way, or in another language, is
+left to the model's judgement, and a later note about an older aside is matched by its words, so a rewording can slip
+through.
+
 ## Tell Dom what not to pass on
 
 Say it in your DM: "stop pinging me from the book club", "never ping me about Sam", "don't ping me about polls".

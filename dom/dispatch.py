@@ -24,6 +24,7 @@ from aiogram.exceptions import (
     TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat, TelegramNetworkError, TelegramServerError,
 )
 
+from dom import discretion
 from dom import (
     answers, artifact_receipts, asked_send, contextual, first_beat, google_pick, guard, intent, memory_correction, news,
     notice, preferred_name, projects, restraint, room_style, salvage, secret_guard, selftest, side_threads, time_answers, turn_effects,
@@ -3605,6 +3606,8 @@ class Dispatcher:
                 # and a kept summary outlives one: the last one stands until a turn without a status.
                 if attempt.pac_turn is not None and attempt.pac_turn.screened:
                     side_summary = None
+            if side_summary and scope != "owner_dm":
+                side_summary = await discretion.screened(app.store, chat_id, side_summary, self.now())
             if side_summary:
                 try:
                     if (side := await side_threads.find(app.store, chat_id, thread_id)) is not None:
@@ -4518,8 +4521,9 @@ class Dispatcher:
         )
         if attachments:
             messages[-1]["attachments"] = attachments
+        relay = None if scope == "owner_dm" else await discretion.relay_state(app.store, chat_id, self.now())
         ctx = TurnCtx(
-            scope, chat_id, sender_id, app.home, app.store, app.owner_id, self.presence, habits,
+            scope, chat_id, sender_id, app.home, app.store, app.owner_id, self.presence, habits, relay=relay,
             model_allowed=partial(self.turn_allowed, chat_id, scope), reminders=self.reminders,
             desktop=app.desktop_worker, app=app, participant_ids=tuple(dict.fromkeys(participants)),
             reply_turn=attempt is not None, may_speak_here=may_speak_here,

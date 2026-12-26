@@ -17,7 +17,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from pydantic import ValidationError
 
-from dom import contextual, global_search, own_code, projects, turn_log, workspace
+from dom import contextual, discretion, global_search, own_code, projects, turn_log, workspace
 from dom.job_selection import JobSelection
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, UNSUPPORTED_NAG
@@ -162,6 +162,7 @@ class TurnCtx:
     # build is answered from its own card and the task it became, never from another build of its project.
     held_cards: list[dict] = field(default_factory=list)
     card_now: Callable[[int], Awaitable[dict]] | None = None
+    relay: discretion.Relay | None = None  # outside the owner's DM: what may be said about passing things to him
     scheduled_job: bool = False  # a tool-free scheduled job: its text reports screened sources (turn_ledger.job_claim)
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
     taint: Taint = field(default_factory=Taint)

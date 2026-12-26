@@ -697,14 +697,21 @@ class ReadingMixin:
                 f"AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
             )
         rows = self._conn.execute(
-            "SELECT m.role, m.text, COALESCE(NULLIF(c.title, ''), m.chat_id) "
+            "SELECT m.role, m.text, COALESCE(NULLIF(c.title, ''), m.chat_id), m.chat_id, m.sender_user_id "
             f"FROM messages m JOIN chats c ON c.chat_id = m.chat_id WHERE {bounds} AND {scope} "
             "ORDER BY julianday(m.created_at) DESC, m.id DESC",
             (start, end, owner) if private else (start, end),
-        )
+        ).fetchall()
+        if not private:
+            from dom.discretion import holds  # here: it reads the store's own module
+
+            # The diary is read in the owner's DM: a chat where someone asked for something to be kept back that day is
+            # left out of it (dom.discretion), since what was meant cannot be told apart reliably enough for a summary.
+            kept = {chat for role, text, _, chat, by in rows if role == "user" and by != self.owner_id and holds(text)}
+            rows = [row for row in rows if row[3] not in kept]
         parts = []
         remaining = 12000
-        for role, text, title in rows:
+        for role, text, title, _, _ in rows:
             header = f"<message chat={quoteattr(title[:256])} role={quoteattr(role)}>"
             footer = "</message>"
             room = remaining - len(header) - len(footer)
