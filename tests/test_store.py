@@ -353,6 +353,11 @@ class MessageTests(StoreTestCase):
         window = await self.store.get_recent_chat_window("-100", limit=3)
         self.assertEqual([m.text for m in window], ["m2", "m3", "m4"])
 
+    async def test_other_chats_need_no_owner_request_revision(self):
+        rid = await self.store.record_new_message(msg(text="a group message", sender_user_id=7))
+        await self.store.record_message_edit("-100", 1, "a correction")
+        self.assertIsNone(await self.store.kv_get(f"msgrev:{rid}"))
+
     async def test_edit_seen_while_online_keeps_previous_text(self):
         await self.store.record_new_message(msg(text="original"))
         out = await self.store.record_message_edit("-100", 1, "changed", dom_was_online_and_read=True)

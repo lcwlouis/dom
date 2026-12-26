@@ -817,8 +817,8 @@ _SENT = re.compile(
     r"|\bi(?:'ve| have)?\s+(?:(?:just|already|also|now)\s+)?)"
     r"(?:sent|messaged|texted|relayed|forwarded|posted|told|passed\s+(?:it|that|this|the\s+message)\s+(?:on|along))\b"
     r"(?!\s+(?:you|u|ya)\b)"
-    r"|\b(?:it|that|this|message|msg)(?:'s|\s+is|\s+has\s+been|\s+was|'s\s+been)?\s+(?:(?:now|already|just)\s+)?"
-    r"(?:sent|delivered|posted|gone\s+(?:out|through|off))\b"
+    r"|\b(?:it|that|this|message|msg|draft)(?:'s|\s+is|\s+has\s+been|\s+was|'s\s+been)?\s+(?:(?:now|already|just)\s+)?"
+    r"(?:sent|delivered|posted|forwarded|gone\s+(?:out|through|off))\b"
     r"|\b(?:sent|delivered)(?=\W*$)",
     re.I,
 )

@@ -511,11 +511,13 @@ class MessagesMixin:
                 """,
                 (new_text, media_json, int(seen_before), previous, _now(), row["id"]),
             )
-            conn.execute(
-                "INSERT INTO kv (key, value, updated_at) VALUES (?, '1', ?) ON CONFLICT(key) DO UPDATE SET "
-                "value = CAST(value AS INTEGER) + 1, updated_at = excluded.updated_at",
-                (f"{MESSAGE_REVISION}{row['id']}", _now()),
-            )
+            # Only an owner's own DM can supply the request stamp for an approval.
+            if self._is_owner_chat(chat_id) and row["role"] == "user" and row["sender_user_id"] == self.owner_id:
+                conn.execute(
+                    "INSERT INTO kv (key, value, updated_at) VALUES (?, '1', ?) ON CONFLICT(key) DO UPDATE SET "
+                    "value = CAST(value AS INTEGER) + 1, updated_at = excluded.updated_at",
+                    (f"{MESSAGE_REVISION}{row['id']}", _now()),
+                )
             self.drop_knowledge_messages(conn, "id = ?", (row["id"],), redo=True)
             updated = conn.execute(
                 f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE id = ?", (row["id"],)

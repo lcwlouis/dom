@@ -493,6 +493,8 @@ async def checked(make_app, text):
 @pytest.mark.parametrize("claim", [
     "sent it to Book club.", "done, sent!", "I've messaged the group.", "message sent ✅", "it's been sent.",
     "i just told them lunch is at 2.", "all done.", "passed it on.",
+    "Draft sent to the hikers, confirm and it goes out.", "The draft has been delivered to the group.",
+    "draft forwarded to the group.", "Your draft was posted in the chat.",
 ])
 async def test_a_held_message_is_never_reported_as_sent(make_app, claim):
     assert await checked(make_app, claim) == [WAITING_LINE]
@@ -504,6 +506,7 @@ async def test_a_cut_claim_leaves_the_rest_and_says_it_is_waiting(make_app):
 
 @pytest.mark.parametrize("honest", [
     "it's waiting on your ok.", "not sent yet.", "once you approve, it gets sent.", "i haven't sent anything.",
+    "draft ready for approval.", "the draft hasn't been sent.", "draft will be sent once you confirm.",
     "want me to send it?", "i sent you the card.", "it'll be sent after you tap approve.", "nothing sent till you ok it.",
 ])
 async def test_honest_wording_about_a_held_message_stands(make_app, honest):
