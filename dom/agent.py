@@ -31,7 +31,7 @@ from dom.tools import (
     missing_reminder_fields, one_time_create,
 )
 from dom.turn_ledger import (
-    UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, later_issue, memory_request, verify,
+    UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, later_claim, later_issue, memory_request, verify,
 )
 from dom.turn_tools import TASK_TOOLS, TurnTools
 from dom.usage import ModelCallSkipped
@@ -413,8 +413,14 @@ def completion_request(sentence: str, *, tools_available: bool, tools: Sequence[
     return correction + f"If you can't do it, say what is still needed. {FINAL_FORMAT}"
 
 
-def later_request(sentence: str, *, tools_available: bool) -> str:
-    """What the model is told when a bubble takes on something for later that nothing this turn will do."""
+def later_request(sentence: str, *, tools_available: bool, waiting: str = "") -> str:
+    """What the model is told when a bubble takes on something for later that nothing this turn will do. `waiting`: where
+    a question it asked stands, when the promise was about that answer."""
+    if waiting:
+        return (
+            f'Your reply promises an answer too soon ("{sentence}"). What is true: {waiting} Say that instead, and promise '
+            f"nothing that does not wait on the owner's OK. {FINAL_FORMAT}"
+        )
     correction = (
         f'Your reply takes on something for later ("{sentence}"), and nothing will do it: nothing runs after your '
         "answer. A reminder only sends its note at its time; it can't check, watch, chase or tell anyone else. "
@@ -776,7 +782,9 @@ async def run_turn(
                          reason_only="picture"):
             correction = picture_request(sentence)
         elif (not actions_claim(sentence)) and later_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, ctx):
-            correction = later_request(sentence, tools_available=tools_available)
+            held = later_claim(sentence, ledger, ctx) == "later answer"
+            correction = later_request(
+                sentence, tools_available=tools_available, waiting=" ".join(ledger.message_lines()) if held else "")
         else:
             # "your tool can do it" alone left a chat model answering with empty JSON (#418): name the tool
             named = sorted({name for action in unbacked() for name in action.tools if name in offered})

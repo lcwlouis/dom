@@ -369,7 +369,7 @@ _LATER_DUTIES = tuple((kind, re.compile(pattern, re.IGNORECASE), needs_mark) for
               rf"(?:check(?:ing)?\s+with|follow(?:ing)?\s+up\s+with|get\s+back\s+to|report\s+back\s+to)\s+{_THEM}|"
               r"pass(?:ing)?\s+(?:it|that|this|them|(?:your|the|his|her|their)\s+[\w'-]+)\s+(?:on|along)\b|"
               r"pass(?:ing)?\s+(?:on|along)\s+(?:your|the|that|this)\s+(?:message|note|answer|word|info|news|details?)\b|"
-              r"pass(?:ing)?\s+(?:it|that|this|them)\s+to\b|"
+              r"pass(?:ing)?\s+(?:it|that|this|them|(?:your|the|his|her|their)\s+(?:answer|reply|message|note|news))\s+to\b|"
               r"forward(?:ing)?\s+(?:it|that|this|your\s+\w+)", False),
     ("ping", r"(?:check(?:ing)?\s+(?:in|back)(?!\s+(?:on|with)\b)|circle\s+back)\b", False),
     ("watch", r"(?:check(?:ing)?\s+(?:(?:in|back)\s+(?:on|with)|again\b|on\b|up\s+on)|follow(?:ing)?[\s-]+up\b|"
@@ -384,7 +384,9 @@ _ALSO = re.compile(r"(?:,\s*|\s+(?:and|then)\s+)(?:(?:then|also|will)\s+)*", re.
 _LATER_MARK = re.compile(
     r"\b(?:later|tomorrow|tonight|soon|afterwards?|next\s+\w+|every\b|each\b|in\s+(?:a\s+(?:bit|while|few)|an?\s+hour|\d+)|"
     r"in\s+the\s+(?:morning|afternoon|evening)|(?:on\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|at\s+\d|by\s+then|"
-    r"after\b|when\b|whenever\b|once\b|as\s+soon\s+as|the\s+(?:moment|second|minute)\b|if\b|until\b)",
+    r"after\b|when\b|whenever\b|once\b|as\s+soon\s+as|the\s+(?:moment|second|minute)\b|if\b|until\b|"
+    # "i'll tell you what she says": it waits on their answer
+    r"what\s+(?!(?:i|you|u|it|that|this|the|we)\b)[\w'-]+(?:\s+and\s+[\w'-]+)?\s+(?:says?|picks?|taps?|chooses?)\b(?!\s*:)|(?:her|his|their)\s+(?:reply|answer)\b(?!\s*:))",
     re.IGNORECASE,
 )
 _TRIGGER = re.compile(
@@ -401,6 +403,8 @@ _AFTER_THEIR_WORD = re.compile(
     r"give\s+me|drop\s+(?:me|it)|lmk|let\s+me\s+know|ask(?:\s+me)?)\b[^.!?;]*?(?:\band\b|\bthen\b|,)\s*$",
     re.IGNORECASE,
 )
+# Watching one's own self is talk, not a job: "i'll monitor my sass".
+_OWN_SELF = re.compile(r"\s*(?:on\s+)?(?:my|myself)\b", re.I)
 _NOT_PROMISED = re.compile(r"n't\b|\b(?:not|never|cannot|cant|wont|no\s+longer|only)\b", re.IGNORECASE)
 
 
@@ -432,6 +436,8 @@ def later_commitments(sentence: str) -> tuple[Later, ...]:
             immediate = lead.group().lower().startswith(("let me", "lemme")) and text[start:].lower().startswith("check")
             needs_mark = needs_mark or immediate
             clause = re.split(r"[,;]|\bbut\b", text[:match.end()])[-1]
+            if kind == "watch" and _OWN_SELF.match(text, match.end()):
+                continue
             if _NOT_PROMISED.search(clause) or re.match(r"\s*(?:less|fewer)\b", text[match.end():], re.I):
                 continue
             # "i'll ping you at 5?" asks; "i'll ping you at 5, ok?" commits.
@@ -442,7 +448,9 @@ def later_commitments(sentence: str) -> tuple[Later, ...]:
                 continue
             event = _TRIGGER.search(text)
             trigger = event["event"].strip() if event else ""
-            if _ON_THEIR_MESSAGE.match(trigger) or (needs_mark and kind == "report" and re.match(r"(?:you|u)\b", trigger)):
+            # A tap on a card is no next message of theirs: "once you approve" is a wait like any other.
+            theirs = needs_mark and kind == "report" and re.match(r"(?:you|u)\b(?!\s+(?:approve|ok|tap)\b)", trigger)
+            if _ON_THEIR_MESSAGE.match(trigger) or theirs:
                 continue
             to = next((name for name in match.groups() if name), "")
             later = Later(kind, trigger, to)

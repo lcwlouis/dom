@@ -60,10 +60,12 @@ HELD_PLUGIN_RESULT = (
 )
 WAITING_TASK_LINE = "that task is waiting on your ok before it starts."
 
-# A bounded ask for an answer: its tool's name goes here, and its successful result is JSON that names, under
-# ANSWER_WAIT_FACT, whose answer it will bring back. Only such a receipt backs "i'll let you know when they reply".
-ANSWER_WAIT_TOOLS: frozenset[str] = frozenset()
-ANSWER_WAIT_FACT = "awaiting_answer_from"
+# What `message_chat` adds to the result of a question it filed (`reply_by`, dom.cross_chat `_comes_back`). Only a result
+# that ends so says an answer will come back by itself.
+_ANSWER_COMES_BACK = re.compile(
+    r" Once it is delivered, their tapped answer comes to him by itself, or one note by [^\n]*? that there was none\. "
+    r"Nothing else they write is passed on\.\Z"
+)
 # The reminder refusals made before anything is written, so the very same call can only be refused again.
 _UNWRITTEN_REMINDER = (
     "error: text", "error: when", "error: goal_id", "error: this text", "error: that time", "error: repeat",
@@ -190,8 +192,10 @@ def receipt(function: dict, result: str) -> Receipt:
         facts["held_task"] = True
     if name == "start_desktop_task":
         facts.update(_build_asked(args, plugin_draft, facts))
-    if name in ANSWER_WAIT_TOOLS and isinstance(data.get(ANSWER_WAIT_FACT), str):
-        facts[ANSWER_WAIT_FACT] = data[ANSWER_WAIT_FACT]
+    if name == "start_desktop_task":
+        facts["about"] = " ".join(value for value in args.values() if isinstance(value, str))
+    if name == "message_chat" and args.get("reply_by") and _ANSWER_COMES_BACK.search(result):
+        facts["question"] = str(args.get("text") or "")
     if name == "message_chat" and isinstance(to := args.get("chat"), str) and not to.strip().lstrip("-").isdigit():
         facts["to"] = to  # the chat by name, so "i'll tell Mei" is not backed by a message to someone else
     lower = result.strip().lower()
@@ -299,7 +303,7 @@ class TurnLedger:
 
     def message_lines(self) -> list[str]:
         """Where the drafts stand. A rejected attempt followed by a successful retry isn't a failed send."""
-        lines = [WAITING_LINE if item.facts.get("held") else QUEUED_LINE for item in self.filed_messages()]
+        lines = [_filed_line(item) for item in self.filed_messages()]
         if not lines and any(item.tool == "message_chat" and item.outcome == "refused" for item in self.entries):
             return [REFUSED_LINE]
         return list(dict.fromkeys(lines))
@@ -1375,24 +1379,93 @@ _AN_EVENT = re.compile(
     r"\s+[\w']+", re.I,
 )
 _AT_THAT_TIME = re.compile(r"\b(?:then|at\s+that\s+time|when\s+it'?s\s+time)\b", re.I)
+_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_WEEKDAY = re.compile(
+    r"\b((?:mon|tues|wednes|thurs|fri|satur|sun)day|(?<=on )(?:mon|tues?|wed|thur?s?|fri|sat|sun)|"
+    r"(?<=next )(?:mon|tues?|wed|thur?s?|fri|sat|sun))s?\b", re.I,
+)
+_AT_HOUR = re.compile(r"\bat\s+(\d{1,2})\b(?![:.]\d|\s*(?:am|pm|%))", re.I)
 _REMIND_OF = re.compile(r"\b(?:remind|nudge|ping|message|buzz)\s+(?:you|u|ya)\s+(?:to|about)\s+(?P<what>[^,.;!?\n]+)", re.I)
 
 
-def _answer_awaited(later: Later, sentence: str, ledger: TurnLedger) -> bool:
-    """A filed ask that will bring back this answer: it backs news of that reply, or asking for it, and nothing else."""
-    waits = [str(item.facts[ANSWER_WAIT_FACT]).casefold() for item in ledger.entries
-             if item.facts.get(ANSWER_WAIT_FACT) and item.outcome != "refused"]
-    if not waits or later.kind == "ping" or (later.kind == "watch" and not _ABOUT_A_REPLY.search(sentence)):
-        return False
-    if later.trigger and not _ABOUT_A_REPLY.search(later.trigger):
-        return False
-    name = later.to if later.to[:1].isupper() else ""
-    if not name and (subject := re.match(r"[A-Z][a-z]+\b", later.trigger)):
-        name = subject[0]
-    return not name or any(name.casefold() in waiting for waiting in waits)
+# Someone else's answer coming back. "your answer" is the owner's own, on its way out.
+_OWNERS_ANSWER = re.compile(
+    r"\byour\s+(?:reply|replies|answers?|response)\b|\byou(?:'ve)?\s+(?:repl(?:y|ied)|answer(?:ed)?|respond(?:ed)?)\b", re.I,
+)
+_THEIR_ANSWER = re.compile(
+    r"\b(?:she|he|they)\s+(?:says?|picks?|taps?|chooses?|decides?|gets?\s+back)\b|\bhears?\s+(?:back\s+)?from\b|"
+    r"\bwhat\s+(?!(?:i|you|u|it|that|this|the|we)\b)[\w'-]+\s+(?:says|picks|taps|chooses)\b|"
+    r"\b(?:her|his|their)\s+(?:pick|choice|tap|yes|no|rsvp)\b", re.I,
+)
+# Who is said to answer: "sora replies", "Kai's answer", "hear from mum".
+_ANSWERER = re.compile(
+    r"(?<![\w'])([\w-]+)'s\s+(?:\w+\s+)?(?:reply|answer|response|pick|choice)\b|"
+    r"(?<![\w'])([\w'-]+)(?:\s+and\s+([\w'-]+))?\s+(?:repl(?:y|ies)|answers?|responds?|says?|picks|taps|chooses|"
+    r"gets\s+back|writes\s+back)\b|\b(?:hears?(?:\s+back)?|reply|answer)\s+from\s+([\w-]+)", re.I,
+)
+_TO_SOMEONE = re.compile(r"\b(?i:to)\s+(?!(?:You|U|Me|The|Him|Her|Them)\b)([A-Z]\w+)")
+_DETERMINER = re.compile(r"\b(?:a|an|the|her|his|their|any)\s+$", re.I)  # "an exact reply": not a name
+_NOBODY = STOP_WORDS | {"an", "actually", "finally", "ever", "back", "soon", "someone", "maybe", "eventually"}
+# What a promise says it is about: "about the flight", "an eye on the price".
+_OBJECT = re.compile(r"\b(?:about|on|for|monitor(?:ing)?|chas(?:e|ing)|watch(?:ing)?)\s+(?P<what>[^,.;!?\n]+)", re.I)
 
 
-def _relayed(later: Later, ledger: TurnLedger, ctx) -> bool:
+def _their_answer(words: str) -> bool:
+    words = _OWNERS_ANSWER.sub(" ", words)
+    return bool(_ABOUT_A_REPLY.search(words) or _THEIR_ANSWER.search(words))
+
+
+def _answerers(sentence: str) -> set[str]:
+    found = set()
+    for match in _ANSWERER.finditer(sentence):
+        for group, word in enumerate(match.groups(), 1):
+            if not word or _DETERMINER.search(sentence[:match.start(group)]):
+                continue
+            name = word.casefold().split("'")[0]
+            if name not in _NOBODY and not name.endswith("ly"):
+                found.add(name)
+    return found
+
+
+def _other_topic(sentence: str, texts: list[str]) -> bool | None:
+    """Whether what a promise is about is something none of these speak of. None when it names nothing in particular."""
+    named = frozenset(
+        word for match in _OBJECT.finditer(sentence)
+        for word in topic_words(_NAMES_THE_WORK.sub(" ", match["what"])) if not everyday(word)
+    )
+    if not named:
+        return None
+    return not shared_words(named, frozenset(word for text in texts for word in topic_words(text)))
+
+
+def _awaited(later: Later, sentence: str, ledger: TurnLedger) -> str | None:
+    """How a question this turn filed stands behind a promise to bring its answer: "queued", or "held" on its card.
+    None when no question does: none was filed, or the promise is about someone or something else."""
+    asked = [item for item in ledger.filed_messages() if "question" in item.facts]
+    if not asked:
+        return None
+    names = _answerers(sentence)
+    waiting = [set(re.findall(r"\w+", str(item.facts.get("to") or "").casefold())) for item in asked]
+    if not all(any(name in words for words in waiting) for name in names):
+        return None
+    theirs = bool(names) or _their_answer(sentence)
+    if later.kind == "relay":
+        # "i'll ask mei" is the message itself; only "i'll pass it on" brings an answer back, and only to the owner.
+        if later.to or _TO_SOMEONE.search(sentence):
+            return None
+    elif later.kind in ("ping", "watch") and not theirs:
+        return None
+    if later.kind == "ping" and (clock_times(sentence) or _AT_HOUR.search(sentence)):
+        return None  # a question brings its answer when it comes, never at a set time
+    if later.trigger and not (_their_answer(later.trigger) or _answerers(later.trigger) or _ON_APPROVAL.search(sentence)):
+        return None
+    if not theirs and _other_topic(sentence, [item.facts["question"] for item in asked]):
+        return None
+    relevant = [item for item, words in zip(asked, waiting) if not names or names & words]
+    return "held" if any(item.facts.get("held") for item in relevant) else "queued"
+
+
+def _relayed(later: Later, sentence: str, ledger: TurnLedger, ctx) -> bool:
     """A message to someone this turn really filed, or a note to the owner from another chat."""
     if ctx.scope != "owner_dm" and (
         ledger.match("tell_owner", "run", outcome="pending") or any(item.facts.get("already_told") for item in ledger.entries)
@@ -1401,6 +1474,8 @@ def _relayed(later: Later, ledger: TurnLedger, ctx) -> bool:
     if ledger.match("gmail", "send", outcome="pending") or ledger.match("gmail", "send"):
         return True
     name = later.to if later.to[:1].isupper() else ""
+    if not later.to and (other := _TO_SOMEONE.search(sentence)):
+        name = other[1]
     return any(not name or not (to := item.facts.get("to")) or name.casefold() in str(to).casefold()
                for item in ledger.filed_messages())
 
@@ -1410,10 +1485,15 @@ def _work_reports(later: Later, sentence: str, ledger: TurnLedger, ctx) -> bool:
     if _ABOUT_A_REPLY.search(sentence) or (later.trigger and not _THE_WORK.search(later.trigger)):
         return False
     named = bool(_NAMES_THE_WORK.search(sentence) or _DESKTOP.search(sentence))
-    if ledger.queued_tasks():
-        # A task just queued is no watch on something else ("i'll keep an eye on the price").
-        return later.kind != "watch" or named or bool(_ON_IT.search(sentence))
-    return named and bool(_active(ctx, ledger, "desktop"))
+    queued = ledger.queued_tasks()
+    rows = [item.facts for item in queued] or _active(ctx, ledger, "desktop")
+    other = _other_topic(sentence, [str(value) for row in rows for value in row.values() if isinstance(value, str)])
+    if other or not rows:
+        return False  # "i'll let you know about the flight" after a task on something else
+    if queued:
+        # A task just queued is no watch on something it was not given ("i'll keep an eye on the price").
+        return later.kind != "watch" or other is False or named or bool(_ON_IT.search(sentence))
+    return named
 
 
 def _reminder_backs(later: Later, sentence: str, ledger: TurnLedger, ctx) -> bool:
@@ -1424,10 +1504,22 @@ def _reminder_backs(later: Later, sentence: str, ledger: TurnLedger, ctx) -> boo
     if not rows or (made and _reminder_claim(sentence, made, ctx) is False):
         return False
     times = clock_times(sentence)
-    if times and not any(
-        row.get("when") and (datetime.fromisoformat(row["when"]).hour, datetime.fromisoformat(row["when"]).minute) in times
-        for row in rows
-    ):
+    days = {_DAYS.index(match[1].casefold()[:3]) for match in _WEEKDAY.finditer(sentence)}
+    hours = {int(match[1]) % 12 for match in _AT_HOUR.finditer(sentence)}  # "at 5": morning or evening
+
+    def fires(row: dict) -> bool:
+        """Whether a reminder goes off at the time and on a weekday the words name."""
+        if not row.get("when"):
+            return not (times or days or hours)
+        due = datetime.fromisoformat(row["when"])
+        on = {0, 1, 2, 3, 4, 5, 6} if row.get("repeat") == "daily" else {due.weekday()}
+        if row.get("repeat") == "weekdays":
+            on |= {0, 1, 2, 3, 4}
+        if hours and due.hour % 12 not in hours:
+            return False
+        return (not times or (due.hour, due.minute) in times) and days <= on
+
+    if (times or days or hours) and not any(map(fires, rows)):
         return False
 
     def about(words: str) -> bool | None:
@@ -1449,14 +1541,18 @@ def _reminder_backs(later: Later, sentence: str, ledger: TurnLedger, ctx) -> boo
 def _later_backed(later: Later, sentence: str, ledger: TurnLedger, ctx) -> bool:
     """Whether something will really do what a sentence takes on for later (dom.actions.later_commitments). A plan, a
     goal with no reminder, a refused call or a change to something else is nothing."""
-    if ledger.awaits_approval() and _ON_APPROVAL.search(sentence):
+    if standing := _awaited(later, sentence, ledger):
+        return standing == "queued" or bool(_ON_APPROVAL.search(sentence))
+    # Someone's answer comes back only through a question: no card, rule or other message brings it.
+    theirs = _their_answer(sentence)
+    if not theirs and ledger.awaits_approval() and _ON_APPROVAL.search(sentence):
         return True  # the card: once approved, it runs
-    if _answer_awaited(later, sentence, ledger):
-        return True
-    if later.kind != "watch" and ledger.match("between_chats", "add", "remove"):
+    if not theirs and later.kind != "watch" and ledger.match("between_chats", "add", "remove"):
         return True  # a rule about pings or passing things on, just saved
     if later.kind == "relay":
-        return not later.trigger and _relayed(later, ledger, ctx)
+        if theirs and not later.to:
+            return False
+        return not later.trigger and _relayed(later, sentence, ledger, ctx)
     if later.kind in ("ping", "report") and _ALERTED.search(later.trigger):
         return True
     if _work_reports(later, sentence, ledger, ctx):
@@ -1476,8 +1572,11 @@ def later_claim(sentence: str, ledger: TurnLedger, ctx) -> str | None:
     """Why a sentence takes on something for later that nothing will do ("later watch"), else None."""
     if ctx.scheduled_job:
         return None
-    return next((f"later {later.kind}" for later in later_commitments(sentence)
-                 if not _later_backed(later, sentence, ledger, ctx)), None)
+    for later in later_commitments(sentence):
+        if not _later_backed(later, sentence, ledger, ctx):
+            # A question on its card will bring the answer, once approved: that is what gets said instead.
+            return "later answer" if _awaited(later, sentence, ledger) == "held" else f"later {later.kind}"
+    return None
 
 
 def later_issue(actions: Actions, ledger: TurnLedger, ctx) -> str | None:
@@ -1486,15 +1585,20 @@ def later_issue(actions: Actions, ledger: TurnLedger, ctx) -> str | None:
                  if later_claim(sentence, ledger, ctx)), None)
 
 
-_LATER_REASONS = frozenset({"later ping", "later report", "later watch", "later relay"})
+_LATER_REASONS = frozenset({"later ping", "later report", "later watch", "later relay", "later answer"})
 
 
 def _later_lines(reasons: set[str], ledger: TurnLedger, ctx) -> list[str]:
     """What is true instead of a promise that was cut, and the one thing Dom can do about it."""
     lines = [NOT_PASSED] if "later relay" in reasons else []
+    if "later answer" in reasons:
+        lines += ledger.message_lines()
     if reasons & {"later watch", "later report"}:
         offer = ctx.scope == "owner_dm" and ctx.reminders is not None and not ledger.reminder_created()
-        lines.append(f"{NO_FOLLOW_UP} {REMINDER_OFFER}" if offer else NO_FOLLOW_UP)
+        if ledger.queued_tasks():
+            lines.append(TASK_REPORTS_ONLY)  # it does come back on the task: only the rest is not promised
+        else:
+            lines.append(f"{NO_FOLLOW_UP} {REMINDER_OFFER}" if offer else NO_FOLLOW_UP)
     if "later ping" in reasons and not ledger.match("remind", "create", "update"):
         lines.append(UNSET_REMINDER)
     return lines
@@ -2028,6 +2132,17 @@ NOTHING_TO_BACK = "i can't say that for sure from what i've got here."
 NOT_PASSED = "i haven't passed that on."
 NO_FOLLOW_UP = "i can't watch for that or come back to you on my own."
 REMINDER_OFFER = "i can set you a reminder if you give me a time."
+TASK_REPORTS_ONLY = "the task i queued reports how it ended. i can't promise more than that."
+
+
+def _filed_line(item: Receipt) -> str:
+    """Where one filed message stands. A question also says what will come back, which only its delivery starts."""
+    held = item.facts.get("held")
+    if "question" not in item.facts:
+        return WAITING_LINE if held else QUEUED_LINE
+    to = f" to {item.facts['to']}" if item.facts.get("to") else ""
+    state = "waiting on your ok" if held else "queued"
+    return f"that question{to} is {state}. once it's delivered, their tapped answer comes to you."
 
 
 def _done_lines(ledger: TurnLedger, reasons: set[str]) -> list[str]:
@@ -2726,7 +2841,7 @@ async def verify(
     later = _later_lines(set(bad.values()), ledger, ctx)
     if later and ledger.filed_messages() and not re.search(r"\b(?:queued|sent|waiting|preview)\b", left, re.I):
         unchanged += ledger.message_lines()  # the message did go: only the promise about it is taken back
-    unchanged += later
+    unchanged += [line for line in later if line not in unchanged]
     if draft_failure:
         unchanged.append(DRAFT_UNCONFIRMED)
     if left.strip() and (lines := unchanged + confirmed_lines(await _unsaid(ledger, left, ctx), ledger, cut_words)):
@@ -2775,7 +2890,9 @@ async def verify(
                 kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     if kept and "chat send" in bad.values():
         for line in ledger.message_lines():
-            if line == WAITING_LINE and any(_WAITING.search(bubble.text) for bubble in kept):
+            if "waiting on your ok" in line and any(_WAITING.search(bubble.text) for bubble in kept):
+                continue
+            if line in " ".join(bubble.text for bubble in kept):
                 continue
             kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     if kept and "held task" in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):

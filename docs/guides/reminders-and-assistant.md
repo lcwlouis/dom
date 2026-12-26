@@ -34,8 +34,9 @@ when something will really do it:
 
 | Said | What has to be behind it |
 |---|---|
-| He'll remind or ping you | A reminder that matches what was said, or its time. It can't wait for something to happen |
-| He'll bring you news | A desktop task, for how that task ends. A reminder you asked about, at its time |
+| He'll remind or ping you | A reminder that matches what was said, its time and any weekday. It can't wait for something to happen |
+| He'll bring you news | A desktop task, for how that task ends and nothing it wasn't asked to do. A reminder you asked about, at its time |
+| He'll tell you a friend's answer | A question with answer buttons to that friend, filed this turn. While it waits on a card, only as something that follows your yes |
 | He'll watch or chase something | A scheduled job that is running, or one on a card for your yes if he says it starts then |
 | He'll tell someone | A message this turn queued, or a note to you from another chat |
 

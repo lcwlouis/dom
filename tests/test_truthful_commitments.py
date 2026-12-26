@@ -6,12 +6,14 @@ from dataclasses import replace
 
 import pytest
 
-import dom.turn_ledger as ledger_module
 from dom.actions import Actions, Bubble, later_commitments
 from dom.telegram import handlers
 from dom.tool_feedback import SKIPPED_FAILURE
 from dom.tools import JUST_SET_REMINDER, REMIND_TOOL, STILL_MISSING_REMINDER, TurnCtx
-from dom.turn_ledger import NO_FOLLOW_UP, NOT_PASSED, QUEUED_LINE, REMINDER_OFFER, UNSET_REMINDER, TurnLedger, later_claim, verify
+from dom.turn_ledger import (
+    HELD_RESULT, NO_FOLLOW_UP, NOT_PASSED, QUEUED_LINE, REMINDER_OFFER, TASK_REPORTS_ONLY, UNDO_PREVIEW, UNSET_REMINDER,
+    TurnLedger, later_claim, verify,
+)
 from test_agent import call, reply, said
 from test_confirmed_action_survives import owner_ctx
 from test_turn_effects import CREATE, Model, owner_message, reminders, sent_texts, use
@@ -30,7 +32,7 @@ WHEN = "2026-01-01T13:30"  # the test clock is Thu 1 Jan 2026, at noon
     "i'll check the site tomorrow", "i'll ask Mei and let you know", "I'll keep you posted.", "i'm keeping an eye on it",
     "When Mei replies, I'll tell you.", "i'll chase them on friday", "if anything changes i'll let you know",
     "i'll ping you at 5, cool?",
-    "i'll watch the fare for you", "i'll look into it tomorrow", "let me check back tomorrow",
+    "i'll watch the fare for you", "i'll look into it tomorrow", "i'll tell you what she says", "let me check back tomorrow",
 ])
 def test_a_later_promise_is_read(line):
     assert later_commitments(line)
@@ -44,7 +46,7 @@ def test_a_later_promise_is_read(line):
     "i won't chase them", "i'll remember that", "i'll tell you what, pizza.", "i'll ping you at 5?",
     "mum will let you know", "i'll tell you when you're back", "i'll watch it tonight", "i'll ask you one thing: did you sleep?",
     "I'll tell you the truth, i hated it", "i'll see you tomorrow", "i'll send you a pic", "i'll keep that in mind next time",
-    "let me check again", "lemme check on that",
+    "let me check again", "lemme check on that", "i'll monitor my sass", "i'll keep an eye on my sass",
 ])
 def test_support_offers_and_questions_promise_nothing(line):
     assert not later_commitments(line)
@@ -60,8 +62,8 @@ def ledger_of(*entries: tuple[str, dict, str]) -> TurnLedger:
     return ledger
 
 
-def made(text="Walk the dog", when="2026-01-01T13:30:00+00:00", action="create") -> tuple[str, dict, str]:
-    return ("remind", {"action": action}, json.dumps({"id": "r1", "when": when, "text": text, "repeat": ""}))
+def made(text="Walk the dog", when="2026-01-01T13:30:00+00:00", action="create", repeat="") -> tuple[str, dict, str]:
+    return ("remind", {"action": action}, json.dumps({"id": "r1", "when": when, "text": text, "repeat": repeat}))
 
 
 async def checked(ctx, ledger, text: str) -> str:
@@ -82,6 +84,13 @@ async def checked(ctx, ledger, text: str) -> str:
     ([made(action="cancel")], "i'll ping you at 1:30pm.", False),  # wrong action
     ([("remind", {"action": "create"}, "error: when is missing")], "i'll ping you at 1:30pm.", False),
     ([("goals", {"action": "create"}, '{"id": "g1", "text": "Read"}')], "i'll check in with you on friday", False),
+    ([made()], "i'll ping you on thursday at 1:30pm.", True),  # 1 January 2026 is a Thursday
+    ([made()], "i'll ping you on friday at 1:30pm.", False),
+    ([made()], "i'll remind you to walk the dog on Tuesday", False),
+    ([made()], "i'll ping you at 1.", True),
+    ([made()], "i'll ping you at 5.", False),
+    ([made(repeat="daily")], "i'll ping you on monday at 1:30pm.", True),
+    ([made(repeat="weekdays")], "i'll ping you on saturday at 1:30pm.", False),
 ])
 async def test_only_a_matching_reminder_backs_reaching_the_owner(make_app, entries, line, stands):
     ctx = owner_ctx(make_app(), "remind me to walk the dog")
@@ -99,6 +108,9 @@ async def test_an_active_reminder_backs_only_what_it_says_or_when_it_fires(make_
         assert (later_claim(line, TurnLedger(), ctx) is None) == stands, line
 
 
+FERRY = ("start_desktop_task", {"brief": "check the ferry price"}, "Started desktop task 7.")
+
+
 @pytest.mark.parametrize(("entries", "line", "stands"), [
     ([("start_desktop_task", {}, "Started desktop task 7.")], "i'll let you know how it goes.", True),
     ([("start_desktop_task", {}, "Started desktop task 7.")], "i'll let you know when they reply.", False),
@@ -110,6 +122,10 @@ async def test_an_active_reminder_backs_only_what_it_says_or_when_it_fires(make_
     ([("message_chat", {"chat": "Mei"}, "Queued it")], "i'll tell Juniper.", False),  # someone else
     ([("message_chat", {"chat": "Mei"}, "error: no such chat")], "i'll tell Mei.", False),
     ([("message_chat", {"chat": "Mei"}, "Queued it")], "i'll let you know when Mei replies.", False),
+    ([FERRY], "i'll keep an eye on the ferry price.", True),
+    ([FERRY], "i'll let you know about the ferry", True),
+    ([FERRY], "i'll let you know about the flight", False),
+    ([FERRY], "i'll let you know about the flight once it's done", False),
     ([("propose_job", {}, "Asked the owner to approve.")], "once you approve, i'll check every morning.", True),
     ([("propose_job", {}, "Asked the owner to approve.")], "i'll check every morning.", False),
     ([("jobs", {"action": "resume"}, '{"id": "j1", "status": "active"}')], "i'll check it tomorrow", True),
@@ -128,19 +144,69 @@ async def test_a_queued_message_is_told_as_queued_and_the_wait_for_its_answer_is
     assert "when she replies" not in said_back
 
 
-async def test_a_filed_ask_for_an_answer_backs_only_its_own_reply(make_app, monkeypatch):
-    """The hook for the bounded ask: its tool in ANSWER_WAIT_TOOLS, its JSON result naming whose answer it brings."""
-    monkeypatch.setattr(ledger_module, "ANSWER_WAIT_TOOLS", frozenset({"ask_contact"}))
-    ctx = owner_ctx(make_app(), "ask Mei about dinner")
-    waiting = ledger_of(("ask_contact", {}, '{"status": "queued", "awaiting_answer_from": "Mei"}'))
-    for line, stands in [
-        ("i'll let you know when Mei replies.", True), ("i'll tell you what she says.", True),
-        ("i'll let you know when Juniper replies.", False), ("i'll let you know when the flight lands.", False),
-        ("i'll keep an eye on the ferry price.", False),
-    ]:
-        assert (await checked(ctx, waiting, line) == line) == stands, line
-    refused = ledger_of(("ask_contact", {}, "error: no such contact"))
-    assert await checked(ctx, refused, "i'll let you know when Mei replies.") != "i'll let you know when Mei replies."
+# What a successful `message_chat` with `reply_by` answers (dom.cross_chat `_comes_back`), queued behind the undo preview
+# or held on either card.
+COMES_BACK = (
+    " Once it is delivered, their tapped answer comes to him by itself, or one note by Thu 1 Jan, 15:00 UTC that there "
+    "was none. Nothing else they write is passed on."
+)
+PREVIEW = f"{UNDO_PREVIEW} It goes to Sora 30 s after that unless he cancels it, so don't say it has been sent yet."
+QUEUED_ASK = PREVIEW + COMES_BACK
+HELD_ASKS = [HELD_RESULT + COMES_BACK, "Waiting for the owner's OK on a card; it goes out once approved." + COMES_BACK]
+QUEUED_Q = "that question to Sora is queued. once it's delivered, their tapped answer comes to you."
+HELD_Q = "that question to Sora is waiting on your ok. once it's delivered, their tapped answer comes to you."
+
+
+def asked(result: str = QUEUED_ASK, *, reply_by: str | None = "2026-01-01 15:00") -> tuple[str, dict, str]:
+    args = {"chat": "Sora", "text": "Dinner on Friday at 7 pm?", "reason": "he asked"}
+    return ("message_chat", args | ({"reply_by": reply_by} if reply_by else {}), result)
+
+
+@pytest.mark.parametrize(("line", "stands"), [
+    ("i'll let you know when Sora replies.", True), ("i'll tell you what she says.", True),
+    ("i'll tell you what sora says", True), ("i'll keep you posted.", True), ("i'll pass her answer on to you.", True),
+    ("i'll let you know about dinner", True), ("i'll ping you when Sora answers.", True),
+    ("i'll let you know when Kai replies.", False), ("i'll tell you what kai says", False),
+    ("i'll tell you what Sora and Kai say", False), ("i'll let you know when everyone replies", False),
+    ("i'll pass her answer to Kai.", False), ("i'll ping you at 5 with her answer", False),
+    ("i'll let you know about the flight", False), ("i'll keep an eye on the price", False),
+])
+async def test_a_waiting_question_backs_only_that_friends_answer(make_app, line, stands):
+    ctx = owner_ctx(make_app(), "ask Sora about dinner")
+    assert (line in await checked(ctx, ledger_of(asked()), line)) == stands
+
+
+@pytest.mark.parametrize("entry", [
+    asked(PREVIEW),  # no signature: a normal message
+    asked(reply_by=None),  # the words without the argument
+    asked("error: reply_by must be between 5 minutes and 14 days from now."),
+    asked(QUEUED_ASK + " And more."),  # not how a filed question ends
+])
+async def test_only_a_signed_question_brings_an_answer_back(make_app, entry):
+    ctx = owner_ctx(make_app(), "ask Sora about dinner")
+    for line in ("i'll let you know when Sora replies.", "i'll tell you what she says.", "i'll pass her answer on."):
+        assert line not in await checked(ctx, ledger_of(entry), line), line
+    saved = ledger_of(entry, ("between_chats", {"action": "add"}, "saved rule #1"))  # nor does a rule about pings
+    assert "i'll let you know" not in await checked(ctx, saved, "i'll let you know when Sora replies.")
+
+
+@pytest.mark.parametrize("result", HELD_ASKS)
+async def test_a_question_on_its_card_is_said_to_wait_for_approval(make_app, result):
+    ctx = owner_ctx(make_app(), "ask Sora about dinner")
+    ledger = ledger_of(asked(result))
+    assert later_claim("i'll tell you what she says.", ledger, ctx) == "later answer"
+    text = await checked(ctx, ledger, "asking Sora. i'll tell you what she says.")
+    assert text.startswith("asking Sora.") and HELD_Q in text and "i'll tell you" not in text
+    assert NO_FOLLOW_UP not in text  # it will come back, once approved
+    waits = "once you approve, i'll tell you what she says."
+    assert await checked(ctx, ledger, waits) == waits
+    assert later_claim("once you approve, i'll tell you what Kai says.", ledger, ctx) == "later report"
+
+
+async def test_queued_is_told_as_queued_and_another_name_is_not_covered(make_app):
+    ctx = owner_ctx(make_app(), "ask Sora about dinner")
+    text = await checked(ctx, ledger_of(asked()), "asking now. i'll tell you what Kai says.")
+    assert NO_FOLLOW_UP in text and QUEUED_Q in text and "Kai" not in text and "sent" not in text
 
 
 async def test_a_note_to_the_owner_is_passed_on_only_once_it_is_filed(make_app):
@@ -279,3 +345,9 @@ async def test_an_older_reminder_is_still_cancelled_on_request(make_app):
     later = owner_ctx(app, "stop the dog one")
     result = json.loads(await REMIND_TOOL.handler({"action": "cancel", "id": old["id"]}, later))
     assert result["action"] == "cancel"
+
+
+async def test_a_task_that_cannot_cover_the_promise_says_what_it_does_report(make_app):
+    ctx = owner_ctx(make_app(), "check the ferry price")
+    text = await checked(ctx, ledger_of(FERRY), "started it. i'll keep an eye on the flight.")
+    assert TASK_REPORTS_ONLY in text and NO_FOLLOW_UP not in text and "flight" not in text
