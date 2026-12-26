@@ -77,6 +77,17 @@ def test_a_whole_repair_answers_for_itself():
     assert (found.label, found.bubbles_from, found.fields_from) == ("repair", 1, 1)
 
 
+def test_a_change_in_audience_requires_both_the_private_draft_and_the_production_step():
+    calls = [chat(answer("all done!", private=True)), chat(answer("not yet"), step_index=1)]
+    steps = ["Completion claim put back", "Private audience retained", "final"]
+    assert attribute(calls, steps, sent("not yet", private=True)).label == "edited"
+    assert attribute(calls, steps, sent("not yet")).label == "unattributed"
+    assert attribute(calls, steps, sent("not yet", private=True, react="👍")).label == "unattributed"
+    assert attribute(calls, steps[::2], sent("not yet", private=True)).label == "unattributed"
+    calls[0] = chat(answer("all done!"))
+    assert attribute(calls, steps, sent("not yet", private=True)).label == "unattributed"
+
+
 def test_folded_bubbles_still_match_the_accepted_call():
     words = [f"bubble {n}" for n in range(6)]
     folded = [*words[:3], "\n\n".join(words[3:])]

@@ -758,6 +758,16 @@ class Actions(BaseModel):
             return {**data, "bubbles": kept}
         raise ValueError("a text reply needs a nonblank bubble")
 
+    @staticmethod
+    def marked_private(data: object) -> bool:
+        """The audience is meaningful even when the rest of a draft fails validation."""
+        if not isinstance(data, dict):
+            return False
+        bubbles = data.get("bubbles")
+        return data.get("private") is True or (
+            isinstance(bubbles, list) and any(isinstance(b, dict) and b.get("private") is True for b in bubbles)
+        )
+
     @model_validator(mode="before")
     @classmethod
     def _private_in_bubbles(cls, data: object) -> object:
@@ -768,7 +778,7 @@ class Actions(BaseModel):
         bubbles = data["bubbles"]
         if not any(isinstance(b, dict) and "private" in b for b in bubbles):
             return data
-        marked = any(isinstance(b, dict) and b.get("private") is True for b in bubbles)
+        marked = cls.marked_private(data)
         cleaned = [{k: v for k, v in b.items() if k != "private"} if isinstance(b, dict) else b for b in bubbles]
         return {**data, "bubbles": cleaned, **({"private": True} if marked else {})}
 

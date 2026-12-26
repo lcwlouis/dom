@@ -14,6 +14,30 @@ from tghelpers import FRIEND, GROUP, OWNER, tg, turn_requests
 PRIVATE = '{"private": true, "bubbles": [{"text": "Owner-only answer."}], "react":"👍", "sticker":"📚"}'
 
 
+@pytest.mark.parametrize("first, correction", [
+    ('{"private":true,"bubbles":["I will keep an eye on it and let you know if it drops."]}',
+     '{"bubbles":["You can set a price alert."]}'),
+    ('{"bubbles":[{"private":true,"text":"I will keep an eye on it and let you know if it drops."}]}',
+     '{"private":false,"bubbles":["You can set a price alert."]}'),
+    ('{"private":true,"bubbles":[{"text":"First draft."}],"unexpected":1}',
+     '{"bubbles":["You can set a price alert."]}'),
+    ('{"private":true,"bubbles":["Unfinished',
+     '{"bubbles":["You can set a price alert."]}'),
+    ('{"bubbles":["' + "Too much detail. " * 50 + '"]}',
+     '{"private":true,"bubbles":["You can set a price alert."]}'),
+], ids=["omitted", "explicit-false", "malformed", "truncated", "style-private"])
+async def test_a_rewrite_cannot_make_an_owner_only_draft_public(make_app, first, correction):
+    app = make_app(contents=(first, correction))
+    app.config = app.config.model_copy(update={"ephemeral_replies": True})
+    await online(app, GROUP)
+    await deliver(app, tg(GROUP, OWNER, "Dom, can you watch a fare for me?"))
+    (sent,) = app.bot.of("send", GROUP)
+    assert sent[2] == "You can set a price alert."
+    assert sent[3].get("ephemeral_message_parameters") == EphemeralMessageParameters(receiver_user_id=OWNER)
+    window = await app.store.get_recent_chat_window(GROUP)
+    assert all(row.role != "assistant" for row in window)
+
+
 def own_book_sticker(app):
     """A sticker Dom really has (what `sendable` offers): a pick he has none for is put back, not dropped quietly."""
     from dom.stickers import StickerItem

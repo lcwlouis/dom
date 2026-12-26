@@ -99,6 +99,7 @@ class TurnRepairState:
 
     put_back_used: bool = False
     media_nudge_withdrawn: bool = False
+    private_reply: bool = False  # a repair can narrow the audience, never widen it
     tools_succeeded: set[str] = field(default_factory=set)  # offered tools that returned a result, not an error
     ledger: TurnLedger = field(default_factory=TurnLedger)
     taint: Taint = field(default_factory=Taint)
@@ -196,6 +197,16 @@ def _answer_object(text: str) -> object:
     if tail.strip() and not re.fullmatch(r"\s*\n\s*elsewhere:[^{}]*", tail, flags=re.I):
         return None
     return None if value == json.loads(TEXT_REPLY) else value
+
+
+def _private_draft(text: str) -> bool:
+    """Keep the audience of a draft, including one that needs a format repair."""
+    text = unfence(text)
+    raw = _answer_object(text)
+    if raw is not None:
+        return Actions.marked_private(raw)
+    # Truncated JSON can still have a complete privacy flag. Never interpret it as permission to deliver.
+    return text.startswith("{") and re.search(r'[{,]\s*"private"\s*:\s*true\b', text) is not None
 
 
 def parse_actions(text: str | None) -> Actions | None:
@@ -658,8 +669,12 @@ async def run_turn(
                 reply = await client.complete(prompt, tools)
         # A rewording would start at the stalled primary again, even after a successful plain-response repair.
         failed_over = failed_over or route.used_fallback or route.stalled
-        if isinstance(content := reply.get("content"), str) and "<" in content:
-            reply = {**reply, "content": _visible_reply(content)}
+        if isinstance(content := reply.get("content"), str):
+            if "<" in content:
+                content = _visible_reply(content)
+                reply = {**reply, "content": content}
+            if ctx.scope == "group" and not repair_state.private_reply and ("private" in content or "\\u" in content):
+                repair_state.private_reply = _private_draft(content)
         return reply
 
     def sticker_faults(actions: Actions) -> tuple[Actions, str | None, list[str]]:
@@ -725,6 +740,11 @@ async def run_turn(
             actions, ledger, requested, ctx, keep_word and bool(offered or requested),
             required_reminder=required_reminder,
         )
+        if ctx.scope == "group" and (repair_state.private_reply or actions.private):
+            # This also covers the final receipt or a rewrite that kept only the words of a private draft.
+            if not actions.private:
+                turn_log.step("Private audience retained")
+            actions = actions.model_copy(update={"private": True, "elsewhere": None, "side_summary": None})
         trace.append("final")
         turn_log.step("final")
         turn_log.event("actions", actions=actions.model_dump(mode="json", exclude_none=True))

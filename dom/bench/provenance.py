@@ -22,7 +22,10 @@ from typing import Any, Literal
 
 from dom import turn_log
 from dom.actions import NOTHING_LEFT, Actions, Bubble
-from dom.agent import HISTORY_EMPTY, HISTORY_UNVERIFIED, NO_STICKER, QUEUED_BUILD, _actions, _objects, parse_actions, unfence
+from dom.agent import (
+    HISTORY_EMPTY, HISTORY_UNVERIFIED, NO_STICKER, QUEUED_BUILD, _actions, _objects, _private_draft, _visible_reply,
+    parse_actions, unfence,
+)
 from dom.bench.transport import OVER_BUDGET
 from dom.desktop.revisions import NO_EDIT
 from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
@@ -54,6 +57,7 @@ EMPTY_REPAIR_KEEPS = (STYLE_PUT_BACK, MEDIA_PROMISE)
 CUTS = ("media promise cut", "Unsupported action claim blocked", "sticker labels taken out")
 # Dom answered a status question with an edit in it himself: the true status words of the draft, if any, then NO_EDIT.
 EDIT_NOT_QUEUED = "Unrecorded revision promise blocked"
+PRIVATE_RETAINED = "Private audience retained"
 EDIT_REACTION_CUT = "Reaction to an unrecorded revision cut"  # a thumbs-up on that question would have said yes
 STAND_INS = (NO_ANSWER_NOTICE, FRIEND_NO_ANSWER_LINE)
 # dom/dispatch.py's step when no call gave a usable answer (NoFinalAnswer); with no one waiting on a reply (an opener, a
@@ -151,9 +155,16 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
         return result("edited", "revision clarification", bubbles=named.bubbles_from, fields=named.fields_from)
     if EDIT_REACTION_CUT in steps:
         fields = fields.model_copy(update=dict.fromkeys(("react", "sticker", "gif")))
+    if PRIVATE_RETAINED in steps:
+        # Only a recorded private draft can account for this one change to the delivered fields.
+        if not any(_private_draft(_visible_reply(_response(calls[i]).get("content") or "")) for i in named.parsed):
+            return result("unattributed", "no private draft")
+        fields = fields.model_copy(update={"private": True})
     if _fields(sent) != _fields(fields):
         return result("unattributed", "fields match no named call")
     if text == _text(bubbles):
+        if PRIVATE_RETAINED in steps:
+            return result("edited", "kept private", bubbles=named.bubbles_from, fields=named.fields_from)
         if EDIT_REACTION_CUT in steps:
             return result("edited", "revision clarification", bubbles=named.bubbles_from, fields=named.fields_from)
         label: Label = "first" if named.bubbles_from == named.first and named.fields_from == named.first else "repair"

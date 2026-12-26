@@ -4371,9 +4371,10 @@ class Dispatcher:
             note += f"\n{block}"
         if self._ephemeral_recipient(scope, newest) is not None:
             note += (
-                '\nThe latest message is from the owner. For an assistant-like answer to that message, '
-                'you may add "private": true to send the answer where only the owner can see it. '
-                'It goes at the top level, next to "bubbles", never inside a bubble: '
+                '\nThe latest message is from the owner. Answer the group about its own plans. '
+                'For a personal assistant request unrelated to the group, such as drafting a message for the owner, '
+                'use "private": true to send the answer where only the owner can see it. Keep that choice on any rewrite. '
+                'Put it at the top level, next to "bubbles": '
                 '{"private": true, "bubbles": ["message text"]}.'
             )
         chat_media: set[str] = set()  # the sticker and GIF fields this turn's note offers
