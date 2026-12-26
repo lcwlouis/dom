@@ -77,6 +77,11 @@ already has the command, so deploy that one with `dom deploy` by hand.
 To go back to the previous release, stop Dom, make the config readable by that
 release, then repoint `app`, using the folder name `dom deploy` reported as kept.
 
+Before returning to a release without group mail requests, reject or cancel any open group mail
+previews and let active sends finish. Older releases cannot check these permissions. Remove
+`owner_group_mail` from `config.toml` if you saved it. A restart invalidates outstanding permissions
+on versions that support this feature.
+
 From v0.8.3 the dashboard can save any reasoning effort a provider lists, such as
 `high`. v0.8.2 and older accept only `low` and `medium`, and refuse to start with
 any other `reasoning_effort` in `config.toml`. So when rolling back past v0.8.3,

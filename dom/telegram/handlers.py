@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -36,7 +37,8 @@ from dom.deletion import STALE_MESSAGE, hash_matches, stamp_matches, stamp_token
 from dom.public_id import OUT_OF_DATE
 from dom.dispatch import Dispatcher
 from dom.tracer import TraceWriter, instance_secrets
-from dom import release, secret_guard, workspace
+from dom import group_mail, release, secret_guard, workspace
+from dom.group_mail import GroupMail
 from dom.desktop import files as desktop_files
 from dom.desktop.fleet import DesktopFleet
 from dom.desktop.permissions import DesktopPermissions, Refusal
@@ -154,6 +156,7 @@ class App:
     secret_requests: SecretRequests = field(init=False)
     desktop_permissions: DesktopPermissions = field(init=False)
     google: GoogleIntegration = field(init=False)
+    group_mail: GroupMail = field(init=False)
     booking: Booking = field(init=False)  # offers friends times inside the owner's windows (v0.8.6 W2)
     page_previews: Previews = field(init=False)  # pictures of documents' pages, for the dashboard's Files page
     name_cards: NameCards = field(init=False)  # the owner's confirm cards for a preferred name
@@ -219,6 +222,7 @@ class App:
         self.secret_requests = SecretRequests(self)
         self.desktop_permissions = DesktopPermissions(self)
         self.google = GoogleIntegration(self)
+        self.group_mail = GroupMail(self)
         self.booking = Booking(self)
         self.name_cards = NameCards(self)
         self.video_links = VideoLinks(self)
@@ -878,6 +882,18 @@ async def handle_message(app: App, message: Message) -> None:
         if routed is None:
             return
         msg = routed
+        if decision == "process":
+            app.group_mail.owner_spoke(msg)
+        if decision == "process" and (lookup := group_mail.intent(app, message, msg)) is not None:
+            # A command row is never part of a group prompt. Its nonce also distinguishes an old,
+            # redelivered Telegram update from a new request with the same words.
+            if await app.store.get_message(msg.chat_id, msg.msg_id) is None:
+                origin = "group-mail:" + secrets.token_urlsafe(12)
+                await record_command_message(app, msg, msg_id=msg.msg_id, origin=origin)
+                await app.store.set_chat_title(msg.chat_id, msg.chat_title)
+                await app.dispatch.mind.owner_spoke(msg.chat_id, app.dispatch.now())
+                await app.group_mail.start(msg, origin, lookup)
+            return
         await _record(app, msg, describe_media=decision == "process", notify=decision == "process")
     if decision == "hold":
         kind = "chat" if msg.chat_type == "private" else "group"
@@ -892,6 +908,7 @@ async def handle_edited_message(app: App, message: Message) -> None:
     if message.chat.type not in CHAT_TYPES:
         return
     msg = await secret_guard.screen(app, to_incoming(message))
+    app.group_mail.edited(msg.chat_id, msg.msg_id)
     if _is_own_message(app, msg) or _command_name(msg.text, app.bot_username) in ("/import", "/relay"):
         return  # an edit never relays, and an edited command is not a message to Dom either
     async with app.ingest_locks[msg.chat_id]:  # after the original's own decide + record has finished

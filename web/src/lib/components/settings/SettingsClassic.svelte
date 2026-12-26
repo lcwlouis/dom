@@ -350,6 +350,25 @@
     }
   }
 
+  const mailLevels = { off: "Off", ask: "Preview", allow: "When asked" };
+
+  async function setMailLevel(item: Permission, level: string) {
+    if (savingPermission || !level || item.level === level) return;
+    savingPermission = true;
+    savingId = item.id;
+    try {
+      const result = await send<Permissions>("/api/permissions/level", { revision, id: item.id, kind: "setting", level });
+      permissions = result.items;
+      revision = result.revision;
+      toast.show("ok", item.label + " saved.");
+    } catch {
+      // The saved value stays selected. The toast explains why.
+    } finally {
+      savingPermission = false;
+      savingId = "";
+    }
+  }
+
   function flip(item: Permission, enabled: boolean) {
     if (savingPermission) return;
     // Turning the leak check off lets Dom send without the privacy screen: ask first.
@@ -364,7 +383,7 @@
     {
       id: "messaging", label: "Messaging", icon: MessageCircle, panels: 2,
       summary: "When Dom starts a conversation, where he may answer privately, how he handles other bots, and pings between chats.",
-      ids: ["openers", "openers_friends", "openers_groups", "ephemeral_replies", "bot_media"],
+      ids: ["openers", "openers_friends", "openers_groups", "ephemeral_replies", "owner_group_mail", "bot_media"],
       words: "triage jev confidence silent ignore react bot loop depth cap cooldown reply media voice photo between chats pings asks for you shadow follow-ups check back",
     },
     {
@@ -543,13 +562,26 @@
           <LoaderCircle class="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Saving…
         </span>
       {/if}
-      <Switch
-        id={`perm-${item.id}`}
-        aria-describedby={item.available ? undefined : `perm-${item.id}-hint`}
-        aria-busy={savingId === item.id}
-        bind:checked={() => item.enabled, (value) => flip(item, value)}
-        disabled={savingPermission || (!item.available && !item.enabled)}
-      />
+      {#if item.id === "owner_group_mail"}
+        <Select.Root type="single" value={item.level} onValueChange={(value) => setMailLevel(item, value)}>
+          <Select.Trigger id={`perm-${item.id}`} class="h-10 w-36" disabled={savingPermission}>
+            {mailLevels[item.level]}
+          </Select.Trigger>
+          <Select.Content>
+            {#each item.levels as level (level)}
+              <Select.Item value={level} label={mailLevels[level]} />
+            {/each}
+          </Select.Content>
+        </Select.Root>
+      {:else}
+        <Switch
+          id={`perm-${item.id}`}
+          aria-describedby={item.available ? undefined : `perm-${item.id}-hint`}
+          aria-busy={savingId === item.id}
+          bind:checked={() => item.enabled, (value) => flip(item, value)}
+          disabled={savingPermission || (!item.available && !item.enabled)}
+        />
+      {/if}
     </div>
   </li>
 {/snippet}

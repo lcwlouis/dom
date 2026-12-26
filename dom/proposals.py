@@ -477,6 +477,12 @@ def summary(row: dict, *, number: int | None = None) -> str:
             leak = "No leak check for a private chat"
         else:
             leak = "Leak check unavailable"
+        if "mail_grant" in body:
+            return (
+                f"{heading}\n\n{body['text']}\n\n"
+                "Check this against the original email. Approve to share just that line in the same group and topic.\n"
+                f"{leak} · Expires in 2 h or on restart"
+            )
         if body.get("video_note"):
             scene = f" (scene: {body['scene']})" if body.get("scene") else ""
             prefix = f"Video note script{scene}:\n"
@@ -1103,6 +1109,10 @@ class Proposals:
             keyboard = self._held_keyboard(row["public_id"], revision)
         elif kind == "job":
             keyboard = self._job_keyboard(body, row["public_id"], revision)
+        elif kind == "cross_chat" and "mail_grant" in body:
+            if source := app.group_mail.card_source(body):
+                keyboard.append(source)
+            shape["authorize_message"] = lambda: app.group_mail.authorize_card(body)
         elif kind == "cross_chat" and body.get("mind_id") is not None:
             from dom.cross_chat import DONT_BUTTON  # something Dom carries between chats: the owner can teach him
 

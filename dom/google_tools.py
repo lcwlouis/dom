@@ -1052,15 +1052,21 @@ async def _gmail(args: dict, ctx: TurnCtx) -> str:
         return f"error: {exc}"
 
 
+async def mail_ids(g: GoogleIntegration, query: str, limit: int, *, ticket: Ticket | None = None) -> tuple[list[str], bool]:
+    """Search once, accepting only opaque ids from the service's listing."""
+    listing = await g.call("GET", f"{GMAIL_API}/users/me/messages", params={"q": query, "maxResults": str(limit)}, ticket=ticket)
+    if not isinstance(listing, dict) or not isinstance(listing.get("messages", []), list):
+        raise GoogleError("Gmail search did not return a list.")
+    ids = [m["id"] for m in listing.get("messages", [])[:limit] if isinstance(m, dict) and isinstance(m.get("id"), str) and _ID.fullmatch(m["id"])]
+    if not ids and (listing.get("messages") or listing.get("nextPageToken")):
+        raise GoogleError("Gmail returned no usable message ids. Try a narrower search.")
+    return ids, bool(listing.get("nextPageToken") or len(listing.get("messages", [])) > len(ids))
+
+
 async def _search_mail(g: GoogleIntegration, args: dict) -> str:
     query = shorten(str(args.get("query") or ""), 300)
     limit = min(max(int(args.get("limit") or 5), 1), MAX_MAIL)
-    listing = await g.call("GET", f"{GMAIL_API}/users/me/messages", params={"q": query, "maxResults": str(limit)})
-    if not isinstance(listing, dict) or not isinstance(listing.get("messages", []), list):
-        return "error: Gmail search did not return a list."
-    ids = [m["id"] for m in listing.get("messages", [])[:limit] if isinstance(m, dict) and isinstance(m.get("id"), str) and _ID.fullmatch(m["id"])]
-    if not ids and (listing.get("messages") or listing.get("nextPageToken")):
-        return "error: Gmail returned no usable message ids. Try a narrower search."
+    ids, has_more = await mail_ids(g, query, limit)
     if not ids:  # the search itself worked: that is an answer, not a failure
         return "No messages matched: Gmail was searched fine. Try fewer or broader terms (the same query again will find nothing)."
     messages = await asyncio.gather(*(g.call("GET", f"{GMAIL_API}/users/me/messages/{mail_id}", params={
@@ -1077,20 +1083,24 @@ async def _search_mail(g: GoogleIntegration, args: dict) -> str:
         )
     if not rows:
         return "error: Gmail found matches but none could be opened."
-    more = " More matches exist than shown: narrow the query." if (listing or {}).get("nextPageToken") else ""
+    more = " More matches exist than shown: narrow the query." if has_more else ""
     return f"{DATA_NOTE}\n{untrusted(chr(10).join(rows))}\n{lookup_hint('gmail')}{more}"
 
 
-async def _read_mail(g: GoogleIntegration, args: dict) -> str:
-    mail_id = args.get("message_id")
+async def mail_document(g: GoogleIntegration, mail_id: object, *, ticket: Ticket | None = None) -> dict:
     if not isinstance(mail_id, str) or not _ID.fullmatch(mail_id):
         raise ValueError("message_id must be the id X from a [id X] tag in a gmail search, not text from a result.")
     try:
-        message = await g.call("GET", f"{GMAIL_API}/users/me/messages/{mail_id}", params={"format": "full"})
+        message = await g.call("GET", f"{GMAIL_API}/users/me/messages/{mail_id}", params={"format": "full"}, ticket=ticket)
     except GoogleNotFound:
         raise GoogleError("no message has that id (it was deleted, or the id was not from a search): search again for a fresh id.") from None
     if not isinstance(message, dict) or not message:
         raise GoogleError("Gmail did not return the message.")
+    return message
+
+
+async def _read_mail(g: GoogleIntegration, args: dict) -> str:
+    message = await mail_document(g, args.get("message_id"))
     head = _headers(message)
     text, files = _text(message)
     out = [f"{name}: {shorten(head.get(name.lower(), ''), 200)}" for name in ("From", "To", "Cc", "Date", "Subject") if head.get(name.lower())]

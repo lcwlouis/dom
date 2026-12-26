@@ -29,7 +29,7 @@ import re
 import secrets
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from functools import partial
@@ -146,6 +146,8 @@ class Ticket:
     switch_epoch: int
     link_epoch: int
     request: RequestStamp | None = field(default=None, repr=False)
+    # For a read with a shorter lifetime than the account grant, including across a token refresh or retry.
+    before_read: Callable[[], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
 
 
 class _InvalidGrant(Exception):
@@ -752,6 +754,8 @@ class GoogleIntegration:
                     headers = {"Authorization": f"Bearer {await self.access_token(connection=connection)}"} if authorized else {}
                     if if_match is not None:
                         headers["If-Match"] = if_match
+                    if ticket is not None and method == "GET" and ticket.before_read is not None:
+                        await ticket.before_read()
                     if ticket is not None and method != "GET" and await self._request_changed(ticket):
                         raise GoogleError("The original request changed or was removed. Nothing was changed.")
                     if ticket is not None and self.stale(ticket):  # the last look, with nothing awaited before the write

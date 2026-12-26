@@ -2,10 +2,29 @@
 
 Dom can read the owner's calendar, create calendars and add, move and delete events on them, search and read
 mail, save mail drafts, work with Google Drive files (Docs and Sheets included) and look up Google Contacts. It is
-owner-only: none of it exists in a group or a friend's DM. The one thing a friend can reach is
+owner-only. You can [start a private lookup from a group](#ask-from-a-group). A friend can use
 [booking](#booking-within-your-windows): times inside windows you set, and nothing else. Every change goes through an
 approval card, and Dom never sends mail: there is no send in the code. Dom never writes to the owner's own calendars, and
 Drive access covers files created by Dom or handed over by the owner.
+
+## Ask from a group
+
+With **Gmail: search and read** on, address Dom yourself in an approved Telegram group. Name the
+email in your own message, for example “Dom, check my cruise email for the online check-in deadline.”
+Dom checks privately and offers one line in your DM. Open the email there, tap **Approve** to share that line
+back to the same topic, or **Reject**. Say “DM me privately” to keep the answer to yourself.
+
+“Dom, check my cruise email and tell this group when online check-in closes” also gives permission
+to share that one fact. Dom can do this for check-in deadlines, departure times and boarding times.
+He needs one clear statement in a single recent matching email with sender checks. The ordinary sending
+rules apply, including your private **Cancel** window. If the evidence falls short, you get a preview
+or a private link to check yourself. A sender check cannot tell you whether the trip has since changed.
+
+In **Settings → Permissions**, set **Check my email from a group** to **Preview** to require a tap
+every time, or **Off** to stop even the lookup. **When asked** is the default. The group never gets
+Gmail tools. Forwards, anonymous messages, edits and other people's requests can't start this lookup.
+Editing the request or speaking again in the topic withdraws any outstanding permission. It also expires
+after two hours or a restart. Ask again to make a new request.
 
 ## Set it up
 

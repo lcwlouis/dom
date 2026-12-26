@@ -221,3 +221,24 @@ async def test_ask_first_to_allow_leaves_a_waiting_card_waiting(dashboard, monke
     assert json.loads((await app.store.get_proposal(card["id"]))["body_json"])["opener"]["scope"] == "group"
     await asyncio.sleep(0)
     assert app.bot.of("send", GROUP) == []
+
+
+async def test_group_mail_level_takes_effect_at_once_and_never_uses_a_binary_permission(dashboard):
+    app, path, browser = dashboard
+    async with browser() as client:
+        original = await read(client)
+        item = original["by_id"]["owner_group_mail"]
+        assert item["level"] == "allow" and item["levels"] == ["off", "ask", "allow"]
+        denied = await client.post(PERMISSIONS, headers=ORIGIN_HEADER, json={
+            "revision": original["revision"], "id": item["id"], "enabled": True
+        })
+        assert denied.status_code == 422
+        for level, expected in (("ask", "preview"), ("off", "off"), ("allow", "requested")):
+            view = await read(client)
+            saved = await set_level(client, view, "setting", item["id"], level)
+            assert saved.status_code == 200
+            assert load_config(path.parent).owner_group_mail == app.config.owner_group_mail == expected
+            assert (await read(client))["by_id"]["owner_group_mail"]["enabled"] == (level != "off")
+        stale = await set_level(client, original, "setting", item["id"], "off")
+        assert stale.status_code == 409
+        assert app.config.owner_group_mail == "requested"

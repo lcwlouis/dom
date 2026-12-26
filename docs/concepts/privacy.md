@@ -1019,13 +1019,21 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
 - **Who can reach it.** The `calendar`, `gmail`, `drive` and `contacts` tools are offered only in the owner's DM, only for the switches
   that are on and the scopes Google granted, and each handler checks the owner DM and the switch again in code. The
   "today and tomorrow" block in the turn note is added only for the owner DM. A group or a friend's DM never gets the
-  tools, the block or any result.
+  tools, the block or the underlying results.
+- **An owner can ask from a group.** A fresh request addressed to Dom in an approved group can start
+  [one private Gmail lookup](../guides/google.md#ask-from-a-group). Only the owner's own text supplies
+  search terms. Dom reads up to three matching messages and extracts time statements locally. He can
+  offer a fixed line for approval, or use the usual undo window for an explicit request to tell this
+  group a specific verified time. The normal outbound checks, including the leak check, see the proposed
+  line. The email body, attachments and source links stay out of the group. The request stays in group
+  history, and a private reply or proposal and a sent line have the usual records in their respective
+  chats. The permission to send exists only in memory and binds the account, owner, chat, topic and request.
 - **What goes to which model.** Event titles, times and attendees, and the mail Dom reads (headers, snippets, a
   capped text body, attachment names), are tool results in the owner DM, so they go to the chat model route that
   serves that turn, and to its fallbacks, under the same `zdr` routing and provider rules as the rest of the owner
   DM (see [OpenRouter data policies](#openrouter-data-policies)). Dom's tool results never include attachments' contents, tokens or
   raw headers beyond From, To, Cc, Date and Subject. Nothing from Google is sent to the media, search, drafting or
-  embedding models, to Telegram except what Dom writes in the owner DM, or to any other service. Mail and event
+  embedding models. The private replies and the narrowly shared line described above travel through Telegram. Mail and event
   text is written by other people and is fenced as untrusted data in every result; it is never an instruction.
 - **Memory.** The owner DM's memory pass writes only the owner-private notes (`private/USER.md` and
   `private/NOTES.md`) and the nightly reflection keeps the owner DM in its private journal, so what Dom says about mail

@@ -2,6 +2,9 @@
 
 Use this guide to choose which groups and friends can talk to Dom, and to send a message across chats from your DM.
 
+When you need a time from your own mail, [ask from the group](google.md#ask-from-a-group). Dom checks
+in private. You can tell him to share a specific deadline here or decide from the preview in your DM.
+
 ## Approve a chat
 
 When you add Dom to a group or someone new sends a DM, the chat starts pending. Use the buttons in your DM to

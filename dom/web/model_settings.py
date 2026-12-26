@@ -1036,6 +1036,9 @@ PERMISSIONS = (
                "refused with no card; one whose leak scan is raised or missing, or that Dom starts elsewhere, waits "
                "for your Approve. So does one from a reply that read web pages, mail or files, unless your own message "
                "named that chat and what to send."),
+    Permission("owner_group_mail", ("owner_group_mail",), "Check my email from a group",
+               "Only your own direct request in an approved Telegram group can start a lookup. Gmail reading must be on. "
+               "Nobody else gets mailbox access. Preview asks before sharing. When asked can share one verified time after your undo window."),
     Permission("openers", ("openers", "enabled"), "Start conversations in your DM",
                "Dom may message you first a few times a day."),
     Permission("assistant", ("assistant", "enabled"), "Assistant mode",
@@ -1090,7 +1093,7 @@ STUDIO_NEEDS = {
     "profile_photo_follows_preset": "Set up the local studio first: the profile photo uses its portraits.",
 }
 PermissionId = Literal[
-    "memory_self_edit", "cross_chat_auto_send", "openers", "assistant", "jobs", "plugin_pitches", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
+    "memory_self_edit", "cross_chat_auto_send", "owner_group_mail", "openers", "assistant", "jobs", "plugin_pitches", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
     "workspace_share", "leak_check", "studio_voice", "studio_video", "studio_images", "studio_special", "studio_profile",
     "acp_codex", "acp_claude", "acp_antigravity",
 ]
@@ -1104,6 +1107,7 @@ Level = access.Level
 SWITCH_LEVELS: dict[str, tuple[Level, Level]] = {
     "memory_self_edit": ("off", "ask"), "cross_chat_auto_send": ("ask", "allow"),
 }
+MAIL_LEVELS: dict[Level, str] = {"off": "off", "ask": "preview", "allow": "requested"}
 LEVEL_WORDS = {"off": "Off", "ask": "Ask first", "allow": "Allow"}
 
 
@@ -1265,6 +1269,8 @@ class LevelUpdate(BaseModel):
 
 
 def _permission_value(config: Config, permission: Permission) -> bool:
+    if permission.path == ("owner_group_mail",):
+        return config.owner_group_mail != "off"
     value = config
     for key in permission.path:
         value = getattr(value, key)
@@ -1291,6 +1297,8 @@ def _unserved(config: Config, permission: Permission) -> str | None:
 
 def _setting_levels(config: Config, permission: Permission) -> tuple[Level, list[Level]]:
     """A switch's level and the levels its control offers. Ask first for openers is read through the gate."""
+    if permission.id == "owner_group_mail":
+        return next(k for k, v in MAIL_LEVELS.items() if v == config.owner_group_mail), list(MAIL_LEVELS)
     if permission.id in access.ASK_FIRST:
         return access.level(config, permission.id), access.levels(config, permission.id)  # type: ignore[arg-type]
     off, on = SWITCH_LEVELS.get(permission.id, ("off", "allow"))
@@ -1362,6 +1370,8 @@ async def update_permission(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, PermissionUpdate)
     permission = next(item for item in PERMISSIONS if item.id == update.id)
+    if permission.id == "owner_group_mail":
+        raise HTTPException(422, "Choose Off, Preview or When asked.")
     # An old page's Off or Allow for openers also removes the capability's `[ask_first]` key, so it never leaves a
     # hidden Ask first behind (K2 §7.3).
     also = {("ask_first", permission.id): None} if permission.id in access.ASK_FIRST else None
@@ -1384,6 +1394,8 @@ async def _save_switch(
             raise HTTPException(409, needs)
 
     async def turned_on(was_on: bool) -> None:
+        if permission.id == "cross_chat_auto_send" and not enabled:
+            app.group_mail.revoke()
         if permission.id == "studio_profile" and enabled and not was_on:
             await app.store.kv_set(PROFILE_AT, "")  # the first sync after turning it on may happen at once
         if permission.id == "jobs" and getattr(app, "scheduled", None) is not None:
@@ -1420,6 +1432,16 @@ async def update_level(request: Request) -> Permissions:
     def offered(config: Config) -> None:  # checked against the file the revision names, in the same write
         if update.level not in _setting_levels(config, permission)[1]:
             raise HTTPException(409, "This one can't be set to Ask first." if update.level == "ask" else "This one can't be set to that.")
+
+    if permission.id == "owner_group_mail":
+        mode = MAIL_LEVELS[update.level]
+
+        async def changed(_: bool) -> None:
+            app.group_mail.revoke()
+            await app.store.record_owner_event(f"Group email requests set to {mode}.")
+
+        saved = await _save_now(app, update.revision, permission.path, mode, offered, changed)
+        return await _view(app, saved)
 
     if permission.id in access.ASK_FIRST:
         (_, enabled), *rest = access.encoding(permission.id, update.level).items()  # type: ignore[arg-type]

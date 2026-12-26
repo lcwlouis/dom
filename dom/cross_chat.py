@@ -565,6 +565,19 @@ class CrossChat:
             )
         return HELD_RESULT if held else "Waiting for the owner's OK on a card; it goes out once approved."
 
+    async def file_mail_fact(self, source: int, target: int, text: str, token: str, *, automatic: bool) -> None:
+        """Only GroupMail calls this. A private lookup can propose exactly one fixed line for its original room."""
+        chat, title = await self.resolve_chat(target)
+        rule = await self._rule_against(target, None)
+        if source != self.app.owner_id or target >= 0 or chat != target or rule and rule[0] == "never":
+            raise ValueError("The group is no longer a permitted destination.")
+        config = self.app.config
+        undo = automatic and config.owner_group_mail == "requested" and config.cross_chat_auto_send and not rule
+        await self._file(
+            source, target, title, text, "From the email you asked me to check. Share just this line?",
+            held=True, mail_grant=token, undo_seconds=config.cross_chat_undo_seconds if undo else None,
+        )
+
     async def _rule_against(self, target: int, mind_id: int | None) -> tuple[str, dict] | None:
         """The owner's rule that stops a message to `target` ("never") or makes it wait for his card ("ask"), or None.
         An answer to an ask (`mind_id`) is checked as that ask's flow: pings and answers, its asker, that chat. Any
@@ -631,6 +644,7 @@ class CrossChat:
         self, source: int, target: int, title: str, text: str, reason: str, *,
         scene: str = "", voice: bool = False, video_note: bool = False, relay: bool = False, undo_seconds: int | None = None,
         held: bool = False, asked: asked_send.Asked | None = None, mind_id: int | None = None, news: dict | None = None,
+        mail_grant: str | None = None,
     ) -> bool:
         """Run the private-text and leak checks and file the message. `news` (dom.pass_on) is where Dom heard what it
         passes on, for its card, and its card shows a leak score, or that none could be had, whatever the chat. `relay` (the owner's own /relay) sends it at once
@@ -662,6 +676,8 @@ class CrossChat:
             "source_chat_id": source, "target_chat_id": target, "target_title": title[:128],
             "text": text, "reason": reason, "leak_score": score,
         }
+        if mail_grant is not None:
+            body["mail_grant"] = mail_grant
         if relay:
             body["relay"] = True  # the owner's own typed text: his rules about Dom's drafts do not hold it back
         if score is None and scored:
@@ -813,6 +829,12 @@ class CrossChat:
 
     async def _settle(self, row: dict) -> bool:
         status = row["status"]
+        if status in ("queued", "awaiting_approval") and (body := row.get("proposal_body_json")) and '"mail_grant"' in body:
+            payload = json.loads(body)
+            if "mail_grant" in payload and not await self.app.group_mail.grant_for(row, payload["mail_grant"]):
+                await self.store.change_cross_chat(row["id"], status, "dropped", self.now().isoformat(), reason="expired")
+                await self.app.proposals.settle_cards()
+                return True
         if status in ("queued", "awaiting_approval") and self.expired(row):
             await self.store.change_cross_chat(row["id"], status, "dropped", self.now().isoformat(), reason="expired")
             await self.app.proposals.settle_cards()
@@ -1024,6 +1046,9 @@ class CrossChat:
         buttons = [InlineKeyboardButton(text="Cancel", callback_data=UNDO_BUTTON.format(row["id"]))]
         if row.get("mind_id") is not None:
             buttons.append(InlineKeyboardButton(text="Don't do that", callback_data=DONT_BUTTON.format(row["id"])))
+        if "mail_grant" in body:
+            buttons.extend(self.app.group_mail.card_source(body))
+            text += "\n\nFrom the email you asked me to check. Only the line above goes to the group."
         markup = InlineKeyboardMarkup(inline_keyboard=[buttons])
         message_id = None
         async with self.dispatch.chat_slot(self.app.owner_id):
@@ -1034,6 +1059,7 @@ class CrossChat:
                 sent = await executor.send_text(
                     self.app.bot, self.app.owner_id, text, sleep=self.app.sleep, budget=executor.FloodBudget(),
                     literal=True, reply_markup=markup, link_preview_options=LinkPreviewOptions(is_disabled=True),
+                    authorize_message=partial(self.app.group_mail.authorize_card, body) if "mail_grant" in body else None,
                 )
                 message_id = getattr(sent, "message_id", None)
             except Exception:
@@ -1247,6 +1273,7 @@ class CrossChat:
                         body = {}
                 opener = body.get("opener") if row["kind"] == "message" and isinstance(body.get("opener"), dict) else None
 
+                mail = await self.app.group_mail.grant_for(row, body["mail_grant"]) if "mail_grant" in body else None
                 turned_down_since = _agreed_at(row)
                 cleared: set[str] = set()  # topics Jev is sure it stays off
 
@@ -1288,6 +1315,10 @@ class CrossChat:
                             against[0] == "never" or row["send_after"] is not None  # an approved card had his OK
                         ):
                             raise DeliveryRefused(f"the owner's rule #{against[1]['id']}")
+                    if "mail_grant" in body and (
+                        mail is None or await self.app.group_mail.grant_for(row, body["mail_grant"]) is not mail
+                    ):
+                        raise DeliveryRefused("expired")
                     if opener is not None:  # an opener the owner approved (K2 §3.2): still its moment, still wanted
                         latest = await self.store.latest_chat_message(target)
                         if (latest[0] if latest else None) != opener.get("anchor_msg_id"):
@@ -1342,7 +1373,9 @@ class CrossChat:
                                 mind_id=item["id"] if follow_up else None,
                             ).after(on_sent)
                         sent = await executor.perform(
-                            self.app.bot, self.store, target, None, Actions(bubbles=bubbles),
+                            self.app.bot, self.store, target, None,
+                            Actions(bubbles=[Bubble(text=row["text"], reply_to=mail.msg_id)] if mail else bubbles),
+                            thread_id=mail.thread if mail else None,
                             sleep=self.app.sleep, now=self.now, record=row["kind"] != "alert",
                             disable_notification=silent, link_previews=False, retry_refused=True,
                             authorize_message=authorize_message, on_sent=on_sent,

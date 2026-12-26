@@ -1,0 +1,1 @@
+- **Check an email from a group.** Ask Dom for a boarding time, departure or check-in deadline. He sends you a private preview. If you explicitly ask him to tell this group and he can verify one fact, you get the usual chance to cancel before it goes out. Choose Preview or Off in Permissions for tighter control.

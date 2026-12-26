@@ -365,6 +365,10 @@ class ChatsMixin:
 
     # ---- chat authorization and pending turns ----------------------------
 
+    def chat_revocations(self, chat_id: int | str) -> int:
+        """For in-process grants. Reapproving the same chat cannot revive an earlier permission."""
+        return self._chat_revocations.get(str(chat_id), 0)
+
     async def is_chat_approved(self, chat_id: int | str) -> bool:
         """Read-only: unlike get_chat_auth_status, never creates a row for an unknown chat."""
         return await self._run(self._is_chat_approved, str(chat_id))
@@ -399,6 +403,8 @@ class ChatsMixin:
     ) -> dict[str, Any]:
         if status not in _CHAT_AUTH_STATUSES:
             raise ValueError(f"Unknown chat authorization status: {status!r}")
+        if status != "approved":
+            self._chat_revocations[str(chat_id)] = self.chat_revocations(chat_id) + 1
         return await self._run(
             self._set_chat_auth_status, str(chat_id), status, title, invited_by_handle, approval_prompt_sent
         )

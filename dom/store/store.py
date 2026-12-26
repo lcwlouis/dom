@@ -876,6 +876,7 @@ class Store(
         store = cls.__new__(cls)
         store.home = Path(home)
         store.owner_id = owner_id
+        store._chat_revocations = {}
         store.db_path = store.home / "state.db"
         if not store.db_path.is_file():
             raise FileNotFoundError(f"no database at {store.db_path}")
@@ -897,6 +898,7 @@ class Store(
     def __init__(self, home: Path | str, owner_id: int | None) -> None:
         self.home = Path(home)
         self.owner_id = owner_id
+        self._chat_revocations: dict[str, int] = {}
         self.db_path = self.home / "state.db"
         migrate_database(self.db_path)
         self._lock = threading.RLock()
