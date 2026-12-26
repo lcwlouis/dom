@@ -533,11 +533,11 @@ async def test_reply_records_debounce_lock_triage_guard_typing_and_each_send(set
         dispatch.jev = JevClient(http, "test", "test-jev", "http://localhost")
         await dispatch.presence.go_online(GROUP, parse_habits(""))
         async with app.locks[GROUP]:
-            await handle_message(app, tg().model_copy(update={"date": start}))
+            await handle_message(app, tg(text="@dombot hi").model_copy(update={"date": start}))
             await dispatch._arrivals[GROUP][1].task
             await wait_for_sleeps(waits, 1)
             clock.advance(seconds=1)
-            await handle_message(app, tg(msg_id=2).model_copy(update={"date": clock()}))
+            await handle_message(app, tg(msg_id=2, text="@dombot and you").model_copy(update={"date": clock()}))
             await dispatch._arrivals[GROUP][2].task
             await wait_for_sleeps(waits, 2)
             clock.advance(seconds=3)
@@ -904,7 +904,7 @@ async def test_message_during_delivery_gets_a_linked_followup(setup_dispatch, mo
 
         monkeypatch.setattr(app, "sleep", hold_gap)
 
-    await handle_message(app, tg(text="before Dom answered").model_copy(update={"date": clock()}))
+    await handle_message(app, tg(text="@dombot before Dom answered").model_copy(update={"date": clock()}))
     await asyncio.wait_for(delivering.wait(), timeout=2)
     # This timestamp predates the first message to prove the prompt follows arrival order.
     await handle_message(app, tg(msg_id=2, text="new information").model_copy(update={"date": clock() - timedelta(seconds=1)}))
@@ -1304,7 +1304,7 @@ async def test_a_successful_turn_resets_the_failure_count(setup_dispatch):
     oops = RuntimeError("network down")
     send_fails(app, oops, oops, None, oops, oops)
     for msg_id in range(1, 6):
-        await deliver(app, msg_id)
+        await deliver(app, msg_id, text="@dombot you there?")  # asked: each turn is tried, spoken or not
     assert (await app.store.get_unread(GROUP))[0] == 2
 
 

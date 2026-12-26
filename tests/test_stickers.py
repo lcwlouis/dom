@@ -92,7 +92,7 @@ async def test_executor_sends_a_matching_sticker_after_text(make_app):
     put(app.home, "stickers.toml", f"sets = [{json.dumps(SET)}]")
     await app.stickers.refresh()
     await online(app)
-    await deliver(app, tg())
+    await deliver(app, tg(text="@dombot hello"))
     # The same indicator stays on through thinking and the typing pause.
     assert [call[0] for call in app.bot.calls] == ["action", "send", "sticker"]
     assert app.bot.of("sticker")[0][:3] == ("sticker", GROUP, "file-a")
@@ -315,7 +315,7 @@ async def test_adding_set_schedules_background_descriptions_and_keeps_prefix_sta
     }
 
     await online(app)
-    await deliver(app, tg(msg_id=1, text="hi"))
+    await deliver(app, tg(msg_id=1, text="@dombot hi"))
     prefix1, context1 = [row["content"] for row in turn_requests(app)[0]["messages"]]
     assert "Cozy cat reading a book, calm" not in prefix1
     assert "📚" not in prefix1
@@ -323,7 +323,7 @@ async def test_adding_set_schedules_background_descriptions_and_keeps_prefix_sta
     assert "🍵 (Steaming green tea cup, relaxed)" in context1
 
     note1 = app.stickers.turn_note()
-    await deliver(app, tg(msg_id=2, text="again"))
+    await deliver(app, tg(msg_id=2, text="@dombot again"))
     prefix2, _ = [row["content"] for row in turn_requests(app)[1]["messages"]]
     assert prefix2 == prefix1
     assert app.stickers.turn_note() == note1
@@ -457,7 +457,7 @@ async def test_every_variant_stays_sendable_and_each_one_is_described(make_app):
     assert "🍵 (" in note and "with its number" in note
 
     await online(app)
-    await deliver(app, tg(msg_id=1, text="msg 1"))  # Dom picks the described variant he wants
+    await deliver(app, tg(msg_id=1, text="@dombot msg 1"))  # Dom picks the described variant he wants
     assert [call[2] for call in app.bot.of("sticker")] == ["file-alt-1"]
 
 
@@ -1163,7 +1163,7 @@ async def test_a_description_saved_in_history_before_masking_is_masked_in_the_pr
     app.store._conn.execute(
         "UPDATE messages SET media_json = ? WHERE chat_id = ? AND msg_id = 1", (json.dumps(media), str(chat)),
     )
-    await deliver(app, tg(chat, FRIEND, "what do you think?", msg_id=2))
+    await deliver(app, tg(chat, FRIEND, "@dombot what do you think?", msg_id=2))
     last = "\n".join(str(message["content"]) for message in turn_requests(app)[-1]["messages"])
     assert "Owl with a note" in last
     assert INSTANCE_SECRET not in last and "sample-review-987" not in last and "[redacted]" in last

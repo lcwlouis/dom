@@ -229,7 +229,7 @@ async def test_fallback_usage_and_status_footer(make_app):
         assert app.client.last_fallback_at == app.dispatch.now()
         assert usage_rows(app)[0] == ("chat", "fallback", "fallback.example.org", GROUP, 12, 4, 0.25, 1)
         primary_up = True
-        await deliver(app, tg(msg_id=2))
+        await deliver(app, tg(msg_id=2, text="@dombot again"))
 
     when = app.dispatch.now().astimezone(tz).strftime("%H:%M")
     status = await render_status(app)

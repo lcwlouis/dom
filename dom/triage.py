@@ -37,7 +37,8 @@ _GROUP_ACTION_CRITERIA = {
     "react": "Just react with an emoji: a small nod is welcome and words would add nothing.",
     "ignore": (
         "Stay silent: people are talking between themselves, the point is already answered, it is only an "
-        "acknowledgment, or the conversation is winding down or over. A passing mention alone needs no answer."
+        "acknowledgment, or the conversation is winding down or over. A passing mention alone needs no answer, and "
+        "neither does more talk about a point Dom has already made or anything after someone told him to stop."
     ),
 }
 _DONE_CRITERIA = {

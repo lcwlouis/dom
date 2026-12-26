@@ -349,7 +349,7 @@ async def test_the_context_page_shows_each_scopes_sheet_and_each_chats_real_wind
     await online(app)
     for n in (1, 2, 3):
         # dated by the app's clock, as Dom's replies are, so the window runs from the first message to the last
-        await deliver(app, tg(text=f"message {n}", msg_id=n).model_copy(update={"date": app.dispatch.now()}))
+        await deliver(app, tg(text=f"@dombot message {n}", msg_id=n).model_copy(update={"date": app.dispatch.now()}))
         app.dispatch.now.advance(minutes=1)
         await online(app)
     async with browser(app) as client:
@@ -409,7 +409,7 @@ async def test_a_settings_change_shows_as_one_prefix_move_in_the_cache_series(ma
     for n in (1, 2, 3):
         if n == 3:
             app.media_describer = SimpleNamespace(client=object(), stt=None)  # a media model was switched on
-        await deliver(app, tg(text=f"message {n}", msg_id=n))
+        await deliver(app, tg(text=f"@dombot message {n}", msg_id=n))
         app.dispatch.now.advance(minutes=1)
         await online(app)
     async with browser(app) as client:

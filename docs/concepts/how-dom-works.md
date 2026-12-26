@@ -13,7 +13,9 @@ has the details; this one shows how the parts fit.
    talk, light for a lookup or a tool, deep only for a hard question
    ([Adaptive reasoning effort](../reference/providers.md#adaptive-reasoning-effort-auto)). It also judges whether
    Dom should reply, only react or stay quiet, and in a group or a friend's DM whether someone there is trying to
-   reach you ([When someone asks for you](../guides/groups-and-friends.md#when-someone-asks-for-you)). When someone
+   reach you ([When someone asks for you](../guides/groups-and-friends.md#when-someone-asks-for-you)). In a group,
+   once he has had his say he leaves the point to the people
+   ([One point](../guides/groups-and-friends.md#one-point-then-he-leaves-it-to-you)). When someone
    speaks to him directly, his share of the talk and your "keep quiet here" don't hold him back, so he nearly always
    answers. In your DM an offline Dom answers after the short wait before his turn, not when his offline stretch
    ends. When the answer will take a while, `[dispatch] first_beat` lets him show he is there first: a reaction on

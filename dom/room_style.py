@@ -198,7 +198,9 @@ def reply_note(state: str) -> str:
         "themselves, the point is already answered, it is only an acknowledgment or the chat is winding down. Answer "
         "when someone seeks your input by name, tags you, replies with a question or clearly follows up with you. "
         "A passing mention or a closing thanks needs no reply. Speak up with "
-        "fresh, useful help or an important correction. The more you have already said, the higher that bar." + measured
+        "fresh, useful help or an important correction. The more you have already said, the higher that bar. One short "
+        "message is your whole turn for a point: once you have made it, leave it to them, and put no reaction, sticker "
+        "or GIF on top of words unless they ask for one. If someone tells you to stop, stop." + measured
     )
 
 

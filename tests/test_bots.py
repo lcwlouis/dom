@@ -68,10 +68,11 @@ async def test_human_message_resets_depth(bot_chat):
     for msg_id in range(1, 5):
         await bot_line(app, clock, msg_id, f"bot message {msg_id}")
         clock.advance(seconds=11)
-    await handle_message(app, tg(msg_id=5, text="a human here").model_copy(update={"date": clock()}))
+    # Telegram's ids only grow: after Dom's replies, which the fake bot numbers from 5000.
+    await handle_message(app, tg(msg_id=6000, text="a human here").model_copy(update={"date": clock()}))
     await drain_dispatch(app.dispatch)
     assert await app.store.get_bot_depth(GROUP) == 0
-    await bot_line(app, clock, 6, "another topic")
+    await bot_line(app, clock, 6001, "another topic")
     assert await app.store.get_bot_depth(GROUP) == 1
     assert len(turn_requests(app)) == 6
     assert EXIT_NOTE not in turn_requests(app)[-1]["messages"][-1]["content"]

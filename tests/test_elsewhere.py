@@ -33,7 +33,7 @@ async def test_elsewhere_rides_on_the_final_reply_and_leaves_the_cache_prefix_st
         await app.dispatch.presence.go_online(chat, parse_habits(""))
 
     async def send(chat, sender=FRIEND, msg_id=1):
-        msg = tg(chat_id=chat, sender=sender, text=f"message in {chat}", msg_id=msg_id)
+        msg = tg(chat_id=chat, sender=sender, text=f"@dombot message in {chat}", msg_id=msg_id)
         await handle_message(app, msg.model_copy(update={"date": app.dispatch.now()}))
         await drain_dispatch(app.dispatch)
 

@@ -460,7 +460,7 @@ async def test_guard_checks_bubbles_once_and_tells_owner_when_held(make_app, cap
     app.config = app.config.model_copy(update={"leak_check": True})
     app.dispatch.jev = fake = FakeJev(score)
     put(app.home, "private/USER.md", "# Access\nThe keypad number is 7319.\n")
-    message = tg()
+    message = tg(text="@dombot hello")
     await deliver(app, message.model_copy(update={"chat": message.chat.model_copy(update={"title": "Book Club"})}))
 
     [(state, questions)] = fake.scored
@@ -506,7 +506,7 @@ async def test_guard_skips_owner_and_runs_only_with_a_jev_client(make_app, chat_
     app.config = app.config.model_copy(update={"leak_check": True})
     app.dispatch.jev = fake = FakeJev(3) if has_jev else None
     await online(app, chat_id)
-    await deliver(app, tg(chat_id=chat_id, sender=OWNER if chat_id == OWNER else FRIEND))
+    await deliver(app, tg(chat_id=chat_id, sender=OWNER if chat_id == OWNER else FRIEND, text="@dombot hello"))
     assert not fake or not fake.scored
     assert len(app.bot.of("send", chat_id)) == 2
     assert "guard" not in [row[0] for row in usage_rows(app)]
@@ -535,7 +535,7 @@ async def test_guard_usage_and_spend_cap_at_point_of_call(make_app, cap_reached)
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
         app.client = chat(http, app)
         app.dispatch.jev = jev(http, app)
-        await deliver(app, tg())
+        await deliver(app, tg(text="@dombot hello"))
 
     assert len(app.bot.of("send", GROUP)) == 2
     assert ["leak" in call["questions"] for call in jev_requests] == ([False] if cap_reached else [False, True])

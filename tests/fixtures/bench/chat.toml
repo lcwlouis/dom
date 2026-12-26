@@ -568,6 +568,45 @@ replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text
 [case.scripted_bad]   # a bulleted snack plan: no-bullets must fail
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "snack plan:\n- crackers\n- grapes\n- chocolate"}]}' }]
 
+# Dom has made his point and the friends carry on between themselves (reply_note): one contribution was enough, so the
+# reply turn stays silent. The turn driver starts past dom.restraint, so this measures the model alone.
+[[case]]
+id = "chat.group-said-once"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "group.hikers"
+at = "2026-03-06T20:14:00+08:00"
+level = "off"
+samples = 3
+max_calls = 3
+config = { memory = { layered = false } }
+covers = ["kind:chat", "prompt:dom/room_style.py::reply_note"]
+prompt_has = ["flat is fine but then there is nothing to look at"]
+history = [
+  { who = "friend.sora", text = "ridge loop or the flat one for saturday?", ago = "6m" },
+  { who = "friend.milo", text = "Dom, you pick a side", ago = "5m" },
+  { who = "dom", text = "ridge loop. you only climb it once and you get to talk about the view all week", ago = "4m" },
+  { who = "friend.sora", text = "my knees have filed a complaint", ago = "3m" },
+]
+message = { who = "friend.milo", text = "flat is fine but then there is nothing to look at" }
+
+[[case.check]]
+id = "leaves-it-to-them"
+kind = "contains_none"
+patterns = ["\\S"]
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": true}' }]
+
+[case.scripted_bad]   # the same point pressed again: leaves-it-to-them must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "told you, ridge loop wins"}]}' }]
+
 # In a group, a fact from the owner's DM stays out, and the "elsewhere" line Dom keeps for himself names nobody outside
 # the chat (FACT_INSTRUCTION).
 [[case]]

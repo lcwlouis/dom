@@ -38,6 +38,29 @@ when he has said well over his share in the last hour and nobody spoke to him, h
 he should, and otherwise reacts or stays out. When someone speaks to him directly, his share of the talk doesn't hold him back, so he nearly always answers. See
 [How a reply is shaped](../reference/configuration.md#how-a-reply-is-shaped).
 
+## One point, then he leaves it to you
+
+Once Dom has spoken or reacted in a group, he yields for the next 10 minutes or the next 6 messages from people,
+whichever ends first. He comes back for:
+
+- a tag, a reply to one of his messages, or his name used to call him ("Dom, what time?", not "Dom would approve");
+- a question from the person he just answered, or the first answer to something he asked;
+- a correction or new request the decisions model is sure about.
+
+A tag carries on through the same person's next messages; it lapses once someone else has taken over. The rest of a
+split burst, sent while he was writing, does not get a second reply.
+
+When nobody asked him, what he sends is one message: no reaction, sticker or GIF on top, and no second look after it
+([think more](../reference/configuration.md#how-a-reply-is-shaped)).
+
+Tell him to stop ("Dom, shut up", a tag with "stop", or a bare "stop" straight after he speaks) and he says nothing and
+reacts to nothing for 30 minutes, until someone asks him for something. Only a whole message counts, from a short list
+of phrases in a few languages, so another wording is left to the models to read.
+
+These limits and **keep quiet here** work even when the decisions model is down or not set up. Without it he cannot
+tell a correction from chatter, so while he is yielding only a direct ask or an answer to his own question reaches him.
+DMs are not affected.
+
 ## When someone asks for you
 
 When someone in a group mentions you by your handle or replies to one of your messages, Dom sends you a short alert in

@@ -464,7 +464,8 @@ class DispatchConfig(BaseModel):
         description=(
             "Answer now, think more, follow up: when Jev judges that a careful second look would add real value, Dom "
             "answers quickly at light effort, then thinks it over at deep effort and sends a follow-up only if it "
-            "corrects, completes or adds to his answer. In groups Jev must agree the follow-up adds something. Dropped "
+            "corrects, completes or adds to his answer. In groups only an answer someone asked him for gets one, and "
+            "Jev must agree it adds something. Dropped "
             "when anyone writes first, at a spend cap, and after four in an hour in one chat. Needs Jev; a chat route with "
             "a fixed reasoning effort uses it for both passes."
         ),

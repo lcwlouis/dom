@@ -171,7 +171,7 @@ async def test_flood_budget_releases_lock_and_leaves_newer_messages_unread(make_
             if not injected_msg2:
                 injected_msg2 = True
                 # Newer message arrives while turn 1 is holding the chat lock in a flood wait.
-                await handlers.handle_message(app, tg(GROUP, FRIEND, text="follow up", msg_id=2))
+                await handlers.handle_message(app, tg(GROUP, FRIEND, text="@dombot follow up", msg_id=2))
 
     async def flaky_send(chat_id, text, **kw):
         nonlocal bubble2_attempts
@@ -184,7 +184,7 @@ async def test_flood_budget_releases_lock_and_leaves_newer_messages_unread(make_
     app.dispatch.sleep = debounce_sleep
     app.bot.send_message = flaky_send
 
-    await handlers.handle_message(app, tg(GROUP, FRIEND, text="first", msg_id=1))
+    await handlers.handle_message(app, tg(GROUP, FRIEND, text="@dombot first", msg_id=1))
     async def turn_one_finished() -> None:
         while not (bubble2_attempts == 2 and GROUP not in app.dispatch._active):
             await asyncio.sleep(0)
@@ -508,6 +508,8 @@ async def test_no_final_answer_group_cooldown_and_unaddressed_silence(make_app):
     assert app.bot.of("send", GROUP) == []
 
     # Unaddressed group chatter -> stays quiet, still records owner event.
+    app.dispatch.now.advance(minutes=11)  # past the yield after his last line, so this one still reaches the model
+    await online(app, GROUP)
     await deliver(app, tg(GROUP, FRIEND, text="anyone want coffee?", msg_id=12))
     assert app.bot.of("send", GROUP) == []
 
@@ -1160,7 +1162,7 @@ async def test_supergroup_upgrade_mid_reply_delivers_remaining_reply_in_new_chat
         return await real_send(chat_id, text, **kw)
 
     app.bot.send_message = migrate_on_send
-    await deliver(app, tg(old_id, FRIEND, text="hello before upgrade", msg_id=1))
+    await deliver(app, tg(old_id, FRIEND, text="@dombot hello before upgrade", msg_id=1))
 
     assert await app.store.resolve_chat_id(old_id) == str(new_id)
     assert await app.store.is_chat_approved(new_id) is True
@@ -1335,7 +1337,7 @@ async def test_reaction_with_flood_limited_first_bubble_does_not_mark_read(make_
 
     app.bot.send_message = maybe_flood
     await deliver(
-        app, tg(GROUP, FRIEND, text="great news!", msg_id=10).model_copy(update={"date": app.dispatch.now()}),
+        app, tg(GROUP, FRIEND, text="@dombot great news!", msg_id=10).model_copy(update={"date": app.dispatch.now()}),
     )
 
     # Reaction went out, first bubble hit flood limit -> NOT marked read!

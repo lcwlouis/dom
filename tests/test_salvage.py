@@ -282,7 +282,7 @@ async def test_a_prose_reply_is_sent_as_bubbles_in_each_chat_type(make_app, chat
     await online(app, chat)
     app.dispatch.jev = fake = FakeJev(count=2)
     # A message long enough that the two-bubble answer keeps to the room's length (W1's gate).
-    await deliver(app, tg(chat_id=chat, sender=sender, text="we're doing the picnic tonight, you in"))
+    await deliver(app, tg(chat_id=chat, sender=sender, text="@dombot we're doing the picnic tonight, you in"))
     assert [c[2] for c in app.bot.of("send", chat)] == ["Yeah, that sounds great. I will bring snacks!", "See you at eight."]
     assert len(app.script.requests) == 1
     [(state, _)] = fake.calls
@@ -305,7 +305,7 @@ async def test_the_rescue_never_fails_the_turn(make_app):
     app = make_app(contents=(PROSE, OUTGOING))
     await online(app)
     app.dispatch.jev = FakeJev(error=JevUnavailable("down"))
-    await deliver(app, tg())
+    await deliver(app, tg(text="@dombot the code?"))
     assert len(app.script.requests) == 2  # the old retry ran
     assert [c[2] for c in app.bot.of("send", GROUP)] == ["the code is", "7319"]
 

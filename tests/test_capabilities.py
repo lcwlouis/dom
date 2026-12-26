@@ -119,13 +119,13 @@ async def test_the_prefix_stays_byte_stable_while_state_and_grants_move(make_app
     ))
     monkeypatch.setattr(app.guest_desktop, "available", lambda: True)  # a host that can run a guest desktop
     await online(app)
-    await deliver(app, tg(text="one", msg_id=1))
+    await deliver(app, tg(text="@dombot one", msg_id=1))
     app.dispatch.now.advance(minutes=2)
     await app.guest_desktop.grant_session(GROUP, 0.25, screenshots=True)  # a grant appears between turns
-    await deliver(app, tg(text="two", msg_id=2))
+    await deliver(app, tg(text="@dombot two", msg_id=2))
     app.dispatch.now.advance(minutes=20)  # and expires
     await online(app)
-    await deliver(app, tg(text="three", msg_id=3))
+    await deliver(app, tg(text="@dombot three", msg_id=3))
     first, second, third = (request["messages"] for request in turn_requests(app))
     assert first[0]["content"].encode() == second[0]["content"].encode() == third[0]["content"].encode()
     tail = lambda messages: messages[1]["content"].rsplit(TAIL_MARKER, 1)[1]
@@ -141,7 +141,7 @@ async def test_a_settings_change_changes_the_sheet_once(make_app):
     for n in (1, 2, 3):
         if n == 3:
             app.media_describer = describer(client=object(), stt=None)  # a setting changed between turns two and three
-        await deliver(app, tg(text=str(n), msg_id=n))
+        await deliver(app, tg(text=f"@dombot {n}", msg_id=n))
         prefixes.append(turn_requests(app)[-1]["messages"][0]["content"])
         app.dispatch.now.advance(minutes=1)
     assert prefixes[0] == prefixes[1] != prefixes[2]
@@ -201,10 +201,10 @@ async def test_a_probe_result_changing_between_turns_leaves_the_system_message_b
         return taking["value"]
 
     monkeypatch.setattr(app.dispatch.native.modalities, "lookup", lookup)
-    await deliver(app, tg(text="one", msg_id=1))
+    await deliver(app, tg(text="@dombot one", msg_id=1))
     app.dispatch.now.advance(minutes=1)
     taking["value"], state["plugins"] = frozenset({"text", "image", "audio"}), True  # a media probe and a plugin probe came back
-    await deliver(app, tg(text="two", msg_id=2))
+    await deliver(app, tg(text="@dombot two", msg_id=2))
     first, second = (request["messages"] for request in turn_requests(app))
     assert first[0]["content"].encode() == second[0]["content"].encode()
     tail = second[1]["content"].rsplit(TAIL_MARKER, 1)[1]

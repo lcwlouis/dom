@@ -26,7 +26,7 @@ from aiogram.exceptions import (
 
 from dom import (
     answers, artifact_receipts, asked_send, contextual, first_beat, google_pick, guard, intent, memory_correction, news,
-    notice, preferred_name, projects, room_style, salvage, secret_guard, selftest, side_threads, time_answers, turn_effects,
+    notice, preferred_name, projects, restraint, room_style, salvage, secret_guard, selftest, side_threads, time_answers, turn_effects,
     turn_ledger, turn_log, workspace,
 )
 from dom.secrets import redact_secrets
@@ -248,6 +248,7 @@ class TurnAttempt:
     delivered: bool = False
     assistant: bool = False
     read: bool = False
+    unasked: bool = False  # a group turn nobody asked for: one message, no decoration or second look (dom.restraint)
     answering: bool = False  # past triage: Jev or the presence rules already decided this turn gets an answer
     catch_up: bool = False
     away: int = 0  # messages that came in while Dom was away, as the first attempt told the model
@@ -625,6 +626,10 @@ class Dispatcher:
         self._key_refusals_told: set[str] = set()  # hosts whose refused key the owner heard about, until a reply works
         self._last_sticker: dict[int, datetime] = {}
         self._last_beat: dict[int, datetime] = {}  # when each chat last got a first beat (dom.first_beat)
+        # A group reaction is a contribution too, and leaves no row: the message reacted to and when, per topic.
+        self._reacted: dict[tuple[int, int | None], tuple[int, datetime]] = {}
+        # (group, topic) -> the newest tag telling him to stop, for a reply already in flight
+        self._stop_asked: dict[tuple[int, int | None], int] = {}
         self._beat_reactions: dict[int, int] = {}  # chat -> the message its beat reacted to: nothing else reacts to it
         self._media_times: dict[int, deque[datetime]] = {}
         self._bot_replies: dict[tuple[int, int], datetime] = {}  # (chat_id, bot_id) -> last reply
@@ -654,6 +659,9 @@ class Dispatcher:
         if self._closing or (latest is not None and msg.msg_id <= latest.msg_id):
             return
         self._latest[chat_id] = msg
+        username = self.app.bot_username or ""
+        if chat_id < 0 and restraint.stop_words(msg.text, username) and restraint.tagged(msg.text, username):
+            self._stop_asked[chat_id, msg.thread_id] = msg.msg_id
         self.think_more.cancel(chat_id)  # anyone writing drops a second look still thinking (adaptive effort §3.6)
         attempt = self._active.get(chat_id)
         if (
@@ -859,14 +867,18 @@ class Dispatcher:
             return
 
         verdict = arrival.verdict
-        if verdict is None or not judged or self._latest.get(chat_id) is not msg or self._closing:
+        if verdict is None or not judged:
+            return
+        # Asked before the checks below, so nothing can happen between them and the reaction or typing they allow.
+        held = scope == "group" and (await self._restraint(chat_id, newest, rows, count, verdict))[0] is not None
+        if self._latest.get(chat_id) is not msg or self._closing:
             return
         pending = self._arrivals.get(chat_id, {})
         if pending.get(msg.msg_id) is not arrival or not arrival.feedback:
             return
         attempt = self._active.get(chat_id)
         followups = self._followups.get(chat_id, {}).get(msg.thread_id)
-        if (attempt is None or attempt.msg_id == msg.msg_id) and not followups:
+        if (attempt is None or attempt.msg_id == msg.msg_id) and not followups and not held:
             if arrival.desktop_targets and verdict.action in ("ignore", "react"):
                 return  # let the owner correction check run before deciding on a quiet turn
             if state == "online" and verdict.confident and verdict.action == "react" and verdict.emoji:
@@ -952,12 +964,18 @@ class Dispatcher:
 
     async def _arrival_reaction(self, arrival: Arrival, emoji: str) -> executor.PerformResult:
         with turn_log.track(arrival.trace):
-            return await self._perform_reaction(arrival.msg.chat_id, arrival.msg.msg_id, emoji)
+            msg = arrival.msg
+            return await self._perform_reaction(msg.chat_id, msg.msg_id, emoji, msg.thread_id)
 
-    async def _perform_reaction(self, chat_id: int, msg_id: int, emoji: str) -> executor.PerformResult:
-        return await executor.perform(
+    async def _perform_reaction(
+        self, chat_id: int, msg_id: int, emoji: str, thread_id: int | None,
+    ) -> executor.PerformResult:
+        result = await executor.perform(
             self.app.bot, self.app.store, chat_id, msg_id, Actions(react=emoji), sleep=self.app.sleep,
         )
+        if chat_id < 0 and result.reacted:
+            self._reacted[chat_id, thread_id] = (msg_id, self.now())
+        return result
 
     @staticmethod
     def _log_triage(verdict: Triage) -> None:
@@ -2941,8 +2959,12 @@ class Dispatcher:
         # Classification runs in parallel with the debounce. A slow or failed provider cannot hold
         # the unread messages past the original batch deadline.
         # A follow-up, or a restart of an answer already chosen, is not judged again.
+        # A group's late arrivals are judged like any other message: what was said for that point is not said again.
         judged = not resume_wake and (
-            state != "online" or (not catch_up and not followup and not resumed and not final_bot_turn and not attempt.late_note)
+            state != "online" or (
+                not catch_up and (not followup or scope == "group") and not resumed and not final_bot_turn
+                and not attempt.late_note
+            )
         )
         if judged and arrival is not None and arrival.task is not None and not arrival.task.done():
             with turn_log.timed("triage"):
@@ -2952,6 +2974,7 @@ class Dispatcher:
         use_arrival = arrival is not None and (arrival.state == state or (arrival.task is not None and not arrival.task.done()))
 
         triage = None
+        acts = False  # whether a triage verdict may end the turn here
         picked: str | None = None  # the skill Jev chose for this conversation, for the turn note
         urgency = None
         if (state == "asleep" and scope == "owner_dm" and not background and not count_wakes and not resume_wake
@@ -2982,7 +3005,8 @@ class Dispatcher:
                 wake = triage is not None and triage.kapoh is not None and triage.kapoh >= habits.kapoh_wake
             if not wake:
                 return TopicResult(False, until)
-        elif not catch_up and not followup and not resumed and not final_bot_turn and not attempt.late_note and self.jev is not None:
+        elif (not catch_up and (not followup or scope == "group") and not resumed and not final_bot_turn
+                and not attempt.late_note and self.jev is not None):
             if use_arrival:
                 triage = arrival.verdict
             else:
@@ -3000,45 +3024,45 @@ class Dispatcher:
                     self._log_triage(triage)
             if triage is not None:
                 picked = triage.skill
-                if (
-                    scope == "group" and not (triage.confident and triage.action in ("ignore", "react"))
-                    and not self._directly_addressed(newest, window)
-                    and await self.app.active_context.directive(chat_id, "pace") == "quiet"
-                ):
-                    # The owner asked for quiet here: a reply verdict becomes a skip unless Dom is addressed (PAC §3.6).
-                    turn_log.outcome("Skipped: the owner asked for quiet here")
-                    attempt.commit()
-                    await self._mark_seen(chat_id, newest)
-                    await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-                    return TopicResult(True, until)
-                if scope == "group" and (held := self._held_back(triage, newest, window)) is not None:
-                    triage = held  # over his share and not addressed: a reaction or nothing (room style §4.3)
+                acts = True
                 if (scope == "owner_dm" and arrival and arrival.desktop_targets and not attempt.late_note
                         and triage.confident and triage.action in ("ignore", "react")):
                     with model_request("triage", chat_id, partial(self.turn_allowed, chat_id, scope)):
                         attempt.correction = await revisions.detect(self.app, self.jev, newest, arrival.desktop_targets)
                     if attempt.correction:
                         triage = replace(triage, confident=False)
-                if triage.confident and triage.action == "ignore":
-                    attempt.commit()
-                    await self._mark_seen(chat_id, newest)
-                    await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-                    return TopicResult(True, until)
-                if triage.confident and triage.action == "react" and triage.emoji:
-                    attempt.commit()
-                    result = await (arrival.reaction if arrival is not None and arrival.reaction is not None else
-                                    self._perform_reaction(chat_id, newest.msg_id, triage.emoji))
-                    if result.flood_limited:
-                        turn_log.outcome("Flood limited")
-                        return TopicResult(True, until, flood_limited=True)
-                    if result.reacted:
-                        turn_log.outcome(f"Reacted {triage.emoji[:16]}")
-                    else:
-                        turn_log.outcome("Reaction failed")
-                        if result.reaction_result is False:
-                            self._reactions_off.add(chat_id)
-                    await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-                    return TopicResult(True, until)
+
+        if scope == "group" and not attempt.late_note and attempt.escalation_retry is None:
+            held, at = await self._restraint(
+                chat_id, newest, window, count, triage, chosen=resumed, bots_only=bot_depth is not None,
+            )
+            attempt.unasked = not at.asked
+            if held is not None:  # a reaction or nothing, with or without a triage model (dom.restraint)
+                triage, acts = restraint.as_verdict(triage, "react" if held[0] == "react" else "ignore"), True
+                turn_log.event("restraint", held=held[0], reason=held[1])
+                if held[0] == "skip":
+                    turn_log.outcome(f"Skipped: {held[1]}")
+        if acts and triage is not None:
+            if triage.confident and triage.action == "ignore":
+                attempt.commit()
+                await self._mark_seen(chat_id, newest)
+                await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
+                return TopicResult(state == "online", until)  # a restrained turn leaves an offline Dom offline
+            if triage.confident and triage.action == "react" and triage.emoji:
+                attempt.commit()
+                result = await (arrival.reaction if arrival is not None and arrival.reaction is not None else
+                                self._perform_reaction(chat_id, newest.msg_id, triage.emoji, topic_thread_id))
+                if result.flood_limited:
+                    turn_log.outcome("Flood limited")
+                    return TopicResult(True, until, flood_limited=True)
+                if result.reacted:
+                    turn_log.outcome(f"Reacted {triage.emoji[:16]}")
+                else:
+                    turn_log.outcome("Reaction failed")
+                    if result.reaction_result is False:
+                        self._reactions_off.add(chat_id)
+                await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
+                return TopicResult(True, until)
 
         catch_up = catch_up or state != "online"
         attempt.answering, attempt.catch_up, attempt.away = True, catch_up, count if catch_up else 0
@@ -3093,7 +3117,9 @@ class Dispatcher:
         # Once the bubbles are out Jev decides whether Dom stays longer (see _stay_check); the dispatch starts it only
         # when this attempt finishes, so a cancelled and restarted attempt never starts it, and the last one does.
         attempt.stay_check = result.answered and not result.flood_limited and not final_bot_turn and bot_depth is None
-        attempt.think_more = attempt.stay_check and level.think_more and self.app.config.dispatch.think_more
+        attempt.think_more = (
+            attempt.stay_check and level.think_more and self.app.config.dispatch.think_more and not attempt.unasked
+        )
         # Only through `newest`: messages that came in meanwhile stay unread for a follow-up or the next turn.
         after = after_turn(result, catch_up=catch_up)
         if not result.flood_limited:
@@ -3294,7 +3320,8 @@ class Dispatcher:
                 "Use the reply links in the chat window to see what you already answered. Add to or correct what you said "
                 "where needed, without repeating it."
             )
-        if (level := current_effort()) is not None and level.think_more and app.config.dispatch.think_more:
+        if ((level := current_effort()) is not None and level.think_more and app.config.dispatch.think_more
+                and not attempt.unasked):
             note = f"{note}\n{THINK_NOW_NOTE}" if note else THINK_NOW_NOTE  # a second look follows (dom.think_more)
 
         def before_send() -> None:
@@ -3420,6 +3447,11 @@ class Dispatcher:
                                     log.info("reply in chat %s dropped: its activity lines changed twice", chat_id)
                                     turn_log.outcome("Dropped: what this chat may know changed")
                                     return TurnResult(answered=False)
+                            if attempt.unasked:
+                                actions = restraint.one_contribution(actions, asked_media(newest.text or ""))
+                            if scope == "group" and self._stop_asked.get((chat_id, newest.thread_id), 0) > newest.msg_id:
+                                turn_log.outcome("Not sent: someone asked him to stop")
+                                return TurnResult(answered=False)
                             actions = await self._screen_studio(
                                 chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
                             )
@@ -3581,6 +3613,8 @@ class Dispatcher:
                     log.exception("could not keep the side thread's summary in chat %s", chat_id)
             if sent.reaction_result is False:
                 self._reactions_off.add(chat_id)
+            if scope == "group" and sent.reacted and not sent:
+                self._reacted[chat_id, newest.thread_id] = (newest.msg_id, self.now())
             if sent:  # Dom has answered, so media he saw as it was won't be attached again: describe it for later turns
                 self.native.describe_aged(chat_id, window)
                 await app.assistant.delivered(chat_id, scope, [bubble.text for bubble in actions.bubbles])
@@ -4048,29 +4082,25 @@ class Dispatcher:
             log.exception("could not measure the room state of chat %s", chat_id)
             return ""
 
-    def _held_back(self, triage: Triage, newest: StoredMessage, window: list[StoredMessage]) -> Triage | None:
-        """The over-share rule (room style §4.3) on this verdict: a confident react or ignore in its place when Dom is
-        over 1.5 fair shares of the last hour and not addressed, else None (the verdict stands)."""
+    async def _restraint(
+        self, chat_id: int, newest: StoredMessage, window: list[StoredMessage], unread: int, triage: Triage | None,
+        *, chosen: bool = False, bots_only: bool = False,
+    ) -> tuple[tuple[str, str] | None, restraint.Standing]:
+        """What group restraint makes of the newest message: `restraint.hold`'s answer, and where Dom stands. A bot-only
+        exchange has its own limits (depth, interval, repeats), so it is not held for having had his say."""
+        reacted = self._reacted.get((chat_id, newest.thread_id))
+        at = restraint.standing(
+            window, newest, unread=unread, now=self.now(), username=self.app.bot_username or "",
+            reacted=reacted if reacted is not None and reacted[0] != newest.msg_id else None,
+        )
+        if bots_only:
+            at = replace(at, yielding=False)
+        quiet = not at.direct and await self.app.active_context.directive(chat_id, "pace") == "quiet"
         share = room_style.hour_share(room_style.window_lines(window), self.now())
-        held = room_style.hold_back(triage, addressed=self._burst_addressed(newest, window), share=share)
-        if held is None:
-            return None
-        turn_log.event("room_style", held_back=held, dom=share.dom, total=share.total, people=share.people)
-        if held == "skip":
-            turn_log.outcome("Skipped: over his share of the talking here")
-        return replace(triage, action="react" if held == "react" else "ignore", confident=True)
-
-    def _burst_addressed(self, newest: StoredMessage, window: list[StoredMessage]) -> bool:
-        """Whether any message since Dom last spoke, the newest included, mentions him or replies to him: a burst
-        that opened with "@dom" and went on without it still asked him."""
-        if self._directly_addressed(newest, window):
-            return True
-        for message in reversed(window):
-            if message.role == "assistant":
-                return False
-            if message.role == "user" and self._directly_addressed(message, window):
-                return True
-        return False
+        held = restraint.hold(triage, at, quiet=quiet, share=share, chosen=chosen)
+        if held is not None and held[1].startswith("over his share"):
+            turn_log.event("room_style", held_back=held[0], dom=share.dom, total=share.total, people=share.people)
+        return held, at
 
     def _directly_addressed(self, newest: StoredMessage, window: list[StoredMessage]) -> bool:
         """True when a group message mentions Dom by username or replies directly to one of Dom's messages."""
