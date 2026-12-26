@@ -4,6 +4,10 @@ The dashboard's Today page can show three read-only sources, to the owner only. 
 to `.env` in Dom's home and switch it on. Dom only sends `GET` requests to them: there is nothing in this feature that
 merges, comments, toggles a device or starts a guest.
 
+After setting up a service and restarting Dom, open **Today → Connections** and choose **Show** for that service.
+Choose **Hide** to stop reading it. Changing the connection settings requires opting in again. The same panel also
+has [travel email, Google Tasks and shared calendars](google.md#travel-email-on-today).
+
 The keys are set by editing `.env` by hand. The dashboard cannot change them, and Dom cannot ask for them, so nobody can
 repoint a token at another server from the web or from a chat. Dom does not use `gh`, git credentials or any other token
 it finds on the machine.

@@ -114,6 +114,22 @@ sends you through Google's consent screen once more asking for just that permiss
 model asks anyway the handler answers that Google has not granted it and to press Reconnect. Disconnecting and connecting
 again starts from the base permissions.
 
+## Travel email on Today
+
+With **Gmail: search and read** on, open **Today → Connections** and choose **Show Travel (Gmail)**.
+This is a separate choice from asking Dom about an email in a group. Travel starts hidden. After reconnecting
+Google, choose **Show** again for the new connection.
+
+Today looks at matching subjects from the last 90 days. It checks up to six recent matches, skips promotions and
+reads at most three message bodies. It can put a boarding time, departure or check-in deadline on the timeline when
+the email gives a clear date, time and time zone. For example, a deadline of 48 hours before departure can be placed
+when the departure has an exact timestamp. Otherwise you may see the rule as written, or a link to check Gmail.
+Open the email for the latest details. A changed booking or an older message can fall outside this small selection.
+
+This read uses the same Gmail permission as email search. It creates no calendar entry or reminder, sends no email
+and passes no message content to a model or a chat. **Hide** stops Today from reading travel mail. To stop Gmail
+reads everywhere, switch off **Gmail: search and read** in **Settings → Services → Google**.
+
 ## Tasks and shared calendars on Today
 
 Two read-only switches under Settings → Services → Google show more on your Today page. Both start off, neither is asked
@@ -128,14 +144,17 @@ the one you want, then turn it on.
 - **You choose the calendars.** With the switch on, the Google card lists the other calendars on your list whose events
   you can see (not your primary calendar, Dom's own, or ones shared as free/busy only). Nothing is read until you tick
   some and press **Save calendars**; at most ten can be chosen. The choice is encrypted, belongs to the Google account
-  that was connected, and another account starts with both switches off.
+  that was connected, and another account starts with both switches off. Disconnecting keeps your encrypted selection
+  for that account. Reconnecting it can restore that list.
 - **Dashboard only.** Dom gets no tool for either, and nothing from them reaches a chat, the turn note, a model or the
-  database. The chosen calendars are not used for reminders, the agenda, free/busy or booking.
+  database as event or task data. These shared events do not change reminders, the assistant's daily agenda, free/busy
+  checks or booking decisions.
 - **What is read.** Titles, dates and a link to open the item: never task notes, event descriptions, places or guests. A
   private event on someone else's calendar shows as "Busy". Each source shows at most 15 rows. One read asks at most ten
   task lists (200 open tasks each) or ten calendars (50 events each), and the card says when something was left out. An
   answer is kept in memory for up to a minute.
-- **Read only.** Dom sends Google no write for either.
+- **Visibility.** Once enabled in Google settings, these sources appear on Today. Use **Today → Connections → Hide**
+  to stop showing one without changing Google's permissions. Neither source writes to Google.
 
 This uses [`tasklists.list`](https://developers.google.com/workspace/tasks/reference/rest/v1/tasklists/list),
 [`tasks.list`](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks/list),

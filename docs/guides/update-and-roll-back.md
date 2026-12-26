@@ -123,6 +123,13 @@ current instance home aside and use the old release's
 the old service. Preserve the moved home for recovery of data written after the
 update. Keep the bot stopped during the restore.
 
+### Before going back to a release without group email previews
+
+Reject pending email previews and cancel any email facts still waiting to go out. Wait for any send already in
+progress to settle. Older releases cannot check the original group, topic and request again before sending.
+Finish or reject pending approvals that depend on an edited message before downgrading. Older releases do not track
+request edits separately from background changes to a photo or file.
+
 ### Rolling back past questions to a friend
 
 The `questions` table (migration 0087) only adds, so an older release runs on the migrated database. That release

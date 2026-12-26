@@ -49,8 +49,12 @@ paused. Daily cap and provider budget notices, and a failed memory check, stay a
 Home gets its local panes from `/api/home`. A separate read of `/api/home/calendar` supplies upcoming events for
 today and tomorrow when Calendar Read is on. Both reads use owner authentication and a same-origin fetch check
 for browsers. Open tabs share a one-minute calendar cache. Declined and cancelled events are omitted.
-Coming up shows reminders and check-ins up to two hours overdue. The day track uses Dom's local time and usual
-sleep window. It groups quiet turns by chat and counts other activity in the total. It can show a reply from your DM,
+Both looks use `DayOverview` when `/api/home` includes `day`. It replaces the rotating Coming up pane with a
+two-day schedule in the owner's zone. The old pane still works during a rolling update. `CalendarSection` owns the
+calendar read, and `Connections` reads `/api/today/sources` and the enabled feeds separately. Keep the results out of
+the page cache. Run `screens/personal-day.spec.ts` for the phone and desktop fixtures, revocation and partial loads.
+
+The activity track uses Dom's local time and usual sleep window. It groups quiet turns by chat and counts other activity in the total. It can show a reply from your DM,
 while other chats contribute their names and activity types. Only media from your DM can show an image.
 Pending memory fixes appear in Waiting for you.
 
