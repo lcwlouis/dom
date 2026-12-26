@@ -15,6 +15,7 @@ from dom.bench.capture import run_case
 from dom.bench.cases import Reply
 from dom.bench.checks.core import Sample, score_sample
 from dom.desktop.tools import untrusted
+from dom.tool_feedback import SKIPPED_PENDING
 from dom.tools import Tool
 
 PLUGIN = "tools.draft-plugin-records"
@@ -157,19 +158,42 @@ async def test_money_short_form_requires_a_matching_check(tmp_path, bench_templa
     assert records["reject"][0]["values"][0] == ""
 
 
-async def test_page_schema_loads_on_the_existing_check_then_resets(tmp_path, bench_template):
+@pytest.mark.parametrize("another", [False, True])
+async def test_page_schema_loads_once_then_closes_or_resets(tmp_path, bench_template, another):
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL
 
     case = case_by_id(PLUGIN)
+    if another:
+        line = case.message.model_copy(update={"text": case.message.text + ". Also make a mileage tracker."})
+        case = case.model_copy(update={"message": line})
     calls, outcome = await run_case(case, 0, scripted_settings(tmp_path, bench_template))
     assert len(calls) == 3 and len(outcome.fleet) == 1
-    initial, checked, consumed = map(draft_parameters, calls)
+    initial, checked = map(draft_parameters, calls[:2])
     assert list(initial["properties"]) == ["name", "brief", "why", "sample_urls", "page"]
     assert list(initial["properties"]["page"]["properties"]) == ["none"]
     assert checked != DRAFT_PLUGIN_TOOL.schema
     assert "buttons" not in checked["properties"]["page"]["properties"]
     assert "records" in checked["properties"]["page"]["properties"]
-    assert consumed == initial
+    if another:
+        assert draft_parameters(calls[2]) == initial
+    else:
+        assert {"draft_plugin", "page_capabilities"}.isdisjoint(
+            t["function"]["name"] for t in calls[2]["request"]["tools"])
+
+
+async def test_two_names_in_one_reply_only_queue_the_requested_tracker(tmp_path, bench_template):
+    replies = reference()
+    second = reference()
+    draft(second)["name"] = "shared_expenses"
+    replies[1].tool_calls.extend([*second[0].tool_calls, *second[1].tool_calls])
+    outcome, checks = await plugin_run(tmp_path, bench_template, replies)
+    assert checks["build-contract"]["pass"]
+    build, = outcome.fleet
+    assert build["build"]["name"] == "plugin-picnic-expenses"
+    assert not held_cards(outcome)
+    # The trace keeps all four attempted calls, including both skipped by the execution guard.
+    assert [tool["name"] for tool in outcome.tools] == ["page_capabilities", "draft_plugin"] * 2
+    assert [tool["result"] for tool in outcome.tools[2:]] == [SKIPPED_PENDING, SKIPPED_PENDING]
 
 
 async def test_invalid_check_cannot_load_page_fields(tmp_path, bench_template):
@@ -198,10 +222,12 @@ async def test_checked_money_page_offers_only_the_short_contract(tmp_path, bench
     replies[0].tool_calls[0]["arguments"]["money_total"] = True
     draft(replies)["page"]["records"] = {"fields": ["payer", "item", "amount"], "list_total": "amount"}
     calls, outcome = await run_case(case_by_id(PLUGIN), 0, scripted_settings(tmp_path, bench_template, replies=replies))
-    initial, checked, consumed = map(draft_parameters, calls)
+    assert len(calls) == 3
+    checked = draft_parameters(calls[1])
     records = checked["properties"]["page"]["properties"]["records"]
     assert set(records["properties"]) == set(records["required"]) == {"fields", "list_total"}
-    assert consumed == initial
+    assert {"draft_plugin", "page_capabilities"}.isdisjoint(
+        t["function"]["name"] for t in calls[2]["request"]["tools"])
     built, = outcome.fleet
     saved = built["build"]["page"]["records"]
     assert saved["list_total"] == "amount"

@@ -10,6 +10,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from dom import contextual
+from dom.intent import single_shared_tracker
 from dom.tools import (
     DESKTOP_TASK_CONTROL, JOBS_TOOL, REMIND_TOOL, Tool, TurnCtx, reminder_create_schema, single_reminder_subject,
 )
@@ -18,7 +19,8 @@ from dom.turn_ledger import reminder_management_requested
 if TYPE_CHECKING:
     from dom.actions import RequestedAction
 
-TASK_TOOLS = {"draft_plugin", "page_capabilities", "start_desktop_task"}
+TRACKER_TOOLS = {"draft_plugin", "page_capabilities"}
+TASK_TOOLS = TRACKER_TOOLS | {"start_desktop_task"}
 
 
 def turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
@@ -53,6 +55,8 @@ class TurnTools:
         self.ctx = ctx
         self.offered: dict[str, Tool] = {t.name: t for t in tools if ctx.scope in t.scopes}
         self.single_reminder = self.offered.get("remind") is REMIND_TOOL and single_reminder_subject(ctx) is not None
+        self.single_tracker = (TRACKER_TOOLS <= self.offered.keys() and ctx.answers_owner_request()
+                               and len(ctx.owner_texts or ()) == 1 and single_shared_tracker(ctx.owner_texts[0]))
         self.withdrawn: set[str] = set()
         self.schemas: list[dict] = []
 
@@ -98,7 +102,7 @@ class TurnTools:
 
     def for_step(
         self, required_tool: tuple[str, str] | None, *, only_required: bool, revision: Any = None, pick: Any = None,
-        remind_create: bool = False, reminder_saved: bool = False,
+        remind_create: bool = False, reminder_saved: bool = False, tracker_filed: bool = False,
     ) -> tuple[dict[str, Tool], list[dict]]:
         """The tools one step may run, and the schemas it reads. `only_required` narrows both to the required tool, and
         a single reminder needs only its create fields and no more reminder calls after its receipt. Other creates
@@ -110,6 +114,8 @@ class TurnTools:
             tools = {required_tool[0]: self.offered[required_tool[0]]}
         if self.single_reminder and reminder_saved:
             tools = {key: tool for key, tool in tools.items() if key != "remind"}
+        if self.single_tracker and tracker_filed:
+            tools = {key: tool for key, tool in tools.items() if key not in TRACKER_TOOLS}
         if tools is not self.offered:
             schemas = [s for s in schemas if s["function"]["name"] in tools]
         if remind_create or self.single_reminder:

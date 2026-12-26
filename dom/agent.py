@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from dom import contextual, discretion, turn_log
-from dom.tool_feedback import SKIPPED_RESULTS, RepetitionGuard, feedback
+from dom.tool_feedback import SKIPPED_PENDING, SKIPPED_RESULTS, RepetitionGuard, feedback
 from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, NOTHING_LEFT, TEXT_REPLY, Actions, Bubble, RequestedAction
 from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
@@ -33,7 +33,7 @@ from dom.tools import (
 from dom.turn_ledger import (
     UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, later_claim, later_issue, memory_request, verify,
 )
-from dom.turn_tools import TASK_TOOLS, TurnTools
+from dom.turn_tools import TASK_TOOLS, TRACKER_TOOLS, TurnTools
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -579,6 +579,14 @@ async def run_turn(
             repair_state.tools_succeeded.add(entry.tool)
         return entry
 
+    def tracker_filed() -> bool:
+        # The model can rename the same tracker or check its page again, even within a single batch.
+        # Include both a queued build and a card awaiting approval, across recompositions of this turn.
+        return toolset.single_tracker and any(
+            e.tool == "start_desktop_task" and e.outcome == "pending" and "plugin_name" in e.facts
+            for e in ledger.entries
+        )
+
     guard = RepetitionGuard()
     for function, result in _existing_results(messages, offered):
         if result not in SKIPPED_RESULTS:
@@ -778,6 +786,12 @@ async def run_turn(
             if not (action.kind == "send" and ledger.filed_messages()) and not backed(ledger, action, owner_text)
         )
 
+    def question_issue(actions: Actions) -> str | None:
+        """A filed question can be described more accurately, never sent again to fix the wording."""
+        if actions.no_response or not any("question" in e.facts for e in ledger.filed_messages()):
+            return None
+        return draft_issue(actions, ledger, requested, ctx, keep_word, reason_only="chat send")
+
     def completion_claim(actions: Actions) -> str | None:
         if actions.no_response:
             return None
@@ -805,6 +819,12 @@ async def run_turn(
                 "The background memory pass handles explicit owner note requests after the chat. "
                 f"Say naturally that you'll {action}. The Noted notice confirms any applied change. "
                 f"{FINAL_FORMAT}"
+            )
+        elif question_issue(Actions(bubbles=[Bubble(text=sentence)])):
+            states = ". ".join(feedback(e) for e in ledger.filed_messages() if "question" in e.facts)
+            correction = (
+                f"Correct the delivery claim. {states}. Tell the owner where the question stands in one line. "
+                f"Keep any other verified results. {FINAL_REQUEST}"
             )
         elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
                          reason_only="video"):
@@ -834,7 +854,7 @@ async def run_turn(
     ) -> Actions:
         """Check recovery answers, apply the withdrawal and use any remaining put-back for media or style."""
         turn_history = messages if history is None else history
-        if sentence := completion_claim(actions):
+        if sentence := question_issue(actions) or completion_claim(actions):
             if not repair_state.put_back_used:
                 # Malformed-answer recovery already withdrew the tools. Keep them withdrawn for this put-back.
                 nudge = completion_put_back(sentence, reply, tools_available=False)
@@ -1069,7 +1089,11 @@ async def run_turn(
         return True
 
     def put_back(actions: Actions, reply: dict) -> bool:
-        if put_back_required_tool(actions, reply) or put_back_action(actions, reply):
+        if put_back_required_tool(actions, reply):
+            return True
+        if question_issue(actions):
+            return False  # settle corrects a delivery claim with all tools withheld
+        if put_back_action(actions, reply):
             return True
         if not actions.no_response and not repair_state.put_back_used and not tools_called:
             sentence = draft_issue(actions, ledger, requested, ctx, keep_word and bool(offered or requested))
@@ -1125,6 +1149,7 @@ async def run_turn(
         round_tools, round_schemas = toolset.for_step(
             required_tool, only_required=only_required, revision=revision, pick=pick,
             remind_create=correcting_reminder, reminder_saved=toolset.single_reminder and ledger.reminder_created(),
+            tracker_filed=tracker_filed(),
         )
         try:
             with response_metadata() as metadata:
@@ -1198,7 +1223,7 @@ async def run_turn(
                         "tool", name=name, call_id=call.get("id"), arguments=call["function"].get("arguments"),
                         result=result, offered=True, error=True, duration_ms=0,
                     )
-                elif duplicate := guard.skip(key):
+                elif duplicate := (SKIPPED_PENDING if name in TRACKER_TOOLS and tracker_filed() else guard.skip(key)):
                     # Keep the provider's call/result pairs intact without a second
                     # execution, effect checkpoint or entry in the action ledger.
                     messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": duplicate})

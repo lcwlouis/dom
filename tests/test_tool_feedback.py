@@ -171,6 +171,94 @@ async def test_a_refused_build_can_be_corrected_and_a_held_one_is_not_called_que
     assert not any("already queued" in m["content"] for m in messages if m["role"] == "user")
 
 
+@pytest.mark.parametrize("order", ["parallel", "later", "resume", "held", "refused", "separate"])
+async def test_one_shared_tracker_cannot_queue_under_two_names(make_app, order):
+    from dom.turn_ledger import HELD_PLUGIN_RESULT
+    from test_artifact_journey import request_turn
+
+    text = "Make a shared expense tracker for the choir group: a payer, an item and an amount, with a total."
+    if order == "separate":
+        text = "Build an expense tracker and a mileage tracker for the choir group."
+    ctx = await request_turn(make_app(), 1, text=text)
+    builds, checks = [], []
+    queued = '{"status":"pending","id":7}'
+    first = {"name": "choir_expenses", "brief": "Track expenses"}
+    second = {"name": "expenses_tracker", "brief": "Track what each person paid, with a total"}
+    if order == "separate":
+        second = {"name": "mileage", "brief": "Record mileage"}
+
+    async def check(args, ctx):
+        checks.append(args)
+        return "Shared state required."
+
+    async def draft(args, ctx):
+        builds.append(args)
+        if order == "refused" and len(builds) == 1:
+            return "error: check the page again"
+        return HELD_PLUGIN_RESULT if order == "held" else queued
+
+    tools = [Tool(name, "fixture", {"type": "object", "properties": {}}, fn, {"owner_dm"})
+             for name, fn in [("draft_plugin", draft), ("page_capabilities", check)]]
+    page = {"scope": "group", "state": "records"}
+    first_call = call("draft_plugin", first, "draft1")
+    repeat = [call("page_capabilities", page, "check2"), call("draft_plugin", second, "draft2")]
+    state = TurnRepairState()
+    batches = [[call("page_capabilities", page, "check1")], [first_call, *repeat]]
+    if order == "later":
+        batches = [batches[0], [first_call], repeat]
+    if order == "resume":
+        state.ledger.record(first_call["function"], queued, ("draft_plugin", json.dumps(first), 1))
+        batches = [repeat]
+    script = Script(*(reply(tool_calls=batch) for batch in batches), reply(content=json.dumps(FINAL)))
+    await run_turn(make_client(script), [], tools, ctx, repair_state=state)
+    again = order in ("refused", "separate")
+    assert builds == ([] if order == "resume" else [first, second] if again else [first])
+    assert len(checks) == (0 if order == "resume" else 2 if again else 1)
+    assert len([e for e in state.ledger.entries if e.tool == "start_desktop_task" and e.outcome == "pending"]) == (
+        2 if order == "separate" else 1)
+    assert bool(script.requests[-1].get("tools")) == (order == "separate")
+    assert [m["tool_call_id"] for m in script.requests[-1]["messages"] if m["role"] == "tool"] == [
+        c["id"] for batch in batches for c in batch]
+
+
+@pytest.mark.parametrize("status", ["held", "queued", "unrepaired", "correct"])
+async def test_correction_of_a_filed_question_cannot_send_or_ask_twice(make_app, status):
+    from dom.turn_ledger import FiledQuestion, UNDO_PREVIEW
+    from test_agent import said
+    from test_artifact_journey import request_turn
+
+    ctx = await request_turn(make_app(), 1, text="Ask Sora whether she can make dinner by six.")
+    seen = []
+
+    async def ask(args, ctx):
+        seen.append(args)
+        return FiledQuestion((UNDO_PREVIEW if status == "queued" else "Waiting for approval") + " UNTRUSTED")
+
+    tool = Tool("message_chat", "fixture", {"type": "object", "properties": {}}, ask, {"owner_dm"})
+    args = {"chat": "Sora", "text": "Can you make dinner?", "reply_by": "2026-01-01 18:00"}
+    false = "Asked Sora, waiting on your OK on the card to send it."
+    right = "Your question is queued." if status == "queued" else "Your question needs your OK on the card."
+    retry = call("message_chat", {**args, "text": "Dinner tonight?"}, "changed")
+    script = Script(reply(tool_calls=[call("message_chat", args)]),
+                    reply(content=said(right if status == "correct" else false)),
+                    reply(content=said(right)) if status != "unrepaired" else reply(tool_calls=[retry]))
+    state = TurnRepairState()
+    answer = await run_turn(make_client(script), [], [tool], ctx, repair_state=state)
+    assert seen == [args] and len(state.ledger.filed_messages()) == 1
+    assert len(script.requests) == (2 if status == "correct" else 3)
+    if status != "correct":
+        assert not script.requests[-1].get("tools") or script.requests[-1].get("tool_choice") == "none"
+    notes = " ".join(m["content"] for m in script.requests[-1]["messages"] if m["role"] == "user")
+    assert "UNTRUSTED" not in notes
+    assert ("queued" if status == "queued" else "approval") in notes
+    texts = [b.text for b in answer.bubbles]
+    assert false not in texts
+    if status == "unrepaired":
+        assert any("waiting on your ok" in t for t in texts)
+    else:
+        assert right in texts
+
+
 async def test_pending_memory_card_is_not_recreated(env):
     seen, _, _ = await play(env, "propose_memory_edit", [[{}], [{}]], ['{"status":"waiting for the owner"}'] * 2)
     assert len(seen) == 1

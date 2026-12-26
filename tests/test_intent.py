@@ -422,6 +422,20 @@ def test_an_owner_work_hint_depends_on_a_direct_request_and_available_tools(text
         assert not intent.work_note(owner, {"draft_plugin"}, active=False)
 
 
+@pytest.mark.parametrize("words, single", [
+    ("Could you build a shared ledger for lunches: each row has a date, a payer and an amount.", True),
+    ("Make a mileage tracker for the choir group with odometer readings and a total", True),
+    ("Build one shared expense tracker and one mileage tracker.", False),
+    ("Make a shared logbook and a dashboard for the class.", False),
+    ("Build a shared ledger then make a separate timer.", False),
+    ("Make a tracker for each group", False),
+    ("Make a tracker for my hikes", False),
+    ("Create a shared ledger as a spreadsheet", False),
+])
+def test_only_a_single_shared_tracker_closes_the_build_tools(words, single):
+    assert intent.single_shared_tracker(words) is single
+
+
 def test_unsure_or_truncated_support_cannot_invent_planning_work():
     fallback = intent.TurnIntent((), 0, "regex")
     assert intent.merge({"support": _choice("planning", confidence=.7)}, fallback).support is None

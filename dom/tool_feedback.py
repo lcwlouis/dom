@@ -32,6 +32,10 @@ def feedback(entry: Receipt) -> str:
     if entry.facts.get("timing_report"):
         return "report measured timings, keep median distinct from mean, no client or network diagnosis"
     if entry.outcome == "pending":
+        if entry.tool == "message_chat" and "question" in entry.facts:
+            state = ("question needs the owner's approval on the card" if entry.facts.get("held")
+                     else "question queued for delivery after the undo window")
+            return f"{state}. Nobody has been asked yet. After delivery, the chosen answer goes to the owner"
         if entry.tool == "start_desktop_task" and "plugin_name" in entry.facts and not entry.facts.get("held_task"):
             return "build already queued, report that now, do not check its page or draft it again"
         return "pending, do not repeat or claim completion"

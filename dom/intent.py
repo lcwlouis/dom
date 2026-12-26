@@ -262,6 +262,23 @@ _OTHER_FORMAT = re.compile(
 )
 
 
+def _shared_tracker(words: str) -> bool:
+    return bool(_TRACKER.match(words) and re.search(r"\b(?:shared|group)\b", words, re.I)
+                and not _OTHER_FORMAT.search(words))
+
+
+def single_shared_tracker(words: str) -> bool:
+    """A single named deliverable. Leave compound requests on the normal per-plugin limit."""
+    if not _shared_tracker(words) or len(re.findall(r"\b(?:tracker|logbook|ledger)\b", words, re.I)) != 1:
+        return False
+    return not re.search(
+        r"\b(?:both|another|separate|second|two|also|each group|per group|one for|plus)\b|"
+        r"\b(?:and|then)\s+(?:make|create|build|set up|add|design|give|draft|write)\b|"
+        r"\band\s+(?:an?|the)\s+[^.?!,:;\n]{0,50}\b(?:app|plugin|page|dashboard|tool|counter|bot)\b",
+        words, re.I,
+    )
+
+
 def work_note(unread: Sequence[UnreadText], offered: Collection[str], *, active: bool) -> str:
     """A pointer to tools already available for a clear request, never a grant or a reason to start a build."""
     if len(unread) != 1 or not unread[0].authored:
@@ -272,8 +289,7 @@ def work_note(unread: Sequence[UnreadText], offered: Collection[str], *, active:
             "For planning together, start task_mode once. Use what they already told you in this chat. "
             "Start with one useful suggestion and ask for the missing detail that changes the plan."
         )
-    if ({"page_capabilities", "draft_plugin"}.issubset(offered) and _TRACKER.match(words)
-            and re.search(r"\b(?:shared|group)\b", words, re.I) and not _OTHER_FORMAT.search(words)):
+    if {"page_capabilities", "draft_plugin"}.issubset(offered) and _shared_tracker(words):
         return (
             "A shared tracker needs editable rows. Check page_capabilities first (group records), then draft_plugin. "
             "Request money_total only for a requested money sum. Building a draft does not share it."
