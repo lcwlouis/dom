@@ -146,6 +146,31 @@ async def test_a_build_does_not_authorise_an_unrequested_card(env, order, extra)
     assert len([m for m in script.requests[-1]["messages"] if m["role"] == "tool"]) == 2
 
 
+@pytest.mark.parametrize("parallel", [True, False])
+async def test_one_queued_build_per_plugin_even_if_the_brief_changes(env, parallel):
+    first = {"name": "hike_expenses", "brief": "Track expenses"}
+    changed = {**first, "brief": "Track each payment and show a total"}
+    other = {"name": "trip_notes", "brief": "Collect notes"}
+    rounds = [[first, changed, other]] if parallel else [[first], [changed], [other]]
+    seen, ledger, messages = await play(env, "draft_plugin", rounds, ['{"status":"queued","id":7}'] * 3)
+    assert seen == [first, other]
+    assert len(ledger) == 2
+    assert any("Duplicate request skipped" in m["content"] for m in messages if m["role"] == "tool")
+    assert any("already queued" in m["content"] for m in messages if m["role"] == "user")
+
+
+async def test_a_refused_build_can_be_corrected_and_a_held_one_is_not_called_queued(env):
+    from dom.turn_ledger import HELD_PLUGIN_RESULT
+
+    args = {"name": "hike_expenses"}
+    fixed = {**args, "brief": "Track expenses"}
+    seen, ledger, messages = await play(env, "draft_plugin", [[args], [fixed], [args]],
+                                        ["error: please check the page", HELD_PLUGIN_RESULT, HELD_PLUGIN_RESULT])
+    assert seen == [args, fixed]
+    assert [e.outcome for e in ledger] == ["refused", "pending"]
+    assert not any("already queued" in m["content"] for m in messages if m["role"] == "user")
+
+
 async def test_pending_memory_card_is_not_recreated(env):
     seen, _, _ = await play(env, "propose_memory_edit", [[{}], [{}]], ['{"status":"waiting for the owner"}'] * 2)
     assert len(seen) == 1

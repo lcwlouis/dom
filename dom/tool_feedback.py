@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from dom.turn_ledger import Receipt
@@ -31,6 +32,8 @@ def feedback(entry: Receipt) -> str:
     if entry.facts.get("timing_report"):
         return "report measured timings, keep median distinct from mean, no client or network diagnosis"
     if entry.outcome == "pending":
+        if entry.tool == "start_desktop_task" and "plugin_name" in entry.facts and not entry.facts.get("held_task"):
+            return "build already queued, report that now, do not check its page or draft it again"
         return "pending, do not repeat or claim completion"
     if entry.facts.get("hits") == 0:
         return "no matches, change the query or report none"
@@ -39,17 +42,30 @@ def feedback(entry: Receipt) -> str:
     return "result, use it if sufficient"
 
 
+def _build_name(key: tuple[str, str]) -> str | None:
+    if key[0] != "draft_plugin":
+        return None
+    try:
+        args = json.loads(key[1])
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(args, dict) and isinstance(args.get("name"), str):
+        return args["name"]
+    return None
+
+
 @dataclass
 class RepetitionGuard:
     """One composition only. Never replay data or manufacture a second receipt."""
 
     reads: set[tuple[str, str]] = field(default_factory=set)
     requests: set[tuple[str, str]] = field(default_factory=set)
+    builds: set[str] = field(default_factory=set)  # one outstanding build or start card per plugin
     last_failure: tuple[str, str] | None = None
     invalid: set[tuple[str, str]] = field(default_factory=set)  # reminder calls refused before any write
 
     def skip(self, key: tuple[str, str]) -> str | None:
-        if key in self.requests:
+        if key in self.requests or (self.builds and _build_name(key) in self.builds):
             return SKIPPED_PENDING
         if key in self.reads:
             return SKIPPED_READ
@@ -81,3 +97,5 @@ class RepetitionGuard:
             "message_chat", "tell_owner", "start_desktop_task", "propose_job",
         }):
             self.requests.add(key)
+            if name := _build_name(key):
+                self.builds.add(name)

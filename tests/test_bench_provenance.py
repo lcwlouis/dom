@@ -109,6 +109,24 @@ def test_a_claim_cut_with_a_fixed_line_is_edited():
     assert attribute(calls, steps, sent("i haven't set that reminder yet.")).label == "edited"
 
 
+def test_a_question_receipt_needs_the_matching_saved_card_and_cut():
+    calls = [chat(answer("Dinner at seven. I asked Sora."))]
+    line = "that question to Sora is waiting on your ok. once it's delivered, their tapped answer comes to you."
+    steps = ["Unsupported action claim blocked", "final"]
+    outcome = sent(line)
+    assert attribute(calls, steps, outcome).label == "unattributed"
+    card = {"kind": "cross_chat", "source": "message_chat", "body": {"question": {"friend": "Sora"}}}
+    outcome.store = {"proposals": [card]}
+    assert attribute(calls, ["final"], outcome).label == "unattributed"
+    assert attribute(calls, steps, outcome).label == "stand-in"
+    for extra, expected in [("Dinner at seven.", "edited"), ("Already sent.", "unattributed")]:
+        mixed = sent(f"{extra}\n{line}")
+        mixed.store = outcome.store
+        assert attribute(calls, steps, mixed).label == expected
+    card["body"]["question"]["friend"] = "Mei"
+    assert attribute(calls, steps, outcome).label == "unattributed"
+
+
 def test_without_a_cut_step_a_shorter_text_is_unattributed():
     calls = [chat(answer("one", "two"))]
     assert attribute(calls, ["final"], sent("two")).label == "unattributed"

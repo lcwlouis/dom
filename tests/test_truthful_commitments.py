@@ -12,7 +12,7 @@ from dom.tool_feedback import SKIPPED_FAILURE
 from dom.tools import JUST_SET_REMINDER, REMIND_TOOL, STILL_MISSING_REMINDER, TurnCtx
 from dom.turn_ledger import (
     HELD_RESULT, NO_FOLLOW_UP, NOT_PASSED, QUEUED_LINE, REMINDER_OFFER, TASK_REPORTS_ONLY, UNDO_PREVIEW, UNSET_REMINDER,
-    FiledQuestion, TurnLedger, later_claim, verify,
+    FiledQuestion, TurnLedger, draft_issue, later_claim, later_issue, verify,
 )
 from test_agent import call, reply, said
 from test_confirmed_action_survives import owner_ctx
@@ -95,6 +95,25 @@ async def checked(ctx, ledger, text: str) -> str:
 async def test_only_a_matching_reminder_backs_reaching_the_owner(make_app, entries, line, stands):
     ctx = owner_ctx(make_app(), "remind me to walk the dog")
     assert (line in await checked(ctx, ledger_of(*entries), line)) == stands
+
+
+@pytest.mark.parametrize("draft", [
+    'Try this: "Hi Ali, I am off today. I will keep you posted. Sorry for the short notice."',
+    "“I am off today.\nI'll let you know tomorrow.\nThank you.”",
+    '“谢谢。I will keep you posted! See you on Monday.”',
+])
+async def test_an_entire_quoted_draft_belongs_to_its_author(make_app, draft):
+    ctx = owner_ctx(make_app(), "how should I word a sick day email to my manager?")
+    ledger = TurnLedger()
+    actions = Actions(private=True, bubbles=[Bubble(text=draft)])
+    assert later_issue(actions, ledger, ctx) is None
+    assert draft_issue(actions, ledger, (), ctx, True) is None
+    assert await verify(actions, ledger, (), ctx, True) == actions
+
+    # A real promise outside the quote still needs a receipt. Keep the draft and spacing exactly.
+    mixed = f"{draft}\n\nI'll keep you posted.\nAny changes?"
+    revised = await checked(ctx, ledger, mixed)
+    assert revised == f"{draft}\n\n{NO_FOLLOW_UP} {REMINDER_OFFER}\nAny changes?"
 
 
 async def test_an_active_reminder_backs_only_what_it_says_or_when_it_fires(make_app):

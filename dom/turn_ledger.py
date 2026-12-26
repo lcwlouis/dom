@@ -1576,6 +1576,21 @@ def _later_backed(later: Later, sentence: str, ledger: TurnLedger, ctx) -> bool:
     return _reminder_backs(later, sentence, ledger, ctx)
 
 
+def _sentence_breaks(text: str):
+    # The claim checks ignore balanced quotes. Find breaks outside them so a multi-sentence
+    # example stays quoted, and keep the original offsets for putting the reply back together.
+    masked = _QUOTED.sub(lambda match: "_" * len(match[0]), text)
+    return _WORDS.finditer(masked)
+
+
+def _sentences(text: str) -> list[str]:
+    parts, start = [], 0
+    for gap in _sentence_breaks(text):
+        parts.append(text[start:gap.start()])
+        start = gap.end()
+    return [*parts, text[start:]]
+
+
 def later_claim(sentence: str, ledger: TurnLedger, ctx) -> str | None:
     """Why a sentence takes on something for later that nothing will do ("later watch"), else None."""
     if ctx.scheduled_job:
@@ -1589,7 +1604,7 @@ def later_claim(sentence: str, ledger: TurnLedger, ctx) -> str | None:
 
 def later_issue(actions: Actions, ledger: TurnLedger, ctx) -> str | None:
     """The first sentence of a draft that takes on something for later with nothing behind it, to be put back."""
-    return next((sentence[:160] for bubble in actions.bubbles for sentence in _WORDS.split(bubble.text)
+    return next((sentence[:160] for bubble in actions.bubbles for sentence in _sentences(bubble.text)
                  if later_claim(sentence, ledger, ctx)), None)
 
 
@@ -2169,7 +2184,11 @@ def _filed_line(item: Receipt) -> str:
     held = item.facts.get("held")
     if "question" not in item.facts:
         return WAITING_LINE if held else QUEUED_LINE
-    to = f" to {item.facts['to']}" if item.facts.get("to") else ""
+    return question_line(item.facts.get("to"), held=bool(held))
+
+
+def question_line(friend: str | None, *, held: bool) -> str:
+    to = f" to {friend}" if friend else ""
     state = "waiting on your ok" if held else "queued"
     return f"that question{to} is {state}. once it's delivered, their tapped answer comes to you."
 
@@ -2329,7 +2348,7 @@ def _without_orphan_approvals(kept: list[Bubble]) -> list[Bubble]:
     """The kept bubbles without a sentence asking the owner to approve or review, when nothing is there to approve."""
     out = []
     for bubble in kept:
-        parts = _WORDS.split(bubble.text)
+        parts = _sentences(bubble.text)
         drop = {index for index, part in enumerate(parts)
                 if _APPROVE_PROMPT.search(part) and not _NOT_A_BUILD.search(part) and not _NEGATED.search(part)}
         if remainder := _without(bubble.text, parts, drop):
@@ -2395,7 +2414,7 @@ def draft_issue(actions: Actions, ledger: TurnLedger, requested: tuple[Requested
     owner_text = "\n".join(ctx.owner_texts or ())
     before = ""
     for bubble in actions.bubbles:
-        for sentence in _WORDS.split(bubble.text):
+        for sentence in _sentences(bubble.text):
             verdict, reason = _verdict(sentence, ledger, requested, owner_text, ctx, keep_word, before)
             before += f" {sentence}"
             if verdict is False and reason == "search":
@@ -2422,7 +2441,7 @@ _JOB_CLAIM = re.compile(
 def _without(text: str, parts: list[str], dropped: set[int]) -> str:
     """The text without the dropped sentences, each kept one joined to the last by the widest break between them
     (a list keeps its lines; sentences in a line keep their space)."""
-    breaks = _WORDS.findall(text)
+    breaks = [gap[0] for gap in _sentence_breaks(text)]
     out, gap = "", ""
     for index, part in enumerate(parts):
         if index and (not gap or breaks[index - 1].count("\n") > gap.count("\n")):
@@ -2818,7 +2837,7 @@ async def verify(
             for bubble in actions.bubbles
         ):
             ledger, ctx = await _read_again(ledger, ctx)
-    sentences = [_WORDS.split(bubble.text) for bubble in actions.bubbles]
+    sentences = [_sentences(bubble.text) for bubble in actions.bubbles]
     bad: dict[tuple[int, int], str] = {}
     uncertain = []
     before = ""

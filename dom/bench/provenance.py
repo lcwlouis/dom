@@ -33,7 +33,7 @@ from dom.salvage import lookup_reply
 from dom.turn_ledger import (
     FOLLOW_UP_OPEN, GOAL_UNCHANGED, NO_ACTIVE_DESKTOP, NO_TIMINGS, NOT_DONE, NOTHING_TO_BACK, PENDING_REPORT, QUEUE_REPORT,
     TIMING_LIMIT, UNMOVED_REMINDER, UNSET_REMINDER,
-    WAITING_LINE, WAITING_TASK_LINE,
+    WAITING_LINE, WAITING_TASK_LINE, question_line,
 )
 
 Label = Literal["first", "repair", "edited", "silent", "stand-in", "call-failed", "over-call-budget", "unattributed"]
@@ -169,6 +169,22 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
             return result("edited", "revision clarification", bubbles=named.bubbles_from, fields=named.fields_from)
         label: Label = "first" if named.bubbles_from == named.first and named.fields_from == named.first else "repair"
         return result(label, bubbles=named.bubbles_from, fields=named.fields_from)
+    if "Unsupported action claim blocked" in steps:
+        # Dom can replace a premature delivery claim with a receipt. Require the
+        # matching saved question, not just a plausible name in a model reply.
+        for card in (getattr(outcome, "store", None) or {}).get("proposals", []):
+            if card.get("kind") != "cross_chat" or card.get("source") != "message_chat":
+                continue
+            question = card.get("body", {}).get("question")
+            if not isinstance(question, dict) or not isinstance(friend := question.get("friend"), str) or not friend:
+                continue
+            line = question_line(friend, held=True)
+            if sent == Actions(bubbles=[Bubble(text=line)]):
+                return result("stand-in", "question receipt")
+            if text.endswith(" " + line):
+                kept = Actions(bubbles=[Bubble(text=text.removesuffix(" " + line))])
+                if _cut_from(kept, bubbles):
+                    return result("edited", "question receipt", bubbles=named.bubbles_from, fields=named.fields_from)
     if named.cut and _cut_from(sent, bubbles):
         return result("edited", bubbles=named.bubbles_from, fields=named.fields_from)
     return result("unattributed", "text matches no named call")
