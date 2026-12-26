@@ -94,6 +94,9 @@ _PRONOUNS = frozenset(("him", "her", "them"))
 _ACK = re.compile(  # a sentence that names nobody and nothing
     r"^\W*(?:(?:ok(?:ay)?|alright|yes|yeah|yep|thanks|thank\s+you|sure|actually|oh|hey|dom|also|so)\b\W*)*$", re.IGNORECASE,
 )
+# A hedge can be its own clause before "you can tell him now". It doesn't
+# change who "him" means, or itself give permission to share anything.
+_HESITATION = re.compile(r"i\s+(?:(?:don['’]?t|do\s+not)\s+)?(?:think|wonder|reckon)", re.IGNORECASE)
 _FULL_STOP = re.compile(r"(?<=[.!?。！？])\s+")
 _QUOTED = re.compile(r"[\"“”«»„]|(?:^|\s)['‘](?=\w)|^\s*>", re.MULTILINE)
 # What makes the request after it something doubted, asked about or reported rather than made.
@@ -337,7 +340,7 @@ def _sender(messages: Sequence[tuple[int, str, str]], sender: int, known: frozen
                 other_since = False
             elif _RELAY.match(row.text):
                 other_since |= not _for_owner(row.text, known)
-            elif row.message > standing[-1].message and not _ACK.match(row.text) and not _NOW_FINE.search(row.text):
+            elif row.message > standing[-1].message and not _ACK.match(row.text) and not _HESITATION.fullmatch(row.text):
                 other_since = True
             if _NOW_FINE.search(row.text) and not {w.casefold() for w in _WORD.findall(row.text)} - _POINTERS - recipients:
                 row.relay = False  # "you can tell him now" names nothing, so there is nothing of it to quote

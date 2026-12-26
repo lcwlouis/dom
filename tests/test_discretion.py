@@ -637,8 +637,9 @@ def test_one_subject_stays_releasable_however_it_was_asked(messages):
     assert not held(*messages).any
 
 
-def test_a_change_of_subject_needs_the_owner_named_to_release_a_hold():
-    conversation = (HOLD, "Priya keeps asking")
+@pytest.mark.parametrize("aside", ["Priya keeps asking", "Priya doesn't think you can tell her now"])
+def test_a_change_of_subject_needs_the_owner_named_to_release_a_hold(aside):
+    conversation = (HOLD, aside)
     assert held(*conversation, "you can tell her now").leaks("museum interview")
     assert not held(*conversation, "you can tell Rowan now").leaks("museum interview")
 
