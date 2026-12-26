@@ -15,6 +15,7 @@ from dom import turn_log
 from dom.actions import REQUESTED_ACTIONS, RequestedAction, requested_actions
 from dom.jev import confident
 from dom.models import StoredMessage
+from dom.notes import CLOCK_TIME_PATTERN
 from dom.store import UnreadText
 
 log = logging.getLogger("dom.intent")
@@ -292,6 +293,32 @@ def single_chat_message(words: str) -> bool:
         r"\b(?:and|or|as well as|along with|too|each|every|everyone|all|separately|individually|twice|again|"
         r"messages|notes|texts|times|groups|people|multiple)\b", rest, re.I,
     ))
+
+
+_RECIPIENT = r"@?[\w'’-]+(?: [\w'’-]+){0,4}?"
+_DELAY_ONLY = re.compile(
+    _DIRECT + rf"(?:(?:tell|notify|text|message) {_RECIPIENT}|let {_RECIPIENT} know):? (?:that )?"
+    r"i(?:['’]m| am|['’]ll be| will be) (?:running )?(?P<minutes>[1-9][0-9]{0,2}) ?(?:min(?:ute)?s?) (?:late|behind)[.!?]?",
+    re.I,
+)
+_ARRIVAL_ONLY = re.compile(
+    _DIRECT + rf"ask {_RECIPIENT}(?: (?:if|whether)|:) [\w'’-]+(?: [\w'’-]+){{0,3}} "
+    rf"(?:arrive|be (?:there|here)|get (?:there|here)) (?:by|at|before) (?:{CLOCK_TIME_PATTERN}|noon|midnight)"
+    r"(?: (?:today|tomorrow|tonight))?[.!?]?", re.I,
+)
+
+
+def delay_minutes(words: str) -> str | None:
+    """Only an entire, first-person delay update. Leave reasons or extra instructions to the ordinary draft."""
+    if re.search(r"\b(?:not|never|don['’]?t|if|whether|unless|until|wait|stop|cancel|without|avoid|mention|say)\b", words, re.I):
+        return None
+    match = _DELAY_ONLY.fullmatch(" ".join(words.split()))
+    return match["minutes"] if match else None
+
+
+def arrival_question(words: str) -> bool:
+    """A proposed arrival time alone never asks to track an answer."""
+    return bool(_ARRIVAL_ONLY.fullmatch(" ".join(words.split())))
 
 
 def addressed_message(words: str) -> bool:

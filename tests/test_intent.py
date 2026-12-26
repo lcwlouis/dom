@@ -465,6 +465,20 @@ def test_only_a_single_shared_tracker_closes_the_build_tools(words, single):
     assert intent.single_shared_tracker(words) is single
 
 
+@pytest.mark.parametrize(("words", "minutes"), [
+    ("Tell the group I'm running 10 minutes late", "10"),
+    ("Please let Juniper know that I'll be 22 mins behind.", "22"),
+    ("Message Flat 4B: I’m 6 min late!", "6"),
+    ("Tell the team I'm 10 min late because of the bus.", None),
+    ("Tell the team I'm 10 min late and they can go ahead.", None),
+    ("Tell them not to say I'm 10 minutes late.", None),
+    ("Tell me if I'm 10 min late.", None),
+    ("She said to tell the group I'm 10 min late", None),
+])
+def test_only_a_plain_delay_has_one_duration_to_relay(words, minutes):
+    assert intent.delay_minutes(words) == minutes
+
+
 @pytest.mark.parametrize("words, single", [
     ("Tell the group I'm running 10 minutes late", True),
     ("Please text Juniper: I'm on my way.", True),

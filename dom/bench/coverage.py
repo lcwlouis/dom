@@ -613,10 +613,10 @@ def observed(captured: list[dict], *, returns: dict[str, list[str]] | None = Non
         if ("remind", schema_hash(single["function"]["parameters"])) in shown:
             shown.add(("remind", schema_hash(REMIND_TOOL.schema)))
     if any(name == "message_chat" for name, _ in shown):
-        from dom.tools import MESSAGE_CHAT, question_schema
+        from dom.tools import MESSAGE_CHAT, plain_message_schema, question_schema
 
-        question = question_schema(MESSAGE_CHAT.openai_schema())
-        if ("message_chat", schema_hash(question["function"]["parameters"])) in shown:
+        variants = (make(MESSAGE_CHAT.openai_schema()) for make in (question_schema, plain_message_schema))
+        if any(("message_chat", schema_hash(v["function"]["parameters"])) in shown for v in variants):
             shown.add(("message_chat", schema_hash(MESSAGE_CHAT.schema)))
     # A preview alone never demonstrates the page contract.
     if any(name == "draft_plugin" for name, _ in shown):

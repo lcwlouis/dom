@@ -158,6 +158,38 @@ async def test_a_second_empty_acknowledgement_tells_the_owner_nothing_went_out(m
     assert answer.bubbles[0].text == "i haven't sent that message. Want a nudge?"
 
 
+@pytest.mark.parametrize("draft", [
+    "Running 10 min late. Start without me, I'll catch up.",
+    "Running 10 min late, the bus left earlier and he might get a bike.",
+    "running 20 min behind",
+])
+async def test_a_delay_alone_cannot_authorize_advice_reasons_or_a_changed_time(make_app, client, draft):
+    first = call("message_chat", dict(SEND, text=draft), "extra")
+    fixed = call("message_chat", SEND, "fixed")
+    app, script = await owner_app(make_app, client, reply(tool_calls=[first]), reply(tool_calls=[fixed]),
+                                  reply(said("Drafted.")))
+    await approve_chat(app, GROUP, "Hikers")
+    await deliver(app, tg(OWNER, OWNER, text="tell the hikers I'm 10 min late", msg_id=1))
+    row = await only_item(app)
+    assert row["text"] == SEND["text"] and row["status"] == "queued"
+    assert not app.bot.of("send", GROUP)
+    refused = next(m["content"] for m in script.requests[1]["messages"] if m["role"] == "tool")
+    assert refused.startswith("error:") and "10 min" in refused
+    await process_ready(app)
+    app.dispatch.now.advance(seconds=DELAY)
+    await process_ready(app)
+    assert [msg[2] for msg in app.bot.of("send", GROUP)] == [SEND["text"]]
+
+
+async def test_an_explicit_extra_instruction_can_be_in_the_message(make_app, client):
+    text = "Running 10 min late. Start without me."
+    app, _ = await owner_app(make_app, client, reply(tool_calls=[call("message_chat", dict(SEND, text=text))]),
+                             reply(said("Drafted.")))
+    await approve_chat(app, GROUP, "Hikers")
+    await deliver(app, tg(OWNER, OWNER, text="Tell the hikers I'm 10 min late and to start without me.", msg_id=1))
+    assert (await only_item(app))["text"] == text
+
+
 async def test_pending_message_does_not_erase_a_confirmed_email(make_app):
     app = make_app()
     app.dispatch.jev = AsyncMock()

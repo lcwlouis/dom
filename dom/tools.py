@@ -17,7 +17,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from pydantic import ValidationError
 
-from dom import contextual, discretion, global_search, own_code, projects, public_id, questions, turn_log, workspace
+from dom import contextual, discretion, global_search, intent, own_code, projects, public_id, questions, turn_log, workspace
 from dom.job_selection import JobSelection
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, UNSUPPORTED_NAG
@@ -1727,6 +1727,47 @@ REQUEST_SECRET_TOOL = Tool(
     handler=_request_secret,
     scopes={"owner_dm"},
 )
+
+
+def plain_message_schema(schema: dict) -> dict:
+    """An event time or a delay is not a deadline for the recipient to answer."""
+    fn = schema["function"]
+    params = fn["parameters"]
+    properties = {k: v for k, v in params["properties"].items() if k not in {"reply_by", "times"}}
+    return {**schema, "function": {**fn, "parameters": {**params, "properties": properties, "additionalProperties": False}}}
+
+
+def plain_message_for_turn(tool: Tool, ctx: TurnCtx) -> Tool:
+    """Narrow two standalone time updates. Never compose a message or change its approval path."""
+    request = ctx.artifact_request
+    if not ctx.owner_texts or not request or request.reply_to_msg_id or request.media_json:
+        return tool
+    words = ctx.owner_texts[0]
+    delay = intent.delay_minutes(words)
+    if not delay and not intent.arrival_question(words):
+        return tool
+    key = ctx.request_key()
+    hint = (f"Write only the delay in one clause, e.g. 'Running {delay} min late.' No reasons or instructions."
+            if delay else "The time is for arrival. Ask the question without a reply deadline.")
+
+    async def checked(args: dict, call_ctx: TurnCtx) -> str:
+        if call_ctx.request_key() != key or not call_ctx.answers_owner_request():
+            raise ValueError("The request changed. Check the owner's latest message.")
+        if args.get("reply_by") is not None or args.get("times"):
+            raise ValueError("Not filed. No reply deadline was requested. Omit reply_by and times.")
+        if delay:
+            # Allow the model to name the sender, but do not put their name into a draft or a tool prompt.
+            name = request.sender_name.strip().partition(" ")[0]
+            subject = rf"(?:{re.escape(name)}(?:['’]s| is| will be) )?" if name else ""
+            if not re.fullmatch(
+                subject + rf"(?:running )?(?:about )?{delay} ?min(?:ute)?s? (?:late|behind)[.!]?",
+                str(args.get("text") or "").strip(), re.I,
+            ):
+                raise ValueError(f"Not filed. {hint}")
+        return await tool.handler(args, call_ctx)
+
+    return replace(tool, handler=checked, schema=plain_message_schema(tool.openai_schema())["function"]["parameters"],
+                   description=f"{tool.description} {hint}")
 
 
 def question_schema(schema: dict) -> dict:

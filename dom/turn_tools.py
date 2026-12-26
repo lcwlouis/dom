@@ -13,7 +13,7 @@ from dom import contextual
 from dom.intent import single_chat_message, single_plan, single_shared_tracker
 from dom.tools import (
     DESKTOP_TASK_CONTROL, JOBS_TOOL, MESSAGE_CHAT, REMIND_TOOL, Tool, TurnCtx, question_for_turn,
-    reminder_create_schema, single_reminder_subject,
+    plain_message_for_turn, reminder_create_schema, single_reminder_subject,
 )
 from dom.turn_ledger import TurnLedger, reminder_management_requested
 
@@ -88,6 +88,8 @@ class TurnTools:
             self.single_message = question is not chat or (
                 standalone and self.ctx.answers_owner_request() and single_chat_message(self.ctx.owner_texts[0])
             )
+            if question is chat and self.single_message:
+                self.offered["message_chat"] = plain_message_for_turn(chat, self.ctx)
             # A tracked question already has an answer or timeout. A deadline on that
             # question alone asks for no extra reminder, job or message to the owner.
             if question is not chat and standalone:
