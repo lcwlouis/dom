@@ -56,16 +56,18 @@ def _plausible(text: str, names: set[str]) -> bool:
 
 
 def closed_text_reply(reply: dict) -> Actions | None:
-    """Supply only a missing outer brace around one complete array of text bubbles.
+    """Accept a complete array of text with a missing outer brace or a redundant null reply target.
 
-    Parse the array itself so a repeated key, extra field or unfinished string cannot be repaired into an answer.
+    Parse the array itself so a repeated key, real routing field or unfinished string cannot become an answer.
     The caller requires a normally finished, tools-off retry in the owner's DM.
     """
     raw = reply.get("content")
     if (not isinstance(raw, str) or len(raw) > MAX_TEXT or reply.get("role") != "assistant"
             or reply.get("tool_calls") not in (None, []) or reply.get("function_call") or reply.get("refusal")):
         return None
-    match = re.fullmatch(r'\s*\{\s*"bubbles"\s*:\s*(\[.*\])\s*', raw, flags=re.S)
+    match = re.fullmatch(
+        r'\s*\{\s*"bubbles"\s*:\s*(\[.*\])\s*(?:,\s*"reply_to"\s*:\s*null\s*}\s*)?', raw, flags=re.S,
+    )
     if not match:
         return None
     try:

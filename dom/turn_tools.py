@@ -15,7 +15,7 @@ from dom.tools import (
     DESKTOP_TASK_CONTROL, JOBS_TOOL, MESSAGE_CHAT, REMIND_TOOL, Tool, TurnCtx, question_for_turn,
     reminder_create_schema, single_reminder_subject,
 )
-from dom.turn_ledger import reminder_management_requested
+from dom.turn_ledger import TurnLedger, reminder_management_requested
 
 if TYPE_CHECKING:
     from dom.actions import RequestedAction
@@ -56,6 +56,8 @@ class TurnTools:
         self.ctx = ctx
         self.offered: dict[str, Tool] = {t.name: t for t in tools if ctx.scope in t.scopes}
         self.single_question = False
+        self.single_plan = ("task_mode" in self.offered and ctx.answers_owner_request() and len(ctx.owner_texts or ()) == 1
+                            and not ctx.contextual and not ctx.date_only and single_plan(ctx.owner_texts[0]))
         self.single_reminder = self.offered.get("remind") is REMIND_TOOL and single_reminder_subject(ctx) is not None
         self.single_tracker = (TRACKER_TOOLS <= self.offered.keys() and ctx.answers_owner_request()
                                and len(ctx.owner_texts or ()) == 1 and single_shared_tracker(ctx.owner_texts[0]))
@@ -63,8 +65,7 @@ class TurnTools:
         # planning together doesn't ask to contact people or set up alerts.
         if self.single_reminder:
             self.retain({"remind", "search"})
-        elif ("task_mode" in self.offered and ctx.answers_owner_request() and len(ctx.owner_texts or ()) == 1
-              and not ctx.contextual and not ctx.date_only and single_plan(ctx.owner_texts[0])):
+        elif self.single_plan:
             self.retain({"task_mode", "search", "web_search"})
         self.withdrawn: set[str] = set()
         self.schemas: list[dict] = []
@@ -130,10 +131,23 @@ class TurnTools:
             self.offered.pop(name)
             self.withdrawn.add(name)
 
+    def filed_tools(self, ledger: TurnLedger) -> set[str]:
+        """A reworded request in this batch or a later one cannot repeat a single accepted action."""
+        if self.single_plan and ledger.match("task_mode", "start"):
+            return {"task_mode"}
+        if self.single_question and ledger.question_filed():
+            return {"message_chat"}
+        # A tracker can be queued or waiting for approval. Its name may change between calls.
+        if self.single_tracker and any(
+            e.tool == "start_desktop_task" and e.outcome == "pending" and "plugin_name" in e.facts
+            for e in ledger.entries
+        ):
+            return TRACKER_TOOLS
+        return set()
+
     def for_step(
         self, required_tool: tuple[str, str] | None, *, only_required: bool, revision: Any = None, pick: Any = None,
-        remind_create: bool = False, reminder_saved: bool = False, tracker_filed: bool = False,
-        question_filed: bool = False,
+        remind_create: bool = False, reminder_saved: bool = False, filed: set[str] | None = None,
     ) -> tuple[dict[str, Tool], list[dict]]:
         """The tools one step may run, and the schemas it reads. `only_required` narrows both to the required tool, and
         a single reminder needs only its create fields and no more reminder calls after its receipt. Other creates
@@ -145,10 +159,8 @@ class TurnTools:
             tools = {required_tool[0]: self.offered[required_tool[0]]}
         if self.single_reminder and reminder_saved:
             tools = {key: tool for key, tool in tools.items() if key != "remind"}
-        if self.single_question and question_filed:
-            tools = {key: tool for key, tool in tools.items() if key != "message_chat"}
-        if self.single_tracker and tracker_filed:
-            tools = {key: tool for key, tool in tools.items() if key not in TRACKER_TOOLS}
+        if filed:
+            tools = {key: tool for key, tool in tools.items() if key not in filed}
         if tools is not self.offered:
             schemas = [s for s in schemas if s["function"]["name"] in tools]
         if remind_create or self.single_reminder:

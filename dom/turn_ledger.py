@@ -304,6 +304,9 @@ class TurnLedger:
         """Drafts this turn actually filed. Delivery happens separately, after approval or an undo window."""
         return [item for item in self.entries if item.tool == "message_chat" and item.outcome == "pending"]
 
+    def question_filed(self) -> bool:
+        return any("question" in e.facts for e in self.filed_messages())
+
     def message_lines(self) -> list[str]:
         """Where the drafts stand. A rejected attempt followed by a successful retry isn't a failed send."""
         lines = [_filed_line(item) for item in self.filed_messages()]
@@ -1602,8 +1605,8 @@ def later_claim(sentence: str, ledger: TurnLedger, ctx) -> str | None:
     return None
 
 
-def _letter_body(parts: list[str], ctx) -> range:
-    """A requested email has a subject, greeting and sign-off. Keep any commentary on either side separate."""
+def _letter_body(text: str, parts: list[str], ctx) -> range:
+    """Identify the body of a requested email. Keep Dom's commentary on either side separate."""
     if (not ctx.reply_turn or ctx.sender_id != ctx.owner_id or not ctx.owner_texts
             or not restraint.personal_draft(ctx.owner_texts[-1])):
         return range(0)
@@ -1615,13 +1618,19 @@ def _letter_body(parts: list[str], ctx) -> range:
         for end in range(index + 2, len(parts)):
             if re.fullmatch(r"(?:thanks|thank you|(?:kind |best )?regards|best),[\w\[\] '’-]*", parts[end], re.I):
                 return range(index + 1, end)
+        # An introduced example ("Try this:"), subject and greeting can also frame
+        # a single unsigned paragraph. Never extend it into the following note.
+        if index and parts[index - 1].rstrip().endswith(":"):
+            for end, gap in enumerate(_sentence_breaks(text)):
+                if end > index and "\n\n" in gap[0]:
+                    return range(index + 1, end + 1)
         break
     return range(0)
 
 
-def _later_problems(parts: list[str], ledger: TurnLedger, ctx):
+def _later_problems(text: str, parts: list[str], ledger: TurnLedger, ctx):
     """Only the email writer can offer to keep their addressee updated. Dom still needs receipts for his own promises."""
-    body = _letter_body(parts, ctx)
+    body = _letter_body(text, parts, ctx)
     for index, sentence in enumerate(parts):
         reason = later_claim(sentence, ledger, ctx)
         if reason and not (index in body and reason in {"later watch", "later report"}):
@@ -1632,7 +1641,7 @@ def later_issue(actions: Actions, ledger: TurnLedger, ctx) -> str | None:
     """The first sentence of a draft that takes on something for later with nothing behind it, to be put back."""
     for bubble in actions.bubbles:
         parts = _sentences(bubble.text)
-        for index, _ in _later_problems(parts, ledger, ctx):
+        for index, _ in _later_problems(bubble.text, parts, ledger, ctx):
             return parts[index][:160]
     return None
 
@@ -2896,7 +2905,7 @@ async def verify(
         bad.setdefault(at, "unset reminder")
     reminded = ledger.match("remind", "create", "update", "cancel")
     for b, parts in enumerate(sentences):
-        for s, reason in _later_problems(parts, ledger, ctx):
+        for s, reason in _later_problems(actions.bubbles[b].text, parts, ledger, ctx):
             # A generic "nothing did that" reason gives way to what is true about the promise.
             if bad.get((b, s)) in (None, "promise", *(() if reminded else ("reminder",))):
                 bad[b, s] = reason

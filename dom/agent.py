@@ -33,7 +33,7 @@ from dom.tools import (
 from dom.turn_ledger import (
     UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, later_claim, later_issue, memory_request, verify,
 )
-from dom.turn_tools import TASK_TOOLS, TRACKER_TOOLS, TurnTools
+from dom.turn_tools import TASK_TOOLS, TurnTools
 from dom.usage import ModelCallSkipped
 
 if TYPE_CHECKING:
@@ -579,22 +579,6 @@ async def run_turn(
             repair_state.tools_succeeded.add(entry.tool)
         return entry
 
-    def question_filed() -> bool:
-        return any("question" in e.facts for e in ledger.filed_messages())
-
-    def tracker_filed() -> bool:
-        # The model can rename the same tracker or check its page again, even within a single batch.
-        # Include both a queued build and a card awaiting approval, across recompositions of this turn.
-        return toolset.single_tracker and any(
-            e.tool == "start_desktop_task" and e.outcome == "pending" and "plugin_name" in e.facts
-            for e in ledger.entries
-        )
-
-    def already_filed(name: str) -> bool:
-        if name == "message_chat":
-            return toolset.single_question and question_filed()
-        return name in TRACKER_TOOLS and tracker_filed()
-
     guard = RepetitionGuard()
     for function, result in _existing_results(messages, offered):
         if result not in SKIPPED_RESULTS:
@@ -796,7 +780,7 @@ async def run_turn(
 
     def question_issue(actions: Actions) -> str | None:
         """A filed question can be described more accurately, never sent again to fix the wording."""
-        if actions.no_response or not question_filed():
+        if actions.no_response or not ledger.question_filed():
             return None
         return draft_issue(actions, ledger, requested, ctx, keep_word, reason_only="chat send")
 
@@ -1099,7 +1083,7 @@ async def run_turn(
         return True
 
     def put_back(actions: Actions, reply: dict) -> bool:
-        if question_filed():
+        if ledger.question_filed():
             # Any correction, including one about a different action, must leave a filed question alone.
             remaining = {name for action in unbacked() for name in action.tools}
             if required_tool and required_tool_missing():
@@ -1169,7 +1153,7 @@ async def run_turn(
         round_tools, round_schemas = toolset.for_step(
             required_tool, only_required=only_required, revision=revision, pick=pick,
             remind_create=correcting_reminder, reminder_saved=toolset.single_reminder and ledger.reminder_created(),
-            tracker_filed=tracker_filed(), question_filed=question_filed(),
+            filed=toolset.filed_tools(ledger),
         )
         try:
             with response_metadata() as metadata:
@@ -1243,7 +1227,7 @@ async def run_turn(
                         "tool", name=name, call_id=call.get("id"), arguments=call["function"].get("arguments"),
                         result=result, offered=True, error=True, duration_ms=0,
                     )
-                elif duplicate := (SKIPPED_PENDING if already_filed(name) else guard.skip(key)):
+                elif duplicate := (SKIPPED_PENDING if name in toolset.filed_tools(ledger) else guard.skip(key)):
                     # Keep the provider's call/result pairs intact without a second
                     # execution, effect checkpoint or entry in the action ledger.
                     messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": duplicate})
@@ -1301,8 +1285,8 @@ async def run_turn(
             if (toolset.single_tracker and len(calls) == 1 and batch_names == {"page_capabilities"}
                     and "draft_plugin" in offered and ctx.page_preflight.matches(ctx, monotonic()) and rounds_left):
                 format_note = (
-                    "Page check complete. If you have enough information, make exactly one draft_plugin call and stop. "
-                    "Wait for its result before saying anything else. If you need clarification, ask in the final JSON."
+                    "One page, one proposal. Give the plugin name, a short brief, why, and the checked page in one "
+                    "draft_plugin call. Wait for the result. Ask in final JSON if you need information."
                 )
             else:
                 format_note = "Tool outcomes in order: " + " / ".join(statuses) + ". " + TOOLS_DONE

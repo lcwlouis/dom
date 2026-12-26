@@ -143,6 +143,17 @@ async def test_signed_email_does_not_hide_doms_own_promises(make_app, words, tex
     assert "I'll keep you posted" not in " ".join(bubble.text for bubble in verified.bubbles)
 
 
+async def test_introduced_email_paragraph_does_not_include_doms_own_offer(make_app):
+    ctx = await request_turn(make_app(), 1, text="How should I word an email to my manager?")
+    draft = "Try this:\n\nSubject: Away\n\nHi Jo, I am away. I'll update you on Monday. Sorry for the late notice."
+    note = "I'll check your mail tomorrow."
+    actions = Actions(private=True, bubbles=[Bubble(text=draft + "\n\n" + note)])
+    assert later_issue(actions, TurnLedger(), ctx) == note
+    verified = await verify(actions, TurnLedger(), (), ctx, True)
+    text = " ".join(b.text for b in verified.bubbles)
+    assert draft in text and note not in text
+
+
 async def test_an_active_reminder_backs_only_what_it_says_or_when_it_fires(make_app):
     # The later check alone: the older claim check still wants a reminder call in the same turn for "i'll remind you".
     ctx = replace(owner_ctx(make_app(), "did you set it?"), active_reminders=(
@@ -376,6 +387,29 @@ async def test_a_timed_reminder_never_creates_an_unrequested_goal(make_app, timi
     assert not await app.goals.list_all()
     assert len(await reminders(app)) == 1
     assert all({t["function"]["name"] for t in r.get("tools", [])} <= {"remind", "search"} for r in model.requests)
+
+
+@pytest.mark.parametrize("timing", ["together", "later", "corrected", "replace"])
+async def test_a_plan_stays_on_after_its_first_successful_start(make_app, timing):
+    from dom.traits import task_mode
+    from test_vibe import install
+
+    app = make_app()
+    install(app)
+    start = call("task_mode", {"action": "start", "reason": "Plan camp"}, "start")
+    stop = call("task_mode", {"action": "end"}, "stop")
+    again = call("task_mode", {"action": "start", "reason": "Something else"}, "again")
+    bad = call("task_mode", {"action": "start", "reason": ""}, "missing")
+    batches = {"together": [[start, stop]], "later": [[start], [stop]],
+               "corrected": [[bad], [start]], "replace": [[start, again]]}
+    app, model = await turn_of(
+        lambda: app, *(reply(tool_calls=batch) for batch in batches[timing]), reply(said("How many nights?")),
+        text="Plan the whole camp with me: route, kit and food",
+    )
+    current = await task_mode(app.store, OWNER, app.dispatch.now())
+    assert current and current.reason == "Plan camp"
+    assert len(results(model.requests[-1])) == 2
+    assert "task_mode" not in {t["function"]["name"] for t in model.requests[-1].get("tools", [])}
 
 
 @pytest.mark.parametrize("timing", ["together", "later", "requested"])

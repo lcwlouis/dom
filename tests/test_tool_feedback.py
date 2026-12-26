@@ -221,13 +221,15 @@ async def test_one_shared_tracker_cannot_queue_under_two_names(make_app, order):
         c["id"] for batch in batches for c in batch]
 
 
-@pytest.mark.parametrize("order", ["together", "later", "requested"])
+@pytest.mark.parametrize("order", ["together", "later", "requested", "alongside", "as well as"])
 async def test_a_shared_tracker_does_not_also_ask_for_a_brief_or_a_skill(make_app, order):
     from test_artifact_journey import request_turn
 
     words = "Make a shared tracker for our group expenses"
     if order == "requested":
         words += " and also write a brief"
+    if order in {"alongside", "as well as"}:
+        words += f" {order} a packing list"
     ctx = await request_turn(make_app(), 1, text=words)
     seen = []
 
@@ -238,7 +240,8 @@ async def test_a_shared_tracker_does_not_also_ask_for_a_brief_or_a_skill(make_ap
         seen.append(args["kind"])
         return "ok"
 
-    extras = ["write_brief"] if order == "requested" else ["write_brief", "skill_manage", "artifact"]
+    requested = {"requested": ["write_brief"], "alongside": ["artifact"], "as well as": ["artifact"]}.get(order, [])
+    extras = requested or ["write_brief", "skill_manage", "artifact"]
     tools = [Tool(name, "fixture", {"type": "object", "properties": {}}, fn, {"owner_dm"})
              for name, fn in [("draft_plugin", build), ("page_capabilities", build), *((k, extra) for k in extras)]]
     draft = call("draft_plugin", {"name": "expenses"}, "build")
@@ -246,7 +249,7 @@ async def test_a_shared_tracker_does_not_also_ask_for_a_brief_or_a_skill(make_ap
     batches = [[draft, *also]] if order == "together" else [[draft], also]
     script = Script(*(reply(tool_calls=batch) for batch in batches), reply(content=json.dumps(FINAL)))
     await run_turn(make_client(script), [], tools, ctx)
-    assert seen == (["write_brief"] if order == "requested" else [])
+    assert seen == requested
 
 
 @pytest.mark.parametrize("status", ["held", "queued", "unrepaired", "correct"])

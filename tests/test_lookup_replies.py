@@ -78,10 +78,11 @@ async def play(env, text=ANSWER, *, reason="stop", scope="owner_dm", answer_to_o
     return [bubble.text for bubble in actions.bubbles], len(script.requests)
 
 
-async def test_complete_owner_text_retry_can_lack_only_its_outer_brace(tmp_path, bench_template):
+@pytest.mark.parametrize("tail", ["", ', "reply_to": null}'])
+async def test_complete_owner_text_retry_has_no_reply_target(tmp_path, bench_template, tail):
     case = case_by_id("tools.task-mode")
     text = "Which path are we walking?"
-    broken = Reply(content='{"bubbles":["Which path are we walking?","How many days?"]', stream=True)
+    broken = Reply(content='{"bubbles":["Which path are we walking?","How many days?"]' + tail, stream=True)
     replies = [case.scripted.replies[0], Reply(content="Where are we going?"), broken]
     calls, out = await run_case(case, 0, scripted_settings(tmp_path, bench_template, replies=replies))
     assert len(calls) == 3 and "malformed" in out.steps
@@ -96,7 +97,8 @@ async def test_complete_owner_text_retry_can_lack_only_its_outer_brace(tmp_path,
 
 @pytest.mark.parametrize("case", ["stop", "length", "filtered", "no-reason", "tainted", "opener", "group",
                                   "tool", "blank", "quoted", "object", "action", "private", "cut", "example",
-                                  "duplicate", "media", "nested", "unnamed", "too_many"])
+                                  "duplicate", "media", "nested", "unnamed", "too_many",
+                                  "target", "repeat_target", "private_and_null", "cut_null"])
 async def test_only_an_unambiguous_stopped_private_text_retry_is_recovered(make_app, case):
     from dom.agent import NoFinalAnswer
     from test_artifact_journey import request_turn
@@ -112,6 +114,10 @@ async def test_only_an_unambiguous_stopped_private_text_retry_is_recovered(make_
         ctx = replace(ctx, sender_id=None)
     text = {
         "duplicate": '{"bubbles":["Hi"],"bubbles":["Hello"]',
+        "target": '{"bubbles":["Hi"],"reply_to":1}',
+        "repeat_target": '{"bubbles":["Hi"],"reply_to":2,"reply_to":null}',
+        "private_and_null": '{"bubbles":["Hi"],"private":true,"reply_to":null}',
+        "cut_null": '{"bubbles":["Hi"],"reply_to":null',
         "media": '{"bubbles":["[voice] Hello"]',
         "nested": '{"bubbles":["<think>private</think>Hello"]',
         "too_many": '{"bubbles":["a","b","c","d","e","f","g","h","i","j","k","l"]',

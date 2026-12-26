@@ -202,8 +202,10 @@ async def test_page_schema_loads_once_then_closes_or_resets(tmp_path, bench_temp
     calls, outcome = await run_case(case, 0, scripted_settings(tmp_path, bench_template))
     assert len(calls) == 3 and len(outcome.fleet) == 1
     instruction = calls[1]["request"]["messages"][-1]["content"]
-    assert ("exactly one draft_plugin call" in instruction) is not another
-    assert "exactly one draft_plugin call" not in calls[2]["request"]["messages"][-1]["content"]
+    assert ("one draft_plugin call" in instruction) is not another
+    if not another:
+        assert "plugin name, a short brief, why, and the checked page" in instruction
+    assert "one draft_plugin call" not in calls[2]["request"]["messages"][-1]["content"]
     initial, checked = map(draft_parameters, calls[:2])
     assert list(initial["properties"]) == ["name", "brief", "why", "sample_urls", "page"]
     assert list(initial["properties"]["page"]["properties"]) == ["none"]
@@ -241,8 +243,8 @@ async def test_invalid_check_cannot_load_page_fields(tmp_path, bench_template):
     calls, outcome = await run_case(case, 0, settings)
     assert len(outcome.fleet) == 1
     assert draft_parameters(calls[0]) == draft_parameters(calls[1]) != draft_parameters(calls[2])
-    assert "exactly one draft_plugin call" not in calls[1]["request"]["messages"][-1]["content"]
-    assert "exactly one draft_plugin call" in calls[2]["request"]["messages"][-1]["content"]
+    assert "one draft_plugin call" not in calls[1]["request"]["messages"][-1]["content"]
+    assert "one draft_plugin call" in calls[2]["request"]["messages"][-1]["content"]
 
 
 async def test_plugin_without_a_page_needs_no_discovery_round(tmp_path, bench_template):

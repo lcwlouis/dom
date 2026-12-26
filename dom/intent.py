@@ -304,7 +304,9 @@ def single_shared_tracker(words: str) -> bool:
     if not lead or _OTHER_ACTION.search(request[lead.end():]) or re.search(r"[.?!;\n&+]", request):
         return False
     title, *details = re.split(r":|\bwith\b|,\s*(?=each row\b)", request, maxsplit=1, flags=re.I)
-    if re.search(r"\b(?:and|or)\b|,", title, re.I):
+    # A second deliverable can precede the tracker or follow it without an "and".
+    if re.search(r"\b(?:and|or|as\s+well\s+as|alongside|along|together|list|summary|log|report|app|"
+                 r"dashboard|page|bot|counter|document)\b|,", title, re.I):
         return False
     if not details:
         return True

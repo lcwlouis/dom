@@ -64,9 +64,13 @@ async def test_an_explicit_private_reply_or_personal_draft_does_not_depend_on_a_
     assert any(row.role == "assistant" for row in window) is not owner_only
 
 
-async def test_a_signed_email_drafted_in_a_group_keeps_the_writers_voice_private(make_app):
-    draft = ("Subject: Sick today\n\nHi [name], I'm unwell. I'll keep an eye on urgent messages. "
-             "Will update you tomorrow.\n\nThanks, Rowan")
+@pytest.mark.parametrize("draft", [
+    "Subject: Sick today\n\nHi [name], I'm unwell. I'll keep an eye on urgent messages. "
+    "Will update you tomorrow.\n\nThanks, Rowan",
+    "Something like:\n\nSubject: Sick day\n\nHi [manager], I'm unwell. I'll check email when I can. "
+    "Sorry for the short notice.\n\nSwap in your manager's name.",
+])
+async def test_an_email_drafted_in_a_group_keeps_the_writers_voice_private(make_app, draft):
     app = make_app(contents=(Actions.model_validate({"bubbles": [{"text": draft}]}).model_dump_json(),))
     app.config = app.config.model_copy(update={"ephemeral_replies": True})
     await online(app, GROUP)

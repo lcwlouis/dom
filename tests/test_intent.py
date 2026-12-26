@@ -425,6 +425,13 @@ def test_an_owner_work_hint_depends_on_a_direct_request_and_available_tools(text
 @pytest.mark.parametrize("words, single", [
     ("Could you build a shared ledger for lunches: each row has a date, a payer and an amount.", True),
     ("Make a mileage tracker for the choir group with odometer readings and a total", True),
+    ("Make a group expense tracker as well as a packing list.", False),
+    ("Make a group expense tracker alongside a trip summary.", False),
+    ("Create a shared ledger as well as a seating plan.", False),
+    ("Build a shared ledger together with a map.", False),
+    ("Make a shared ledger along with a dashboard.", False),
+    ("Make a dashboard alongside a shared ledger with date and item.", False),
+    ("Build a shared ledger for our next class trip.", True),
     ("Build one shared expense tracker and one mileage tracker.", False),
     ("Make a shared logbook and a dashboard for the class.", False),
     ("Build a shared ledger then make a separate timer.", False),
