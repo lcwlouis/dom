@@ -127,7 +127,7 @@ def due_for_checkin(goals: list[dict], now: datetime) -> dict | None:
 
 def checkin_opener_note(goal: dict) -> str:
     """Turn note for one gentle friend-like goal check-in opener (owner DM only)."""
-    bits = [f"goal #{goal['public_id']}: {escape(goal['text'])}"]
+    bits = [f"goal_id=\"{goal['public_id']}\" {escape(goal['text'])}"]
     if goal.get("category"):
         bits.append(f"category: {escape(goal['category'])}")
     if goal.get("target_date"):
@@ -151,7 +151,7 @@ def prompt_block(goals: list[dict], scope: Scope, chat_id: int, owner_id: int | 
     for goal in goals:
         if goal.get("status") != "active":
             continue
-        parts = [f"#{goal['public_id']} {escape(goal['text'])}"]
+        parts = [f"goal_id=\"{goal['public_id']}\" {escape(goal['text'])}"]
         meta = []
         if goal.get("category"):
             meta.append(goal["category"])

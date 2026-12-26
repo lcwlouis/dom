@@ -17,7 +17,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from pydantic import ValidationError
 
-from dom import contextual, discretion, global_search, own_code, projects, turn_log, workspace
+from dom import contextual, discretion, global_search, own_code, projects, public_id, turn_log, workspace
 from dom.job_selection import JobSelection
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, UNSUPPORTED_NAG
@@ -489,7 +489,7 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         return json.dumps(result, ensure_ascii=False)
     if missing := [key for key in ("text", "when") if not (isinstance(args.get(key), str) and args[key].strip())]:
         return MISSING_REMINDER_FIELD.format(fields=" and ".join(missing), verb="is" if len(missing) == 1 else "are")
-    goal_ref = args.get("goal_id")
+    goal_ref = _goal_ref(args.get("goal_id"))
     goal_id = None
     if not _placeholder(goal_ref):
         if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
@@ -602,6 +602,13 @@ def reminder_create_schema(schema: dict) -> dict:
                        **{key: properties[key] for key in ("text", "when", "importance")}},
         "required": ["action", "text", "when"],
     }}}
+def _goal_ref(value: object) -> object:
+    """Older goal notes displayed # before the id. Accept that marker only on a complete public goal id."""
+    if isinstance(value, str) and value.startswith("#") and public_id.kind_of(value[1:]) == "g":
+        return value[1:]
+    return value
+
+
 # What a model writes into the optional goal_id when it means no goal; anything else must name a real goal.
 _NO_GOAL = frozenset({"", "auto", "none", "null", "0", "n/a", "-"})
 
@@ -833,7 +840,7 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
             if goal.get("progress_note"):
                 created["progress_note"] = goal["progress_note"]
             return json.dumps(created, ensure_ascii=False)
-        gid = await app.store.resolve("g", args.get("goal_id"))
+        gid = await app.store.resolve("g", _goal_ref(args.get("goal_id")))
         if gid is None:
             return "error: goal_id must be a goal's id, as the goals list shows it"
         if action == "update":
