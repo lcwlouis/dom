@@ -153,8 +153,12 @@ it. The list shows their words, and you can take it back there. This needs Jev.
 
 Jev checks each opener and follow-up as written, and what its photo or video shows, against the topics you turned down in
 the chat it goes to. When he can't be reached, or isn't sure, Dom doesn't send it. A message already waiting to go is checked
-again if you turn a topic down there meanwhile, unless you approve it after that. Without Jev set up, openers only have
-Dom's own instruction to stay off them.
+again if you turn a topic down there meanwhile, unless you approve it after that. Without Jev set up, Dom filters out matching chat lines before drafting an opener and checks the wording of openers and
+follow-ups against the topics you declined. This local word check can miss a paraphrase.
+
+When Dom texts first, he can look things up but can't use an old message to schedule work or change a goal. A goal
+check-in runs without tools. In a group or a friend's chat, the existing **Allow** option still lets him share an
+approved plugin page when there are no topics to check.
 
 ## Passing news on
 

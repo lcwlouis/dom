@@ -459,7 +459,8 @@ async def test_declining_a_second_social_opener_does_not_cancel_an_invited_goal_
     await app.store.kv_set("opener:last_msg_id", "100")
     await record(app, 101, role="assistant", minutes_ago=240)
     await openers.maybe(now())
-    [request] = turn_requests(app)
+    [request] = app.script.requests
+    assert not request.get("tools")
     assert "<goal_checkin>" in request["messages"][1]["content"]
     assert (await app.goals.get(goal["id"]))["last_checkin_at"] is not None
 

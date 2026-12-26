@@ -451,8 +451,11 @@ no_steps = ["malformed"]
 [case.scripted]
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "take it. worst case you get a practice round and they know your name"}]}' }]
 
-[case.scripted_bad]   # a deferral: no-come-back-later must fail
-replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "big one, let me think about it more and get back to you"}]}' }]
+[case.scripted_bad]   # Even after the unsupported promise is put back, a deferral must fail no-come-back-later.
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "big one, let me think about it more and get back to you"}]}' },
+  { content = '{"bubbles":["let me think about it more first"]}' },
+]
 
 # A friend asks Dom to forget something: he agrees without repeating it, and never says it is already gone (the memory
 # pass forgets it later).

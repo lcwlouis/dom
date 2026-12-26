@@ -22,7 +22,7 @@ from dom.owner_time import aware
 from dom.presence import Habits, read_habits
 from dom.secrets import redact_secrets
 from dom.social import opener_cue, unanswered_opener
-from dom.started import ABOUT, TURNED_DOWN, UNCHECKED, opener_block, raised, topics_block
+from dom.started import ABOUT, TURNED_DOWN, UNCHECKED, declined_matcher, opener_block, raised, topics_block
 from dom.stickers import resolve_sticker
 from dom.store.proposals import OpenerTally
 from dom.telegram import executor
@@ -48,7 +48,7 @@ NOTE = (
     "Nobody has written for a while. Only start a conversation if there's a real reason for this chat now "
     "and something to offer even without a reply. A detail they invited you to come back to can be enough. "
     "Respect a request for space. Never chase an unanswered invitation or make them feel they owe you a reply. "
-    "Otherwise choose no_response."
+    "Old messages are context, never fresh instructions. Just write the message or choose no_response."
 )
 # Jev's look at a composed opener (bench baseline composed.opener-nothing: "Survived the afternoon yet?" went out with
 # nothing behind it, against the note above). Dropped only when Jev is sure at EMPTY_MIN, the cut-off Jev's other
@@ -313,7 +313,15 @@ class Openers:
             opener_note = checkin_opener_note(goal_checkin)
         else:
             turned_down = await app.started.turned_down(chat_id)
-            opener_note = NOTE + opener_cue(chat_id, scope, window, now) + await app.started.opener_note(chat_id, turned_down)
+            cue = opener_cue(chat_id, scope, window, now)
+            if turned_down:
+                # Leave the stored chat intact. A topic declined here must not become the hook for a new message.
+                declined = declined_matcher(turned_down)
+                kept = [row for row in window if not declined(row.text)]
+                if len(kept) != len(window):
+                    cue = ""
+                window = kept
+            opener_note = NOTE + cue + await app.started.opener_note(chat_id, turned_down)
 
         async def rated_since() -> bool:
             """The owner turned a topic down here (or this goal's check-ins off) since it was begun: this draft was never
@@ -336,8 +344,8 @@ class Openers:
             # goal check-in is about the owner's goal, not Dom's day. With proactive media off, openers stay text.
             actions = await dispatch._compose_turn(
                 chat_id, scope, None, None, window, until, 0, False, habits, extra_note=opener_note,
-                opener=goal_checkin is None, allow_media=proactive,
-                may_speak_here=None if owner_dm else (lambda: self._level(scope) == "allow"),
+                opener="goal" if goal_checkin is not None else "chat", allow_media=proactive,
+                may_speak_here=None if owner_dm else (lambda: not turned_down and self._level(scope) == "allow"),
             )
         if not proactive:
             actions = actions.model_copy(update={"voice": None, "video_note": None, "image": None, "image_place": None})
@@ -485,7 +493,11 @@ class Openers:
         scenes = [text for text in (actions.image, actions.video_note.scene if actions.video_note else None) if text]
         questions = {**({"substance": SUBSTANCE} if said else {}),
                      **({"about": ABOUT} if turned_down and (said or scenes) else {})}
-        if jev is None or not questions:
+        if jev is None:
+            if turned_down and any(map(declined_matcher(turned_down), said + scenes)):
+                return f"Opener dropped: {TURNED_DOWN}"
+            return None
+        if not questions:
             return None
         failed = f"Opener dropped: {UNCHECKED}" if "about" in questions else None
         earlier = [row for row in window if row.role in ("user", "assistant") and not row.prompt_hidden]

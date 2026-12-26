@@ -455,7 +455,7 @@ async def test_a_goal_check_in_opener_sends_no_media_when_proactive_is_off(make_
     assert await app.goals.due_checkin(now()) is not None
     await openers.maybe(now())
     await drain_dispatch(app.dispatch)
-    note = studio_note(app)
+    note = app.script.requests[0]["messages"][1]["content"]
     assert "<goal_checkin>" in note and "can send:" not in note and "This is a good moment" not in note
     assert messages(app) == ["send"]
 
@@ -481,8 +481,9 @@ async def test_a_goal_check_in_opener_is_not_nudged(make_app, studio_server):  #
     assert await app.goals.due_checkin(now()) is not None
     await openers.maybe(now())
     await drain_dispatch(app.dispatch)
-    assert "<goal_checkin>" in studio_note(app)
-    assert "This is a good moment" not in studio_note(app)
+    note = app.script.requests[0]["messages"][1]["content"]
+    assert "<goal_checkin>" in note
+    assert "This is a good moment" not in note
 
 
 # --- the eval row -----------------------------------------------------------------------------------------------

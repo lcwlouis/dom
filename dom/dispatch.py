@@ -4235,7 +4235,8 @@ class Dispatcher:
         self, chat_id: int, scope: Scope, newest: StoredMessage | None, live: IncomingMessage | None,
         window: list[StoredMessage], until: datetime, away_count: int, final_bot_turn: bool, habits: Habits,
         *, extra_note: str = "", attempt: TurnAttempt | None = None, skill: str | None = None,
-        tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None, opener: bool = False,
+        tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None,
+        opener: Literal["chat", "goal"] | None = None,
         allow_media: bool = True, second_look: bool = False, may_speak_here: Callable[[], bool] | None = None,
         tap_tools: Callable[[list[Tool]], list[Tool]] | None = None,
     ) -> Actions:
@@ -4243,8 +4244,8 @@ class Dispatcher:
         raises NoFinalAnswer, with no owner event and no stand-in line, since the quick answer already went out.
         `tool_free` offers no tool at all, so nothing can run while the model holds the note's private facts. It is
         also text only: no media, sticker, GIF or place-photo note, no media-promise check, and no prose rescue (which
-        is a Jev call the owner's turn caps do not gate). `opener` is Dom texting first with nothing to follow up (not a
-        goal check-in): a good moment for media when `studio.proactive` is on (dom.studio.moments). `allow_media=False`
+        is a Jev call the owner's turn caps do not gate). `opener` is Dom texting first. A chat opener
+        can offer media when `studio.proactive` is on (dom.studio.moments). A goal check-in only asks about the goal. `allow_media=False`
         withholds studio media for this turn (for example, any opener while `studio.proactive` is off). `may_speak_here`,
         read at each tool call, says whether a tool may put something in the chat itself (`Tool.speaks_here`): an
         opener in a group or a friend's DM only while its level is still Allow (K2), not when it waits for the owner's
@@ -4265,6 +4266,13 @@ class Dispatcher:
             offered_tools = await enabled_tools(app, scope)
             recent_builds = await self._recent_builds(chat_id) if read_builds else []
         tools = [] if tool_free else offered_tools
+        if opener is not None:
+            # Nothing in yesterday's chat is permission to execute a request now. Non-owner chats retain the
+            # existing approved-page button under may_speak_here. A scheduled check-in needs no tools.
+            opening_tools = {"search", "web_search"}
+            if scope != "owner_dm":
+                opening_tools.add("share_plugin_page")
+            tools = [tool for tool in tools if tool.name in opening_tools] if opener == "chat" else []
         if tap_tools is not None:
             tools = tap_tools(tools)
         if not scheduled_job:
@@ -4469,7 +4477,7 @@ class Dispatcher:
         if not final_bot_turn and not tool_free:
             media = await media_offer(
                 app, chat_id, scope, newest, window, answered, preset, self.now, self.presence.tz, self.media_nudges,
-                self._spawn, opener=opener, allow_media=allow_media,
+                self._spawn, opener=opener == "chat", allow_media=allow_media,
                 busy=task is not None or skill is not None or bool(pending_files) or bool(
                     attempt is not None and attempt.late_note),
                 private_offered=self._ephemeral_recipient(scope, newest) is not None,

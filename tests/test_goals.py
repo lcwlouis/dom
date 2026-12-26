@@ -468,7 +468,8 @@ async def test_goal_checkin_respects_rhythm_and_opener_daily_limit(make_app):
     await openers.maybe(now())
     assert not app.bot.of("send", OWNER)
     assert (await app.goals.get(weekly["id"]))["last_checkin_at"] is None
-    assert "Stretch every morning" in turn_requests(app)[-1]["messages"][1]["content"]
+    assert "Stretch every morning" in app.script.requests[-1]["messages"][1]["content"]
+    assert not app.script.requests[-1].get("tools")  # checking in cannot edit the goal or schedule work
 
     # Wait spacing (3h) and try again -> sends check-in and records last_checkin_at
     now.advance(hours=3)

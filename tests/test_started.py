@@ -152,6 +152,32 @@ async def test_with_jev_down_an_opener_waits_only_where_a_topic_was_turned_down(
     assert f"Opener dropped: {UNCHECKED}" in (await opener_steps_of(app))[0]
 
 
+@pytest.mark.parametrize(("reply", "sends"), [
+    ("how was the flat?", False), ("any news about those flats?", False), ("how was the gig?", True),
+])
+async def test_without_jev_a_declined_subject_stays_out_of_openers_but_other_subjects_survive(make_app, reply, sends):
+    app = make_app(contents=(FLAT, json.dumps({"bubbles": [{"text": reply}]})))
+    app.dispatch.jev = None
+    openers, now = await first_opener(app)
+    await tap(app, "started:not_this:1")
+    before = len(app.bot.of("send", OWNER))
+    await next_opener(app, openers, now)
+    messages = turn_requests(app)[-1]["messages"]
+    assert "<topic>hey did the flat by the river call back?</topic>" in messages[1]["content"]
+    assert "flat by the river" not in json.dumps(messages[2:])
+    assert (len(app.bot.of("send", OWNER)) > before) is sends
+    assert await app.started.against(OWNER, [reply], await app.started.turned_down(OWNER), None) == (
+        None if sends else TURNED_DOWN)
+
+
+async def test_a_spontaneous_owner_opener_cannot_act_on_old_requests(make_app):
+    app = make_app(contents=(GIG,))
+    await first_opener(app)
+    tools = {tool["function"]["name"] for tool in turn_requests(app)[-1].get("tools") or ()}
+    assert tools <= {"search", "web_search"}
+    assert "search" in tools
+
+
 async def test_a_direct_question_about_it_is_still_answered(make_app):
     """Not this only concerns what Dom starts: a reply's turn never hears of it."""
     from test_usage import deliver

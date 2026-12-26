@@ -98,7 +98,7 @@ async def test_the_group_note_says_how_much_dom_has_been_talking(setup_dispatch,
 async def test_dom_texting_first_in_a_group_gets_no_group_note(setup_dispatch):
     app, dispatch, clock = await online_with(setup_dispatch, said("anyone seen the rain"), jev=FakeJev())
     await dispatch._compose_turn(
-        GROUP, "group", None, None, [], clock() + timedelta(minutes=10), 0, False, parse_habits(""), opener=True,
+        GROUP, "group", None, None, [], clock() + timedelta(minutes=10), 0, False, parse_habits(""), opener="chat",
     )
     assert NOTE not in turn_text(app)
 
@@ -107,6 +107,7 @@ async def test_dom_texting_first_in_a_group_gets_no_group_note(setup_dispatch):
 def test_both_frames_keep_the_tone_natural(frame):
     assert "A practical answer can stand alone" in frame
     assert "punchline" in frame and "without mimicking" in frame and "humour" in frame
+    assert "first goodbye" in frame and "already said goodbye" in frame and "a group winding down" in frame
 
 
 # --- One contribution, then he yields (dom.restraint) ------------------------------------------------------------------
