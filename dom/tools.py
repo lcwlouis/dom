@@ -1888,9 +1888,9 @@ GUEST_DESKTOP_ACCESS = Tool(
 TELL_OWNER = Tool(
     name="tell_owner",
     description=(
-        "Alert the owner in your own words. Say who wants what, and where (name and this chat). For a relay never "
-        "post it yourself. Include destination, request and that you're checking with him first. Avoid duplicate "
-        "alerts."
+        "Your text goes straight to the owner. Say who wants what, and where (DM or group name, no chat IDs). "
+        "Give the owner the answer directly. If asked to post in another chat, name the destination and "
+        "ask the owner first. For such requests, never post it yourself. Avoid duplicate alerts."
     ),
     schema={"type": "object", "properties": _DELIVERY_FIELDS, "required": ["text", "reason"]},
     scopes={"group", "friend_dm"},

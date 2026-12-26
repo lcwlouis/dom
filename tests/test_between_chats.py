@@ -1610,6 +1610,8 @@ def test_tell_owner_asks_for_who_where_and_what():
 
     words = TELL_OWNER.description
     assert "who wants what, and where" in words and "never post it yourself" in words
+    assert "straight to the owner" in words and "no chat IDs" in words
+    assert "another chat" in words.split("never post it yourself")[0]
 
 
 @pytest.mark.parametrize("delete_history", [True, False])

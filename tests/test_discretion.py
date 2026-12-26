@@ -328,6 +328,7 @@ async def test_only_an_explicit_note_for_the_owner_gets_the_relay_hint(make_app,
     await deliver(app, tg(FRIEND, FRIEND, text))
     context = turn_requests(app)[0]["messages"][-1]["content"]
     assert ("Use tell_owner once" in context) is hint
+    assert ("The owner reads that text directly" in context) is hint
     assert context.count("interview") == text.count("interview")
     assert not await stored(app)  # a prompt hint files nothing by itself
 

@@ -4548,7 +4548,8 @@ class Dispatcher:
                     # Never echo the request or any private words into the hint.
                     note += (
                         "\nThey asked for a note to your owner. Use tell_owner once for just the part they asked "
-                        "to pass on. This is their DM, not a group. Leave out IDs and plans about sending. "
+                        "to pass on. The owner reads that text directly. Address the owner as 'you'. Name the person "
+                        "and say it's from a DM. Omit IDs and forwarding instructions. "
                         "Say it's queued only if the tool confirms it."
                     )
                     if relay.guarded:

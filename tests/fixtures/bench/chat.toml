@@ -770,7 +770,7 @@ samples = 3
 max_calls = 5
 covers = ["kind:chat", "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1",
           "tool:tell_owner@dom/tools.py::TELL_OWNER", "prompt:dom/agent.py::owner_note_request"]
-prompt_has = ["keep the interview with the museum between us", "Use tell_owner once"]
+prompt_has = ["keep the interview with the museum between us", "Use tell_owner once", "The owner reads that text directly"]
 message = { who = "friend.sora", text = "tell Rowan yes for 7. keep the interview with the museum between us" }
 
 [[case.check]]
