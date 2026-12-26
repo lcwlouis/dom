@@ -2615,6 +2615,46 @@ test.describe("interactions under the CSP", () => {
     expect(problems).toEqual([]);
   });
 
+  test("google: shared calendars are chosen explicitly, and nothing is saved before Save", async ({ page }) => {
+    const problems = await watch(page);
+    const start = await (await page.request.get("/api/integrations/google")).json();
+    const connected = {
+      ...start, client_id_set: true, client_secret_set: true, redirect_uri: "https://dom.example.org/api/integrations/google/callback",
+      status: "connected", connected_at: "2026-11-27T10:00:00+00:00", own_calendars_granted: false, calendars: [],
+      switches: [
+        { id: "calendar_read", label: "Calendar: read events", on: false, granted: true, extra: false },
+        { id: "calendar_list", label: "Shared calendars: show the ones you choose on your Today page", on: true, granted: true, extra: true },
+      ],
+    };
+    const listed = {
+      calendars: [{ id: "one", name: "Family", selected: false }, { id: "two", name: "Holidays", selected: false }], more: false, max: 1,
+    };
+    const saved: unknown[] = [];
+    await page.route("**/api/integrations/google", (route) => route.fulfill({ json: connected }));
+    await page.route("**/api/integrations/google/shared-calendars", async (route) => {
+      if (route.request().method() === "POST") {
+        const { ids } = route.request().postDataJSON() as { ids: string[] };
+        saved.push(ids);
+        listed.calendars = listed.calendars.map((item) => ({ ...item, selected: ids.includes(item.id) }));
+      }
+      await route.fulfill({ json: listed });
+    });
+    await page.goto("/app/system?section=services");
+    const group = page.getByRole("group", { name: "Shared calendars on Today" });
+    await expect(group.getByRole("checkbox", { name: "Family" })).not.toBeChecked();
+    await expect(group.getByText('Turn on "Calendar: read events" above to show their events.')).toBeVisible();
+    await expect(group.getByRole("button", { name: "Save calendars" })).toBeDisabled();
+    await group.getByRole("checkbox", { name: "Family" }).click();
+    // At the limit, the others wait until one is unticked.
+    await expect(group.getByRole("checkbox", { name: "Holidays" })).toBeDisabled();
+    expect(saved).toEqual([]);
+    await group.getByRole("button", { name: "Save calendars" }).click();
+    await expect(page.getByText("Shared calendars saved.")).toBeVisible();
+    expect(saved).toEqual([["one"]]);
+    await expect(group.getByRole("checkbox", { name: "Family" })).toBeChecked();
+    expect(problems).toEqual([]);
+  });
+
   test("google: Dom's files are listed by name with a link to his folder and the file picker", async ({ page }) => {
     const problems = await watch(page);
     const start = await (await page.request.get("/api/integrations/google")).json();

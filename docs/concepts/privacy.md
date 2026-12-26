@@ -1046,6 +1046,12 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
 - **Calendar writes use a limited scope.** With `calendar.app.created`, Dom creates calendars and changes events
   only on those; code refuses any other target, your primary calendar included, and Google enforces the same. Making a
   calendar is asked every time. Dom still reads your calendars as before.
+- **Tasks and shared calendars are for your Today page only.** Two switches, off by default and asked for only when you
+  want them (`tasks.readonly`, `calendar.calendarlist.readonly`), show your open tasks and the calendars you tick. Dom asks
+  Google for titles, dates and links, never notes, descriptions, places or guests, keeps an answer in memory for up to a
+  minute and never writes what it read to the database. No tool, turn note or model gets it, and the chosen calendars are not used
+  for booking or reminders. The ids of the chosen calendars, which can be other people's email addresses, are encrypted,
+  tied to the Google account, and left out of Dom's log lines.
 - **A nudge reaches only you.** An event on Dom's calendar can carry a reminder; it is an ordinary reminder in the owner DM
   and is never sent to a group or a friend. Removing a calendar, or moving or deleting an event, cancels it.
 - **Who can reach it.** The `calendar`, `gmail`, `drive` and `contacts` tools are offered only in the owner's DM, only for the switches

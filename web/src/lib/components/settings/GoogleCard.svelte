@@ -9,6 +9,7 @@
   import { getJSON, send, type GoogleCalendar, type GoogleFiles, type GoogleView } from "$lib/api";
   import IconButton from "$lib/components/kit/IconButton.svelte";
   import BookingWindows from "./BookingWindows.svelte";
+  import SharedCalendars from "./SharedCalendars.svelte";
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
   import { Badge } from "$lib/components/ui/badge";
@@ -163,7 +164,8 @@
         <InfoGlyph label="About Google">
           Dom reads your calendar and mail, can save drafts and look up contacts, and works with Drive files, only in your DM. In Drive he
           sees only files he made and files you hand him. Every change to a calendar, doc or sheet and every draft asks you first, and Dom
-          never sends mail. Each switch is off until you turn it on.
+          never sends mail. Google Tasks and shared calendars only show on your Today page: Dom doesn't read them in chats. Each switch is off
+          until you turn it on.
         </InfoGlyph>
         {#if !scope()}<Badge variant="outline" class={look.tone}>{look.label}</Badge>{/if}
       </div>
@@ -247,6 +249,9 @@
             </ul>
           {/if}
         </div>
+      {/if}
+      {#if view.switches.find((item) => item.id === "calendar_list")?.on}
+        <SharedCalendars reading={view.switches.some((item) => item.id === "calendar_read" && item.on)} />
       {/if}
       {#if view.switches.find((item) => item.id === "drive_files")?.granted}
         <div class="grid gap-1.5" aria-labelledby="google-files-title">

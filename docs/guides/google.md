@@ -5,7 +5,8 @@ mail, save mail drafts, work with Google Drive files (Docs and Sheets included) 
 owner-only. You can [start a private lookup from a group](#ask-from-a-group). A friend can use
 [booking](#booking-within-your-windows): times inside windows you set, and nothing else. Every change goes through an
 approval card, and Dom never sends mail: there is no send in the code. Dom never writes to the owner's own calendars, and
-Drive access covers files created by Dom or handed over by the owner.
+Drive access covers files created by Dom or handed over by the owner. Your open Google Tasks and the shared calendars
+you choose can also show on your [Today page](#tasks-and-shared-calendars-on-today), read only.
 
 ## Ask from a group
 
@@ -36,6 +37,8 @@ first to change it. Finish with **Connect Google** in Settings → Services → 
 
 ## What Dom can do
 
+Two more switches only feed your dashboard, not Dom: see [Tasks and shared calendars](#tasks-and-shared-calendars-on-today).
+
 | Switch (Settings → Services → Google) | Scope | Dom can |
 | --- | --- | --- |
 | Calendar: read events | `calendar.events` | List upcoming events and free/busy in the owner DM. A compact "today and tomorrow" block also rides in the owner DM's turn note, fetched in the background and cached for about 15 minutes. |
@@ -46,7 +49,7 @@ first to change it. Finish with **Connect Google** in Settings → Services → 
 | Contacts | `contacts.readonly` | Look up a name and get the email address and phone number, read only. See [Contacts](#contacts). |
 
 Each switch starts **off**. A switch whose scope Google did not grant (you can untick a permission on Google's consent
-screen, and the Files and Contacts scopes are asked for only when you want them, below) cannot be turned on. Off means the tool is not offered and the handler refuses it in code too.
+screen, and the Files, Contacts, Tasks and shared calendars scopes are asked for only when you want them, below) cannot be turned on. Off means the tool is not offered and the handler refuses it in code too.
 
 `gmail.compose` technically also lets a token send mail; Google has no drafts-only scope. Dom's code exposes no send,
 and the tool has no such action.
@@ -104,12 +107,40 @@ and writing happens only on calendars Dom made.
 
 ## Asking for a newer permission only when it is wanted
 
-A plain **Connect Google** asks Google for the calendar and Gmail permissions only. The Files and Contacts permissions are
-asked for when you want them: a switch whose permission was never granted shows a **Reconnect to allow** button, which
+A plain **Connect Google** asks Google for the calendar and Gmail permissions only. The Files, Contacts, Tasks and shared
+calendars permissions are asked for when you want them: a switch whose permission was never granted shows a **Reconnect to allow** button, which
 sends you through Google's consent screen once more asking for just that permission on top of what you already granted
 (`include_granted_scopes`). The switch unlocks when Google grants it. Until then Dom is not offered the tool, and if the
 model asks anyway the handler answers that Google has not granted it and to press Reconnect. Disconnecting and connecting
 again starts from the base permissions.
+
+## Tasks and shared calendars on Today
+
+Two read-only switches under Settings → Services → Google show more on your Today page. Both start off, neither is asked
+for by a plain **Connect Google**, and an existing connection keeps working without them. Press **Reconnect to allow** on
+the one you want, then turn it on.
+
+| Switch | Scope | What shows |
+| --- | --- | --- |
+| Google Tasks | `tasks.readonly` | Your open tasks with their due date, overdue ones included. Google keeps a date for a task and no time, so no time is shown. Tasks assigned to you from Docs or Chat are included. |
+| Shared calendars | `calendar.calendarlist.readonly` | What is left of today and tomorrow on the calendars you tick. The events themselves are read under `calendar.events`, so **Calendar: read events** must be on too. |
+
+- **You choose the calendars.** With the switch on, the Google card lists the other calendars on your list whose events
+  you can see (not your primary calendar, Dom's own, or ones shared as free/busy only). Nothing is read until you tick
+  some and press **Save calendars**; at most ten can be chosen. The choice is encrypted, belongs to the Google account
+  that was connected, and another account starts with both switches off.
+- **Dashboard only.** Dom gets no tool for either, and nothing from them reaches a chat, the turn note, a model or the
+  database. The chosen calendars are not used for reminders, the agenda, free/busy or booking.
+- **What is read.** Titles, dates and a link to open the item: never task notes, event descriptions, places or guests. A
+  private event on someone else's calendar shows as "Busy". Each source shows at most 15 rows. One read asks at most ten
+  task lists (200 open tasks each) or ten calendars (50 events each), and the card says when something was left out. An
+  answer is kept in memory for up to a minute.
+- **Read only.** Dom sends Google no write for either.
+
+This uses [`tasklists.list`](https://developers.google.com/workspace/tasks/reference/rest/v1/tasklists/list),
+[`tasks.list`](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks/list),
+[`calendarList.list`](https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/list) and
+[`events.list`](https://developers.google.com/workspace/calendar/api/v3/reference/events/list).
 
 ## Drive, Docs and Sheets
 
@@ -292,7 +323,8 @@ know **when you are willing to meet**, and Dom offers only times inside that.
 ## Create the OAuth client (once)
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the **Google Calendar
-   API** and the **Gmail API** (and, for Files and Contacts, the APIs listed under [Set up the picker](#set-up-the-picker-once)).
+   API** and the **Gmail API** (and, for Tasks, the **Google Tasks API**; for Files and Contacts, the APIs listed under
+   [Set up the picker](#set-up-the-picker-once)).
 2. Configure the OAuth consent screen. A personal Google account can keep the app **unverified in production** for
    owner-only use (the consent screen then says the app is unverified; continue past it). Do not leave it in
    *Testing*: Google expires a Testing app's refresh token after seven days.
@@ -303,6 +335,8 @@ know **when you are willing to meet**, and Dom offers only times inside that.
    - `https://www.googleapis.com/auth/gmail.compose`
    - `https://www.googleapis.com/auth/drive.file` (Files; non-sensitive)
    - `https://www.googleapis.com/auth/contacts.readonly` (Contacts)
+   - `https://www.googleapis.com/auth/tasks.readonly` (Google Tasks)
+   - `https://www.googleapis.com/auth/calendar.calendarlist.readonly` (Shared calendars)
 
    Do not add `documents`, `spreadsheets` or `drive`: Dom never requests them.
 4. Create an OAuth client of type **Web application** with exactly this authorized redirect URI:

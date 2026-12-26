@@ -7,6 +7,8 @@ after ten minutes. The callback exchanges the code on the server and keeps the t
 
 What Dom may do with the connection is limited three ways, each checked in code at the moment of use: the scope Google
 granted, the owner's switch for it (Calendar read, Calendar write, Gmail read, Gmail drafts, Files, Contacts) and the owner's DM.
+Google Tasks and the shared calendars list (0.21) are two more switches, each with a read-only scope that is asked for only
+when wanted. They feed the owner's Today page (`dom/today_google.py`) and nothing else: no tool, turn note or model sees them.
 Dom never sends mail: no send exists here. He never writes to the owner's own calendars either: with the narrow
 `calendar.app.created` scope he makes calendars of his own and writes only there. The ids of the calendars he made (and
 which of their events carry a nudge) are kept in the encrypted `SecretStore` too, and code checks every write against them.
@@ -66,8 +68,10 @@ SCOPE_GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
 # Only the files Dom made and the files the owner opened with him through Google Picker: never the rest of the Drive.
 SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
 SCOPE_CONTACTS = "https://www.googleapis.com/auth/contacts.readonly"
+SCOPE_TASKS_READ = "https://www.googleapis.com/auth/tasks.readonly"
+SCOPE_CALENDAR_LIST = "https://www.googleapis.com/auth/calendar.calendarlist.readonly"  # names only: events use SCOPE_CALENDAR
 BASE_SCOPES = (SCOPE_CALENDAR, SCOPE_APP_CALENDAR, SCOPE_GMAIL_READ, SCOPE_GMAIL_COMPOSE, SCOPE_OPENID)
-SCOPES = (*BASE_SCOPES, SCOPE_DRIVE_FILE, SCOPE_CONTACTS)  # everything Dom recognises; a connect asks only for BASE_SCOPES and what is named
+SCOPES = (*BASE_SCOPES, SCOPE_DRIVE_FILE, SCOPE_CONTACTS, SCOPE_TASKS_READ, SCOPE_CALENDAR_LIST)  # everything Dom recognises; a connect asks only for BASE_SCOPES and what is named
 
 # The owner's switches, in the order the dashboard shows them, and the scope each needs.
 SWITCHES: dict[str, tuple[str, str]] = {
@@ -77,7 +81,12 @@ SWITCHES: dict[str, tuple[str, str]] = {
     "gmail_drafts": (SCOPE_GMAIL_COMPOSE, "Gmail: save drafts (each needs your approval; Dom never sends)"),
     "drive_files": (SCOPE_DRIVE_FILE, "Files in Google Drive: read the files he made and the ones you hand him, make docs and sheets in his own folder (each write needs your approval)"),
     "contacts_read": (SCOPE_CONTACTS, "Contacts: look up a name for an email address or phone number"),
+    "tasks_read": (SCOPE_TASKS_READ, "Google Tasks: show your open tasks on your Today page (read only)"),
+    "calendar_list": (SCOPE_CALENDAR_LIST, "Shared calendars: show the ones you choose on your Today page (read only, needs Calendar: read events)"),
 }
+# Switches that only feed the dashboard. Nothing model-facing may name them or their scopes (no tool, turn note or owner
+# event), and they never carry over to another Google account.
+DASHBOARD_SWITCHES = ("tasks_read", "calendar_list")
 
 CLIENT_ID_ENV, CLIENT_SECRET_ENV = "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"
 PICKER_KEY_ENV, PROJECT_NUMBER_ENV = "GOOGLE_PICKER_API_KEY", "GOOGLE_PROJECT_NUMBER"  # Google Picker, in the owner's browser only
@@ -98,6 +107,7 @@ SWITCH_ACTIONS: dict[str, tuple[str, ...]] = {
 ALL_GOOGLE_ACTIONS = tuple(action for actions in SWITCH_ACTIONS.values() for action in actions)
 _deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("dom_google_deadline", default=None)
 NAMESPACE, TOKEN_KEY, CALENDARS_KEY = "google", "oauth", "calendars"
+SHARED_KEY = "shared_calendars"  # the calendars the owner chose for the Today page, and for which account
 UNKNOWN_ACCOUNT = "unknown"  # a connection made before the account's id was kept
 MAX_CALENDARS = 5  # the calendars Dom may keep at once
 STATE_KEY = "google:state"
@@ -112,6 +122,12 @@ GRANT_LOG_SECONDS = 3600.0
 GRANT_LOG_PATHS = 64
 RECONNECT_LEAD = "Google needs you to reconnect"
 _ERROR_CODE = re.compile(r"[a-z_]{1,40}")
+_CALENDAR_SEGMENT = re.compile(r"(/calendars/)[^/]+")
+
+
+def _log_path(url: str) -> str:
+    """A request's path for a log line. A calendar id can be another person's email address, so it is left out."""
+    return _CALENDAR_SEGMENT.sub(r"\1*", urlsplit(url).path)
 
 
 class GoogleError(Exception):
@@ -206,6 +222,8 @@ class GoogleIntegration:
         self._agenda_refresh: asyncio.Task[None] | None = None
         self.home_calendar: tuple[tuple[Ticket, date], float, dict] | None = None
         self.home_calendar_reads: dict[tuple[Ticket, date], asyncio.Task[dict]] = {}
+        self.today_cache: dict[str, tuple[object, float, Any]] = {}  # dom/today_google.py: memory only
+        self.today_locks: dict[str, asyncio.Lock] = {}
 
     @property
     def http(self) -> httpx.AsyncClient:
@@ -283,7 +301,8 @@ class GoogleIntegration:
         self.agenda = None
         if not on:  # whatever was waiting for a tap under this switch must not run now
             await self._cancel(SWITCH_ACTIONS.get(switch, ()))
-        await self.app.store.record_owner_event(f"Google switch '{switch}' turned {'on' if on else 'off'}")
+        if switch not in DASHBOARD_SWITCHES:
+            await self.app.store.record_owner_event(f"Google switch '{switch}' turned {'on' if on else 'off'}")
         return await self.view()
 
     async def _cancel(self, actions: Iterable[str], *, tag: str | None = None) -> None:
@@ -438,6 +457,28 @@ class GoogleIntegration:
             await self.app.dispatch.reminders.cancel(reminder_id)
         await self.app.store.record_owner_event("Removed one of Dom's Google calendars")
 
+    # ---- the shared calendars the owner chose for the Today page -----------------------------------------------------
+
+    async def _choice_owner(self) -> str | None:
+        """What a choice of calendars belongs to: the Google account, or this one connection when Google did not say which."""
+        account = await self._account()
+        return f"{account}:{await self.connection_id()}" if account == UNKNOWN_ACCOUNT else account
+
+    async def shared_calendars(self) -> list[str]:
+        """The ids of the shared calendars chosen for the connected account; another account's choice never applies."""
+        owner = await self._choice_owner()
+        raw = await self.app.secrets.get(NAMESPACE, SHARED_KEY)
+        if owner is None or not isinstance(raw, dict) or raw.get("account") != owner:
+            return []
+        return [item for item in raw.get("calendars") or [] if isinstance(item, str)]
+
+    async def choose_shared_calendars(self, calendar_ids: list[str], ticket: Ticket) -> None:
+        """Keep the owner's choice, encrypted, unless the switch or the connection moved since `ticket` was made."""
+        async with self._apply:  # no connect or disconnect can land between the check and the write
+            if self.stale(ticket) or ticket.connection is None or await self.connection_id() != ticket.connection:
+                raise GoogleError(STALE)
+            await self.app.secrets.put(NAMESPACE, SHARED_KEY, {"account": await self._choice_owner(), "calendars": calendar_ids})
+
     # ---- connect ------------------------------------------------------------------------------------------------
 
     def begin(self, also: Iterable[str] = ()) -> tuple[str, str]:
@@ -507,9 +548,14 @@ class GoogleIntegration:
                 "refresh_token": refresh, "access_token": access, "expires_at": self.wall() + _lifetime(data),
                 "connection": secrets.token_hex(8), "account": account,
             })
+            same_account = (await self._record())["last"] == account != UNKNOWN_ACCOUNT
             set_aside = await self._switch_account(account)
             state_now = await self.state()
-            switches = {name: state_now["switches"][name] and SWITCHES[name][0] in scopes for name in SWITCHES}
+            switches = {
+                name: state_now["switches"][name] and SWITCHES[name][0] in scopes
+                and (same_account or name not in DASHBOARD_SWITCHES)
+                for name in SWITCHES
+            }
             await self._save(
                 status="connected", scopes=scopes, notified=False, last_error="", switches=switches,
                 connected_at=datetime.now(timezone.utc).isoformat(),
@@ -522,7 +568,9 @@ class GoogleIntegration:
             await self.app.store.record_owner_event(
                 f"A different Google account connected: Dom's calendars from the earlier one are set aside and {len(set_aside)} nudge(s) cancelled"
             )
-        await self.app.store.record_owner_event("Connected Google (" + ", ".join(sorted(s.rsplit("/", 1)[-1] for s in scopes)) + ")")
+        hidden = {SWITCHES[name][0] for name in DASHBOARD_SWITCHES}
+        named = ", ".join(sorted(s.rsplit("/", 1)[-1] for s in scopes if s not in hidden))
+        await self.app.store.record_owner_event(f"Connected Google ({named})")
 
     async def _switch_account(self, account: str) -> list[int]:
         """Called under `_apply` as an account connects: remember it as the last one, and when it is not the one before,
@@ -774,7 +822,7 @@ class GoogleIntegration:
             except TimeoutError:  # the deadline ran out, in a refresh still going on or while Google had the request
                 raise (GoogleUncertain(UNCERTAIN) if sent and not idempotent else GoogleSlow(SLOW)) from None
             except httpx.HTTPError as exc:
-                log.warning("Google %s %s failed (%s)", method, urlsplit(url).path, type(exc).__name__)
+                log.warning("Google %s %s failed (%s)", method, _log_path(url), type(exc).__name__)
                 reached = not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
                 if not idempotent and reached:
                     raise GoogleUncertain(UNCERTAIN) from None
@@ -796,7 +844,7 @@ class GoogleIntegration:
             if status == 401 and authorized:  # still refused with a token just made: it is the grant, not the token
                 self._grant_refusal(url)
             if status == 429 or status >= 500:
-                log.warning("Google %s %s answered %s", method, urlsplit(url).path, status)
+                log.warning("Google %s %s answered %s", method, _log_path(url), status)
                 if status >= 500 and not idempotent:
                     raise GoogleUncertain(UNCERTAIN)  # Google may have done it before failing
                 if attempt == MAX_TRIES - 1:
@@ -815,7 +863,7 @@ class GoogleIntegration:
             if len(self._grant_refused) >= GRANT_LOG_PATHS:
                 self._grant_refused.pop(next(iter(self._grant_refused)))
             self._grant_refused[path] = now
-            log.info("Google %s answered 401 even with a fresh token", path)
+            log.info("Google %s answered 401 even with a fresh token", _log_path(url))
         raise GoogleError("Google refused the request even with a fresh token.")
 
     async def _bounded(
@@ -828,7 +876,7 @@ class GoogleIntegration:
             async for piece in streamed.aiter_bytes():
                 size += len(piece)
                 if size > max_bytes:
-                    log.warning("Google %s %s answered more than %s bytes", method, urlsplit(url).path, max_bytes)
+                    log.warning("Google %s %s answered more than %s bytes", method, _log_path(url), max_bytes)
                     raise GoogleError(f"Google's answer is too big for Dom to read ({max_bytes // 1000} KB at most): ask for less.")
                 pieces.append(piece)
             kept = [(k, v) for k, v in streamed.headers.multi_items() if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
@@ -870,7 +918,7 @@ class GoogleIntegration:
 
     @staticmethod
     def _refuse(method: str, url: str, response: httpx.Response) -> None:
-        log.warning("Google %s %s answered %s", method, urlsplit(url).path, response.status_code)
+        log.warning("Google %s %s answered %s", method, _log_path(url), response.status_code)
         if response.status_code == 403:
             raise GoogleError("Google refused: this permission was not granted. Reconnect Google and tick it.")
         if response.status_code == 404 or (response.status_code == 410 and method == "GET" and "/events/" in url):

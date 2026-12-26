@@ -1492,7 +1492,7 @@ export type ServiceTestResult = { ok: boolean; detail: string; latency_ms: numbe
 /** GET /api/integrations/google and its writes (dom/web/api_google.py). The client id and secret are only ever set or
  * not set; the tokens never leave Dom. */
 export type GoogleSwitch = {
-  id: "calendar_read" | "calendar_write" | "gmail_read" | "gmail_drafts" | "drive_files" | "contacts_read";
+  id: "calendar_read" | "calendar_write" | "gmail_read" | "gmail_drafts" | "drive_files" | "contacts_read" | "tasks_read" | "calendar_list";
   label: string;
   on: boolean;
   granted: boolean;
@@ -1514,6 +1514,9 @@ export type GoogleView = {
   picker_ready: boolean;
   picker_path: string;
 };
+/** GET and POST /api/integrations/google/shared-calendars: the calendars that can show on the Today page. `id` is an opaque
+ * key, not Google's id; `max` is the most that can be chosen. POST takes { ids } and answers the same. */
+export type GoogleSharedCalendars = { calendars: { id: string; name: string; selected: boolean }[]; more: boolean; max: number };
 /** GET /api/integrations/google/files: Dom's folder and the files he may see, names only. */
 export type GoogleFiles = { folder: { name: string; url: string } | null; files: { name: string; kind: string }[]; more: boolean };
 /** GET and POST /api/integrations/google/booking (dom/web/api_google.py, dom/booking.py): when the owner is willing to meet friends. */
