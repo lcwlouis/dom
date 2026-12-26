@@ -317,7 +317,11 @@ test.describe("held message entry points, deep links, refuse, and G1/G2", () => 
     };
     await page.route("**/api/home", async route => {
       const data = await (await route.fetch()).json();
-      await route.fulfill({ json: { ...data, waiting: { ...data.waiting, ...waiting } } });
+      // Today links through day.handoffs. As in the real response, both summaries name the same item.
+      const handoffs = waiting.items.map(item => ({
+        id: "proposal:" + item.target.publicId, title: item.label, href: "/app/waiting?proposal=" + item.target.publicId,
+      }));
+      await route.fulfill({ json: { ...data, day: { ...data.day, handoffs }, waiting: { ...data.waiting, ...waiting } } });
     });
     await chatWaiting(page, waiting);
 

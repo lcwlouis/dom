@@ -15,7 +15,7 @@ function sample(key: SourceKey, overrides: Partial<FeedItem> = {}): FeedItem {
 }
 
 const day: PersonalDay = {
-  zone, weather: "28°C · Light rain", attention: [],
+  zone, weather: "Weather in Singapore now: 28°C, light rain. Today 26-31°C, 60% chance of rain.", attention: [],
   handoffs: [
     { id: "q1", title: "Review a message to the crew", href: "/app/waiting?proposal=p01" },
     { id: "q2", title: "Choose the train seats", href: "/app/work?task=t02" },
@@ -43,18 +43,30 @@ const content: Record<SourceKey, FeedItem[]> = {
   proxmox: [sample("proxmox", { title: "All systems online", detail: "3 of 3 nodes" })],
 };
 
-async function setup(page: Page, look = "new", enabled = Object.keys(labels) as SourceKey[]) {
+async function setup(page: Page, look = "new", enabled = Object.keys(labels) as SourceKey[], { laterOnly = false, freeze = false } = {}) {
   const problems = await watch(page);
   await page.addInitScript(value => localStorage.setItem("dom-look", value), look);
-  await page.clock.setFixedTime(new Date(now));
+  if (freeze) {
+    // LocalClock counts elapsed seconds with performance.now(). Freeze both clocks for the screenshot.
+    await page.clock.install({ time: new Date(Date.parse(now) - 60_000) });
+    await page.clock.pauseAt(new Date(now));
+  } else {
+    await page.clock.setFixedTime(new Date(now));
+  }
   const response = await page.request.get("/api/home", { headers: { "Sec-Fetch-Site": "same-origin" } });
   expect(response.ok()).toBeTruthy();
   const data = await response.json();
   await response.dispose();
+  await page.route("**/api/shell", async route => {
+    const original = await route.fetch();
+    const shell = await original.json();
+    await route.fulfill({ response: original, json: { ...shell, waiting: 2, queue: { ...shell.queue, count: 2, decisions: 2 } } });
+  });
   await page.route("**/api/home", route => route.fulfill({ json: {
     ...data, now: { ...data.now, iso: now, clock: "09:15", greeting: "Good morning", date: "Saturday, 16 January" },
-    today: { ...data.today, overdue: 0 }, waiting: { ...data.waiting, count: 2, decisions: 2, automatic_sends: 0 },
-    day, surfacing: [...data.surfacing.filter((p: {id: string}) => p.id !== "coming"), { id: "coming", rows: [] }],
+    today: { ...data.today, overdue: 0, next_reminder: laterOnly ? { when: "Next Wednesday", text: "Return the library books" }
+      : { when: "Today 10:00", text: "Dentist reminder" } }, waiting: { ...data.waiting, count: 2, decisions: 2, automatic_sends: 0 },
+    day: laterOnly ? { ...day, items: [] } : day, surfacing: [...data.surfacing.filter((p: {id: string}) => p.id !== "coming"), { id: "coming", rows: [] }],
   } }));
   await page.route("**/api/home/calendar*", route => route.fulfill({ json: { status: "ok", reason: "", events: [visit], timezone: zone } }));
   const sources: DaySource[] = (Object.keys(labels) as SourceKey[]).map(key => ({
@@ -89,7 +101,7 @@ for (const [name, width, height, theme] of [["phone", 390, 844, "light"], ["desk
   test("personal day · " + name, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-    const { reads, problems } = await setup(page);
+    const { reads, problems } = await setup(page, "new", undefined, { freeze: true });
     await page.goto("/app/today");
     const overview = page.getByRole("region", { name: "Your day" });
     await expect(overview.getByText("Dinner at the marina")).toBeVisible();
@@ -103,8 +115,9 @@ for (const [name, width, height, theme] of [["phone", 390, 844, "light"], ["desk
     expect(reads.sort()).toEqual(Object.keys(labels).sort());
     await page.evaluate(() => document.fonts.ready);
     if (name !== "compact") await expect(page).toHaveScreenshot("personal-day-" + name + ".png", {
-      mask: [page.locator("[data-clock]")], animations: "disabled",
+      animations: "disabled",
     });
+    await page.clock.resume(); // axe and the interactions below depend on browser timers.
     const check = async () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       const audit = await new AxeBuilder({ page }).include('[aria-label="Your day"]').withTags(["wcag2a","wcag2aa","wcag21aa"]).analyze();
@@ -132,6 +145,15 @@ test("Classic also uses the owner day, with no duplicate Coming up pane", async 
   await expect(page.getByRole("tab", { name: "Coming up" })).toHaveCount(0);
   await expect(page.locator("#waiting-title")).toHaveCount(1);
 });
+
+for (const look of ["classic", "new"]) {
+  test("a later reminder survives a clear two-day agenda in " + look, async ({ page }) => {
+    await setup(page, look, [], { laterOnly: true });
+    await page.goto("/app/today");
+    await expect(page.getByText("Return the library books", { exact: false })).toBeVisible();
+    await expect(page.getByText("Next Wednesday", { exact: true })).toHaveCount(1);
+  });
+}
 
 test("only enabled feeds load and a second tab cannot silently re-enable one", async ({ page }) => {
   const { sources, reads, writes } = await setup(page, "new", []);

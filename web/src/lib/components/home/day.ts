@@ -8,6 +8,11 @@ export type DayRow = {
 
 const labels = { reminder: "Reminder", target: "Goal due", checkin: "Goal check-in", sending: "Automatic send" };
 
+/** The agenda covers reminders through tomorrow. Keep the first later reminder visible on a quiet day. */
+export function showNextReminder(day: PersonalDay | undefined, hasNext: boolean, inComingUp: boolean) {
+  return day ? hasNext && !day.items.some(row => row.kind === "reminder") : !inComingUp;
+}
+
 /** A wall date in the owner's zone. Advance this date on a UTC calendar rather than adding 24 hours to an instant. */
 export function dayClock(zone: string, now: number) {
   const date = new Intl.DateTimeFormat("sv-SE", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });

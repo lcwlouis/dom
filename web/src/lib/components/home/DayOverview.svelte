@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import ArrowUpRight from "@lucide/svelte/icons/arrow-up-right";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import CloudSun from "@lucide/svelte/icons/cloud-sun";
   import Inbox from "@lucide/svelte/icons/inbox";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import SlidersHorizontal from "@lucide/svelte/icons/sliders-horizontal";
@@ -30,6 +31,8 @@
   const issues = $derived(enabled.filter(s => connections.feeds[s.key] && connections.feeds[s.key]?.status !== "ok"));
   const optional = $derived(calendar?.status === "off" || calendar?.status === "disconnected");
   const attention = $derived(day.attention.filter(a => a.href !== "/app/memory"));
+  const location = $derived(day.zone.split("/").at(-1)?.replaceAll("_", " "));
+  const date = $derived(new Intl.DateTimeFormat("en-GB", { timeZone: day.zone, weekday: "short", day: "numeric", month: "short" }).format(now));
   const remaining = $derived(items.slice(4).filter(item => item.overdue).length);
 
   function select(next: boolean) {
@@ -39,18 +42,17 @@
 </script>
 
 <section class="day mb-4 overflow-hidden rounded-2xl border bg-surface" aria-label="Your day">
-  <header class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b px-4 py-2 sm:px-6">
+  <header class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b px-4 py-2 sm:gap-x-4 sm:px-6">
     <div class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 text-sm">
       <span class="font-mono font-medium tabular-nums text-signal-strong">{schedule.clock.time(now)}</span>
-      <span class="text-muted-foreground">{day.zone.replaceAll("_", " ")}</span>
-      {#if day.weather}<span class="hidden sm:inline text-muted-foreground" aria-hidden="true">·</span>
-        <span class="basis-full sm:basis-auto">{day.weather}</span>{/if}
+      <span class="wrap-anywhere text-muted-foreground" title={day.zone}>{location}</span>
+      <span class="basis-full text-muted-foreground sm:hidden">{date}</span>
     </div>
     <div class="flex items-center gap-1">
       <button class="action gap-2 px-2 text-sm" aria-expanded={showSettings}
         onclick={() => showSettings = !showSettings}>
-        <SlidersHorizontal class="size-4" aria-hidden="true" />Connections
-        {#if enabled.length}<span class="font-mono text-xs">{enabled.length}</span>{/if}
+        <SlidersHorizontal class="size-4 min-[371px]:max-sm:hidden" aria-hidden="true" /><span class="max-[370px]:sr-only">Connections</span>
+        {#if enabled.length}<span class="count">{enabled.length}<span class="sr-only"> enabled</span></span>{/if}
       </button>
       <button class="action" aria-label="Refresh calendar and connections" disabled={!!connections.saving}
         onclick={() => { retry(); void connections.load(true); }}>
@@ -80,9 +82,18 @@
       {#if day.handoffs.length}
         <ul class="divide-y">
           {#each day.handoffs.slice(0, allDecisions ? undefined : 2) as item (item.id)}
+            {@const task = item.id.startsWith("task:")}
+            {@const summary = waiting.items.find(row => row.target.type === "proposal" && item.id === "proposal:" + row.target.publicId)}
             <li>
-              <a href={item.href} class="handoff flex items-center justify-between gap-2 py-2 text-sm font-medium">
-                {item.title}<ChevronRight class="size-4 shrink-0 text-signal" aria-hidden="true" />
+              <a href={item.href} class="handoff flex items-center justify-between gap-2 py-2 text-sm font-medium"
+                aria-label={task ? "Active task · Waiting for you · " + item.title : "Open: " + item.title}>
+                <span class="min-w-0">
+                  <span class="block">{item.title}</span>
+                  {#if summary?.detail && summary.detail !== item.title}
+                    <span class="line-clamp-2 font-normal text-muted-foreground">{summary.detail}</span>
+                  {/if}
+                </span>
+                <ChevronRight class="size-4 shrink-0 text-signal" aria-hidden="true" />
               </a>
             </li>
           {/each}
@@ -104,6 +115,12 @@
         <a class="late flex items-center justify-between gap-2 text-sm font-medium" href="/app/work/reminders">
           {overdue} overdue {overdue === 1 ? "reminder" : "reminders"}<ChevronRight class="size-4" aria-hidden="true" />
         </a>
+      {/if}
+      {#if day.weather}
+        <p class="weather flex items-start gap-2 border-t pt-3 text-sm text-muted-foreground">
+          <CloudSun class="mt-0.5 size-4 shrink-0 text-signal" aria-hidden="true" />
+          <span>{day.weather}</span>
+        </p>
       {/if}
     </section>
     <section class="schedule min-w-0 px-4 py-3 sm:px-6" aria-labelledby="schedule-title">
@@ -186,7 +203,8 @@
   .action, .handoff { min-height: 2.75rem; min-width: 2.75rem; }
   .action { display: inline-flex; align-items: center; justify-content: center; border-radius: .8rem; font-weight: 550; color: var(--signal-strong); }
   .action:hover, .handoff:hover, .track a:hover, .action[aria-expanded=true] { background: var(--tint); }
-  .decisions { background: color-mix(in srgb, var(--tint) 34%, var(--surface)); border-bottom: 1px solid var(--line); }
+  .decisions { display: flex; flex-direction: column; background: color-mix(in srgb, var(--tint) 34%, var(--surface)); border-bottom: 1px solid var(--line); }
+  .weather { margin-block: .25rem; text-wrap: pretty; }
   .count { border-radius: 2rem; padding: .08rem .48rem; font: 500 .8rem var(--font-mono); background: var(--tint); color: var(--signal-strong); }
   .notice { font-size: .875rem; background: var(--coral-tint); color: var(--coral); padding: .6rem 1rem; }
   .late { color: var(--coral); }
@@ -214,5 +232,6 @@
     .sections { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
     .decisions { grid-column: 2; grid-row: 1; border: none; border-left: 1px solid var(--line); }
     .schedule { grid-column: 1; grid-row: 1; }
+    .weather { margin-top: auto; padding-bottom: .7rem; }
   }
 </style>

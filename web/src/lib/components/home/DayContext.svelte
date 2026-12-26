@@ -1,5 +1,7 @@
 <script lang="ts">
   import ArrowUpRight from "@lucide/svelte/icons/arrow-up-right";
+  import { icons } from "./source-icons";
+  import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import type { FeedItem, SourceKey } from "$lib/api";
   import type { Connections } from "./connections.svelte";
@@ -11,21 +13,28 @@
 </script>
 
 {#if groups.length}
-  <section class="context border-t px-4 sm:px-6" aria-label="More from your connections">
+  <section class="context grid gap-x-6 px-4 sm:px-6 md:grid-cols-2" aria-label="More from your connections">
     {#each groups as source (source.key)}
       {@const rows = context[source.key] ?? []}
       {@const first = rows.find(row => row.state === "attention") ?? rows[0]}
       {@const devices = source.key === "home_assistant" || source.key === "proxmox"}
-      <details class="border-b last:border-0">
-        <summary class="flex min-h-14 cursor-pointer list-none items-center gap-3 py-2 text-sm">
-          <span class="source shrink-0 font-semibold">{source.label}</span>
-          <span class="min-w-0 flex-1 truncate" class:problem={first.state === "attention"}>
-            {first.title}{#if devices} · {first.detail}{/if}
+      {@const Icon = icons[source.key]}
+      <details class="min-w-0 border-t">
+        <summary class="flex min-h-14 cursor-pointer list-none items-center gap-3 py-3 text-sm">
+          <Icon class="size-4 shrink-0 text-signal" aria-hidden="true" />
+          <span class="min-w-0 flex-1">
+            <span class="flex items-center gap-2 font-semibold">
+              {source.label}
+              {#if rows.length > 1}<span class="font-mono text-xs font-normal text-muted-foreground">{rows.length}</span>{/if}
+            </span>
+            <span class="flex items-center gap-1 text-muted-foreground" class:problem={first.state === "attention"}>
+              {#if first.state === "attention"}<CircleAlert class="size-3.5 shrink-0" aria-hidden="true" /><span class="sr-only">Needs attention</span>{/if}
+              <span class="truncate">{first.title}{#if devices} · {first.detail}{/if}</span>
+            </span>
           </span>
-          <span class="font-mono text-xs text-muted-foreground">{rows.length}</span>
           <ChevronDown class="size-4 shrink-0 text-signal" aria-hidden="true" />
         </summary>
-        <ul class="mb-2 grid gap-x-8 md:grid-cols-2">
+        <ul class="mb-2">
           {#each rows as item (item.id)}
             {#snippet reading()}
               <span class="block min-w-0 flex-1">
@@ -56,11 +65,8 @@
 {/if}
 
 <style>
-  .source { width: 8.5rem; }
   .problem { color: var(--coral); }
   details[open] summary :global(svg) { transform: rotate(180deg); }
   summary::-webkit-details-marker { display: none; }
-  @media (width < 30rem) {
-    .source { width: 6rem; }
-  }
+  details:only-child { grid-column: 1 / -1; }
 </style>

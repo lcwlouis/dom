@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { CalendarData, DayFeed, FeedItem, PersonalDay } from "../src/lib/api";
-import { dayClock, rowsForDay } from "../src/lib/components/home/day.ts";
+import { dayClock, rowsForDay, showNextReminder } from "../src/lib/components/home/day.ts";
 
 const now = Date.parse("2027-01-15T16:15:00Z"); // already the 16th for the owner
 const day: PersonalDay = {
@@ -21,6 +21,15 @@ const shared: FeedItem = {
   detail: "Invitations", occurrence_key: "work",
 };
 const feed = (...items: FeedItem[]): DayFeed => ({ detail: "", items, status: "ok" });
+
+it("keeps a later reminder visible without duplicating the agenda or the legacy Coming up list", () => {
+  const quiet = { ...day, items: [] };
+  assert.equal(showNextReminder(quiet, true, false), true);
+  assert.equal(showNextReminder(quiet, false, false), false);
+  assert.equal(showNextReminder(day, true, false), false);
+  assert.equal(showNextReminder(undefined, true, true), false);
+  assert.equal(showNextReminder(undefined, true, false), true);
+});
 
 it("uses owner dates across a skipped and a repeated hour", () => {
   const spring = dayClock("Europe/London", Date.parse("2027-03-28T22:55:00Z"));

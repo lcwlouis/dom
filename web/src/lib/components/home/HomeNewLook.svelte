@@ -16,6 +16,7 @@
   import HourlyBars from "$lib/components/HourlyBars.svelte";
   import LocalClock from "$lib/components/LocalClock.svelte";
   import ForYou from "$lib/components/home/ForYou.svelte";
+  import { showNextReminder } from "$lib/components/home/day";
   import Goals from "$lib/components/home/Goals.svelte";
   import PresencePanel from "$lib/components/home/PresencePanel.svelte";
   import { money } from "$lib/components/home/presence";
@@ -286,7 +287,7 @@
             </div>
           </dl>
           <HourlyBars counts={home.today.hourly} label="Usual activity by hour" />
-          {#if !home.day && !reminderSurfaced && overdue === 0}
+          {#if showNextReminder(home.day, !!home.today.next_reminder, reminderSurfaced) && overdue === 0}
           <div class="mt-4 flex items-center gap-3 border-t pt-3 text-sm">
             <Bell class="size-4 shrink-0 text-signal" aria-hidden="true" />
             <span class="min-w-0 flex-1 truncate">

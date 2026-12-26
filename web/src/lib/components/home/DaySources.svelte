@@ -1,16 +1,9 @@
 <script lang="ts">
   import type { SourceKey } from "$lib/api";
   import type { Connections } from "./connections.svelte";
-  import CalendarDays from "@lucide/svelte/icons/calendar-days";
-  import GitPullRequest from "@lucide/svelte/icons/git-pull-request";
-  import House from "@lucide/svelte/icons/house";
-  import ListChecks from "@lucide/svelte/icons/list-checks";
-  import Plane from "@lucide/svelte/icons/plane";
-  import Server from "@lucide/svelte/icons/server";
+  import { icons } from "./source-icons";
 
   let { connections }: { connections: Connections } = $props();
-  const icons = { travel: Plane, tasks: ListChecks, calendars: CalendarDays, github: GitPullRequest,
-    home_assistant: House, proxmox: Server };
   const help: Record<SourceKey, string> = {
     travel: "Read recent travel emails for check-in and departure times. Open Gmail to confirm the details.",
     tasks: "Open tasks from your Google task lists, including overdue and undated tasks.",
