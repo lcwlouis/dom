@@ -358,15 +358,15 @@ async def test_owner_note_is_an_ordinary_silent_bubble_with_no_card_and_shared_l
             text="Could use your help with this.", reason="The group asked a question",
         )
 
-    assert await note(FRIEND) == "Sent to the owner."
+    assert (await note(FRIEND)).startswith("Queued for the owner")
     assert (await note(FRIEND)).startswith("error:")
     before = len(await app.store.cross_chat_items())
     clock.advance(minutes=10)
-    assert await note(FRIEND) == "Sent to the owner."
+    assert (await note(FRIEND)).startswith("Queued for the owner")
     assert len(await app.store.cross_chat_items()) == before + 1
     await app.store.add_owner_delivery("alert", GROUP, "Ping", "", clock(), sender=FRIEND, msg_id=1)
     for n in range(1, 4):
-        assert await note(GROUP - n) == "Sent to the owner."
+        assert (await note(GROUP - n)).startswith("Queued for the owner")
     assert (await note(GROUP - 4)).startswith("error:")
     assert len(await app.store.cross_chat_items()) == 6
     await process_ready(app)
@@ -602,7 +602,7 @@ async def test_tell_owner_allows_private_dm_even_when_owner_is_talking_in_group(
         {"function": {"name": "tell_owner", "arguments": json.dumps({"text": "private aside for you", "reason": "x"})}},
         offered, ctx,
     )
-    assert result == "Sent to the owner."
+    assert result.startswith("Queued for the owner")
     assert len(await app.store.cross_chat_items()) == 1
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from dom.turn_ledger import Receipt
@@ -31,6 +32,17 @@ def feedback(entry: Receipt) -> str:
     if entry.facts.get("timing_report"):
         return "report measured timings, keep median distinct from mean, no client or network diagnosis"
     if entry.outcome == "pending":
+        if entry.tool == "message_chat" and "question" in entry.facts:
+            state = ("question needs the owner's approval on the card" if entry.facts.get("held")
+                     else "question queued for delivery after the undo window")
+            return (f"{state}. Nobody has been asked yet. Report only that status. After delivery, the owner gets "
+                    "the friend's choice or a notice after the deadline if no answer is confirmed. "
+                    "Never promise a reply time")
+        if entry.tool == "message_chat" and entry.facts.get("held"):
+            return ("message drafted, pending the owner's approval. Report that it needs their OK. "
+                    "Both card delivery and recipient delivery are unconfirmed. Do not repeat")
+        if entry.tool == "start_desktop_task" and "plugin_name" in entry.facts and not entry.facts.get("held_task"):
+            return "build already queued, report that now, do not check its page or draft it again"
         return "pending, do not repeat or claim completion"
     if entry.facts.get("hits") == 0:
         return "no matches, change the query or report none"
@@ -39,20 +51,34 @@ def feedback(entry: Receipt) -> str:
     return "result, use it if sufficient"
 
 
+def _build_name(key: tuple[str, str]) -> str | None:
+    if key[0] != "draft_plugin":
+        return None
+    try:
+        args = json.loads(key[1])
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(args, dict) and isinstance(args.get("name"), str):
+        return args["name"]
+    return None
+
+
 @dataclass
 class RepetitionGuard:
     """One composition only. Never replay data or manufacture a second receipt."""
 
     reads: set[tuple[str, str]] = field(default_factory=set)
     requests: set[tuple[str, str]] = field(default_factory=set)
+    builds: set[str] = field(default_factory=set)  # one outstanding build or start card per plugin
     last_failure: tuple[str, str] | None = None
+    invalid: set[tuple[str, str]] = field(default_factory=set)  # reminder calls refused before any write
 
     def skip(self, key: tuple[str, str]) -> str | None:
-        if key in self.requests:
+        if key in self.requests or (self.builds and _build_name(key) in self.builds):
             return SKIPPED_PENDING
         if key in self.reads:
             return SKIPPED_READ
-        if key == self.last_failure:
+        if key == self.last_failure or key in self.invalid:
             return SKIPPED_FAILURE
         return None
 
@@ -61,6 +87,10 @@ class RepetitionGuard:
         if not lookup:
             self.reads.clear()
         self.last_failure = None
+        if entry.mutation and entry.outcome == "done":
+            self.invalid.clear()  # what was refused may stand now (a cancel freed a slot)
+        if entry.facts.get("invalid"):
+            self.invalid.add(key)
         if entry.facts.get("uncertain"):
             self.requests.add(key)
         elif entry.outcome == "refused":
@@ -76,3 +106,5 @@ class RepetitionGuard:
             "message_chat", "tell_owner", "start_desktop_task", "propose_job",
         }):
             self.requests.add(key)
+            if name := _build_name(key):
+                self.builds.add(name)

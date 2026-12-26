@@ -396,6 +396,140 @@ def test_support_fallback_is_only_for_direct_owner_requests(text, expected):
         assert intent.required_lookup(own, {"search", "web_search"}) is None
 
 
+@pytest.mark.parametrize("text, cue", [
+    ("Message Flat 4B: parcel pickup is at 11am.", "message_chat"),
+    ("Could you text Juniper: the rota is ready", "message_chat"),
+    ("Message in Flat 4B: parcel pickup is at 11am.", ""),
+    ("Message from Juniper: the rota is ready", ""),
+    ("Message Flat 4B: actually wait", ""),
+    ("Message Flat 4B: never mind", ""),
+    ("Message Flat 4B and Juniper: parcel pickup at 11am", ""),
+    ("Message Flat 4B: pickup at 11am. Set a reminder too.", ""),
+    ("Please plan our entire move with me", "task_mode"),
+    ("Can you plan the whole trip with me this afternoon?", "task_mode"),
+    ("Make a shared mileage tracker with rows for driver and distance", "page_capabilities"),
+    ("Build an expense tracker for the choir group, each row has an amount", "page_capabilities"),
+    ("Make a shared expenses spreadsheet", ""),
+    ("Create a shared mileage tracker as an Excel file", ""),
+    ("Make me a tracker for my expenses", ""),
+    ("Do we already have a tracker for the choir group?", ""),
+    ("I don't want you to make a group tracker", ""),
+    ("Make a group tracker without a page", ""),
+])
+def test_an_owner_work_hint_depends_on_a_direct_request_and_available_tools(text, cue):
+    tools = {"task_mode", "page_capabilities", "draft_plugin", "message_chat"}
+    owner = [UnreadText(text, True)]
+    hint = intent.work_note(owner, tools, active=False)
+    assert bool(hint) == bool(cue) and cue in hint
+    assert not intent.work_note([UnreadText(text, False)], tools, active=False)
+    assert not intent.work_note(owner + [UnreadText("actually wait", True)], tools, active=False)
+    assert not intent.work_note(owner, set(), active=False)
+    if cue == "message_chat":
+        assert not intent.work_note([UnreadText(text, True, reply_to=2)], tools, active=False)
+        assert not intent.work_note([UnreadText(text, True, media_kind="photo")], tools, active=False)
+        assert text not in hint
+    if cue == "task_mode":
+        assert not intent.work_note(owner, tools, active=True)
+    if cue == "page_capabilities":
+        assert not intent.work_note(owner, {"draft_plugin"}, active=False)
+
+
+@pytest.mark.parametrize("words, single", [
+    ("Could you build a shared ledger for lunches: each row has a date, a payer and an amount.", True),
+    ("Make a mileage tracker for the choir group with odometer readings and a total", True),
+    ("Make a group expense tracker as well as a packing list.", False),
+    ("Make a group expense tracker alongside a trip summary.", False),
+    ("Create a shared ledger as well as a seating plan.", False),
+    ("Build a shared ledger together with a map.", False),
+    ("Make a shared ledger along with a dashboard.", False),
+    ("Make a dashboard alongside a shared ledger with date and item.", False),
+    ("Build a shared ledger for our next class trip.", True),
+    ("Build one shared expense tracker and one mileage tracker.", False),
+    ("Make a shared logbook and a dashboard for the class.", False),
+    ("Build a shared ledger then make a separate timer.", False),
+    ("Make a tracker for each group", False),
+    ("Make a shared expense tracker for our trip group. Write me a one-page trip summary.", False),
+    ("Create a tracker for the group and use your desktop to find flights to Osaka", False),
+    ("Build a shared expense tracker and a packing list for the group", False),
+    ("Build a shared expense tracker and a mileage log for the group", False),
+    ("Make a shared expense tracker for the group: payer, amount, and look up flights to Osaka", False),
+    ("Make a shared expense tracker for the group with payer and amount and a packing checklist", False),
+    ("Create a shared ledger with date, member and total and a guide to using it", False),
+    ("Make a shared ledger with payer, item and amount in dollars and a total", True),
+    ("Make a shared ledger with date, member, cost and a dashboard", False),
+    ("Build a tracker for the group with item, amount and a chart", False),
+    ("Make a tracker for my hikes", False),
+    ("Create a shared ledger as a spreadsheet", False),
+])
+def test_only_a_single_shared_tracker_closes_the_build_tools(words, single):
+    assert intent.single_shared_tracker(words) is single
+
+
+@pytest.mark.parametrize(("words", "minutes"), [
+    ("Tell the group I'm running 10 minutes late", "10"),
+    ("Please let Juniper know that I'll be 22 mins behind.", "22"),
+    ("Message Flat 4B: I’m 6 min late!", "6"),
+    ("Tell the team I'm 10 min late because of the bus.", None),
+    ("Tell the team I'm 10 min late and they can go ahead.", None),
+    ("Tell them not to say I'm 10 minutes late.", None),
+    ("Tell me if I'm 10 min late.", None),
+    ("She said to tell the group I'm 10 min late", None),
+])
+def test_only_a_plain_delay_has_one_duration_to_relay(words, minutes):
+    assert intent.delay_minutes(words) == minutes
+
+
+@pytest.mark.parametrize("earlier, limited", [
+    ("My train is delayed.", True),
+    ("Also ask Lee if they need a ride", False),
+    ("Tell my sister too", False),
+    ("Start without me", False),
+    ("I need an answer by noon", False),
+    ("Don't send it yet", False),
+    ("Wait", False),
+])
+def test_a_delay_after_a_separate_instruction_keeps_the_ordinary_message_tool(earlier, limited):
+    assert intent.single_chat_request((earlier, "Tell the team I'm 15 min late.")) is limited
+    assert not intent.single_chat_request((earlier, "Tell the team about our meeting."))
+
+
+@pytest.mark.parametrize("words, single", [
+    ("Tell the group I'm running 10 minutes late", True),
+    ("Please text Juniper: I'm on my way.", True),
+    ("Let the club know we're here.", True),
+    ("Ask Sora if she can arrive by 3pm today.", True),
+    ("Send a note to the team about tomorrow.", True),
+    ("Tell Sora and Juniper I'm on my way", False),
+    ("Tell @Sora @Milo the time", False),
+    ("Message both groups separately.", False),
+    ("Tell Sora twice", False),
+    ("Ask Milo on Saturday. Tell him the time too.", False),
+    ("Tell Sora: I'm late. Remind me to call her at 4", False),
+    ("Text Juniper plus the hikers", False),
+    ("Send two notes to the team", False),
+    ("Tell me when to message the club", False),
+    ("She said to tell Sora the time", False),
+])
+def test_only_a_standalone_message_retires_the_chat_tool(words, single):
+    assert intent.single_chat_message(words) is single
+
+
+@pytest.mark.parametrize("words, single", [
+    ("Plan the entire weekend with me", True),
+    ("Could you plan the whole trip with me this afternoon: route, food and costs?", True),
+    ("Plan the whole break with me and book the tickets", False),
+    ("Plan the whole trip with me: itinerary, then invite the group", False),
+    ("Plan the whole trip with me. Remind me to pack.", False),
+    ("Plan the whole trip with me: create an itinerary and a packing list", False),
+    ("Plan the whole trip with me: check my calendar", False),
+    ("Plan the whole trip with me: read my cruise emails and look up transfers", False),
+    ("Plan the entire holiday with me: check the files from the hotel", False),
+    ("I wonder if you can plan the entire weekend with me", False),
+])
+def test_only_planning_by_itself_limits_the_turn(words, single):
+    assert intent.single_plan(words) is single
+
+
 def test_unsure_or_truncated_support_cannot_invent_planning_work():
     fallback = intent.TurnIntent((), 0, "regex")
     assert intent.merge({"support": _choice("planning", confidence=.7)}, fallback).support is None

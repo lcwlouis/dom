@@ -265,6 +265,8 @@ async def test_a_photo_goes_to_the_model_itself_and_is_described_only_once_he_ha
     assert len(describer.calls) == 1  # after the reply: the photo is no longer attached, so it is described for later
     stored = (await app.store.get_recent_chat_window(GROUP))[0]
     assert json.loads(stored.media_json)["description"] == "A fox & a crescent moon."
+    app.dispatch.now.advance(minutes=11)  # past the yield after his last line
+    await online(app)
     await deliver(app, tg(msg_id=2, text="what was that photo?"))
     later = turn_requests(app)[1]["messages"][1]["content"]
     assert isinstance(later, str) and "A fox &amp; a crescent moon." in later  # a later turn knows what it showed
@@ -894,10 +896,14 @@ async def test_aged_media_refused_by_the_budget_is_described_once_it_resets(make
     await deliver(app, photo_message(caption="look"))
     assert not describer.calls  # the burst used the budget up: nothing described, nothing lost
     refused[0] = False  # the window reset
+    dispatch.now.advance(minutes=11)  # past the yield after his last line
+    await online(app)
     await deliver(app, tg(msg_id=2, text="and now?"))
     assert len(describer.calls) == 1
     stored = (await app.store.get_recent_chat_window(GROUP))[0]
     assert json.loads(stored.media_json)["description"] == "A fox & a crescent moon."
+    dispatch.now.advance(minutes=11)
+    await online(app)
     await deliver(app, tg(msg_id=3, text="again"))
     assert len(describer.calls) == 1  # described, so not offered a third time
 

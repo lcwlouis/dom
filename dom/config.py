@@ -123,6 +123,28 @@ def routing_preferences(policy: DataPolicy) -> dict:
     return {}
 
 
+class TuningPin(BaseModel):
+    """Reply hints measured for one model (dom.tuning, `dom bench tailor`)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    catalogue: int = Field(description="Version of the hint catalogue the hints were measured with.")
+    hints: tuple[Annotated[str, Field(pattern=r"^[a-z][a-z-]{0,39}$")], ...] = Field(
+        min_length=1, max_length=2, description="One or two hint IDs from the catalogue.",
+    )
+    route: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", description="Digest of the address, model and reasoning effort.")
+    identity: str = Field(
+        pattern=r"^sha256:[0-9a-f]{64}$", description="Digest of what the server's model list said it was serving.",
+    )
+
+    @field_validator("hints")
+    @classmethod
+    def _distinct(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("Name each hint once.")
+        return value
+
+
 class ProviderEndpoint(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -154,6 +176,12 @@ class ProviderEndpoint(BaseModel):
         None, description="Send `draft_plugin.page` as JSON text on streamed local chat requests so buffering parsers "
         "(such as vLLM's Qwen parser) stream it incrementally. Unset infers from Qwen model metadata; set `true` to "
         "opt in for an opaque local alias such as `default`, or `false` to opt out. Ignored on hosted and non-chat routes.",
+    )
+    tuning: TuningPin | None = Field(
+        None, description="Measured reply hints for this model, on models.chat and its fallbacks only, as printed by "
+        "`dom bench tailor`; add it by hand. They apply only to normal replies, and only while the address, the model "
+        "and what a server on your own network says it serves are unchanged. Otherwise, and on hosted endpoints, the "
+        "request is the same as without it.",
     )
 
     @model_validator(mode="after")
@@ -464,7 +492,8 @@ class DispatchConfig(BaseModel):
         description=(
             "Answer now, think more, follow up: when Jev judges that a careful second look would add real value, Dom "
             "answers quickly at light effort, then thinks it over at deep effort and sends a follow-up only if it "
-            "corrects, completes or adds to his answer. In groups Jev must agree the follow-up adds something. Dropped "
+            "corrects, completes or adds to his answer. In groups only an answer someone asked him for gets one, and "
+            "Jev must agree it adds something. Dropped "
             "when anyone writes first, at a spend cap, and after four in an hour in one chat. Needs Jev; a chat route with "
             "a fixed reasoning effort uses it for both passes."
         ),
@@ -475,6 +504,16 @@ class DispatchConfig(BaseModel):
             "Show he is there before a slow answer is ready: within about two seconds Dom reacts to your message "
             "with the emoji that fits it. Never when the answer will be quick, never twice within 90 seconds, and "
             "not on every slow turn. Only DMs get one (a group's reply is checked for leaks first). Needs Jev."
+        ),
+    )
+    companion: bool = Field(
+        True,
+        description=(
+            "Three small things in conversations Dom is already part of; none sends anything new. In your DM, when you "
+            "are back on something he gave his view on, he is reminded of it and holds it unless you give him a reason. "
+            "A joke you both use is not stopped by the repeat check now and then, until it goes unused for a month or "
+            "someone asks him to drop it. His weekly interest card tells you what he found in his reading instead of "
+            "offering to. The first two need a decisions model (Jev). Off, all three behave as before."
         ),
     )
     sticker_cooldown_seconds: int = Field(
@@ -1136,6 +1175,7 @@ class UpdateConfig(BaseModel):
 KNOWN_SECRETS = (
     "TELEGRAM_BOT_TOKEN", "JEV_API_KEY", "KLIPY_API_KEY", "DOM_MASTER_KEY", "DOM_MASTER_KEY_PREVIOUS",
     "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_PICKER_API_KEY", "GOOGLE_PROJECT_NUMBER",
+    "DOM_TODAY_GITHUB_TOKEN", "DOM_TODAY_HA_TOKEN", "DOM_TODAY_PVE_TOKEN",
 )
 
 
@@ -1591,7 +1631,10 @@ class Config(BaseModel):
     between_chats: BetweenChatsConfig = Field(default_factory=BetweenChatsConfig)
     lifecycle_notices: bool = Field(True, description="Send a short system notice to the owner's DM when Dom shuts down (`restarting`, `updating to vX.Y.Z` or `stopped`), and at start only after an unexpected stop (a crash, a kill, a power cut) or a version change. Code writes it, not the model, and Dom notes it in the DM's history. It never goes to a group.")
     ephemeral_replies: bool = Field(False, description="Allow owner-only ephemeral replies in groups. Telegram sends these only from a bot that is an admin of the group. In other groups the private reply goes to the owner's DM with a note explaining why.")
-    cross_chat_auto_send: bool = Field(True, description="Let a message for another chat go out without an approval card. Two paths qualify, and nothing else does. One: a message Dom drafts for an approved group or friend's DM while answering you in your DM (at your request or at Dom's suggestion) is shown in your DM first as \"Sending to <chat> in N s\" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Either way the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan), or in a reply that read outside content such as web pages, mail or files, gets a card, and groups and friends' DMs can't draft one. The one exception: in a reply that read outside content, a draft may still go out after the undo window when your own message in that turn named that chat and what to send. Off, every message waits for your Approve or Reject.")
+    owner_group_mail: Literal["off", "preview", "requested"] = Field(
+        "requested", description="Your direct request in an approved Telegram group can start a private lookup when Gmail reading is on. With requested, asking explicitly to share one verified time or deadline here uses your usual undo window. Other clear times get a private approval card. With preview, always ask before sharing. Ask for a private answer in the message to skip sharing. Off disables group requests.",
+    )
+    cross_chat_auto_send: bool = Field(True, description="Let a message for another chat go out without an approval card. These paths qualify. One: a message Dom drafts for an approved group or friend's DM while answering you in your DM (at your request or at Dom's suggestion) is shown in your DM first as \"Sending to <chat> in N s\" with a Cancel button, and goes out by itself when the time is up unless you cancel (`cross_chat_undo_seconds`). Two: your own /relay <chat> <text> in your DM sends your typed text, verbatim, to the approved group whose title matches exactly, at once. Three: an explicit request from you for this group to hear one verified time from an email (see owner_group_mail) uses the same undo window. In every case the private-text check and a Jev leak score under 0.5 must pass: a draft that fails the score or has none (Jev down) gets the usual approval card instead, and /relay refuses. A draft Dom starts in your DM outside a reply to you (a noticing follow-up, an opener or a plan), or in a reply that read outside content such as web pages, mail or files, gets a card, and groups and friends' DMs can't draft one. The one exception: in a reply that read outside content, a draft may still go out after the undo window when your own message in that turn named that chat and what to send. Off, every message waits for your Approve or Reject.")
     cross_chat_undo_seconds: int = Field(30, ge=10, le=300, description="How long, in seconds, you can cancel a message Dom drafted before it goes out by itself (see `cross_chat_auto_send`). A pending send that is overdue when Dom restarts becomes an approval card instead.")
     memory_self_edit: bool = Field(False, description="Allow Dom to propose edits to notes in the owner's DM. Each proposal appears on an approval card with a unified diff and a one-line reason; nothing changes until the owner approves.")
     core_memory_cap: int = Field(30, ge=1, description="Most core memories (pinned note lines) across all of Dom's notes, the owner's pins included. Core memories never fade and the memory pass never rewrites them. At the cap Dom must unpin a line previously pinned by Dom before pinning another.")
@@ -1643,6 +1686,8 @@ class Config(BaseModel):
             endpoints = (endpoint, *endpoint.fallbacks)
             if name != "chat" and any(item.reasoning_effort == AUTO_EFFORT for item in endpoints):
                 raise ValueError(AUTO_EFFORT_ERROR)
+            if name != "chat" and any(item.tuning is not None for item in endpoints):
+                raise ValueError(f"models.{name} cannot set tuning; only models.chat can")
             if name != "search":
                 for item in endpoints:
                     if item.provider is not None:

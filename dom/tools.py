@@ -17,7 +17,8 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from pydantic import ValidationError
 
-from dom import contextual, global_search, own_code, projects, turn_log, workspace
+from dom import asked_send, contextual, discretion, global_search, intent, own_code, projects, public_id, questions
+from dom import turn_log, workspace
 from dom.job_selection import JobSelection
 from dom.actions import MOVE_REMINDER_REQUEST
 from dom.turn_ledger import HELD_SUBSCRIPTION_RESULT, HELD_TASK_RESULT, UNSUPPORTED_NAG
@@ -61,6 +62,7 @@ class Taint:
 
     outside: bool = False
     sent_as_asked: set[int] = field(default_factory=set)  # chats a held message went to without a card (dom.asked_send)
+    retry_questions: set[int] = field(default_factory=set)  # a failed question must not turn into an ordinary send
     cancel_card: bool = False  # the owner has this turn's task Cancel buttons (dom.desktop.cancel_intent): one card a turn
 
 
@@ -162,6 +164,7 @@ class TurnCtx:
     # build is answered from its own card and the task it became, never from another build of its project.
     held_cards: list[dict] = field(default_factory=list)
     card_now: Callable[[int], Awaitable[dict]] | None = None
+    relay: discretion.Relay | None = None  # outside the owner's DM: what may be said about passing things to him
     scheduled_job: bool = False  # a tool-free scheduled job: its text reports screened sources (turn_ledger.job_claim)
     unwatched_videos: tuple[str, ...] = ()  # video links this turn is about that Dom hasn't watched in this chat
     taint: Taint = field(default_factory=Taint)
@@ -175,10 +178,12 @@ class TurnCtx:
     google_reads: GoogleReads = field(default_factory=GoogleReads)  # the events and the linked file read this turn
     google_pick: Pick | None = None  # on one call only: the item its change is bound to (dom.google_pick)
     past_days_refused: set[date] = field(default_factory=set)  # days gone a reminder was refused for: ask, never guess
+    reminders_made: set[int] = field(default_factory=set)  # set by this turn: not cancelled again unless the owner asks
     # What the owner's message points at, each with its own tool (`dom.contextual`), found by code when the turn is composed.
     contextual: tuple[contextual.Action, ...] = ()
     date_only: bool = False
     change: contextual.Change | None = None  # set only while a pinned call of one of those runs
+    noticing_tap: bool = False  # the owner accepted a card, with no new chat message to infer the request from
     _request_token: object = field(default_factory=object, repr=False, compare=False)
 
     def request_key(self) -> tuple:
@@ -297,7 +302,7 @@ async def _search(args: dict, ctx: TurnCtx) -> str:
 
         found = await global_search.search_all(
             ctx.store, ctx.home, query, mode=mode, knowledge=ctx.app.knowledge if ctx.app else None,
-            whole_notes=True, layered=ctx.app is not None and await service.ready(ctx.app),
+            whole_notes=True, layered=ctx.app is not None and await service.ready(ctx.app), discreet=True,
         )
         if any(h.kind == "task" or (h.kind == "chat" and not h.full) for hits in found.values() for h in hits):
             ctx.mark_untrusted()  # other people's messages, and desktop results from web pages, come back unfenced
@@ -402,12 +407,52 @@ _REPEAT_REQUEST = {
 _REPEAT_REFUSAL = re.compile(
     r"\b(?:no repeat|once only|just once|one[- ]off|do(?:n't| not) repeat|stop repeating|not (?:daily|weekly|every))\b", re.I,
 )
+# The owner's own words calling something off, which alone lets a turn cancel the reminder it just set.
+_CALLS_OFF = re.compile(r"\b(?:cancel|delete|remove|scrap|drop|never\s?mind|forget\s+(?:it|that))\b", re.I)
+JUST_SET_REMINDER = (
+    "error: you set this reminder just now and it is saved, so it was not cancelled. Report it from its receipt; to "
+    "change it use update with its id. Cancel it only when the owner asks."
+)
 _ENGLISH_REMINDER = re.compile(r"\b(?:remind|reminders?|ping|nudge|me\s+at)\b", re.I)
 _QUOTED_CADENCE = {
     "daily": re.compile(r"\b(?:cada (?:mañana|noche)|chaque (?:jour|matin|soir)|tous les jours|jeden Tag|täglich)\b", re.I),
     "weekly": re.compile(r"\b(?:chaque semaine|toutes les semaines|jede Woche|wöchentlich)\b", re.I),
     "weekdays": re.compile(r"\b(?:du lundi au vendredi|werktags)\b", re.I),
 }
+
+
+# Only a standalone "remind me to ... at <time>". Leave bursts, recurring reminders, moves and links alone.
+_SINGLE_CREATE = re.compile(
+    r"(?:(?:please|can you|could you|pls) )*remind me to (?P<what>[\w '’\-]{1,120}) at "
+    r"(?:\d{1,2}(?::\d\d)?(?: ?[ap]m)?|noon|midnight)[.?!]?", re.I,
+)
+_MORE_THAN_ONE = re.compile(
+    r"\b(?:and|then|or|also|another|both|again|twice|two|each|every|repeat\w*|daily|weekly|weekdays?|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)days|goals?|remind\w*|instead|cancel|change|move|reschedule)\b", re.I,
+)
+
+
+def single_reminder_subject(ctx: TurnCtx) -> str | None:
+    """The owner's own 'what' for a single timed create, including any day before the clock time."""
+    if not ctx.answers_owner_request() or len(ctx.owner_texts or ()) != 1 or ctx.contextual or ctx.date_only:
+        return None
+    words = " ".join(ctx.owner_texts[0].split())
+    match = _SINGLE_CREATE.fullmatch(words)
+    return match["what"] if match and not _MORE_THAN_ONE.search(match["what"]) else None
+
+
+_NOTE_DAY = re.compile(r" (?:today|tomorrow|tonight|on (?:mon|tues|wednes|thurs|fri|satur|sun)day)$", re.I)
+_NEEDS_CONTEXT = re.compile(r"\b(?:it|this|that|these|those|them|him|her|there|then|above|below|same|if|unless|when)\b", re.I)
+
+
+def _reminder_note(subject: str, proposed: str) -> str:
+    """Keep names, numbers and other details in the saved note. Leave references for the model to resolve."""
+    if _NEEDS_CONTEXT.search(subject):
+        return proposed
+    note = _NOTE_DAY.sub("", subject).strip()
+    if len(note.split()) < 2 or note.casefold() == proposed.strip().casefold():
+        return proposed
+    return note
 
 
 async def _remind(args: dict, ctx: TurnCtx) -> str:
@@ -454,6 +499,9 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         row = await ctx.store.get_reminder(ctx.owner_id, reminder_id) if reminder_id is not None else None
         if row is None or (isinstance(ref, str) and ref.startswith("r") and row["public_id"] != ref):
             return "error: reminder not found; use list to find its id"
+        if (action == "cancel" and reminder_id in ctx.reminders_made
+                and not any(_CALLS_OFF.search(text) for text in ctx.owner_texts or ())):
+            return JUST_SET_REMINDER
         if action == "update":
             if "when" in args and _day_not_named(ctx, args["when"]):
                 return PAST_DAY_REMINDER
@@ -478,7 +526,7 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
         return json.dumps(result, ensure_ascii=False)
     if missing := [key for key in ("text", "when") if not (isinstance(args.get(key), str) and args[key].strip())]:
         return MISSING_REMINDER_FIELD.format(fields=" and ".join(missing), verb="is" if len(missing) == 1 else "are")
-    goal_ref = args.get("goal_id")
+    goal_ref = _goal_ref(args.get("goal_id"))
     goal_id = None
     if not _placeholder(goal_ref):
         if ctx.app is None or (goal_id := await ctx.app.store.resolve("g", goal_ref)) is None or await ctx.app.goals.get(goal_id) is None:
@@ -486,6 +534,13 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     text, repeat = args.get("text"), args.get("repeat", "")
     if isinstance(text, str) and await ctx.reminders.holds(text):
         return _instruction_refused(ctx)
+    if not repeat and goal_id is None and (subject := single_reminder_subject(ctx)):
+        note = _reminder_note(subject, text)
+        if note != text and await ctx.reminders.holds(note):
+            return _instruction_refused(ctx)
+        if not await ctx.owner_request_stands():
+            return "error: the original request has changed. This reminder was not saved."
+        text = note
     if _day_not_named(ctx, args.get("when")):
         return PAST_DAY_REMINDER
     try:
@@ -503,6 +558,8 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
             "Use this error to decide what to do and speak in your own words."
         )
     reminder_ref = await ctx.app.store.public_id("r", reminder_id) if ctx.app is not None else str(reminder_id)
+    if created:
+        ctx.reminders_made.add(reminder_id)
     result = {"action": action, "id": reminder_ref, "when": due.isoformat(), "day": day_label(due, clock=True),
               "text": text.strip(), "repeat": repeat}
     if ctx.owner_texts is not None and any(UNSUPPORTED_NAG.search(text) for text in ctx.owner_texts):
@@ -555,8 +612,47 @@ PAST_DAY_REMINDER = (
 )
 MISSING_REMINDER_FIELD = (
     "error: {fields} {verb} missing, so nothing was saved. create needs text (the note sent to the owner) and when "
-    "(the local date and time, ISO-8601 such as 2026-12-10T21:30). Call remind again with both."
+    "(the local date and time, ISO-8601 such as 2026-12-10T21:30). Correct it once: call remind again with action "
+    "create, text and when, taken from the owner's words. If a detail isn't in them, ask the owner instead."
 )
+STILL_MISSING_REMINDER = (
+    "error: this reminder was corrected once and still lacks a field, so nothing was saved and no more tries this "
+    "turn. Ask the owner for what is missing."
+)
+
+
+def missing_reminder_fields(result: str) -> bool:
+    """A create refused before anything was written because text or when was not given."""
+    return result.startswith("error:") and "so nothing was saved. create needs text" in result
+
+
+def one_time_create(arguments: str) -> bool:
+    """Whether a remind call asks for a plain one-time reminder: no repeat and no goal to link."""
+    try:
+        args = json.loads(arguments or "{}")
+    except (ValueError, TypeError, RecursionError):
+        return False
+    return (isinstance(args, dict) and args.get("action", "create") == "create" and not args.get("repeat")
+            and _placeholder(args.get("goal_id")))
+
+
+def reminder_create_schema(schema: dict) -> dict:
+    """Only the fields needed for a single create or its correction."""
+    function = schema["function"]
+    properties = function["parameters"]["properties"]
+    return {**schema, "function": {**function, "parameters": {
+        "type": "object", "additionalProperties": False,
+        "properties": {"action": {"type": "string", "enum": ["create"]},
+                       **{key: properties[key] for key in ("text", "when", "importance")}},
+        "required": ["action", "text", "when"],
+    }}}
+def _goal_ref(value: object) -> object:
+    """Older goal notes displayed # before the id. Accept that marker only on a complete public goal id."""
+    if isinstance(value, str) and value.startswith("#") and public_id.kind_of(value[1:]) == "g":
+        return value[1:]
+    return value
+
+
 # What a model writes into the optional goal_id when it means no goal; anything else must name a real goal.
 _NO_GOAL = frozenset({"", "auto", "none", "null", "0", "n/a", "-"})
 
@@ -788,7 +884,7 @@ async def _goals(args: dict, ctx: TurnCtx) -> str:
             if goal.get("progress_note"):
                 created["progress_note"] = goal["progress_note"]
             return json.dumps(created, ensure_ascii=False)
-        gid = await app.store.resolve("g", args.get("goal_id"))
+        gid = await app.store.resolve("g", _goal_ref(args.get("goal_id")))
         if gid is None:
             return "error: goal_id must be a goal's id, as the goals list shows it"
         if action == "update":
@@ -1634,17 +1730,121 @@ REQUEST_SECRET_TOOL = Tool(
 )
 
 
+def plain_message_schema(schema: dict) -> dict:
+    """An event time or a delay is not a deadline for the recipient to answer."""
+    fn = schema["function"]
+    params = fn["parameters"]
+    properties = {k: v for k, v in params["properties"].items() if k not in {"reply_by", "times"}}
+    return {**schema, "function": {**fn, "parameters": {**params, "properties": properties, "additionalProperties": False}}}
+
+
+def plain_message_for_turn(tool: Tool, ctx: TurnCtx) -> Tool:
+    """Narrow two standalone time updates. Never compose a message or change its approval path."""
+    request = ctx.artifact_request
+    if not ctx.owner_texts or not request or request.reply_to_msg_id or request.media_json:
+        return tool
+    words = ctx.owner_texts[-1]
+    delay = intent.delay_minutes(words)
+    if not delay and not intent.arrival_question(words):
+        return tool
+    key = ctx.request_key()
+    hint = (f"Write only the delay in one clause, e.g. 'Running {delay} min late.' No reasons or instructions."
+            if delay else "The time is for arrival. Ask the question without a reply deadline.")
+
+    async def checked(args: dict, call_ctx: TurnCtx) -> str:
+        if call_ctx.request_key() != key or not call_ctx.answers_owner_request():
+            raise ValueError("The request changed. Check the owner's latest message.")
+        if args.get("reply_by") is not None or args.get("times"):
+            raise ValueError("Not filed. No reply deadline was requested. Omit reply_by and times.")
+        if delay:
+            # Allow the model to name the sender, but do not put their name into a draft or a tool prompt.
+            name = request.sender_name.strip().partition(" ")[0]
+            subject = rf"(?:{re.escape(name)}(?:['’]s| is| will be) )?" if name else ""
+            if not re.fullmatch(
+                subject + rf"(?:running )?(?:about )?{delay} ?min(?:ute)?s? (?:late|behind)[.!]?",
+                str(args.get("text") or "").strip(), re.I,
+            ):
+                raise ValueError(f"Not filed. {hint}")
+        return await tool.handler(args, call_ctx)
+
+    return replace(tool, handler=checked, schema=plain_message_schema(tool.openai_schema())["function"]["parameters"],
+                   description=f"{tool.description} {hint}")
+
+
+def question_schema(schema: dict) -> dict:
+    """Keep the approved names and ordinary sending rules. A new question never answers an earlier ask."""
+    function = schema["function"]
+    properties = function["parameters"]["properties"]
+    return {**schema, "function": {**function, "parameters": {
+        "type": "object", "additionalProperties": False,
+        "properties": {key: properties[key] for key in ("chat", "reply_by", "text", "reason", "times")},
+        "required": ["chat", "reply_by", "text", "reason"],
+    }}}
+
+
+async def question_for_turn(tool: Tool, ctx: TurnCtx) -> Tool:
+    """Require the requested reply cutoff only when an approved friend can answer with buttons."""
+    if ctx.app is None or not ctx.answers_owner_request():
+        return tool
+    dispatch = ctx.app.dispatch
+    tz = dispatch.presence.tz
+    deadline = questions.reply_deadline(ctx.owner_texts or (), tz, dispatch.now())
+    if not deadline:
+        return tool
+    name, closes = deadline
+    try:
+        target, _ = await dispatch.cross_chat.resolve_chat(name)
+    except ValueError:
+        return tool
+    if target <= 0:
+        return tool
+    key = ctx.request_key()
+    local = closes.astimezone(tz).strftime("%Y-%m-%d %H:%M")
+
+    async def checked(args: dict, call_ctx: TurnCtx) -> str:
+        if call_ctx.request_key() != key or not call_ctx.answers_owner_request():
+            raise ValueError("The question changed. Check the owner's latest request.")
+        recipient, _ = await dispatch.cross_chat.resolve_chat(args.get("chat"), partial=True)
+        if recipient != target:
+            raise ValueError("Not filed. Use the friend named in the owner's question.")
+        if not args.get("reply_by") or questions.spec(args["reply_by"], None, tz, dispatch.now())[0] != closes:
+            raise ValueError(f"Not filed. Set reply_by to {local} for the answer. Omit ask.")
+        # Pin the resolved ID. The ordinary handler rechecks approval, the request stamp and all sending rules.
+        return await tool.handler({**args, "chat": str(target)}, call_ctx)
+
+    return replace(tool, handler=checked, schema=question_schema(tool.openai_schema())["function"]["parameters"],
+                   description=tool.description + f" New question. Use reply_by {local} for the answer. Omit ask. "
+                   "Write only the requested question. Leave out remembered details. The buttons and deadline are automatic.")
+
+
 async def _message_chat(args: dict, ctx: TurnCtx) -> str:
     if ctx.app is None or not ctx.is_owner_dm():
         return "Only the owner can publish messages to other chats."
+    chat = args.get("chat")
+    if ctx.owner_texts_unread and ctx.owner_texts:
+        allowed = await asked_send.addressed_chats(ctx.store, ctx.owner_id, ctx.owner_texts)
+        if allowed is not None:
+            target, _ = await ctx.app.dispatch.cross_chat.resolve_chat(chat, partial=True)
+            if target not in allowed:
+                raise ValueError(
+                    "Not filed. The owner's words do not address this chat. Only the chat they named for this text may "
+                    "get it: never move it to another. If that is unclear, or they corrected themselves, ask them to "
+                    "say again what to send and to whom."
+                )
+            if ctx.answers_owner_request() and not await ctx.owner_request_stands():
+                raise ValueError("Not filed. The owner's request changed. Check their latest message.")
+            chat = str(target)  # pinned: the handler resolves the same chat
     return await ctx.app.dispatch.cross_chat.message_chat(
-        ctx.chat_id, args.get("chat"), args.get("text"), args.get("reason"),
+        ctx.chat_id, chat, args.get("text"), args.get("reason"),
         voice=bool(args.get("voice")),
         video_note=bool(args.get("video_note")),
         scene=str(args.get("scene") or ""),
         undo=ctx.reply_turn, held=ctx.tainted,
         owner_texts=ctx.owner_texts if ctx.owner_texts_unread and ctx.sender_id == ctx.owner_id else None,
         sent_as_asked=ctx.taint.sent_as_asked, ask=args.get("ask"),
+        reply_by=args.get("reply_by"), times=args.get("times"), retry_questions=ctx.taint.retry_questions,
+        # A question is bound to the message asking for it, so no other kind of turn can start one.
+        source_request=await ctx.owner_request_stamp() if args.get("reply_by") is not None or args.get("times") else None,
     )
 
 
@@ -1674,7 +1874,7 @@ BETWEEN_CHATS = Tool(
     schema={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["add", "list", "remove", "drop"]},
+            "action": {"type": "string", "enum": ["add", "list", "remove", "drop", "cancel_question"]},
             "effect": {"type": "string", "enum": ["never", "ask", "free"], "description": "add: never, ask him first, or fine (checking back and news take only never)"},
             "about": {"type": "string", "enum": ["pings", "follow_ups", "news", "everything"], "description": "add: what it covers (default pings)"},
             "chat": {"type": "string", "description": "add: the one chat it is about, by title or ID"},
@@ -1703,11 +1903,11 @@ _DELIVERY_FIELDS = {
 MESSAGE_CHAT = Tool(
     name="message_chat",
     description=(
-        "Draft one message, voice or video note for an approved group or friend's DM. Never target this chat. "
-        "Put local media in your reply. Write as yourself, credit the owner only if requested. In owner DM "
-        "privacy-cleared text previews then auto-sends after an undo window unless cancelled. Outside content "
-        "read this turn requires approval unless the owner asked to send to that chat. Check the result. "
-        "Never claim sent until confirmed."
+        "Draft text, voice or video for an approved group or friend, never here. Put local media in your reply. "
+        "Write as yourself. Credit the owner only if asked. No extra instructions or motives. In owner DM "
+        "privacy-cleared text auto-sends after preview and undo window. Outside content read this turn "
+        "requires approval unless the owner asked to send to that chat. Check the result. "
+        "Never claim sent until confirmed. A draft hasn't asked anyone."
     ),
     schema={
         "type": "object",
@@ -1717,7 +1917,9 @@ MESSAGE_CHAT = Tool(
             "voice": {"type": "boolean", "description": "Send as a voice note instead of plain text (uses Studio TTS)"},
             "video_note": {"type": "boolean", "description": "Send as a round video note / telebubble (uses Studio video)"},
             "scene": {"type": "string", "maxLength": 200, "description": "Optional scene description when video_note=true"},
-            "ask": {"type": "integer", "description": "When this passes on the owner's answer to an ask, its number"},
+            "ask": {"type": "integer", "description": "Answer an existing ask by ID. Omit for new questions"},
+            "reply_by": {"type": "string", "description": "Ask one friend by YYYY-MM-DD HH:MM. Yes/No/Maybe taps come back. Omit ask"},
+            "times": {"type": "array", "items": {"type": "string"}, "description": "reply_by: extra times only, like 8 pm"},
         },
         "required": ["chat", "text", "reason"],
     },
@@ -1830,9 +2032,9 @@ GUEST_DESKTOP_ACCESS = Tool(
 TELL_OWNER = Tool(
     name="tell_owner",
     description=(
-        "Alert the owner in your own words. Say who wants what, and where (name and this chat). For a relay never "
-        "post it yourself. Include destination, request and that you're checking with him first. Avoid duplicate "
-        "alerts."
+        "Your text goes straight to the owner. Say who wants what, and where (DM or group name, no chat IDs). "
+        "Give the owner the answer directly. If asked to post in another chat, name the destination and "
+        "ask the owner first. For such requests, never post it yourself. Avoid duplicate alerts."
     ),
     schema={"type": "object", "properties": _DELIVERY_FIELDS, "required": ["text", "reason"]},
     scopes={"group", "friend_dm"},

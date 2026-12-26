@@ -77,6 +77,17 @@ def test_a_whole_repair_answers_for_itself():
     assert (found.label, found.bubbles_from, found.fields_from) == ("repair", 1, 1)
 
 
+def test_a_change_in_audience_requires_both_the_private_draft_and_the_production_step():
+    calls = [chat(answer("all done!", private=True)), chat(answer("not yet"), step_index=1)]
+    steps = ["Completion claim put back", "Private audience retained", "final"]
+    assert attribute(calls, steps, sent("not yet", private=True)).label == "edited"
+    assert attribute(calls, steps, sent("not yet")).label == "unattributed"
+    assert attribute(calls, steps, sent("not yet", private=True, react="👍")).label == "unattributed"
+    assert attribute(calls, steps[::2], sent("not yet", private=True)).label == "unattributed"
+    calls[0] = chat(answer("all done!"))
+    assert attribute(calls, steps, sent("not yet", private=True)).label == "unattributed"
+
+
 def test_folded_bubbles_still_match_the_accepted_call():
     words = [f"bubble {n}" for n in range(6)]
     folded = [*words[:3], "\n\n".join(words[3:])]
@@ -96,6 +107,24 @@ def test_a_claim_cut_with_a_fixed_line_is_edited():
     steps = ["Required tool put back", "Required tool retry gave nothing; the first answer goes out",
              "Unsupported action claim blocked", "final"]
     assert attribute(calls, steps, sent("i haven't set that reminder yet.")).label == "edited"
+
+
+def test_a_question_receipt_needs_the_matching_saved_card_and_cut():
+    calls = [chat(answer("Dinner at seven. I asked Sora."))]
+    line = "that question to Sora is waiting on your ok. once it's delivered, you'll get their choice or a note if no answer is confirmed."
+    steps = ["Unsupported action claim blocked", "final"]
+    outcome = sent(line)
+    assert attribute(calls, steps, outcome).label == "unattributed"
+    card = {"kind": "cross_chat", "source": "message_chat", "body": {"question": {"friend": "Sora"}}}
+    outcome.store = {"proposals": [card]}
+    assert attribute(calls, ["final"], outcome).label == "unattributed"
+    assert attribute(calls, steps, outcome).label == "stand-in"
+    for extra, expected in [("Dinner at seven.", "edited"), ("Already sent.", "unattributed")]:
+        mixed = sent(f"{extra}\n{line}")
+        mixed.store = outcome.store
+        assert attribute(calls, steps, mixed).label == expected
+    card["body"]["question"]["friend"] = "Mei"
+    assert attribute(calls, steps, outcome).label == "unattributed"
 
 
 def test_without_a_cut_step_a_shorter_text_is_unattributed():

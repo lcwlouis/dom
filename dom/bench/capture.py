@@ -77,6 +77,7 @@ class Settings:
     run: Path | None = None  # the run folder the captured files go to
     tier: str = "quick"
     samples: int | None = None  # `full --samples`: replaces every voice case's own count
+    chat_extra: dict | None = None  # more keys for the world's `[models.chat]`, e.g. `tuning` (`dom bench tailor`)
 
 
 @dataclass
@@ -124,7 +125,7 @@ async def run_case(case: Case, sample: int, settings: Settings, *, repeat: int =
         world = await build_world(
             case, settings.cast, http=http, base_url=settings.base_url, model=settings.model,
             key_env=settings.key_env, key=settings.key, efforts=settings.efforts, inputs=settings.inputs,
-            workdir=workdir, template=settings.template, listing=settings.listing,
+            workdir=workdir, template=settings.template, listing=settings.listing, chat_extra=settings.chat_extra,
         )
         try:
             first = len(transport.calls)
@@ -272,21 +273,21 @@ def _check_prompt(case: Case, records: list[CallRecord]) -> None:
         return
     if not records:
         raise BenchBug(f"{case.id}: no request reached the candidate, so prompt_has cannot hold")
-    text = "\n".join(_strings(records[0].body))
+    text = "\n".join(strings(records[0].body))
     for index, marker in enumerate(case.prompt_has):
         if marker not in text:
             raise BenchBug(f"{case.id}: prompt_has marker {index} is not in the first request")
 
 
-def _strings(value: Any) -> Iterator[str]:
+def strings(value: Any) -> Iterator[str]:
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
         for inner in value.values():
-            yield from _strings(inner)
+            yield from strings(inner)
     elif isinstance(value, list):
         for inner in value:
-            yield from _strings(inner)
+            yield from strings(inner)
 
 
 # ---- calls ----------------------------------------------------------------------------------------------------------

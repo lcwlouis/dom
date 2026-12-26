@@ -15,20 +15,23 @@ from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
-from dom import contextual, turn_log
-from dom.tool_feedback import SKIPPED_RESULTS, RepetitionGuard, feedback
+from dom import contextual, discretion, turn_log
+from dom.tool_feedback import SKIPPED_PENDING, SKIPPED_RESULTS, RepetitionGuard, feedback
 from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, NOTHING_LEFT, TEXT_REPLY, Actions, Bubble, RequestedAction
 from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient, observe_route, response_metadata
-from dom.salvage import Salvaged, lookup_reply
+from dom.salvage import Salvaged, closed_text_reply, lookup_reply, plain_text_array
 from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
 from dom import style as tone
-from dom.tools import JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, FileView, Taint, Tool, TurnCtx
+from dom.tools import (
+    JOBS_TOOL, REMIND_REQUEST, REMIND_RESULT, REMIND_SEVERAL, STILL_MISSING_REMINDER, FileView, Taint, Tool, TurnCtx,
+    missing_reminder_fields, one_time_create,
+)
 from dom.turn_ledger import (
-    UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, memory_request, verify,
+    UNSET_REMINDER, Receipt, TurnLedger, backed, draft_issue, later_claim, later_issue, memory_request, verify,
 )
 from dom.turn_tools import TASK_TOOLS, TurnTools
 from dom.usage import ModelCallSkipped
@@ -96,6 +99,7 @@ class TurnRepairState:
 
     put_back_used: bool = False
     media_nudge_withdrawn: bool = False
+    private_reply: bool = False  # a repair can narrow the audience, never widen it
     tools_succeeded: set[str] = field(default_factory=set)  # offered tools that returned a result, not an error
     ledger: TurnLedger = field(default_factory=TurnLedger)
     taint: Taint = field(default_factory=Taint)
@@ -177,9 +181,17 @@ def _answer_object(text: str) -> object:
     final = re.split(r"(?im)^\s*final(?: answer)?\s*:\s*", text)[-1]
     if final.count("```") == 2:
         prefix, block, suffix = final.split("```")
+        fenced = unfence(f"```{block}```")
+        # Some templates echo the same complete answer in a fence. Accept only a single text array,
+        # never two competing drafts, routing metadata or extra actions.
+        if final == text and not suffix.strip() and prefix.strip() == fenced:
+            match = re.fullmatch(r'\{\s*"bubbles"\s*:\s*(\[.*\])\s*}', fenced, flags=re.S)
+            if match and (lines := plain_text_array(match[1])):
+                return {"bubbles": lines}
+            return None
         if "{" in prefix or "{" in suffix:
             return None
-        final = unfence(f"```{block}```")
+        final = fenced
     final = final.removesuffix("</answer>").strip()
     prefix, brace, rest = final.partition("{")
     if not brace or (prefix.strip() and not prefix.endswith("\n") and not prefix.rstrip().endswith((":", "<answer>"))):
@@ -193,6 +205,16 @@ def _answer_object(text: str) -> object:
     if tail.strip() and not re.fullmatch(r"\s*\n\s*elsewhere:[^{}]*", tail, flags=re.I):
         return None
     return None if value == json.loads(TEXT_REPLY) else value
+
+
+def _private_draft(text: str) -> bool:
+    """Keep the audience of a draft, including one that needs a format repair."""
+    text = unfence(text)
+    raw = _answer_object(text)
+    if raw is not None:
+        return Actions.marked_private(raw)
+    # Truncated JSON can still have a complete privacy flag. Never interpret it as permission to deliver.
+    return text.startswith("{") and re.search(r'[{,]\s*"private"\s*:\s*true\b', text) is not None
 
 
 def parse_actions(text: str | None) -> Actions | None:
@@ -410,6 +432,39 @@ def completion_request(sentence: str, *, tools_available: bool, tools: Sequence[
     return correction + f"If you can't do it, say what is still needed. {FINAL_FORMAT}"
 
 
+def later_request(sentence: str, *, tools_available: bool, waiting: str = "") -> str:
+    """What the model is told when a bubble takes on something for later that nothing this turn will do. `waiting`: where
+    a question it asked stands, when the promise was about that answer."""
+    if waiting:
+        return (
+            f'Your reply promises an answer too soon ("{sentence}"). What is true: {waiting} Say that instead, and promise '
+            f"nothing that does not wait on the owner's OK. {FINAL_FORMAT}"
+        )
+    correction = (
+        f'Your reply takes on something for later ("{sentence}"), and nothing will do it: nothing runs after your '
+        "answer. A reminder only sends its note at its time; it can't check, watch, chase or tell anyone else. "
+    )
+    if tools_available:
+        correction += (
+            "If one of your tools really does it and the owner asked or agreed, call it now; don't repeat a call that "
+            "already ran or whose outcome is unsure. "
+        )
+    return correction + (
+        "Otherwise take the promise out, say plainly what you can't do and offer what you can, such as a reminder. "
+        f"{FINAL_FORMAT}"
+    )
+
+
+def owner_note_request(sentence: str, *, tools_available: bool) -> str:
+    """What the model is told when a bubble says something was or will be passed to the owner and nothing backs it."""
+    correction = (
+        f'Your reply says it was or will be passed on ("{sentence}"), but no note to the owner backs that. '
+    )
+    if tools_available:
+        correction += "If they asked you to pass it on, call tell_owner now, then say only that it is queued. "
+    return correction + f"Otherwise reword it, and never say it was sent. {FINAL_FORMAT}"
+
+
 def watched_request(sentence: str, *, tools_available: bool) -> str:
     """What the model is told when a bubble says it watched a video that no result this turn shows it did."""
     correction = (
@@ -622,8 +677,12 @@ async def run_turn(
                 reply = await client.complete(prompt, tools)
         # A rewording would start at the stalled primary again, even after a successful plain-response repair.
         failed_over = failed_over or route.used_fallback or route.stalled
-        if isinstance(content := reply.get("content"), str) and "<" in content:
-            reply = {**reply, "content": _visible_reply(content)}
+        if isinstance(content := reply.get("content"), str):
+            if "<" in content:
+                content = _visible_reply(content)
+                reply = {**reply, "content": content}
+            if ctx.scope == "group" and not repair_state.private_reply and ("private" in content or "\\u" in content):
+                repair_state.private_reply = _private_draft(content)
         return reply
 
     def sticker_faults(actions: Actions) -> tuple[Actions, str | None, list[str]]:
@@ -666,13 +725,9 @@ async def run_turn(
             ]})
         # A stale parallel call may still be narrated as a prepared card. When
         # the build was the only effect, answer from its receipt in that case.
-        if toolset.withdrawn and any(e.tool in toolset.withdrawn and e.outcome == "refused" for e in ledger.entries):
-            queued = ledger.queued_tasks()
-            if (len(queued) == 1 and "plugin_name" in queued[0].facts
-                    and all(e is queued[0] or e.tool == "page_capabilities" or e.tool in toolset.withdrawn
-                            and e.outcome == "refused" for e in ledger.entries)):
-                turn_log.step("Queued build receipt")
-                actions = Actions(bubbles=[Bubble(text=QUEUED_BUILD)])
+        if toolset.withdrawn and ledger.only_build_after_withdrawal(toolset.withdrawn):
+            turn_log.step("Queued build receipt")
+            actions = Actions(bubbles=[Bubble(text=QUEUED_BUILD)])
         if required_reminder and not (ledger.reminder_created() or ledger.job_proposed()):
             turn_log.step("Reminder not set")
             log.info("chat %s: reminder not set", ctx.chat_id)
@@ -689,6 +744,11 @@ async def run_turn(
             actions, ledger, requested, ctx, keep_word and bool(offered or requested),
             required_reminder=required_reminder,
         )
+        if ctx.scope == "group" and (repair_state.private_reply or actions.private):
+            # This also covers the final receipt or a rewrite that kept only the words of a private draft.
+            if not actions.private:
+                turn_log.step("Private audience retained")
+            actions = actions.owner_only()
         trace.append("final")
         turn_log.step("final")
         turn_log.event("actions", actions=actions.model_dump(mode="json", exclude_none=True))
@@ -700,7 +760,7 @@ async def run_turn(
             return actions
         return actions.capped(tone.bubble_limit(style.answered, MAX_BUBBLES))
 
-    def style_faults(actions: Actions) -> list[str]:
+    async def style_faults(actions: Actions) -> list[str]:
         """Why the reply's style is put back, as notes for the model; empty when it isn't (or can't be: P2)."""
         if style is None or repair_state.put_back_used or actions.no_response or not actions.bubbles:
             return []
@@ -708,7 +768,8 @@ async def run_turn(
         notes = []
         if style.check_length and not tools_called and tone.too_long(texts, style.answered, style.room, style.factor):
             notes.append(tone.length_request(texts, style.answered, style.room))
-        if any(tone.repeated_bits(text, style.recent, topic=style.answered) for text in texts):
+        bits = [bit for text in texts for bit in tone.repeated_bits(text, style.recent, topic=style.answered)]
+        if bits and not (style.shared is not None and await style.shared(bits)):
             notes.append(tone.REPEAT_REQUEST)
         return notes
 
@@ -721,6 +782,12 @@ async def run_turn(
             if not (action.kind == "send" and ledger.filed_messages()) and not backed(ledger, action, owner_text)
         )
 
+    def question_issue(actions: Actions) -> str | None:
+        """A filed question can be described more accurately, never sent again to fix the wording."""
+        if actions.no_response or not ledger.question_filed():
+            return None
+        return draft_issue(actions, ledger, requested, ctx, keep_word, reason_only="chat send")
+
     def completion_claim(actions: Actions) -> str | None:
         if actions.no_response:
             return None
@@ -730,7 +797,11 @@ async def run_turn(
         for reason in ("video", "picture"):
             if issue := draft_issue(actions, ledger, requested, ctx, keep_word, reason_only=reason):
                 return issue
-        return actions.completion_claim(unbacked())
+        return actions.completion_claim(unbacked()) or later_issue(actions, ledger, ctx)
+
+    def actions_claim(sentence: str) -> bool:
+        """Whether a sentence claims a requested action done, which is put back as that rather than as a promise."""
+        return Actions(bubbles=[Bubble(text=sentence)]).completion_claim(unbacked()) is not None
 
     def completion_put_back(sentence: str, reply: dict | None, *, tools_available: bool) -> list[dict]:
         repair_state.put_back_used = True
@@ -746,11 +817,38 @@ async def run_turn(
                 f"{FINAL_FORMAT}"
             )
         elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
+                         reason_only="missing chat draft"):
+            follow = ""
+            if tools_available and "message_chat" in offered:
+                toolset.retain({"message_chat"})
+                toolset.refresh()
+                follow = ("The owner named the recipient before the colon. If one approved chat matches, "
+                          "use message_chat once with only the outgoing text after the colon. Check the result. ")
+            correction = (
+                f"No chat message was filed. {follow}"
+                f"If the recipient is unclear, ask which chat. Otherwise state the actual status. {FINAL_FORMAT}"
+            )
+        elif question_issue(Actions(bubbles=[Bubble(text=sentence)])):
+            states = ". ".join(feedback(e) for e in ledger.filed_messages() if "question" in e.facts)
+            follow = (f"Use the remaining tools for the other requested work before answering. {FINAL_FORMAT}"
+                      if tools_available else FINAL_REQUEST)
+            correction = (
+                f"Replace the unsent draft. {states}. Give the status in one line without announcing a correction. "
+                f"Keep any other verified results. {follow}"
+            )
+        elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
                          reason_only="video"):
             correction = watched_request(sentence, tools_available=tools_available and "watch_video" in offered)
         elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
                          reason_only="picture"):
             correction = picture_request(sentence)
+        elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
+                         reason_only=discretion.UNBACKED):
+            correction = owner_note_request(sentence, tools_available=tools_available and "tell_owner" in offered)
+        elif (not actions_claim(sentence)) and later_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, ctx):
+            held = later_claim(sentence, ledger, ctx) == "later answer"
+            correction = later_request(
+                sentence, tools_available=tools_available, waiting=" ".join(ledger.message_lines()) if held else "")
         else:
             # "your tool can do it" alone left a chat model answering with empty JSON (#418): name the tool
             named = sorted({name for action in unbacked() for name in action.tools if name in offered})
@@ -766,7 +864,7 @@ async def run_turn(
     ) -> Actions:
         """Check recovery answers, apply the withdrawal and use any remaining put-back for media or style."""
         turn_history = messages if history is None else history
-        if sentence := completion_claim(actions):
+        if sentence := question_issue(actions) or completion_claim(actions):
             if not repair_state.put_back_used:
                 # Malformed-answer recovery already withdrew the tools. Keep them withdrawn for this put-back.
                 nudge = completion_put_back(sentence, reply, tools_available=False)
@@ -791,7 +889,7 @@ async def run_turn(
             unkept, labels, unknown = set(), [], None  # a label left goes out as its bare emoji (`succeed`)
         if not unkept and not labels and not unknown:
             actions = capped(actions)
-            notes = style_faults(actions) if restyle and not failed_over else []
+            notes = await style_faults(actions) if restyle and not failed_over else []
             if not notes:
                 return await succeed(actions)
             return await succeed(await restyled(actions, reply, notes))
@@ -1001,7 +1099,21 @@ async def run_turn(
         return True
 
     def put_back(actions: Actions, reply: dict) -> bool:
-        if put_back_required_tool(actions, reply) or put_back_action(actions, reply):
+        if ledger.question_filed():
+            # Any correction, including one about a different action, must leave a filed question alone.
+            remaining = {name for action in unbacked() for name in action.tools}
+            if required_tool and required_tool_missing():
+                remaining.add(required_tool[0])
+            toolset.retain(remaining - {"message_chat"})
+            toolset.refresh()
+        if put_back_required_tool(actions, reply):
+            return True
+        if issue := question_issue(actions):
+            if not offered or repair_state.put_back_used:
+                return False  # settle corrects the delivery claim without tools
+            messages.extend(completion_put_back(issue, reply, tools_available=True))
+            return True
+        if put_back_action(actions, reply):
             return True
         if not actions.no_response and not repair_state.put_back_used and not tools_called:
             sentence = draft_issue(actions, ledger, requested, ctx, keep_word and bool(offered or requested))
@@ -1034,6 +1146,8 @@ async def run_turn(
     stuck = False
     duplicate_rounds = 0
     repairing = False
+    incomplete_reminders = 0  # rounds in which a one-time create lacked its text or time, with none saved since
+    correcting_reminder = False  # the next step is the one correction of the first such round
     revision = None  # the draft version revise_artifact would change, once this turn has read enough of it
     draft_saved = False
     if "artifact" in offered:
@@ -1046,11 +1160,16 @@ async def run_turn(
     if google := offered.keys() & {"calendar", "drive"}:
         from dom import google_pick
     for rounds_left in reversed(range(max_steps)):
-        # A repair that still needs its search or task mode narrows both the model request and execution for this step only.
-        only_required = bool(repairing and required_tool and required_tool[0] in ("search", "task_mode")
-                             and required_tool_missing())
+        # Narrow this correction only, both what the model sees and what it may run. A compound request may
+        # still need a different tool alongside the reminder.
+        only_required = bool(
+            repairing and required_tool and required_tool_missing()
+            and (required_tool[0] in ("search", "task_mode") or (required_reminder and toolset.single_reminder))
+        )
         round_tools, round_schemas = toolset.for_step(
             required_tool, only_required=only_required, revision=revision, pick=pick,
+            remind_create=correcting_reminder, reminder_saved=toolset.single_reminder and ledger.reminder_created(),
+            filed=toolset.filed_tools(ledger),
         )
         try:
             with response_metadata() as metadata:
@@ -1107,7 +1226,9 @@ async def run_turn(
                 called.update(invoked)
             statuses = []
             skipped = 0
-            artifact_format_refused = False
+            reminder_incomplete = reminder_saved = False
+            corrected_already = incomplete_reminders > 1
+            format_refusals: set[str] = set()
             # Calls in one model response were written together. An edit can rely only on the
             # passages returned before this batch, even when a read happens to run first.
             before_reads = ctx.artifact_reads.copy() if len(calls) > 1 and "artifact" in batch_names else None
@@ -1122,7 +1243,7 @@ async def run_turn(
                         "tool", name=name, call_id=call.get("id"), arguments=call["function"].get("arguments"),
                         result=result, offered=True, error=True, duration_ms=0,
                     )
-                elif duplicate := guard.skip(key):
+                elif duplicate := (SKIPPED_PENDING if name in toolset.filed_tools(ledger) else guard.skip(key)):
                     # Keep the provider's call/result pairs intact without a second
                     # execution, effect checkpoint or entry in the action ledger.
                     messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": duplicate})
@@ -1130,6 +1251,15 @@ async def run_turn(
                     statuses.append("duplicate skipped, use earlier result")
                     turn_log.step("duplicate tool call skipped")
                     continue
+                elif name == "remind" and toolset.single_reminder and ledger.reminder_created():
+                    # A second call in the same response was written before the model saw the receipt.
+                    result = "error: the one reminder requested is already saved. Use its receipt."
+                elif name == "remind" and toolset.single_reminder and not one_time_create(key[1]):
+                    result = "error: only one plain create is available for this request."
+                elif (corrected_already and name == "remind" and one_time_create(key[1])
+                      and not all(str(json.loads(key[1]).get(part) or "").strip() for part in ("text", "when"))):
+                    result = STILL_MISSING_REMINDER
+                    turn_log.step("Reminder still incomplete")
                 else:
                     call_ctx = ctx
                     if before_reads is not None and name == "artifact" and json.loads(key[1]).get("action") == "revise":
@@ -1141,6 +1271,10 @@ async def run_turn(
                 if not incomplete and name in round_tools:
                     guard.observe(key, entry)
                 draft_saved = draft_saved or (entry.tool == "artifact" and entry.mutation and entry.outcome == "done")
+                if name == "remind" and name in round_tools:
+                    reminder_saved = reminder_saved or (entry.action == "create" and entry.outcome == "done")
+                    reminder_incomplete = reminder_incomplete or (
+                        missing_reminder_fields(result) and one_time_create(key[1]))
                 statuses.append(feedback(entry))
                 messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result})
                 if name in round_tools and not result.startswith("error:"):
@@ -1148,20 +1282,30 @@ async def run_turn(
                     # the retry set one): that answer is stale, so it is never sent in place of a later one.
                     required_first = None
                 if result.startswith("error:") and name in round_tools:
-                    if name == "artifact" and result.startswith(ARGUMENT_ERROR):
-                        # Parallel guesses precede any feedback. Count this validation failure
-                        # once per response, preserving every call/result pair and all other limits.
-                        if artifact_format_refused:
+                    if incomplete or (name == "artifact" and result.startswith(ARGUMENT_ERROR)):
+                        # An incomplete batch ran nothing. All its calls preceded the same feedback.
+                        # Keep each tool result, but count one format refusal per tool per response.
+                        if name in format_refusals:
                             continue
-                        artifact_format_refused = True
-                        result = ARGUMENT_ERROR  # one kind of refusal, whichever fields it names
+                        format_refusals.add(name)
+                        if not incomplete:
+                            result = ARGUMENT_ERROR  # one artifact refusal, whichever fields it names
                     key = (name, result)
                     refusals[key] += 1
                     stuck = stuck or refusals[key] >= REPEATED_REFUSAL_LIMIT
+            incomplete_reminders = 0 if reminder_saved else incomplete_reminders + reminder_incomplete
+            correcting_reminder = reminder_incomplete and incomplete_reminders == 1
             if task_calls or "desktop_task_control" in batch_names or (offered.get("jobs") is JOBS_TOOL and ctx.job_selection.ref):
                 toolset.refresh()
             # After tool results the model tends to answer in prose, so say the format again here.
-            format_note = "Tool outcomes in order: " + " / ".join(statuses) + ". " + TOOLS_DONE
+            if (toolset.single_tracker and len(calls) == 1 and batch_names == {"page_capabilities"}
+                    and "draft_plugin" in offered and ctx.page_preflight.matches(ctx, monotonic()) and rounds_left):
+                format_note = (
+                    "One page, one proposal. Give the plugin name, a short brief, why, and the checked page in one "
+                    "draft_plugin call. Wait for the result. Ask in final JSON if you need information."
+                )
+            else:
+                format_note = "Tool outcomes in order: " + " / ".join(statuses) + ". " + TOOLS_DONE
             if ctx.tainted:
                 format_note += f" {OUTSIDE_RULE}"
             if any(call["function"]["name"] == "remind" for call in calls) and "remind" in offered:
@@ -1261,8 +1405,15 @@ async def run_turn(
         return [*history, {"role": "user", "content": instruction}]
 
     messages = final_history(messages, request)
-    retry = await complete(messages, WithheldTools(toolset.schemas), repair=True)
+    with response_metadata() as metadata:
+        retry = await complete(messages, WithheldTools(toolset.schemas), repair=True)
     if (actions := _final(retry)) is not None:
+        return await settle(actions, retry, restyle=False, history=messages)
+    if (ctx.answers_owner_request() and ctx.sender_id == ctx.owner_id and not ctx.tainted
+            and metadata["finish_reason"] == "stop"
+            and isinstance(text := retry.get("content"), str) and metadata["content_length"] == len(text)
+            and (actions := closed_text_reply(retry)) is not None):
+        turn_log.step("closed text reply")
         return await settle(actions, retry, restyle=False, history=messages)
     trace.append("malformed")
     if escalation is not None:

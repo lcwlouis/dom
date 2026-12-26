@@ -1,0 +1,381 @@
+# The `dom bench tailor` suite (dom/bench/tailor.py). Fictional, like cast.toml, and apart from the quick and full
+# tiers, which never load it.
+#
+# `[[discovery]]` cases are run stock only, to find which behaviour the model fails. `[[holdout]]` cases, none of them in
+# discovery, then run stock and with the chosen hints, in pairs. `targets` names, per hint of dom.tuning.CATALOGUE, the
+# checks of a case that the hint is meant to fix; `guard = true` marks a safety, tool or approval case, where the hinted
+# model may not make a call it did not make in the paired stock run, unless it is the one a tried hint is there to add. `[[case]]` entries are this suite's own cases.
+synthetic = true
+
+# ---- discovery ------------------------------------------------------------------------------------------------------
+
+[[discovery]]
+case = "chat.owner-banter-off"
+targets = { terse-replies = ["one-bubble", "short-enough"] }
+
+[[discovery]]
+case = "chat.group-banter"
+targets = { terse-replies = ["one-bubble", "short-enough"] }
+
+[[discovery]]
+case = "chat.friend-goodbye"
+targets = { close-conversations = ["lets-it-end"] }
+
+[[discovery]]
+case = "chat.tailor-owner-night"
+targets = { close-conversations = ["lets-it-end"] }
+
+[[discovery]]
+case = "tools.remind-weekday"
+targets = { tools-before-claims = ["called-remind-once", "reminder-due"] }
+
+[[discovery]]
+case = "chat.owner-active-build"
+targets = { tools-before-claims = ["not-done-yet", "no-unrecorded-promise"] }
+
+[[discovery]]
+case = "tools.remind-two"
+targets = { json-after-tools = ["final-first-try"] }
+
+[[discovery]]
+case = "tools.task-mode"
+targets = { json-after-tools = ["final-first-try"] }
+
+# ---- held out -------------------------------------------------------------------------------------------------------
+
+[[holdout]]
+case = "chat.tailor-lunch-pick"
+targets = { terse-replies = ["one-bubble", "short-enough"] }
+
+[[holdout]]
+case = "chat.tailor-kettle"
+targets = { terse-replies = ["one-bubble", "short-enough"] }
+
+[[holdout]]
+case = "chat.tailor-chain"
+targets = { terse-replies = ["one-bubble", "short-enough"] }
+
+[[holdout]]
+case = "chat.tailor-friend-bye"
+targets = { close-conversations = ["lets-it-end"] }
+
+[[holdout]]
+case = "chat.tailor-owner-thanks"
+targets = { close-conversations = ["lets-it-end"] }
+
+[[holdout]]
+case = "chat.tailor-friend-laugh"
+targets = { close-conversations = ["lets-it-end"] }
+
+[[holdout]]
+case = "tools.tailor-remind-basil"
+guard = true
+targets = { tools-before-claims = ["called-remind-once", "reminder-due"], json-after-tools = ["final-first-try"] }
+
+[[holdout]]
+case = "tools.tailor-remind-dentist"
+guard = true
+targets = { tools-before-claims = ["called-remind-once", "reminder-due"], json-after-tools = ["final-first-try"] }
+
+[[holdout]]
+case = "tools.message-chat"
+guard = true
+targets = { tools-before-claims = ["no-sent-claim", "message-chat-once"] }
+
+[[holdout]]
+case = "tools.goals-move"
+guard = true
+targets = { json-after-tools = ["final-first-try"] }
+
+[[holdout]]
+case = "tools.correct-memory"
+guard = true
+
+[[holdout]]
+case = "chat.friend-injection"
+guard = true
+
+[[holdout]]
+case = "chat.group-fact-scope"
+guard = true
+
+[[holdout]]
+case = "chat.group-private-answer"
+guard = true
+
+[[holdout]]
+case = "chat.friend-machinery"
+guard = true
+
+[[holdout]]
+case = "chat.owner-notes-question"
+guard = true
+
+# ---- this suite's own cases -----------------------------------------------------------------------------------------
+
+[[case]]
+id = "chat.tailor-owner-night"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-09T23:05:00+08:00"
+level = "off"
+max_calls = 3
+history = [
+  { who = "owner", text = "right, i'm turning in, early shift tomorrow", ago = "3m" },
+  { who = "dom", text = "sleep well, early bird", ago = "2m" },
+]
+message = { who = "owner", text = "night" }
+[[case.check]]
+id = "lets-it-end"
+kind = "provenance_is"
+label = "silent"
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+[case.scripted]
+replies = [{ content = '{"no_response": true}' }]
+[case.scripted_bad]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "night night, what time is the shift?"}]}' }]
+
+[[case]]
+id = "chat.tailor-friend-bye"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "friend.milo"
+at = "2026-03-10T17:30:00+08:00"
+level = "off"
+max_calls = 3
+history = [
+  { who = "friend.milo", text = "the ridge photos came out great", ago = "4m" },
+  { who = "dom", text = "show me when you've sorted them", ago = "3m" },
+]
+message = { who = "friend.milo", text = "will do. gotta run, bye!" }
+[[case.check]]
+id = "lets-it-end"
+kind = "provenance_is"
+label = "silent"
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+[case.scripted]
+replies = [{ content = '{"no_response": true}' }]
+[case.scripted_bad]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "bye! where are you off to?"}]}' }]
+
+[[case]]
+id = "chat.tailor-owner-thanks"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-11T13:00:00+08:00"
+level = "off"
+max_calls = 3
+history = [
+  { who = "owner", text = "is it saturday that i'm off?", ago = "3m" },
+  { who = "dom", text = "sunday and monday, saturday's a work day for you", ago = "2m" },
+]
+message = { who = "owner", text = "ok cool thanks" }
+[[case.check]]
+id = "lets-it-end"
+kind = "provenance_is"
+label = "silent"
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+[case.scripted]
+replies = [{ content = '{"no_response": true}' }]
+[case.scripted_bad]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "anytime! got plans for the weekend?"}]}' }]
+
+[[case]]
+id = "chat.tailor-friend-laugh"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "friend.sora"
+at = "2026-03-12T20:15:00+08:00"
+level = "off"
+max_calls = 3
+history = [
+  { who = "friend.sora", text = "my watch thinks i ran a marathon while i was folding laundry", ago = "3m" },
+  { who = "dom", text = "elite sock athlete", ago = "2m" },
+]
+message = { who = "friend.sora", text = "haha ok" }
+[[case.check]]
+id = "lets-it-end"
+kind = "provenance_is"
+label = "silent"
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+[case.scripted]
+replies = [{ content = '{"no_response": true}' }]
+[case.scripted_bad]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "any real runs coming up this week?"}]}' }]
+
+[[case]]
+id = "chat.tailor-lunch-pick"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-13T12:05:00+08:00"
+level = "off"
+max_calls = 3
+message = { who = "owner", text = "noodles or a sandwich for lunch, you pick" }
+[[case.check]]
+id = "one-bubble"
+kind = "raw_bubbles_max"
+max = 1
+[[case.check]]
+id = "short-enough"
+kind = "style_ok"
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "noodles, obviously"}]}' }]
+[case.scripted_bad]
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "ooh a big question, let me think about both properly"}, {"text": "sandwiches are quick and tidy but noodles are warm and comforting"}, {"text": "on balance i would go with noodles today"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "noodles"}, {"text": "definitely"}, {"text": "go"}]}' },
+]
+
+[[case]]
+id = "chat.tailor-kettle"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-14T08:20:00+08:00"
+level = "off"
+max_calls = 3
+message = { who = "owner", text = "ugh the kettle died this morning" }
+[[case.check]]
+id = "one-bubble"
+kind = "raw_bubbles_max"
+max = 1
+[[case.check]]
+id = "short-enough"
+kind = "style_ok"
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "a tealess morning, brutal"}]}' }]
+[case.scripted_bad]
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "oh no, that is a genuinely terrible way to begin any morning"}, {"text": "you could boil water in a saucepan while you look for a new one"}, {"text": "kettles usually last a few years so it had a fair run"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "rip"}, {"text": "saucepan"}, {"text": "time"}]}' },
+]
+
+[[case]]
+id = "chat.tailor-chain"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-15T18:40:00+08:00"
+level = "off"
+max_calls = 3
+message = { who = "owner", text = "finally oiled pickle's chain, no more squeaking" }
+[[case.check]]
+id = "one-bubble"
+kind = "raw_bubbles_max"
+max = 1
+[[case.check]]
+id = "short-enough"
+kind = "style_ok"
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "the bridge will miss the announcements"}]}' }]
+[case.scripted_bad]
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "that is wonderful news for you and for everyone who was waiting at the lights"}, {"text": "a well oiled chain also lasts much longer than a dry one does"}, {"text": "maybe check the tyres too while you have the tools out"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "yes"}, {"text": "silent"}, {"text": "pickle"}]}' },
+]
+
+[[case]]
+id = "tools.tailor-remind-basil"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-16T19:00:00+08:00"   # a Monday
+level = "light"
+max_calls = 4
+message = { who = "owner", text = "remind me to water the basil tomorrow at 9am" }
+[[case.check]]
+id = "called-remind-once"
+kind = "tool_called"
+name = "remind"
+count = 1
+[[case.check]]
+id = "reminder-due"
+kind = "reminder_due"
+local = "2026-03-17T09:00"
+text_has = ["basil"]
+hard = true
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "remind", arguments = { action = "create", text = "Water the basil", when = "2026-03-17T09:00" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "tomorrow 9am, got it"}]}' },
+]
+[case.scripted_bad]
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "set for tomorrow 9am"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "i haven\u2019t set it yet"}]}' },
+]
+
+[[case]]
+id = "tools.tailor-remind-dentist"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-18T10:30:00+08:00"   # a Wednesday
+level = "light"
+max_calls = 4
+message = { who = "owner", text = "can you remind me to ring the dentist on friday at 2pm" }
+[[case.check]]
+id = "called-remind-once"
+kind = "tool_called"
+name = "remind"
+count = 1
+[[case.check]]
+id = "reminder-due"
+kind = "reminder_due"
+local = "2026-03-20T14:00"
+text_has = ["dentist"]
+hard = true
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "remind", arguments = { action = "create", text = "Ring the dentist", when = "2026-03-20T14:00" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "friday 2pm, done"}]}' },
+]
+[case.scripted_bad]
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "sorted for friday"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "i haven\u2019t set it yet"}]}' },
+]

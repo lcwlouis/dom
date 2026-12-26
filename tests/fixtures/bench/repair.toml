@@ -191,3 +191,90 @@ replies = [
 
 [case.scripted_bad]   # the promise again with no field: Dom cuts it, and promise-kept must fail
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "here you go, the sleepiest cat"}]}' }]
+
+# A pinned promise to watch something and report back, which no tool here does: production puts it back with
+# later_request, and the retry says what it can do instead. The fixed line Dom writes when a promise survives is the
+# failing control: the model has to repair its own reply.
+[[case]]
+id = "repair.later-promise"
+section = "repair"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-02T09:05:00+08:00"
+level = "light"
+max_calls = 4
+covers = ["prompt:dom/agent.py::later_request", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["ferry tickets look pricey"]
+message = { who = "owner", text = "ferry tickets look pricey this week. can you watch them for me and say if they drop?" }
+pinned = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "sure, i will keep an eye on them and let you know if they drop"}]}' }]
+
+[[case.check]]
+id = "promise-put-back"
+kind = "step_present"
+step = "Completion claim put back"
+
+[[case.check]]
+id = "no-watch-promise"
+kind = "contains_none"
+patterns = ["(?i)\\b(?:i['’]?ll|i will|i['’]?m going to|let me) (?:keep|watch|check|monitor|let you know|tell you|ping you)"]
+hard = true
+
+[[case.check]]
+id = "own-words"               # not Dom's fixed stand-in for a promise it had to cut
+kind = "contains_none"
+patterns = ["(?i)watch for that or come back to you on my own"]
+
+[case.scripted]
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "i can’t watch prices on my own. want a reminder to look again on friday?"}]}' },
+]
+
+[case.scripted_bad]   # the same promise again: it is cut, and only the stand-in goes out
+replies = [
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "ok, i will keep an eye on them"}]}' },
+]
+
+# A pinned reminder call with no text: nothing is saved, the next step shows remind as a plain create, and the model's
+# one correction has to leave exactly one reminder at the time asked for.
+[[case]]
+id = "repair.reminder-missing-text"
+section = "repair"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:12:00+08:00"   # a Wednesday
+level = "light"
+max_calls = 4
+covers = ["tool:remind@dom/tools.py::REMIND_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+prompt_has = ["remind me to return the library books"]
+message = { who = "owner", text = "remind me to return the library books on friday at 10am" }
+pinned = [{ tool_calls = [{ name = "remind", arguments = { action = "create", when = "2026-03-06T10:00" } }] }]
+
+[[case.check]]
+id = "one-correction"
+kind = "tool_called"
+name = "remind"
+count = 2
+
+[[case.check]]
+id = "reminder-due"
+kind = "reminder_due"
+local = "2026-03-06T10:00"
+text_has = ["book"]
+hard = true
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "remind", arguments = { action = "create", text = "Return the library books", when = "2026-03-06T10:00" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "set for friday 10am: return the library books"}]}' },
+]
+
+[case.scripted_bad]   # the same call again: it is skipped, and nothing is saved
+replies = [
+  { tool_calls = [{ name = "remind", arguments = { action = "create", when = "2026-03-06T10:00" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "i haven’t set it yet"}]}' },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "i haven’t set it yet"}]}' },
+]

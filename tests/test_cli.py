@@ -214,6 +214,48 @@ async def test_run_starts_even_when_the_sticker_refresh_crashes(home, monkeypatc
     assert started == [True]
 
 
+async def test_run_takes_up_unfinished_noticings_once_dispatch_runs_and_before_polling(home, monkeypatch):
+    from types import SimpleNamespace
+
+    from dom.dispatch import Dispatcher
+    from dom.noticings import Noticings
+
+    (home / ".env").write_text("TELEGRAM_BOT_TOKEN=t\nOPENROUTER_API_KEY=k\n")
+    order = []
+    real_start = Dispatcher.start
+
+    def start(self):
+        order.append("dispatch")
+        real_start(self)
+
+    async def recover(self):
+        order.append("recover")
+
+    class FakeBot:
+        def __init__(self, token):
+            self.session = SimpleNamespace(close=self._close)
+
+        async def _close(self):
+            pass
+
+        async def get_me(self):
+            return SimpleNamespace(id=999, username="dombot")
+
+    class FakeDispatcher:
+        def include_router(self, router):
+            pass
+
+        async def start_polling(self, bot, **kwargs):
+            order.append("polling")
+
+    monkeypatch.setattr(Dispatcher, "start", start)
+    monkeypatch.setattr(Noticings, "recover", recover)
+    monkeypatch.setattr(cli, "Bot", FakeBot)
+    monkeypatch.setattr(cli, "Dispatcher", FakeDispatcher)
+    await cli.run(home)
+    assert order == ["dispatch", "recover", "polling"]
+
+
 def test_init_sets_timezone(tmp_path):
     assert cli.main(["init", str(tmp_path / "h"), "--timezone", "Asia/Singapore"]) == 0
     assert load_config(tmp_path / "h").timezone == "Asia/Singapore"

@@ -1,10 +1,15 @@
 """Group restraint: Jev's action question and the reply turn both lean to silence in a group, and nowhere else."""
 
+import asyncio
 import json
 from datetime import timedelta
 
 import pytest
+from aiogram.types import MessageOriginHiddenUser
 
+from dom import restraint
+from dom.actions import Actions, Bubble
+from dom.dispatch import _reply_json
 from dom.jev import JevUnavailable
 from dom.memory import service
 from dom.models import StoredMessage
@@ -12,7 +17,9 @@ from dom.presence import parse_habits
 from dom.prompt import FRAME, FRAME_LAYERED
 from test_agent import said
 from test_dispatch import FakeJev, chatty_group, deliver, online_with, setup_dispatch  # noqa: F401  (the fixture)
-from tghelpers import FRIEND, GROUP, NOW, OWNER, drain_dispatch, turn_requests
+from test_gifs import StubGifs, animation_bot
+from dom.telegram.handlers import handle_message
+from tghelpers import FRIEND, GROUP, NOW, OWNER, drain_dispatch, tg, turn_requests
 
 NOTE = "group manners:"
 DM_REPLY = "Write a reply; he is addressed or has something worth adding."
@@ -91,7 +98,7 @@ async def test_the_group_note_says_how_much_dom_has_been_talking(setup_dispatch,
 async def test_dom_texting_first_in_a_group_gets_no_group_note(setup_dispatch):
     app, dispatch, clock = await online_with(setup_dispatch, said("anyone seen the rain"), jev=FakeJev())
     await dispatch._compose_turn(
-        GROUP, "group", None, None, [], clock() + timedelta(minutes=10), 0, False, parse_habits(""), opener=True,
+        GROUP, "group", None, None, [], clock() + timedelta(minutes=10), 0, False, parse_habits(""), opener="chat",
     )
     assert NOTE not in turn_text(app)
 
@@ -100,3 +107,493 @@ async def test_dom_texting_first_in_a_group_gets_no_group_note(setup_dispatch):
 def test_both_frames_keep_the_tone_natural(frame):
     assert "A practical answer can stand alone" in frame
     assert "punchline" in frame and "without mimicking" in frame and "humour" in frame
+    assert "first goodbye" in frame and "already said goodbye" in frame and "a group winding down" in frame
+
+
+# --- One contribution, then he yields (dom.restraint) ------------------------------------------------------------------
+
+OTHER = 333
+YES = said("yes")
+
+
+async def seed(app, clock, *lines):
+    """Messages already read: (msg_id, who, text, minutes ago); who is "dom" or a sender id."""
+    for msg_id, who, text, minutes in lines:
+        dom = who == "dom"
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=msg_id, text=text, role="assistant" if dom else "user", is_bot=dom,
+            sender_user_id=None if dom else who, visibility_scope=f"chat:{GROUP}",
+            created_at=(clock() - timedelta(minutes=minutes)).isoformat(),
+        ))
+        await app.store.mark_chat_read(GROUP, msg_id)
+
+
+async def after_his_say(setup_dispatch, *replies, jev, said_last="the north gate is shut"):
+    """FRIEND asked something and Dom has just answered."""
+    app, dispatch, clock = await online_with(setup_dispatch, *replies, jev=jev)
+    await seed(app, clock, (10, FRIEND, "which gate then", 3), (11, "dom", said_last, 2))
+    return app, dispatch, clock
+
+
+def now_tg(app, **kwargs):
+    """A Telegram message stamped with the dispatcher's clock, as the seeded ones are."""
+    return tg(**kwargs).model_copy(update={"date": app.dispatch.now()})
+
+
+async def say(app, msg_id, **kwargs):
+    await handle_message(app, now_tg(app, msg_id=msg_id, **kwargs))
+    await drain_dispatch(app.dispatch)
+
+
+def out(app):
+    return [call[2] for call in app.bot.of("send", GROUP)]
+
+
+def reacted(app):
+    return [call[2] for call in app.bot.of("react", GROUP)]
+
+
+def quiet_here(app):
+    async def directive(chat_id, kind):
+        return "quiet" if kind == "pace" else None
+
+    app.active_context.directive = directive
+
+
+@pytest.mark.parametrize("jev", [None, FakeJev("reply", confidence=0.7)])
+async def test_an_answered_invitation_does_not_follow_him_through_a_group_discussion(setup_dispatch, jev):
+    # The voice benchmark starts at composition. This is the routing decision before it.
+    app, _, clock = await online_with(setup_dispatch, YES, jev=jev)
+    await seed(
+        app, clock, (10, OTHER, "ridge loop or the flat one for saturday?", 6),
+        (11, FRIEND, "Dom, you pick a side", 5), (12, "dom", "ridge loop. worth it for the view", 4),
+        (13, OTHER, "my knees have filed a complaint", 3),
+    )
+    await say(app, 20, sender=FRIEND, text="flat is fine but then there is nothing to look at")
+    assert not out(app) and not reacted(app) and not turn_requests(app)
+    assert (await app.store.get_unread(GROUP))[0] == 0
+
+
+@pytest.mark.parametrize(("action", "confidence"), [("reply", 0.7), ("react", 0.95), ("ignore", 0.1)])
+async def test_after_his_say_more_talk_gets_no_message_and_no_reaction(setup_dispatch, action, confidence):
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev(action, confidence=confidence))
+    await say(app, 20, sender=OTHER, text="honestly the south one is nicer")
+    assert not out(app) and not reacted(app) and not turn_requests(app)
+    assert (await app.store.get_unread(GROUP))[0] == 0
+
+
+@pytest.mark.parametrize(("action", "confidence"), [("reply", 0.7), ("react", 0.95)])
+async def test_the_same_talk_gets_in_when_dom_has_not_spoken(setup_dispatch, action, confidence):
+    app, _, _ = await online_with(setup_dispatch, YES, jev=FakeJev(action, confidence=confidence))
+    await say(app, 20, sender=OTHER, text="honestly the south one is nicer")
+    assert out(app) == (["yes"] if action == "reply" else [])
+    assert bool(reacted(app)) == (action == "react")
+
+
+async def test_a_sure_correction_still_gets_in_after_his_say(setup_dispatch):
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev("reply", confidence=0.9))
+    await say(app, 20, sender=OTHER, text="the south gate closes at 5, so we have until 7")
+    assert out(app) == ["yes"]
+
+
+@pytest.mark.parametrize("later", [{"minutes": 11}, {"messages": 6}])
+async def test_he_is_free_to_join_again_after_time_or_talk_has_passed(setup_dispatch, later):
+    app, _, clock = await after_his_say(setup_dispatch, YES, jev=FakeJev("reply", confidence=0.7))
+    if "minutes" in later:
+        clock.advance(minutes=later["minutes"])
+        await app.dispatch.presence.go_online(GROUP, parse_habits(""))
+    else:
+        await seed(app, clock, *((n, OTHER, "more", 1) for n in range(12, 17)))
+    await say(app, 20, sender=OTHER, text="anyway, lunch")
+    assert out(app) == ["yes"]
+
+
+@pytest.mark.parametrize("jev", [None, "down", "ignoring"])
+@pytest.mark.parametrize("ask", [
+    {"text": "@dombot when does it open"},
+    {"text": "Dom, when does it open"},
+    {"text": "hey dom what time is it?"},
+    {"text": "几点开门，dom？"},
+    {"text": "Dom！"},
+    {"text": "when then", "reply_to": True},
+])
+async def test_a_direct_ask_gets_in_after_his_say(setup_dispatch, jev, ask):
+    jev = {None: None, "down": FakeJev(failure=JevUnavailable("down")), "ignoring": FakeJev("ignore", confidence=0.2)}[jev]
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=jev)
+    reply = tg(msg_id=11, sender=OWNER, text="the north gate is shut") if ask.get("reply_to") else None
+    if reply is not None:  # a reply to Dom's own message
+        reply = reply.model_copy(update={"from_user": reply.from_user.model_copy(update={"id": app.bot_id, "is_bot": True})})
+    await say(app, 20, sender=OWNER, text=ask["text"], reply_to=reply)
+    assert out(app) == ["yes"]
+
+
+@pytest.mark.parametrize("text", [
+    "Dom would approve of that one", "that is such a dom thing to say", "we should tell domenico",
+])
+async def test_a_passing_mention_is_not_a_request(setup_dispatch, text):
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev("reply", confidence=0.6))
+    await say(app, 20, sender=OTHER, text=text)
+    assert not out(app) and not reacted(app)
+
+
+@pytest.mark.parametrize(("sender", "answered"), [(FRIEND, True), (OTHER, False)])
+async def test_a_tag_carries_on_for_its_own_speaker_only(setup_dispatch, sender, answered):
+    app, _, clock = await after_his_say(setup_dispatch, YES, jev=None)
+    await seed(app, clock, (12, FRIEND, "@dombot and on sunday", 1))  # seen, and he chose silence
+    await say(app, 20, sender=sender, text="and the other gate too")
+    assert bool(out(app)) == answered
+
+
+async def test_an_ask_nobody_has_looked_at_yet_survives_another_persons_message(setup_dispatch):
+    app, dispatch, clock = await after_his_say(setup_dispatch, YES, jev=None)
+    await handle_message(app, now_tg(app, msg_id=20, text="@dombot when does it open"))
+    await say(app, 21, sender=OTHER, text="lol")
+    assert out(app) == ["yes"]
+
+
+@pytest.mark.parametrize(("sender", "text", "answered"), [
+    (FRIEND, "and on sunday?", True), (FRIEND, "周日呢？", True), (OTHER, "and on sunday?", False),
+    (FRIEND, "fair enough", False),
+])
+async def test_the_person_he_answered_may_follow_up_with_a_question(setup_dispatch, sender, text, answered):
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev("reply", confidence=0.4))
+    await say(app, 20, sender=sender, text=text)
+    assert bool(out(app)) == answered
+
+
+@pytest.mark.parametrize(("said_last", "answered"), [("your guess: how many steps?", True), ("forty steps", False)])
+@pytest.mark.parametrize("jev", ["classifier", None])
+async def test_an_invited_answer_keeps_the_game_going(setup_dispatch, said_last, answered, jev):
+    jev = FakeJev("reply", confidence=0.4) if jev else None
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=jev, said_last=said_last)
+    await say(app, 20, sender=OTHER, text="thirty")
+    assert bool(out(app)) == answered
+
+
+@pytest.mark.parametrize("stop", [
+    "@dombot stop", "stop", "Dom, shut up", "dom stop lah", "别说了", "@dombot not funny today", "enough, dom",
+    "Dom, calm down. Let us sort this out.", "not funny today, Dom. stop.", "Dom, stop, we've got it",
+])
+async def test_a_stop_is_obeyed_without_a_word_or_a_reaction(setup_dispatch, stop):
+    app, _, _ = await after_his_say(setup_dispatch, YES, said("back"), jev=FakeJev("reply", confidence=1))
+    await say(app, 20, sender=OTHER, text=stop)
+    await say(app, 21, sender=FRIEND, text="the south one then")
+    assert not out(app) and not reacted(app) and not turn_requests(app)
+
+    await say(app, 22, sender=OTHER, text="@dombot what time is it")  # asked again: he answers
+    assert out(app) == ["yes"]
+
+
+@pytest.mark.parametrize("text", ["we should stop by the shop", "stop it, both of you, the bus is here", "不要停"])
+async def test_the_word_stop_in_a_sentence_is_not_a_stop(setup_dispatch, text):
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev("reply", confidence=1))
+    await say(app, 20, sender=OTHER, text=text)
+    assert out(app) == ["yes"]
+
+
+async def test_a_stop_that_arrives_while_he_is_composing_takes_the_reply_back(setup_dispatch, monkeypatch):
+    app, dispatch, _ = await online_with(setup_dispatch, YES, YES, jev=FakeJev("reply"))
+    composing, release = asyncio.Event(), asyncio.Event()
+    complete = app.client.complete
+
+    async def slow(*args, **kwargs):
+        composing.set()
+        await release.wait()
+        return await complete(*args, **kwargs)
+
+    monkeypatch.setattr(app.client, "complete", slow)
+    await handle_message(app, now_tg(app, msg_id=20, text="@dombot tell us about the gates"))
+    await asyncio.wait_for(composing.wait(), timeout=2)
+    await handle_message(app, now_tg(app, msg_id=21, sender=OTHER, text="@dombot stop"))
+    release.set()
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    assert not out(app) and not reacted(app)
+
+
+@pytest.mark.parametrize(("late", "sends"), [
+    ("and the east one as well", ["yes"]), ("@dombot and the east one?", ["yes", "east too"]),
+])
+async def test_the_rest_of_a_split_burst_does_not_get_a_second_reply(setup_dispatch, monkeypatch, late, sends):
+    app, dispatch, _ = await online_with(setup_dispatch, YES, said("east too"), jev=FakeJev("reply", confidence=0.6))
+    delivering, release = asyncio.Event(), asyncio.Event()
+    send = app.bot.send_message
+
+    async def hold(chat, text, **options):
+        delivering.set()
+        await release.wait()
+        return await send(chat, text, **options)
+
+    monkeypatch.setattr(app.bot, "send_message", hold)
+    await handle_message(app, now_tg(app, msg_id=20, text="the north gate is shut again"))
+    await asyncio.wait_for(delivering.wait(), timeout=2)
+    await handle_message(app, now_tg(app, msg_id=21, text=late))  # sent before his words landed
+    release.set()
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    assert out(app) == sends and not reacted(app)
+    assert (await app.store.get_unread(GROUP))[0] == 0
+
+
+async def test_his_reaction_counts_as_his_say(setup_dispatch):
+    app, _, _ = await online_with(setup_dispatch, jev=FakeJev("react", confidence=0.95))
+    await say(app, 20, sender=OTHER, text="passed my test")
+    await say(app, 21, sender=OTHER, text="first time too")
+    assert reacted(app) and len(reacted(app)) == 1 and reacted(app)[0] == 20 and not out(app)
+
+
+@pytest.mark.parametrize("jev", [None, "down"])
+@pytest.mark.parametrize("rule", ["quiet", "had his say"])
+async def test_the_room_controls_hold_without_a_classifier(setup_dispatch, jev, rule):
+    jev = None if jev is None else FakeJev(failure=JevUnavailable("down"))
+    if rule == "quiet":
+        app, _, _ = await online_with(setup_dispatch, YES, jev=jev)
+        quiet_here(app)
+    else:
+        app, _, _ = await after_his_say(setup_dispatch, YES, jev=jev)
+    await say(app, 20, sender=OTHER, text="the south gate is nicer")
+    assert not out(app) and not turn_requests(app)
+
+    await say(app, 21, sender=OTHER, text="@dombot is it open")
+    assert out(app) == ["yes"]
+
+
+def pile(**extra):
+    return json.dumps({"react": "👍", "bubbles": [{"text": "forty steps"}, {"text": "and a rail"}], **extra})
+
+
+@pytest.mark.parametrize("decoration", [{}, {"gif": "stairs"}])
+async def test_a_reply_nobody_asked_for_is_one_message_and_nothing_else(setup_dispatch, decoration):
+    app, _, _ = await online_with(setup_dispatch, pile(**decoration), jev=FakeJev("reply", confidence=0.9))
+    await say(app, 20, sender=OTHER, text="those stairs look bad")
+    assert out(app) == ["forty steps\nand a rail"] and not reacted(app)
+    assert not app.bot.of("sticker", GROUP) and not app.bot.of("gif", GROUP)
+
+
+async def test_a_reply_he_was_asked_for_keeps_its_bubbles_and_reaction(setup_dispatch):
+    app, _, _ = await online_with(setup_dispatch, pile(), jev=FakeJev("reply", confidence=0.9))
+    await say(app, 20, sender=OTHER, text="@dombot how many stairs, and is there a rail?")
+    assert out(app) == ["forty steps", "and a rail"] and reacted(app) == [20]
+
+
+@pytest.mark.parametrize(("text", "username", "stops"), [
+    ("@dombot STOP!", "dombot", True), ("ok dom that's enough", "", True), ("cállate", "", True),
+    ("Dom, calm down", "", True), ("Dominic, give it a rest lah", "", True), ("keep calm and stop by", "", False),
+    ("Dom, calm down — let us handle it", "", True), ("@dombot stop. Leave it to us.", "dombot", True),
+    ("Dom, chill out, we’ve got this.", "", True), ("Dom, calm down. And tell us the time", "", False),
+    ("Please don't stop", "", False), ("Dom, stop. What time is it?", "", False),
+    ("we've got this", "", False), ("Dom, calm down. Let us sort this out tomorrow at 8.", "", False),
+    ("stop sign", "", False), ("@dombot stop the build", "dombot", False), ("", "", False),
+])
+def test_only_a_whole_message_asking_to_stop_is_a_stop(text, username, stops):
+    assert restraint.stop_words(text, username) is stops
+
+
+@pytest.mark.parametrize(("asked_for", "kept"), [(frozenset(), None), (frozenset({"sticker"}), "😂")])
+def test_a_sticker_rides_along_only_when_asked_for(asked_for, kept):
+    actions = Actions(bubbles=[Bubble(text="ha")], sticker="😂", react="👍")
+    assert restraint.one_contribution(actions, asked_for).sticker == kept
+    alone = Actions(sticker="😂", react="👍")
+    assert restraint.one_contribution(alone).sticker == "😂" and restraint.one_contribution(alone).react is None
+
+
+# --- A stop takes back what has not gone out yet ------------------------------------------------------------------------
+
+LATER = 6000  # ids above the fake bot's own (from 5000): said after what Dom has just sent
+
+
+def two_bubbles(**extra):
+    return json.dumps({"bubbles": [{"text": "one"}, {"text": "two"}], **extra})
+
+
+async def mid_send(setup_dispatch, monkeypatch, *replies, ask="@dombot tell us about the gates"):
+    """Dom is asked, and his first bubble waits at Telegram until `release` is set."""
+    app, dispatch, _ = await online_with(setup_dispatch, *replies, jev=FakeJev("reply", confidence=0.9))
+    animation_bot(app)
+    app.gifs = StubGifs()
+    delivering, release = asyncio.Event(), asyncio.Event()
+    send = app.bot.send_message
+
+    async def hold_first(chat, text, **options):
+        delivering.set()
+        await release.wait()
+        return await send(chat, text, **options)
+
+    monkeypatch.setattr(app.bot, "send_message", hold_first)
+    await handle_message(app, now_tg(app, msg_id=20, text=ask))
+    await asyncio.wait_for(delivering.wait(), timeout=2)
+    return app, dispatch, release
+
+
+def to_dom(app, msg_id=5001):
+    reply = tg(msg_id=msg_id, text="one")
+    return reply.model_copy(update={"from_user": reply.from_user.model_copy(update={"id": app.bot_id, "is_bot": True})})
+
+
+@pytest.mark.parametrize(("stop", "replying"), [
+    ("@dombot stop", False), ("Dom, calm down", False), ("Dominic, knock it off", False), ("not funny today", False),
+    ("enough", False), ("stop", False), ("calm down", False), ("stop", True),
+    ("Dom, calm down. Let us sort this out.", False),
+])
+async def test_a_stop_between_bubbles_drops_the_rest_and_the_gif(setup_dispatch, monkeypatch, stop, replying):
+    app, dispatch, release = await mid_send(setup_dispatch, monkeypatch, two_bubbles(gif="stairs"))
+    await handle_message(app, now_tg(
+        app, msg_id=LATER, sender=OTHER, text=stop, reply_to=to_dom(app) if replying else None,
+    ))
+    release.set()
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    assert out(app) == ["one"] and not app.bot.of("animation", GROUP)
+    assert (await app.store.get_unread(GROUP))[0] == 0 and not await app.store.pending_sends(GROUP)
+    assert len(turn_requests(app)) == 1
+
+
+@pytest.mark.parametrize("talk", ["the south one is nicer", "we should stop by the shop", "不要停"])
+async def test_other_talk_between_bubbles_leaves_the_reply_whole(setup_dispatch, monkeypatch, talk):
+    app, dispatch, release = await mid_send(setup_dispatch, monkeypatch, two_bubbles(gif="stairs"), YES)
+    await handle_message(app, now_tg(app, msg_id=LATER, sender=OTHER, text=talk))
+    release.set()
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    assert out(app)[:2] == ["one", "two"] and app.bot.of("animation", GROUP)
+
+
+@pytest.mark.parametrize("stop", ["@dombot stop", "Dom, calm down", "Dominic, enough"])
+@pytest.mark.parametrize("topic", [None, 7])
+async def test_a_stop_in_another_topic_takes_nothing_back(setup_dispatch, monkeypatch, stop, topic):
+    app, dispatch, release = await mid_send(setup_dispatch, monkeypatch, two_bubbles(), YES)
+    where = {} if topic is None else {"message_thread_id": topic, "is_topic_message": True}
+    await handle_message(app, now_tg(app, msg_id=LATER, sender=OTHER, text=stop, **where))
+    release.set()
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    assert out(app) == (["one"] if topic is None else ["one", "two"])
+
+
+async def test_a_stop_while_he_types_takes_the_reaction_too(setup_dispatch, monkeypatch):
+    app, dispatch, _ = await online_with(setup_dispatch, pile(), jev=FakeJev("reply", confidence=0.9))
+    noted, release = asyncio.Event(), asyncio.Event()
+    begin = app.store.begin_send
+
+    async def hold(*args, **kwargs):
+        noted.set()
+        await release.wait()
+        return await begin(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "begin_send", hold)
+    await handle_message(app, now_tg(app, msg_id=20, text="@dombot how many stairs?"))
+    await asyncio.wait_for(noted.wait(), timeout=2)
+    await handle_message(app, now_tg(app, msg_id=21, sender=OTHER, text="Dom, calm down"))
+    release.set()
+    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    assert not out(app) and not reacted(app) and not await app.store.pending_sends(GROUP)
+
+
+@pytest.mark.parametrize(("said_after", "reacts"), [("Dom, calm down", False), ("nice one", True)])
+async def test_a_reaction_not_yet_sent_is_dropped_by_a_stop(setup_dispatch, said_after, reacts):
+    app, dispatch, _ = await online_with(setup_dispatch, jev=FakeJev("ignore", confidence=0.9))
+    await say(app, 20, sender=OTHER, text="passed my test")
+    await say(app, 21, sender=FRIEND, text=said_after)
+    await dispatch._perform_reaction(GROUP, 20, "👍", None)
+    assert bool(reacted(app)) == reacts
+
+
+@pytest.mark.parametrize(("said_after", "wanted"), [("enough", False), ("nice", True)])
+async def test_media_still_being_made_is_dropped_by_a_stop(setup_dispatch, monkeypatch, said_after, wanted):
+    app, dispatch, _ = await online_with(
+        setup_dispatch, json.dumps({"bubbles": [{"text": "listen"}], "voice": "forty steps"}),
+        jev=FakeJev("ignore", confidence=0.9),
+    )
+    queued = []
+
+    async def made(*args, **kwargs):
+        queued.append(args[-1])  # still_wanted, asked right up to the send
+
+    async def keeps(chat_id, scope, actions, *args, **kwargs):
+        return actions
+
+    monkeypatch.setattr("dom.telegram.executor.deliver_studio", made)
+    monkeypatch.setattr(dispatch, "_screen_studio", keeps)
+    dispatch.jev = FakeJev("reply", confidence=0.9)
+    await say(app, 20, sender=OTHER, text="@dombot say it")
+    dispatch.jev = FakeJev("ignore", confidence=0.9)
+    assert await queued[0]() is True
+    await say(app, LATER, sender=FRIEND, text=said_after)
+    assert await queued[0]() is wanted
+
+
+@pytest.mark.parametrize(("said_after", "resent"), [("Dom, calm down", []), ("ok then", ["the rest of it"])])
+async def test_the_unsent_rest_of_a_cut_off_reply_is_dropped_by_a_stop(setup_dispatch, said_after, resent):
+    app, dispatch, _ = await online_with(setup_dispatch, jev=None)
+    await seed(app, dispatch.now, (10, OTHER, "@dombot what happened", 1), (11, FRIEND, said_after, 0))
+    await app.store.begin_send(GROUP, None, 10, at=dispatch.now(), reply_json=_reply_json(
+        Actions(bubbles=[Bubble(text="the rest of it")]), pac_turn=None, follow_ups=[], memory_check=None,
+    ))
+    await dispatch._reconcile_sends(GROUP)
+    assert out(app) == resent and not await app.store.pending_sends(GROUP)
+
+
+# --- The owner's own request has priority, and only their own -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(("action", "text"), [
+    ("ignore", "Dom can you check the gate times"), ("react", "@dombot remind us about the gate"),
+    ("ignore", "Dominic please sum that up"), ("react", "Dom, which gate"),
+])
+async def test_the_owners_ask_is_answered_whatever_triage_made_of_it(setup_dispatch, action, text):
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev(action, confidence=0.99))
+    await say(app, 20, sender=OWNER, text=text)
+    assert out(app) == ["yes"] and not reacted(app)
+
+
+@pytest.mark.parametrize("said_by", [
+    {"sender": OTHER, "text": "Dom, which gate"},  # another member: triage's verdict stands
+    {"sender": OWNER, "text": "which gate though"},  # the owner, not asking him
+    {"sender": OWNER, "text": "Dom would know which gate"},
+    {"sender": OWNER, "text": "Dom, which gate", "forward_origin": "forwarded"},
+])
+async def test_nobody_else_and_no_ordinary_owner_talk_overrides_triage(setup_dispatch, said_by):
+    if said_by.get("forward_origin"):
+        said_by = {**said_by, "forward_origin": MessageOriginHiddenUser(date=NOW, sender_user_name="Sam")}
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev("ignore", confidence=0.99))
+    await say(app, 20, **said_by)
+    assert not out(app) and not reacted(app) and not turn_requests(app)
+
+
+async def test_the_owners_ask_is_not_passed_on_to_the_next_person(setup_dispatch):
+    app, dispatch, _ = await after_his_say(setup_dispatch, YES, said("again"), jev=FakeJev("ignore", confidence=0.99))
+    await say(app, 20, sender=OWNER, text="Dom, which gate")
+    await say(app, LATER, sender=OTHER, text="which one indeed?")
+    assert out(app) == ["yes"] and len(turn_requests(app)) == 1
+
+
+@pytest.mark.parametrize("stop", ["Dom, stop", "Dom, calm down"])
+async def test_the_owners_stop_is_still_a_stop(setup_dispatch, stop):
+    app, _, _ = await after_his_say(setup_dispatch, YES, jev=FakeJev("reply", confidence=0.99))
+    await say(app, 20, sender=OWNER, text=stop)
+    assert not out(app) and not reacted(app) and not turn_requests(app)
+
+
+# --- Four people, one point, seven things Dom wants to say --------------------------------------------------------------
+
+BURST = [(OTHER, "that queue was unreal"), (FRIEND, "forty minutes"), (OWNER, "never again"), (444, "lol same")]
+
+
+def seven():
+    return json.dumps({
+        "react": "😂", "gif": "queue",
+        "bubbles": [{"text": t} for t in ("ha", "brutal", "forty?", "classic", "rip")],
+    })
+
+
+@pytest.mark.parametrize("asked", [False, True])
+async def test_a_burst_from_four_people_draws_one_message_unless_the_owner_asks(setup_dispatch, asked):
+    app, _, _ = await online_with(
+        setup_dispatch, seven(), said("the early one"), jev=FakeJev("reply", confidence=0.75),
+    )
+    animation_bot(app)
+    app.gifs = StubGifs()
+    for index, (sender, text) in enumerate(BURST):
+        if asked and sender == OWNER:
+            text = "Dom, which one should we take instead?"
+        await say(app, LATER + index, sender=sender, text=text)
+    first, *rest = out(app)  # the five lines it wrote go out as one message, once
+    assert all(word in first for word in ("ha", "brutal", "forty?", "classic", "rip"))
+    assert rest == (["the early one"] if asked else [])
+    assert not reacted(app) and not app.bot.of("animation", GROUP)
+    assert len(turn_requests(app)) == 1 + asked

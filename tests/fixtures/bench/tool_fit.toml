@@ -316,8 +316,8 @@ chat = "friend.sora"
 who = "friend.sora"
 message = "can you let Rowan know I'll bring the sourdough on Saturday?"
 arguments = { text = "Sora says she'll bring the sourdough on Saturday.", reason = "Sora asked me to pass it on" }
-result = "The owner has it."
-reply = "he knows now"
+result = "Queued for the owner, not delivered yet. Don't say it was sent or that he has it."
+reply = "queued it for him"
 
 # ---- the web and videos ---------------------------------------------------------------------------------------------
 

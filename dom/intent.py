@@ -15,6 +15,7 @@ from dom import turn_log
 from dom.actions import REQUESTED_ACTIONS, RequestedAction, requested_actions
 from dom.jev import confident
 from dom.models import StoredMessage
+from dom.notes import CLOCK_TIME_PATTERN
 from dom.store import UnreadText
 
 log = logging.getLogger("dom.intent")
@@ -238,7 +239,7 @@ def regex_intent(unread: Sequence[UnreadText], newest: StoredMessage | None, rem
 
 # Narrow fallback for a direct request when the parallel intent check is unavailable.
 _DIRECT = r"\A\s*(?:(?:please|pls|can you|could you|would you)\s+)*"
-_CHAT_LEAD = (
+CHAT_LEAD = (
     r"(?:(?:hey|hi|dom|actually|wait|oh|so|well|ok(?:ay)?|now|then|also|just|"
     r"please|pls|can you|could you|would you)(?:\s+dom)?(?:\s*[,:-]\s*|\s+))"
 )
@@ -248,13 +249,173 @@ _CHAT_NOUN = (
 )
 _CHAT_SOURCE = rf"(?:our|this|the|my)\s+(?:(?:past|previous|earlier|old|recent)\s+)?{_CHAT_NOUN}\b"
 _CHAT_SEARCH = re.compile(
-    rf"\A\s*(?:{_CHAT_LEAD})*+(?:(?:search|look\s+through|check|dig\s+through)\s+(?:in\s+)?{_CHAT_SOURCE}\s+for\s+\S"
+    rf"\A\s*(?:{CHAT_LEAD})*+(?:(?:search|look\s+through|check|dig\s+through)\s+(?:in\s+)?{_CHAT_SOURCE}\s+for\s+\S"
     rf"|(?:search\s+for|look\s+up|find|check)\s+[^.!?;\n]{{1,160}}\s+(?:in|from)\s+{_CHAT_SOURCE})",
     re.I,
 )
 _PLAN_TOGETHER = re.compile(
     _DIRECT + r"(?:help me )?plan (?:the |our )?(?:whole|entire) [\w -]{1,60} with me\b", re.I,
 )
+_TRACKER = re.compile(_DIRECT + r"(?:make|create|build|set up)\b[^.?!\n]{0,100}\b(?:tracker|logbook|ledger)\b", re.I)
+_OTHER_FORMAT = re.compile(
+    r"\b(?:files?|spreadsheets?|sheets?|workbooks?|csv|excel|xlsx?|docs?|pdf|download|offline|"
+    r"without|avoid|not|no|don['’]?t|instead|stop|cancel|never ?mind)\b", re.I,
+)
+
+
+def _shared_tracker(words: str) -> bool:
+    return bool(_TRACKER.match(words) and re.search(r"\b(?:shared|group)\b", words, re.I)
+                and not _OTHER_FORMAT.search(words))
+
+
+_OTHER_ACTION = re.compile(
+    r"\b(?:also|then|plus|another|separate|second|both|two|each group|per group|one for|brief|skill|artifact|spec|"
+    r"desktop|make|build|create|set up|draft|send|message|ask|tell|write|email|book|remind|ping|schedule|calendar|"
+    r"save to|put on|find|share|post|invite|print|order|buy|add to|notify|deliver|upload|export|"
+    r"check|look up|search|read|research|compare|review|download)\b", re.I,
+)
+
+
+_CHAT_REQUEST = re.compile(
+    _DIRECT + r"(?:tell|ask|message|text|ping|notify|let(?= .+\bknow\b)|send (?:a|one|the) (?:message|note|text) to)"
+    r"\s+(?!me\b)", re.I,
+)
+
+
+def single_chat_message(words: str) -> bool:
+    """Limit only a direct, standalone message. Lists of people and separate instructions keep the tool."""
+    request = words.strip().rstrip(".?!")
+    lead = _CHAT_REQUEST.match(request)
+    if not lead or request.count("@") > 1 or re.search(r"[,.;?!\n&+/]", request):
+        return False
+    rest = request[lead.end():]
+    return bool(rest and not _OTHER_ACTION.search(rest) and not re.search(
+        r"\b(?:and|or|as well as|along with|too|each|every|everyone|all|separately|individually|twice|again|"
+        r"messages|notes|texts|times|groups|people|multiple)\b", rest, re.I,
+    ))
+
+
+_RECIPIENT = r"@?[\w'’-]+(?: [\w'’-]+){0,4}?"
+_DELAY_ONLY = re.compile(
+    _DIRECT + rf"(?:(?:tell|notify|text|message) {_RECIPIENT}|let {_RECIPIENT} know):? (?:that )?"
+    r"i(?:['’]m| am|['’]ll be| will be) (?:running )?(?P<minutes>[1-9][0-9]{0,2}) ?(?:min(?:ute)?s?) (?:late|behind)[.!?]?",
+    re.I,
+)
+_ARRIVAL_ONLY = re.compile(
+    _DIRECT + rf"ask {_RECIPIENT}(?: (?:if|whether)|:) [\w'’-]+(?: [\w'’-]+){{0,3}} "
+    rf"(?:arrive|be (?:there|here)|get (?:there|here)) (?:by|at|before) (?:{CLOCK_TIME_PATTERN}|noon|midnight)"
+    r"(?: (?:today|tomorrow|tonight))?[.!?]?", re.I,
+)
+
+
+def delay_minutes(words: str) -> str | None:
+    """Only an entire, first-person delay update. Leave reasons or extra instructions to the ordinary draft."""
+    if re.search(r"\b(?:not|never|don['’]?t|if|whether|unless|until|wait|stop|cancel|without|avoid|mention|say)\b", words, re.I):
+        return None
+    match = _DELAY_ONLY.fullmatch(" ".join(words.split()))
+    return match["minutes"] if match else None
+
+
+def arrival_question(words: str) -> bool:
+    """A proposed arrival time alone never asks to track an answer."""
+    return bool(_ARRIVAL_ONLY.fullmatch(" ".join(words.split())))
+
+
+def single_chat_request(lines: tuple[str, ...]) -> bool:
+    """Only a self-contained time update may follow background in the same burst of messages."""
+    if not lines or not single_chat_message(lines[-1]):
+        return False
+    if len(lines) == 1:
+        return True
+    if not (delay_minutes(lines[-1]) or arrival_question(lines[-1])):
+        return False
+    return not any(
+        requested_actions(line) or _OTHER_ACTION.search(line) or re.search(
+            r"[?!:]|\b(?:please|pls|also|include|start|wait|stop|hold|cancel|don['’]?t|do not|never mind|"
+            r"need|want|answer|reply|respond|deadline|instead)\b", line, re.I,
+        )
+        for line in lines[:-1]
+    )
+
+
+def addressed_message(words: str) -> bool:
+    """An explicit 'Message NAME: TEXT' can make a bare acknowledgement misleading.
+    'Message in the group' and 'Text on the invitation' describe content instead."""
+    if not single_chat_message(words) or re.search(
+        r"\b(?:wait|hold (?:on|off)|stop|cancel|never ?mind|don['’]?t|do not|ignore|scratch that)\b", words, re.I,
+    ):
+        return False
+    return bool(re.match(
+        _DIRECT + r"(?:message|text)\s+(?!(?:in|on|at|from|for|to|about|with|by|is|was|says?|reads?)\b)"
+        r"@?[\w'’-][\w '’-]{0,79}:\s+\S", words, re.I,
+    ))
+
+
+def single_plan(words: str) -> bool:
+    """Planning together with an optional time and topic list, without a second instruction."""
+    lead = _PLAN_TOGETHER.match(words)
+    if not lead or re.search(r"\b(?:and|also|then|plus)\b", lead[0], re.I):
+        return False
+    tail = words[lead.end():].strip()
+    return bool(not _OTHER_ACTION.search(tail) and re.fullmatch(
+        r"(?:(?:this )?(?:morning|afternoon|evening)|today|tonight|tomorrow|now)?"
+        r"(?:\s*:\s*[\w '’,-]{1,160})?[.?!]?", tail, re.I,
+    ))
+
+
+# Favour the normal tool set when the description is more than a list of columns and a total.
+_COLUMN = re.compile(
+    r"(?:\w+|(?:(?:a|an|the) )?(?:(?:\w+ )?(?:name|number|date|time|price|readings?|amount|item|"
+    r"payer|buyer|member|quantity|cost|category|description)|(?:running )?(?:\w+ )?total|sum (?:the )?\w+))"
+    r"(?: in \w+)?(?: per (?:row|entry))?", re.I,
+)
+
+
+def single_shared_tracker(words: str) -> bool:
+    """Only one named tracker with optional simple fields. Leave other work on the normal per-plugin limit."""
+    if not _shared_tracker(words) or len(re.findall(r"\b(?:tracker|logbook|ledger)\b", words, re.I)) != 1:
+        return False
+    request = words.strip().rstrip(".?!")
+    lead = re.match(_DIRECT + r"(?:make|create|build|set up)\b", request, re.I)
+    if not lead or _OTHER_ACTION.search(request[lead.end():]) or re.search(r"[.?!;\n&+]", request):
+        return False
+    title, *details = re.split(r":|\bwith\b|,\s*(?=each row\b)", request, maxsplit=1, flags=re.I)
+    # A second deliverable can precede the tracker or follow it without an "and".
+    if re.search(r"\b(?:and|or|as\s+well\s+as|alongside|along|together|list|summary|log|report|app|"
+                 r"dashboard|page|bot|counter|document)\b|,", title, re.I):
+        return False
+    if not details:
+        return True
+    fields = re.sub(r"^(?:each row has|record|save|track|include) ", "", details[0].strip(), flags=re.I)
+    parts = re.split(r"\s*,\s*(?:(?:and|with) )?|\s+and\s+", fields, flags=re.I)
+    return all(_COLUMN.fullmatch(part) for part in parts)
+
+
+def work_note(unread: Sequence[UnreadText], offered: Collection[str], *, active: bool) -> str:
+    """A pointer to tools already available for a clear request, never a grant or a reason to start a build."""
+    if len(unread) != 1 or not unread[0].authored:
+        return ""
+    words = unread[0].text
+    if ("message_chat" in offered and not unread[0].reply_to and not unread[0].media_kind
+            and addressed_message(words)):
+        return (
+            "In ‘Message NAME: TEXT’ or ‘Text NAME: TEXT’, NAME is the intended chat and TEXT is the outgoing message. "
+            "If one approved chat matches, draft only that text with message_chat once. "
+            "If unclear, ask which chat. Report only what the tool confirms."
+        )
+    if not active and "task_mode" in offered and _PLAN_TOGETHER.match(words):
+        return (
+            "For planning together, start task_mode once. Use what they already told you in this chat. "
+            "Start with one useful suggestion and ask for the missing detail that changes the plan."
+        )
+    if {"page_capabilities", "draft_plugin"}.issubset(offered) and _shared_tracker(words):
+        return (
+            "A shared tracker needs editable rows. Check page_capabilities first (group records), then draft_plugin. "
+            "Request money_total only for a requested money sum. Building a draft does not share it."
+        )
+    return ""
+
+
 _LOOKUP_VERB = re.compile(
     r"\b(?:search|look\s+(?:up|through|back)|check|dig\s+(?:through|up)|find)\b",
     re.I,

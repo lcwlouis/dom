@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from statistics import StatisticsError, correlation, median
@@ -536,6 +536,11 @@ def _content(words: Iterable[str]) -> str:
     return " " + " ".join(w for w in words if w not in STOP_WORDS) + " "
 
 
+def content_words(text: str) -> str:
+    """A text's words that are not stop words, spaced so that `in` matches whole words."""
+    return _content(_words(text))
+
+
 def phrases(text: str, low: int = 3, high: int = 5) -> set[str]:
     """The 3- to 5-word phrases in a text with at least BIT_WORDS words that are not stop words ("a lot of" and
     "i don't know what" never are)."""
@@ -574,6 +579,8 @@ class TurnStyle:
     answered: str
     factor: float = LENGTH_FACTOR
     check_length: bool = True  # False in the owner DM while task mode is on
+    # Asked about a worn bit before it is put back: True lets it through, as a joke this chat shares (dom.companion).
+    shared: Callable[[list[str]], Awaitable[bool]] | None = None
 
 
 # --- The tell scorer (dom eval tone) -----------------------------------------------------------------------------

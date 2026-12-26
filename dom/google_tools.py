@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import html
 import logging
 import re
@@ -162,7 +163,9 @@ def _reduce(event: dict, zone: ZoneInfo, now: datetime) -> dict[str, Any] | None
     guests = event.get("attendees")
     guests = [guest for guest in guests if isinstance(guest, dict)] if isinstance(guests, list) else []
     attendees = [a["email"] for a in guests if a.get("email") and not a.get("self")]
+    uid = event.get("iCalUID")
     return {
+        **({"occurrence_key": hashlib.sha256(uid.encode()).hexdigest()[:24]} if isinstance(uid, str) and uid else {}),
         "id": event.get("id"), "title": " ".join(str(event.get("summary") or "(no title)").split()), "when": _span(start, end, all_day, now),
         "start": start, "end": end, "all_day": all_day, "location": shorten(event.get("location") or "", 80),
         "attendees": [str(a) for a in attendees], "attendee_count": len(attendees),
@@ -262,7 +265,17 @@ async def next_calendar_events(g: GoogleIntegration, now: datetime, limit: int =
         if await g.permits(ticket) or g.stale(ticket):
             return await unavailable()
     items = [item for item in result["items"] if item["end"] > now and (limit > 3 or _still_upcoming(item, now))]
-    return {**result, "items": items[:limit]}
+    return {**result, "items": items[:limit], "more": len(items) > limit}
+
+
+def event_key(book_key: str) -> str:
+    """An opaque name for one event, from its "calendar/event" key: the same for a calendar row and its nudge."""
+    return "e" + hashlib.sha256(book_key.encode()).hexdigest()[:24]
+
+
+async def nudge_event_keys(g: GoogleIntegration) -> dict[int, str]:
+    """Reminder id -> `event_key` of the event it is the nudge for. Read from Dom's own book, never from Google."""
+    return {nudge["reminder"]: event_key(key) for key, nudge in (await g.nudges()).items()}
 
 
 def _still_upcoming(item: dict, now: datetime) -> bool:
@@ -278,11 +291,12 @@ async def _read_home_calendar(g: GoogleIntegration, ticket: Ticket, now: datetim
 
     async def read(calendar_id: str) -> tuple[list[dict], bool] | None:
         try:
-            with g.budget(FOREGROUND_SECONDS):
-                return await _events(
+            with g.budget(FOREGROUND_SECONDS, dashboard=True):
+                found, more = await _events(
                     g, now, end, 24, pages=2, calendar_id=calendar_id,
-                    fields="id,summary,start,end,status,attendees(self,responseStatus)", ticket=ticket, accept=eligible,
+                    fields="id,iCalUID,summary,start,end,status,attendees(self,responseStatus)", ticket=ticket, accept=eligible,
                 )
+            return [{**item, "calendar_id": calendar_id} for item in found], more
         except Exception as exc:
             log.info("Home calendar read skipped (%s)", type(exc).__name__)
             return None
@@ -1021,16 +1035,31 @@ def _walk(part: dict, plain: list[str], markup: list[str], files: list[str]) -> 
             _walk(child, plain, markup, files)
 
 
+def mail_time_text(message: dict) -> str:
+    """Never turn a struck-out or hidden date into the current one by stripping HTML."""
+    plain: list[str] = []
+    markup: list[str] = []
+    _walk(message.get("payload") or {}, plain, markup, [])
+    if any(re.search(r"<\s*(?:s|strike|del)\b|line-through|display\s*:\s*none|\bhidden\b", html.unescape(part), re.I)
+           for part in markup):
+        return ""
+    return _body_text(plain, markup)
+
+
 def _text(message: dict) -> tuple[str, list[str]]:
     plain: list[str] = []
     markup: list[str] = []
     files: list[str] = []
     _walk(message.get("payload") or {}, plain, markup, files)
+    return _body_text(plain, markup), files
+
+
+def _body_text(plain: list[str], markup: list[str]) -> str:
     text = "\n".join(plain).strip()
     if not text and markup:
         text = html.unescape(_TAGS.sub(" ", "\n".join(markup)))
     text = _BLANKS.sub("\n\n", "\n".join(" ".join(line.split()) for line in text.splitlines())).strip()
-    return (text[:BODY_CAP] + "\n[cut]" if len(text) > BODY_CAP else text), files
+    return text[:BODY_CAP] + "\n[cut]" if len(text) > BODY_CAP else text
 
 
 async def _gmail(args: dict, ctx: TurnCtx) -> str:
@@ -1052,15 +1081,23 @@ async def _gmail(args: dict, ctx: TurnCtx) -> str:
         return f"error: {exc}"
 
 
+async def mail_ids(g: GoogleIntegration, query: str, limit: int, *, ticket: Ticket | None = None) -> tuple[list[str], bool]:
+    """Search once, accepting only opaque ids from the service's listing."""
+    listing = await g.call(
+        "GET", f"{GMAIL_API}/users/me/messages", params={"q": query, "maxResults": str(limit)}, ticket=ticket, max_bytes=256_000,
+    )
+    if not isinstance(listing, dict) or not isinstance(listing.get("messages", []), list):
+        raise GoogleError("Gmail search did not return a list.")
+    ids = [m["id"] for m in listing.get("messages", [])[:limit] if isinstance(m, dict) and isinstance(m.get("id"), str) and _ID.fullmatch(m["id"])]
+    if not ids and (listing.get("messages") or listing.get("nextPageToken")):
+        raise GoogleError("Gmail returned no usable message ids. Try a narrower search.")
+    return ids, bool(listing.get("nextPageToken") or len(listing.get("messages", [])) > len(ids))
+
+
 async def _search_mail(g: GoogleIntegration, args: dict) -> str:
     query = shorten(str(args.get("query") or ""), 300)
     limit = min(max(int(args.get("limit") or 5), 1), MAX_MAIL)
-    listing = await g.call("GET", f"{GMAIL_API}/users/me/messages", params={"q": query, "maxResults": str(limit)})
-    if not isinstance(listing, dict) or not isinstance(listing.get("messages", []), list):
-        return "error: Gmail search did not return a list."
-    ids = [m["id"] for m in listing.get("messages", [])[:limit] if isinstance(m, dict) and isinstance(m.get("id"), str) and _ID.fullmatch(m["id"])]
-    if not ids and (listing.get("messages") or listing.get("nextPageToken")):
-        return "error: Gmail returned no usable message ids. Try a narrower search."
+    ids, has_more = await mail_ids(g, query, limit)
     if not ids:  # the search itself worked: that is an answer, not a failure
         return "No messages matched: Gmail was searched fine. Try fewer or broader terms (the same query again will find nothing)."
     messages = await asyncio.gather(*(g.call("GET", f"{GMAIL_API}/users/me/messages/{mail_id}", params={
@@ -1077,20 +1114,28 @@ async def _search_mail(g: GoogleIntegration, args: dict) -> str:
         )
     if not rows:
         return "error: Gmail found matches but none could be opened."
-    more = " More matches exist than shown: narrow the query." if (listing or {}).get("nextPageToken") else ""
+    more = " More matches exist than shown: narrow the query." if has_more else ""
     return f"{DATA_NOTE}\n{untrusted(chr(10).join(rows))}\n{lookup_hint('gmail')}{more}"
 
 
-async def _read_mail(g: GoogleIntegration, args: dict) -> str:
-    mail_id = args.get("message_id")
+async def mail_document(
+    g: GoogleIntegration, mail_id: object, *, ticket: Ticket | None = None, max_bytes: int | None = None,
+) -> dict:
     if not isinstance(mail_id, str) or not _ID.fullmatch(mail_id):
         raise ValueError("message_id must be the id X from a [id X] tag in a gmail search, not text from a result.")
     try:
-        message = await g.call("GET", f"{GMAIL_API}/users/me/messages/{mail_id}", params={"format": "full"})
+        message = await g.call(
+            "GET", f"{GMAIL_API}/users/me/messages/{mail_id}", params={"format": "full"}, ticket=ticket, max_bytes=max_bytes,
+        )
     except GoogleNotFound:
         raise GoogleError("no message has that id (it was deleted, or the id was not from a search): search again for a fresh id.") from None
     if not isinstance(message, dict) or not message:
         raise GoogleError("Gmail did not return the message.")
+    return message
+
+
+async def _read_mail(g: GoogleIntegration, args: dict) -> str:
+    message = await mail_document(g, args.get("message_id"))
     head = _headers(message)
     text, files = _text(message)
     out = [f"{name}: {shorten(head.get(name.lower(), ''), 200)}" for name in ("From", "To", "Cc", "Date", "Subject") if head.get(name.lower())]

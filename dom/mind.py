@@ -18,7 +18,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 from xml.sax.saxutils import escape
 
-from dom import turn_log
+from dom import discretion, turn_log
 from dom.attention import filter_fact
 from dom.models import Scope
 from dom.store import Store
@@ -157,7 +157,7 @@ class Mind:
         self, chat_id: int, scope: Scope, title: str, gist: str, at: datetime, *, msg_id: int | None = None,
     ) -> int | None:
         """Note what Dom just did in a group or friend's DM. The owner's DM notes nothing other chats could read."""
-        if scope == "owner_dm" or not gist:
+        if scope == "owner_dm" or not gist or not (gist := await discretion.screened(self.store, chat_id, gist, at)):
             return None
         return await self.store.add_mind_item(
             "happening", chat_id, scope, gist[:160], at, at + HAPPENING_LIFETIME,
@@ -232,11 +232,24 @@ class Mind:
             return f'- {age} in "{escape(item["source_title"], _QUOTES)}" ({item["source_scope"]}, #{item["id"]}): {what}'
         return f"- {age}: {what}"
 
+    async def _still_said(self, item: dict, now: datetime) -> dict | None:
+        """An item as the owner's DM may still hear it: someone may have asked, since it was noted, to keep it back."""
+        if item["kind"] == "happening":
+            if item["source_scope"] == "friend_dm" and await self.store.question_pending(item["source_chat_id"], now):
+                return None
+            return item if await discretion.screened(self.store, item["source_chat_id"], item["gist"], now) else None
+        if item["kind"] == "ask" and item["gist"] != CODE_ASK:
+            if (await discretion.for_chat(self.store, item["source_chat_id"], now)).leaks(item["gist"]):
+                return {**item, "gist": CODE_ASK}
+        return item
+
     async def block_for(self, chat_id: int, scope: Scope, now: datetime, *, follow_ups: Sequence[dict] = ()) -> str:
         """The lines this chat's turn may see, for the end of its note. `follow_ups`: what dom.follow_ups offers this
         turn to check back on, said to the person it is about. A read error shows nothing."""
         try:
             items = [item for item in await self.store.live_mind_items(now) if may_hear(item, chat_id, scope)]
+            if scope == "owner_dm":
+                items = [kept for item in items if (kept := await self._still_said(item, now))]
             items = items[:OWNER_LINES if scope == "owner_dm" else CHAT_LINES]
             lines = "\n".join([await self._line(item, scope, now) for item in items])
             check_back = "\n".join([

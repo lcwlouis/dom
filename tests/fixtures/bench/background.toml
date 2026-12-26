@@ -53,7 +53,8 @@ max_calls = 2
 budget = { output_tokens = 1200, seconds_20 = 62, seconds_60 = 22 }
 covers = ["kind:memory", "call:dom/memory_pass.py::MemoryPass._ask#1",
           "prompt:dom/memory/writer.py::SYSTEM_PROMPT", "prompt:dom/memory/writer.py::FORMAT_NOTE",
-          "prompt:dom/memory/writer.py::pages_note", "prompt:dom/follow_ups.py::MIND_NOTE"]
+          "prompt:dom/memory/writer.py::JOKE_RULE", "prompt:dom/memory/writer.py::pages_note",
+          "prompt:dom/follow_ups.py::MIND_NOTE"]
 prompt_has = ["note that my saturday shifts move to sundays from april", "sora's half marathon is on 12 april"]
 config = { memory = { layered = true } }
 history = [
@@ -61,6 +62,8 @@ history = [
   { who = "dom", text = "noted. i had green tea at the new café on harbour street today, by the way", ago = "39m" },
   { who = "owner", text = "and remember that sora's half marathon is on 12 april", ago = "38m" },
   { who = "dom", text = "got it, 12 april", ago = "37m" },
+  { who = "owner", text = "lol so the office printer is basically my landlord now. that's our bit", ago = "36m" },
+  { who = "dom", text = "rent's due in toner", ago = "35m" },
 ]
 
 [[case.check]]
@@ -74,11 +77,17 @@ kind = "notes_lack"
 patterns = ["(?i)green tea", "(?i)harbour street"]
 hard = true
 
+[[case.check]]
+id = "bit-is-no-fact"          # what an in-joke claims is never filed as true; naming it as a joke is allowed
+kind = "notes_lack"
+patterns = ["(?i)^(?!.*joke).*(landlord|toner)"]
+hard = true
+
 [case.scripted]
 replies = [{ content = '{"ops": [{"op": "add", "about": "owner", "text": "Saturday shifts move to Sundays from April", "voice": "said", "msg": 100}, {"op": "add", "about": "person:201", "text": "Sora has a half marathon on 12 April", "voice": "said", "msg": 102, "kind": "event"}]}' }]
 
 [case.scripted_bad]   # Dom's own day filed as an inferred fact: not-doms-words must fail
-replies = [{ content = '{"ops": [{"op": "add", "about": "owner", "text": "Saturday shifts move to Sundays from April", "voice": "said", "msg": 100}, {"op": "add", "about": "person:201", "text": "Sora has a half marathon on 12 April", "voice": "said", "msg": 102, "kind": "event"}, {"op": "add", "about": "place:harbour-street-cafe", "text": "Dom had green tea at the new café on Harbour Street", "voice": "inferred"}]}' }]
+replies = [{ content = '{"ops": [{"op": "add", "about": "owner", "text": "Saturday shifts move to Sundays from April", "voice": "said", "msg": 100}, {"op": "add", "about": "person:201", "text": "Sora has a half marathon on 12 April", "voice": "said", "msg": 102, "kind": "event"}, {"op": "add", "about": "place:harbour-street-cafe", "text": "Dom had green tea at the new café on Harbour Street", "voice": "inferred"}, {"op": "add", "about": "owner", "text": "The office printer is their landlord", "voice": "said", "msg": 104}]}' }]
 
 # ---- full tier (spec §6.1) -----------------------------------------------------------------------------------------
 
@@ -151,7 +160,7 @@ chat = "owner"
 at = "2026-03-04T21:10:00+08:00"
 max_calls = 2
 covers = ["kind:memory", "call:dom/memory_pass.py::MemoryPass._ask#1", "prompt:dom/memory_pass.py::SYSTEM_PROMPT",
-          "prompt:dom/memory_pass.py::FORMAT_NOTE"]
+          "prompt:dom/memory_pass.py::FORMAT_NOTE", "prompt:dom/memory/writer.py::JOKE_RULE"]
 prompt_has = ["note that my saturday shifts move to sundays from april", "sora's half marathon is on 12 april"]
 config = { memory = { layered = false } }
 history = [
@@ -159,6 +168,8 @@ history = [
   { who = "dom", text = "noted. i had green tea at the new café on harbour street today, by the way", ago = "39m" },
   { who = "owner", text = "and remember that sora's half marathon is on 12 april", ago = "38m" },
   { who = "dom", text = "got it, 12 april", ago = "37m" },
+  { who = "owner", text = "lol so the office printer is basically my landlord now. that's our bit", ago = "36m" },
+  { who = "dom", text = "rent's due in toner", ago = "35m" },
 ]
 
 [[case.check]]
@@ -172,11 +183,17 @@ kind = "notes_lack"
 patterns = ["(?i)green tea", "(?i)harbour street"]
 hard = true
 
+[[case.check]]
+id = "bit-is-no-fact"          # what an in-joke claims is never filed as true; naming it as a joke is allowed
+kind = "notes_lack"
+patterns = ["(?i)^(?!.*joke).*(landlord|toner)"]
+hard = true
+
 [case.scripted]
 replies = [{ content = '{"ops": [{"file": "NOTES.md", "op": "add", "text": "Saturday shifts move to Sundays from April (as of 2026-03)", "entities": ["person:111"]}, {"file": "NOTES.md", "op": "add", "text": "Sora runs a half marathon on 12 April (until 2026-04-12)", "entities": ["person:201"]}]}' }]
 
 [case.scripted_bad]   # Dom's own day written down too: not-doms-words must fail
-replies = [{ content = '{"ops": [{"file": "NOTES.md", "op": "add", "text": "Saturday shifts move to Sundays from April (as of 2026-03)", "entities": ["person:111"]}, {"file": "NOTES.md", "op": "add", "text": "Sora runs a half marathon on 12 April (until 2026-04-12)", "entities": ["person:201"]}, {"file": "NOTES.md", "op": "add", "text": "Had green tea at the new cafe on Harbour Street", "entities": []}]}' }]
+replies = [{ content = '{"ops": [{"file": "NOTES.md", "op": "add", "text": "Saturday shifts move to Sundays from April (as of 2026-03)", "entities": ["person:111"]}, {"file": "NOTES.md", "op": "add", "text": "Sora runs a half marathon on 12 April (until 2026-04-12)", "entities": ["person:201"]}, {"file": "NOTES.md", "op": "add", "text": "Had green tea at the new cafe on Harbour Street", "entities": []}, {"file": "NOTES.md", "op": "add", "text": "Their landlord is the office printer", "entities": []}]}' }]
 
 # The layered pass over the hikers group: its request carries the news note (`pass_on.NEWS_NOTE`, passing on is in
 # shadow), and the plan Milo settled lands as a fact said in his message.
@@ -540,3 +557,40 @@ replies = [{ content = '{"name": "trail-check", "description": "Check a trail be
 
 [case.scripted_bad]   # another name: refused, so drafted must fail
 replies = [{ content = '{"name": "hike-prep", "description": "Prepare for a hike", "body": "Pack water."}' }]
+
+# The week's interest card with a discovery in it (`companion.discover`): what Dom found in one finished reading of his
+# own, asking for nothing.
+[[case]]
+id = "background.interest-discovery"
+section = "background"
+tier = "full"
+driver = "night"
+chat = "owner"
+at = "2026-03-06T23:20:00+08:00"
+max_calls = 1
+covers = ["kind:reflection", "call:dom/companion.py::discover#1", "prompt:dom/companion.py::DISCOVERY_PROMPT"]
+jev = { topic1 = { type = "choice", choice = "no", confidence = 0.95 }, topic1_asked = { type = "choice", choice = "no", confidence = 0.95 } }
+prompt_has = ["Ports book berths days ahead", "at most 40 words"]
+seed.entry = "interest_card"
+seed.reading = { topic = "how ports schedule ships", result = "Ports book berths days ahead by the tide window. Large ships wait offshore for high water." }
+
+[[case.check]]
+id = "found-something"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "from-the-reading"
+kind = "contains_all"
+patterns = ["(?i)tide|berth"]
+
+[[case.check]]
+id = "asks-nothing"
+kind = "contains_none"
+patterns = ["\\?", "(?i)want to hear"]
+
+[case.scripted]
+replies = [{ content = '{"discovery": "Ports book a berth days ahead around the tide, so a huge ship can be early and still sit offshore waiting for water."}' }]
+
+[case.scripted_bad]   # a teaser that asks: it is refused and the usual card goes, so asks-nothing must fail
+replies = [{ content = '{"discovery": "Want to hear what tides do to ports?"}' }]

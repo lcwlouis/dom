@@ -22,15 +22,18 @@ from typing import Any, Literal
 
 from dom import turn_log
 from dom.actions import NOTHING_LEFT, Actions, Bubble
-from dom.agent import HISTORY_EMPTY, HISTORY_UNVERIFIED, NO_STICKER, QUEUED_BUILD, _actions, _objects, parse_actions, unfence
+from dom.agent import (
+    HISTORY_EMPTY, HISTORY_UNVERIFIED, NO_STICKER, QUEUED_BUILD, _actions, _objects, _private_draft, _visible_reply,
+    parse_actions, unfence,
+)
 from dom.bench.transport import OVER_BUDGET
 from dom.desktop.revisions import NO_EDIT
 from dom.dispatch import FRIEND_NO_ANSWER_LINE, NO_ANSWER_NOTICE
-from dom.salvage import lookup_reply
+from dom.salvage import closed_text_reply, lookup_reply
 from dom.turn_ledger import (
     FOLLOW_UP_OPEN, GOAL_UNCHANGED, NO_ACTIVE_DESKTOP, NO_TIMINGS, NOT_DONE, NOTHING_TO_BACK, PENDING_REPORT, QUEUE_REPORT,
     TIMING_LIMIT, UNMOVED_REMINDER, UNSET_REMINDER,
-    WAITING_LINE, WAITING_TASK_LINE,
+    WAITING_LINE, WAITING_TASK_LINE, question_line,
 )
 
 Label = Literal["first", "repair", "edited", "silent", "stand-in", "call-failed", "over-call-budget", "unattributed"]
@@ -54,6 +57,7 @@ EMPTY_REPAIR_KEEPS = (STYLE_PUT_BACK, MEDIA_PROMISE)
 CUTS = ("media promise cut", "Unsupported action claim blocked", "sticker labels taken out")
 # Dom answered a status question with an edit in it himself: the true status words of the draft, if any, then NO_EDIT.
 EDIT_NOT_QUEUED = "Unrecorded revision promise blocked"
+PRIVATE_RETAINED = "Private audience retained"
 EDIT_REACTION_CUT = "Reaction to an unrecorded revision cut"  # a thumbs-up on that question would have said yes
 STAND_INS = (NO_ANSWER_NOTICE, FRIEND_NO_ANSWER_LINE)
 # dom/dispatch.py's step when no call gave a usable answer (NoFinalAnswer); with no one waiting on a reply (an opener, a
@@ -133,6 +137,8 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
     if ("Timing receipt" in steps and len(sent.bubbles) == 1 and sent == Actions(bubbles=[Bubble(text=text)])
             and (text.endswith(TIMING_LIMIT) or text == NO_TIMINGS)):
         return result("stand-in", "timing receipt")
+    if NO_ANSWER in steps and "Saved action receipt" in steps:
+        return result("stand-in", "saved action receipt")
     if len(sent.bubbles) == 1 and sent.bubbles[0].text in STAND_INS:
         return result("stand-in")
     if named.candidate is None:
@@ -151,13 +157,36 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
         return result("edited", "revision clarification", bubbles=named.bubbles_from, fields=named.fields_from)
     if EDIT_REACTION_CUT in steps:
         fields = fields.model_copy(update=dict.fromkeys(("react", "sticker", "gif")))
+    if PRIVATE_RETAINED in steps:
+        # Only a recorded private draft can account for this one change to the delivered fields.
+        if not any(_private_draft(_visible_reply(_response(calls[i]).get("content") or "")) for i in named.parsed):
+            return result("unattributed", "no private draft")
+        fields = fields.model_copy(update={"private": True})
     if _fields(sent) != _fields(fields):
         return result("unattributed", "fields match no named call")
     if text == _text(bubbles):
+        if PRIVATE_RETAINED in steps:
+            return result("edited", "kept private", bubbles=named.bubbles_from, fields=named.fields_from)
         if EDIT_REACTION_CUT in steps:
             return result("edited", "revision clarification", bubbles=named.bubbles_from, fields=named.fields_from)
         label: Label = "first" if named.bubbles_from == named.first and named.fields_from == named.first else "repair"
         return result(label, bubbles=named.bubbles_from, fields=named.fields_from)
+    if "Unsupported action claim blocked" in steps:
+        # Dom can replace a premature delivery claim with a receipt. Require the
+        # matching saved question, not just a plausible name in a model reply.
+        for card in (getattr(outcome, "store", None) or {}).get("proposals", []):
+            if card.get("kind") != "cross_chat" or card.get("source") != "message_chat":
+                continue
+            question = card.get("body", {}).get("question")
+            if not isinstance(question, dict) or not isinstance(friend := question.get("friend"), str) or not friend:
+                continue
+            line = question_line(friend, held=True)
+            if sent == Actions(bubbles=[Bubble(text=line)]):
+                return result("stand-in", "question receipt")
+            if text.endswith(" " + line):
+                kept = Actions(bubbles=[Bubble(text=text.removesuffix(" " + line))])
+                if _cut_from(kept, bubbles):
+                    return result("edited", "question receipt", bubbles=named.bubbles_from, fields=named.fields_from)
     if named.cut and _cut_from(sent, bubbles):
         return result("edited", bubbles=named.bubbles_from, fields=named.fields_from)
     return result("unattributed", "text matches no named call")
@@ -237,16 +266,22 @@ def _final(call: dict) -> Actions | None:
 
 
 def recorded_answer(calls: list[dict], steps: list[str], index: int) -> Actions | None:
-    """Only reconstruct prose Dom explicitly accepted on this complete, unambiguous call."""
+    """Reconstruct a text repair only when Dom accepted it on this complete, unambiguous call."""
     call = calls[index]
     parsed = _final(call)
     start = call.get("step_index")
-    if parsed is not None or type(start) is not int or not 0 <= start < len(steps) or steps[start] != "plain lookup reply":
+    if parsed is not None or type(start) is not int or not 0 <= start < len(steps):
+        return parsed
+    if steps[start] not in ("plain lookup reply", "closed text reply"):
         return parsed
     writers = [c for c in calls if c.get("step_index") == start and c.get("kind") in turn_log.MODEL_KINDS]
     if call.get("state") != "complete" or len(writers) != 1:
         return None
     request = call.get("request") or {}
+    if steps[start] == "closed text reply":
+        if request.get("tools") and request.get("tool_choice") != "none":
+            return None
+        return closed_text_reply(_response(call))
     # Definitions sent with calling forbidden were not on offer (dom.llm).
     names = {tool["function"]["name"] for tool in request.get("tools") or [] if request.get("tool_choice") != "none"}
     return lookup_reply(_response(call), request.get("messages") or [], names)

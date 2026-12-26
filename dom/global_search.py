@@ -18,7 +18,7 @@ from pathlib import Path
 
 from datetime import date, datetime, timezone
 
-from dom import artifacts, briefs, notes, skills
+from dom import artifacts, briefs, discretion, notes, skills
 from dom.home import Home, _split_journal
 from dom.knowledge import LAYERED_FILE, KnowledgeIndex
 from dom.memory import migrate
@@ -190,11 +190,13 @@ async def _fact_pages(store: Store, indexed: list) -> dict[int, tuple[int, str]]
 async def search_all(
     store: Store, home: Home, query: str, chat_titles: dict[str, str] | None = None, *,
     mode: str = "keyword", knowledge: KnowledgeIndex | None = None, whole_notes: bool = False, layered: bool = False,
+    discreet: bool = False,
 ) -> dict[str, list[Hit]]:
     """Hits by kind (every kind present, maybe empty), at most PER_KIND each. Owner-only: callers check that first.
     `whole_notes` (Dom's own search) gives memory hits as whole note lines rather than the page's short snippets.
     `layered`: layered memory is on and the notes have moved (`dom.memory.service.ready`), so the moved notes stay out
-    (owner decision E)."""
+    (owner decision E). `discreet` (Dom's own search, never the page): another chat's messages come without what
+    someone there asked to keep back (dom.discretion)."""
     query = " ".join(query.split())[:MAX_QUERY]
     tokens = _tokens(query)
     result: dict[str, list[Hit]] = {kind: [] for kind in KINDS}
@@ -202,6 +204,13 @@ async def search_all(
     if not tokens or owner is None:
         return result
     titles = chat_titles or {}
+    now = datetime.now(timezone.utc)
+
+    async def left(chat_id: str, message_id: int | None, at: str) -> str | None:
+        """What is left of another chat's message, or None when it reads as written."""
+        if not discreet or message_id is None or chat_id == str(owner):
+            return None
+        return (await discretion.withheld_in(store, int(chat_id), [at], now)).get(message_id)
 
     # Meaning and entity searches take chat and memory hits solely from the index. It handles its own
     # keyword fallback. Briefs and skills still come from files in every mode.
@@ -212,6 +221,10 @@ async def search_all(
             chat_id = str(row["chat_id"])
             mine = chat_id == str(owner)
             text = row["text"] or ""
+            if (kept := await left(chat_id, row["id"], row["created_at"])) is not None:
+                if not kept:
+                    continue
+                text, row = kept, {**row, "media_json": None}
             result["chat"].append(Hit(
                 "chat", "Your DM" if mine else titles.get(chat_id, chat_id),
                 text if mine else _line(row["role"], row["media_json"], text), chat_id, row["created_at"], full=mine,
@@ -241,9 +254,13 @@ async def search_all(
                 item = Hit("memory", hit.file, text, hit.file, hit.at, **scored)
             elif hit.source_chat is not None:
                 mine = hit.source_chat == str(owner)
+                kept = await left(hit.source_chat, hit.message_id, hit.at)
+                if kept == "":
+                    continue
+                said = media.get(hit.message_id, ("", None)) if kept is None else ("", None)
                 item = Hit(
                     "chat", "Your DM" if mine else titles.get(hit.source_chat, hit.source_chat),
-                    hit.text if mine else _line(*media.get(hit.message_id, ("", None)), hit.text),
+                    hit.text if mine else _line(*said, hit.text if kept is None else kept),
                     hit.source_chat, hit.at, full=mine, **scored,
                 )
             else:

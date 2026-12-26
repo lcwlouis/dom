@@ -140,7 +140,7 @@ def _merge(base: dict, over: dict) -> dict:
 
 
 def world_config(raw: dict, case: Case, cast: Cast, *, base_url: str, model: str, key_env: str,
-                 inputs: tuple[str, ...]) -> dict:
+                 inputs: tuple[str, ...], chat_extra: dict | None = None) -> dict:
     """config.toml for a world: the template's, then the production profile, then the case's switches; the candidate
     as the only chat provider, and every other role overwritten with the blocked host (deleting one does nothing:
     `validate_config` merges the starter roles back)."""
@@ -148,7 +148,9 @@ def world_config(raw: dict, case: Case, cast: Cast, *, base_url: str, model: str
     raw = _merge(raw, case.config)
     raw.update(timezone=cast.timezone, owner_id=cast.owner.id, leak_check=False)  # the leak check is Jev
     models = dict(raw.get("models", {}))
-    models["chat"] = {"base_url": base_url, "model": model, "api_key_env": key_env, "input": list(inputs)}
+    models["chat"] = {"base_url": base_url, "model": model, "input": list(inputs), **(chat_extra or {})}
+    if key_env:  # empty: a server with no key (`dom bench tailor` on such an endpoint)
+        models["chat"]["api_key_env"] = key_env
     for role in BLOCKED_ROLES:
         models[role] = {"base_url": BLOCKED_URL, "model": "bench-blocked", "api_key_env": NO_KEY_ENV}
     models["search"]["provider"] = "openrouter"
@@ -163,6 +165,7 @@ async def build_world(
     case: Case, cast: Cast, *, http: httpx.AsyncClient, base_url: str, model: str, key_env: str, key: str | None,
     efforts: tuple[str, ...], inputs: tuple[str, ...], workdir: Path, template: Path | None = None,
     stale_listing: tuple[str, ...] | None = None, listing: tuple[ListedModel, ...] = (),
+    chat_extra: dict | None = None,
 ) -> World:
     """A Dom for `case` at its `at`, calling only `base_url` through `http` (the run's `BenchTransport`). `efforts` are
     the levels the probes measured (none: no levels known, so turns send no effort); `stale_listing` writes that tuple
@@ -178,7 +181,7 @@ async def build_world(
     else:
         shutil.copytree(template, home)
     raw = world_config(tomllib.loads((home / "config.toml").read_text()), case, cast, base_url=base_url, model=model,
-                       key_env=key_env, inputs=inputs)
+                       key_env=key_env, inputs=inputs, chat_extra=chat_extra)
     (home / "config.toml").write_text(tomlkit.dumps(raw))
     config = validate_config(home, raw)
     if config.secret(NO_KEY_ENV):

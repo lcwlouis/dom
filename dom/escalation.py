@@ -194,8 +194,9 @@ class Escalation:
         if owner != chat_id or self.clock() >= until:
             return ""
         return (f"Recent private Telegram chat model offer for {json.dumps(model)}: {state}. "
-                "You offered this model. Only a button can authorize a switch. If asked to switch or reopen it, "
-                "tell the owner to send /modelchoice before the next question in the main Telegram DM. "
+                "You offered this model. Only a button can authorize a switch. A request to switch to it is about "
+                "the chat model, not task mode. No tool can switch models. If asked to switch or reopen it, reply "
+                "with /modelchoice and tell the owner to send it before the next question in the main Telegram DM. "
                 "This never reruns a completed turn, changes settings or "
                 "switches the desktop build model.")
 

@@ -93,6 +93,80 @@ off.
 [Adaptive reasoning effort](../reference/providers.md#adaptive-reasoning-effort-auto) for how each provider maps the
 levels.
 
+## Time questions
+
+"Will I make it?" questions that give every number are worked out by Dom's code, with no model call and no tool: the
+reply gives the cutoff, when you'd get there and the margin in minutes, and nothing is saved or scheduled. For example,
+"Five minutes to the platform, train in three. Tell me I'm good." gets "You'd be 2 min late."
+
+This covers English only, and only a single message (not a reply, a forward or an attachment, and in a group only one
+that mentions his username). It must ask, with a question mark or "tell me ..."/"say ...", something like "can I make
+it?" or "am I late?", and otherwise hold nothing but one of these:
+
+- **Clock times.** One cutoff ("gate closes at 8:20 am", "train leaves at 12:23", optionally "check-in closes 20
+  minutes before") with your arrival time ("I'll arrive at 4:45 pm") or the current time plus travel ("it's 8:14, lift
+  takes 2 mins, walk is 6").
+- **Minutes from now.** Your travel ("five minutes to the platform", "I'm 2 minutes away") and the cutoff ("train in
+  three", "gate closes in 8 minutes").
+- **A fixed interval.** "Buses come every 12 minutes", "a bus left at 6:04 pm", "I'll arrive at 6:18 pm", and whether
+  you'll catch the next one. The answer assumes the interval is exact.
+
+It reads your times as one local clock and does not convert time zones. It leaves alone anything else in the message,
+another day, "about every" timetables, online check-in, am or pm on only some of the times, and gaps over three hours.
+Those go to the chat model as usual. A question that sets one time against another is never answered with thinking off.
+## Tune the chat model's replies
+
+A small model on your own network may talk too much, keep a goodbye going, say something is done before it calls the tool, or wrap its answer in extra text. Dom has a short, fixed list of one-sentence reply hints for these, and a command that tries them on your model and tells you whether any of them helps. Nothing is turned on for you, and a model you have not set up this way is sent exactly what it was sent before.
+
+### Run the trial
+
+It runs from a checkout of Dom (the cases are not in an installed copy), against the `[models.chat]` of a home you name:
+
+```sh
+uv run dom bench tailor <home>
+```
+
+It reads that home's endpoint and key and nothing else: the messages are made up, none of your memory or chats is used, no outside judge sees anything, and the home is not changed. `--provider 1` tries the first fallback instead, and `--repeat` sets how many times each held-out case runs (3 by default, at least 2). Expect a little over a hundred replies from your model. If Dom is using the same model while you run it, both are slower.
+
+`--smoke` runs one pass over a few cases, to check that the command works. It proves nothing and prints no config.
+
+Dom first tries the model without hints and picks at most two, only for faults it saw more than once. It then runs a second set of cases with and without them. When it picks two, the verdict is for the pair: neither is proven on its own, so add both or neither.
+
+| Verdict | Exit code | What it means |
+|---|---|---|
+| proven | 0 | Clear wins and nothing worse. The command prints the lines to add. |
+| rejected | 1 | A safety, tool or approval check got worse, a case that always passed now fails, or replies got slower. |
+| not-proven | 2 | Not enough difference to tell, or nothing to fix. Keep things as they are. |
+| ineligible | 2 | A smoke run. |
+| refused | 3 | The model can't be tried: see below. |
+
+The report is `tailor.md` (and `tailor.json`) in a new folder under `~/.local/share/dom-bench`.
+
+### Turn it on, or off
+
+Read the sentences the report lists, then copy its table into `config.toml` yourself and restart Dom. It looks like this:
+
+```toml
+[models.chat.tuning]
+catalogue = 1
+hints = ["terse-replies"]
+route = "sha256:..."
+identity = "sha256:..."
+```
+
+To go back, delete the table. Saving model settings in the dashboard keeps it only while that provider stays in the same place with the same address, model and key variable, and no other entry in the chat chain has all three.
+
+The hints are added to the end of the prompt of a normal reply, after everything Dom already says. They never change Dom's character, its rules, its tools, what it spends or who may be told what. Openers, reminders, scheduled messages and every other background job are sent without them, and so is a fallback that has no table of its own.
+
+### When hints switch off by themselves
+
+The table is tied to the address, the model name, the reasoning effort setting and what the server says it serves. Dom asks the server's `/models` again at most every 5 minutes, and sends the plain prompt when any of these changed, the server can't be read, or a new version of Dom changed the hint list. It logs one line saying why. Run the trial again after changing models.
+
+- Only a server on your own network can be tried. Cloud models are always sent the plain prompt.
+- The server has to show what is behind the model name: `root` (vLLM) or the weight details (llama.cpp) for that exact name in `/models`. A gateway that lists a name like `default` with nothing behind it is refused.
+- Weights replaced at the same path on the server look the same to Dom. Run the trial again if you do that.
+- The address in the home you try must be written as Dom itself uses it.
+
 ## Subscription agents (pilot)
 
 Dom can use the coding agent you already pay for, Claude, as a model for two jobs: **escalation** (the bigger model you approve for one task) and **drafting** (skill and plugin drafts). They talk to Dom over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), and each is a pilot: off until you switch it on, and easy to drop. Only Claude can be switched on: Codex (ChatGPT) and Antigravity (Google AI) cannot yet, see [Codex](#codex-cannot-be-switched-on-yet) and [Antigravity](#antigravity-cannot-be-switched-on-yet).

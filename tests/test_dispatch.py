@@ -533,7 +533,8 @@ async def test_reply_records_debounce_lock_triage_guard_typing_and_each_send(set
         dispatch.jev = JevClient(http, "test", "test-jev", "http://localhost")
         await dispatch.presence.go_online(GROUP, parse_habits(""))
         async with app.locks[GROUP]:
-            await handle_message(app, tg().model_copy(update={"date": start}))
+            # Asked: only then does a group reply keep two bubbles to time.
+            await handle_message(app, tg(text="@dombot hi").model_copy(update={"date": start}))
             await dispatch._arrivals[GROUP][1].task
             await wait_for_sleeps(waits, 1)
             clock.advance(seconds=1)
@@ -904,7 +905,8 @@ async def test_message_during_delivery_gets_a_linked_followup(setup_dispatch, mo
 
         monkeypatch.setattr(app, "sleep", hold_gap)
 
-    await handle_message(app, tg(text="before Dom answered").model_copy(update={"date": clock()}))
+    # Asked: only then is there a second bubble for the new message to arrive ahead of.
+    await handle_message(app, tg(text="@dombot before Dom answered").model_copy(update={"date": clock()}))
     await asyncio.wait_for(delivering.wait(), timeout=2)
     # This timestamp predates the first message to prove the prompt follows arrival order.
     await handle_message(app, tg(msg_id=2, text="new information").model_copy(update={"date": clock() - timedelta(seconds=1)}))
@@ -1304,6 +1306,9 @@ async def test_a_successful_turn_resets_the_failure_count(setup_dispatch):
     oops = RuntimeError("network down")
     send_fails(app, oops, oops, None, oops, oops)
     for msg_id in range(1, 6):
+        if msg_id == 4:  # past the yield after the one reply that went out
+            dispatch.now.advance(minutes=11)
+            await dispatch.presence.go_online(GROUP, parse_habits(""))
         await deliver(app, msg_id)
     assert (await app.store.get_unread(GROUP))[0] == 2
 
@@ -1861,8 +1866,9 @@ async def test_an_explicit_reminder_requires_its_tool_after_a_final_reply(setup_
     await deliver(app, 5, chat_id=OWNER, sender=OWNER, text=owner)
 
     first, second = turn_requests(app)
-    assert "remind" in {tool["function"]["name"] for tool in first["tools"]}
-    assert second["tools"] == first["tools"]
+    [remind] = [tool for tool in first["tools"] if tool["function"]["name"] == "remind"]
+    # A plain timed request can only create its reminder on the retry. An open question keeps the full offer.
+    assert second["tools"] == (first["tools"] if answer == "What time?" else [remind])
     assert "call remind" in second["messages"][-1]["content"]
     assert [call[2] for call in app.bot.of("send")] == [correction]
     assert await app.dispatch.reminders.active() == []

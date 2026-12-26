@@ -353,7 +353,7 @@ async def test_connect_uses_pkce_and_stores_tokens_encrypted(setup):
     view = (await client.get("/api/integrations/google", headers={"Authorization": HEADERS["Authorization"]})).json()
     assert view["status"] == "connected" and view["client_id_set"] and view["client_secret_set"]
     assert CLIENT_ID not in json.dumps(view) and CLIENT_SECRET not in json.dumps(view)
-    assert [s["granted"] for s in view["switches"]] == [True] * 4 + [False] * 2 and not any(s["on"] for s in view["switches"])
+    assert [s["granted"] for s in view["switches"]] == [True] * 4 + [False] * 4 and not any(s["on"] for s in view["switches"])
 
     # The token is encrypted; nothing readable is anywhere in the database.
     row = await app.store.get_encrypted_secret("google", "oauth")
@@ -416,7 +416,7 @@ async def test_a_scope_the_owner_unticked_cannot_be_switched_on(setup):
     view = await app.google.view()
     assert {s["id"]: s["granted"] for s in view["switches"]} == {
         "calendar_read": True, "calendar_write": False, "gmail_read": False, "gmail_drafts": False,
-        "drive_files": False, "contacts_read": False}
+        "drive_files": False, "contacts_read": False, "tasks_read": False, "calendar_list": False}
     refused = await client.post("/api/integrations/google/switch", headers=HEADERS, json={"id": "gmail_read", "on": True})
     assert refused.status_code == 409
     assert (await client.post("/api/integrations/google/switch", headers=HEADERS, json={"id": "calendar_read", "on": True})).status_code == 200

@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
-from dom import fact_match, notes, secret_guard
+from dom import discretion, fact_match, notes, secret_guard
 from dom.agent import model_id, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.interests import NOT_A_SEED
@@ -58,10 +58,14 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+JOKE_RULE = (
+    'What a joke, tease or running bit claims is not a fact. Never record it as true. If you keep a shared joke, '
+    'start the sentence with "Running joke" so its meaning is clear even when the note is read alone. '
+)
 SYSTEM_PROMPT = (
     "You maintain Dom's memory: facts on pages, one page per person, group, place, project or goal, and one for the "
     "owner. From the new messages, record only durable facts worth remembering weeks from now: preferences, plans, "
-    "relationships, running jokes, important events. Skip small talk and anything the known facts already hold. "
+    f"relationships, running jokes, important events. Skip small talk and anything the known facts already hold. {JOKE_RULE}"
     "Each fact is one short sentence about one page. Say who it is about with `about`. Mark how you know it with "
     "`voice`: \"said\" when a person wrote it (give the id of their message in `msg`), \"inferred\" for a pattern you "
     "noticed that nobody said. When a known fact changes, use update with its id and the new wording; when it is no "
@@ -631,7 +635,10 @@ async def run(memory_pass: MemoryPass, chat_id: int) -> bool:
     app, store = memory_pass.app, memory_pass.app.store
     owner_id = int(app.config.owner_id)  # type: ignore[arg-type]
     async with app.locks[chat_id]:
-        batch = await store.get_memory_batch(chat_id, BATCH_SIZE)
+        batch = await discretion.without_asides(
+            store, chat_id, await store.get_memory_batch(chat_id, BATCH_SIZE),
+            app.dispatch.now().astimezone(timezone.utc),
+        )
         messages = [m for m in batch if m.role != "event"]
         if not messages:
             return False

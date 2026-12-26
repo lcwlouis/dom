@@ -14,6 +14,83 @@ from tghelpers import FRIEND, GROUP, OWNER, tg, turn_requests
 PRIVATE = '{"private": true, "bubbles": [{"text": "Owner-only answer."}], "react":"👍", "sticker":"📚"}'
 
 
+@pytest.mark.parametrize("first, correction", [
+    ('{"private":true,"bubbles":["I will keep an eye on it and let you know if it drops."]}',
+     '{"bubbles":["You can set a price alert."]}'),
+    ('{"bubbles":[{"private":true,"text":"I will keep an eye on it and let you know if it drops."}]}',
+     '{"private":false,"bubbles":["You can set a price alert."]}'),
+    ('{"private":true,"bubbles":[{"text":"First draft."}],"unexpected":1}',
+     '{"bubbles":["You can set a price alert."]}'),
+    ('{"private":true,"bubbles":["Unfinished',
+     '{"bubbles":["You can set a price alert."]}'),
+    ('{"bubbles":["' + "Too much detail. " * 50 + '"]}',
+     '{"private":true,"bubbles":["You can set a price alert."]}'),
+], ids=["omitted", "explicit-false", "malformed", "truncated", "style-private"])
+async def test_a_rewrite_cannot_make_an_owner_only_draft_public(make_app, first, correction):
+    app = make_app(contents=(first, correction))
+    app.config = app.config.model_copy(update={"ephemeral_replies": True})
+    await online(app, GROUP)
+    await deliver(app, tg(GROUP, OWNER, "Dom, can you watch a fare for me?"))
+    (sent,) = app.bot.of("send", GROUP)
+    assert sent[2] == "You can set a price alert."
+    assert sent[3].get("ephemeral_message_parameters") == EphemeralMessageParameters(receiver_user_id=OWNER)
+    window = await app.store.get_recent_chat_window(GROUP)
+    assert all(row.role != "assistant" for row in window)
+
+
+@pytest.mark.parametrize("text, sender, owner_only", [
+    ("Dom, how should I word a sick-day email to my manager?", OWNER, True),
+    ("Dom, help me draft a text for my doctor", OWNER, True),
+    ("Dom, reply to me privately please", OWNER, True),
+    ("Dom, I’m not sure what to do, reply privately", OWNER, True),
+    ("Dom, what time are we leaving? Just DM me.", OWNER, True),
+    ("Dom, draft a message for the group about our meeting", OWNER, False),
+    ("Dom, don’t DM me, tell the group here", OWNER, False),
+    ("Dom, my manager asked about dinner. Any ideas?", OWNER, False),
+    ("Dom, how should I word a sick-day email to my manager?", FRIEND, False),
+])
+async def test_an_explicit_private_reply_or_personal_draft_does_not_depend_on_a_model_flag(
+    make_app, text, sender, owner_only,
+):
+    app = make_app(contents=('{"private":false,"bubbles":[{"text":"Here is the wording."}]}',))
+    app.config = app.config.model_copy(update={"ephemeral_replies": True})
+    await online(app, GROUP)
+    await deliver(app, tg(GROUP, sender, text))
+    [sent] = app.bot.of("send", GROUP)
+    assert sent[2] == "Here is the wording."
+    audience = EphemeralMessageParameters(receiver_user_id=OWNER) if owner_only else None
+    assert sent[3].get("ephemeral_message_parameters") == audience
+    window = await app.store.get_recent_chat_window(GROUP)
+    assert any(row.role == "assistant" for row in window) is not owner_only
+
+
+@pytest.mark.parametrize("draft", [
+    "Something like: Hi [manager], I'm unwell today. I'll follow up on work when I'm back. Thanks, Rowan",
+    "Try this:\nHi Jo, I'm off sick. I'll keep an eye on urgent messages. Thanks, Rowan",
+    "Subject: Sick today\n\nHi [name], I'm unwell. I'll keep an eye on urgent messages. "
+    "Will update you tomorrow.\n\nThanks, Rowan",
+    "Something like:\n\nSubject: Sick day\n\nHi [manager], I'm unwell. I'll check email when I can. "
+    "Sorry for the short notice.\n\nSwap in your manager's name.",
+])
+async def test_an_email_drafted_in_a_group_keeps_the_writers_voice_private(make_app, draft):
+    app = make_app(contents=(Actions.model_validate({"bubbles": [{"text": draft}]}).model_dump_json(),))
+    app.config = app.config.model_copy(update={"ephemeral_replies": True})
+    await online(app, GROUP)
+    await deliver(app, tg(GROUP, OWNER, "Dom, how should I word a sick-day email to my manager?"))
+    [sent] = app.bot.of("send", GROUP)
+    assert sent[2] == draft
+    assert sent[3].get("ephemeral_message_parameters") == EphemeralMessageParameters(receiver_user_id=OWNER)
+    assert not any(row.role == "assistant" for row in await app.store.get_recent_chat_window(GROUP))
+
+
+async def test_private_reply_request_is_never_an_invitation_to_post_when_the_option_is_off(make_app):
+    app = make_app(contents=('{"bubbles":["Only for you."]}',))
+    await online(app, GROUP)
+    await deliver(app, tg(GROUP, OWNER, "Dom, reply to me privately please"))
+    assert not app.bot.of("send", GROUP)
+    assert any("Held back a private reply" in row["text"] for row in await events(app))
+
+
 def own_book_sticker(app):
     """A sticker Dom really has (what `sendable` offers): a pick he has none for is put back, not dropped quietly."""
     from dom.stickers import StickerItem

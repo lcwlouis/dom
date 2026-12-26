@@ -10,13 +10,18 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from dom import contextual
-from dom.tools import DESKTOP_TASK_CONTROL, JOBS_TOOL, Tool, TurnCtx
-from dom.turn_ledger import reminder_management_requested
+from dom.intent import single_chat_request, single_plan, single_shared_tracker
+from dom.tools import (
+    DESKTOP_TASK_CONTROL, JOBS_TOOL, MESSAGE_CHAT, REMIND_TOOL, Tool, TurnCtx, question_for_turn,
+    plain_message_for_turn, reminder_create_schema, single_reminder_subject,
+)
+from dom.turn_ledger import TurnLedger, reminder_management_requested
 
 if TYPE_CHECKING:
     from dom.actions import RequestedAction
 
-TASK_TOOLS = {"draft_plugin", "page_capabilities", "start_desktop_task"}
+TRACKER_TOOLS = {"draft_plugin", "page_capabilities"}
+TASK_TOOLS = TRACKER_TOOLS | {"start_desktop_task"}
 
 
 def turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
@@ -50,14 +55,45 @@ class TurnTools:
     def __init__(self, tools: list[Tool], ctx: TurnCtx):
         self.ctx = ctx
         self.offered: dict[str, Tool] = {t.name: t for t in tools if ctx.scope in t.scopes}
+        self.single_message = False
+        self.single_plan = ("task_mode" in self.offered and ctx.answers_owner_request() and len(ctx.owner_texts or ()) == 1
+                            and not ctx.contextual and not ctx.date_only and single_plan(ctx.owner_texts[0]))
+        self.single_reminder = self.offered.get("remind") is REMIND_TOOL and single_reminder_subject(ctx) is not None
+        self.single_tracker = (TRACKER_TOOLS <= self.offered.keys() and ctx.answers_owner_request()
+                               and len(ctx.owner_texts or ()) == 1 and single_shared_tracker(ctx.owner_texts[0]))
+        # Only constrain whole, standalone requests. A reminder doesn't ask for a goal, and
+        # planning together doesn't ask to contact people or set up alerts.
+        if self.single_reminder:
+            self.retain({"remind", "search"})
+        elif self.single_plan:
+            self.retain({"task_mode", "search", "web_search"})
         self.withdrawn: set[str] = set()
         self.schemas: list[dict] = []
+
+    def retain(self, names: set[str]) -> None:
+        """Keep the same dictionary shared by the turn and the executor."""
+        for name in self.offered.keys() - names:
+            del self.offered[name]
 
     def refresh(self) -> None:
         self.schemas = turn_schemas(self.offered, self.ctx)
 
     async def open(self) -> None:
         """Look up what the schemas name (jobs, running tasks), then write them."""
+        chat = self.offered.get("message_chat")
+        if chat and chat.handler is MESSAGE_CHAT.handler:
+            question = await question_for_turn(chat, self.ctx)
+            self.offered["message_chat"] = question
+            direct = not self.ctx.contextual and not self.ctx.date_only
+            self.single_message = question is not chat or (
+                direct and self.ctx.answers_owner_request() and single_chat_request(self.ctx.owner_texts or ())
+            )
+            if question is chat and self.single_message:
+                self.offered["message_chat"] = plain_message_for_turn(chat, self.ctx)
+            # A tracked question already has an answer or timeout. A deadline on that
+            # question alone asks for no extra reminder, job or message to the owner.
+            if question is not chat and direct and len(self.ctx.owner_texts or ()) == 1:
+                self.retain({"message_chat", "search"})
         if self.offered.get("jobs") is JOBS_TOOL:
             await self.ctx.job_selection.select(self.ctx)
         if self.offered.get("desktop_task_control") is DESKTOP_TASK_CONTROL:
@@ -74,6 +110,9 @@ class TurnTools:
         candidates = {"remind", "between_chats"} if self.ctx.is_owner_dm() else set()
         if plugin:
             candidates.add("message_chat")
+            if self.single_tracker:
+                # A single page build doesn't call for another deliverable in this chat.
+                candidates.update(self.offered.keys() - TRACKER_TOOLS)
             if not note_request:
                 candidates.add("propose_memory_edit")
         candidates.intersection_update(self.offered)
@@ -81,6 +120,9 @@ class TurnTools:
             await resolve()
         requested, required_tool = wanted()
         kinds = {action.kind for action in requested}
+        if plugin and self.single_tracker:
+            for action in requested:
+                candidates.difference_update(action.tools)
         if required_tool:
             candidates.discard(required_tool[0])
         if "remind" in candidates and ("reminder" in kinds or reminder_management_requested(self.ctx)):
@@ -93,18 +135,40 @@ class TurnTools:
             self.offered.pop(name)
             self.withdrawn.add(name)
 
+    def filed_tools(self, ledger: TurnLedger) -> set[str]:
+        """A reworded request in this batch or a later one cannot repeat a single accepted action."""
+        if self.single_plan and ledger.match("task_mode", "start"):
+            return {"task_mode"}
+        if self.single_message and ledger.filed_messages():
+            return {"message_chat"}
+        # A tracker can be queued or waiting for approval. Its name may change between calls.
+        if self.single_tracker and any(
+            e.tool == "start_desktop_task" and e.outcome == "pending" and "plugin_name" in e.facts
+            for e in ledger.entries
+        ):
+            return TRACKER_TOOLS
+        return set()
+
     def for_step(
         self, required_tool: tuple[str, str] | None, *, only_required: bool, revision: Any = None, pick: Any = None,
+        remind_create: bool = False, reminder_saved: bool = False, filed: set[str] | None = None,
     ) -> tuple[dict[str, Tool], list[dict]]:
-        """The tools one step may run, and the schemas it reads. `only_required` narrows both to the required tool, for
-        this step only. `revision` and `pick` add the one draft, or the one Google item, this turn may change."""
+        """The tools one step may run, and the schemas it reads. `only_required` narrows both to the required tool, and
+        a single reminder needs only its create fields and no more reminder calls after its receipt. Other creates
+        see the narrow schema for a correction only. `revision` and `pick` add a draft or a Google item to change."""
         tools, schemas = self.offered, self.schemas
         if required_tool and required_tool[0] == "search" and "web_search" in self.offered:
             tools = {key: tool for key, tool in self.offered.items() if key != "web_search"}
         if only_required and required_tool:
             tools = {required_tool[0]: self.offered[required_tool[0]]}
+        if self.single_reminder and reminder_saved:
+            tools = {key: tool for key, tool in tools.items() if key != "remind"}
+        if filed:
+            tools = {key: tool for key, tool in tools.items() if key not in filed}
         if tools is not self.offered:
             schemas = [s for s in schemas if s["function"]["name"] in tools]
+        if remind_create or self.single_reminder:
+            schemas = [reminder_create_schema(s) if s["function"]["name"] == "remind" else s for s in schemas]
         if revision is not None:
             schemas = revision.schemas(schemas)
         if pick is not None and pick.tool in tools:

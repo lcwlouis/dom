@@ -53,7 +53,7 @@ async def test_a_connect_asks_for_a_newer_scope_only_when_its_switch_is_wanted(s
     files = parse_qs(urlsplit((await client.post("/api/integrations/google/connect", headers=HEADERS, json={"also": ["drive_files"]})).json()["url"]).query)
     assert set(files["scope"][0].split()) == {*BASE_SCOPES, SCOPE_DRIVE_FILE}  # drive.file and nothing wider
     both = parse_qs(urlsplit((await client.post("/api/integrations/google/connect", headers=HEADERS, json={"also": ["drive_files", "contacts_read"]})).json()["url"]).query)
-    assert set(both["scope"][0].split()) == set(SCOPES)
+    assert set(both["scope"][0].split()) == {*BASE_SCOPES, SCOPE_DRIVE_FILE, SCOPE_CONTACTS}
     assert not any("/auth/documents" in s or "/auth/spreadsheets" in s or s.endswith("/auth/drive") for s in both["scope"][0].split())
     bad = await client.post("/api/integrations/google/connect", headers=HEADERS, json={"also": ["calendar_read", "everything"]})
     assert bad.status_code in (400, 422)

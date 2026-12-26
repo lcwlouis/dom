@@ -60,7 +60,8 @@ def opener_cue(chat_id: int, scope: Scope, window: Sequence[StoredMessage], now:
             return ""
         return (
             f" Check their message {row.msg_id} for an explicitly invited follow-up that's still open. "
-            "Your own interest or their silence isn't an invitation."
+            "If they left a small, fun choice open, one specific question about how it turned out can be enough. "
+            "Leave sensitive topics alone unless invited. Your own interest or their silence isn't an invitation."
         )
     return ""
 
@@ -141,6 +142,6 @@ def conversation_cue(
             parts.append(f"Check their message {previous_user} and your message {prior.msg_id} for a question you still owe.")
         parts.append(
             "If they pick up a thread, give a specific detail. If they leave an invitation hanging, let it rest. "
-            "A goodbye can end here without another question."
+            "Keep a goodbye short, without another question. Don't repeat one you've already sent."
         )
     return " ".join(parts)

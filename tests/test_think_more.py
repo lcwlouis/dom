@@ -120,9 +120,10 @@ PROSE = object()  # the think-more call answers with no usable final answer
 
 async def _run(
     make_app, *, chat="owner", second=MORE, gate=None, think=True, hold=None, before=None, topic=None, text="hello",
-    leak=0,
+    leak=0, ask=True,
 ):
-    """One message, answered with QUICK; the think-more call answers `second` (None: nothing to add, PROSE: no usable
+    """One message (in a group, tagging him unless `ask` is off: a second look follows only a request there), answered
+    with QUICK; the think-more call answers `second` (None: nothing to add, PROSE: no usable
     answer, a callable: called with the request, to answer or raise)."""
     from dom.dispatch import Dispatcher
     from dom.llm import ChatClient
@@ -167,7 +168,8 @@ async def _run(
     turn_log.set_sink(traces.append)
     try:
         where = {"message_thread_id": topic, "is_topic_message": True} if topic is not None else {}
-        await handle_message(app, tg(msg_id=1, chat_id=chat_id, text=text, **sender, **where))
+        said = f"@dombot {text}" if chat == "group" and ask else text
+        await handle_message(app, tg(msg_id=1, chat_id=chat_id, text=said, **sender, **where))
         if hold is not None:
             drain = asyncio.ensure_future(drain_dispatch(app.dispatch))
             await hold.reached.wait()
@@ -260,6 +262,12 @@ async def test_jev_decides_whether_a_group_follow_up_goes_out(make_app, gate, go
         rows = await app.store.get_window_from(GROUP, None, 10)
         share = room_style.hour_share(room_style.window_lines(rows), app.dispatch.now() + timedelta(minutes=1))
         assert share.dom == 2
+
+
+async def test_a_group_reply_nobody_asked_for_gets_no_second_look(make_app):
+    gate = {"type": "choice", "choice": "adds", "confidence": 0.95}
+    _, sent, _, deep, _, jev = await _run(make_app, chat="group", gate=gate, ask=False)
+    assert sent == [QUICK] and not deep and jev.gates == 0
 
 
 async def test_a_follow_up_stays_in_the_topic_it_answers(make_app):

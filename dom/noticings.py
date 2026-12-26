@@ -10,7 +10,12 @@ Rules enforced in code:
   any group message or group-tagged note are rejected in code.
 - "Let's do it" acts through existing tools, Own work or reminders, and uses an approval card for
   anything that acts outside the owner DM. "Not now" dismisses and feeds Dom's preference history.
-- At most one small model call per night, attributed to "reflection" and strictly under the spend cap.
+- A tap ends in help, a question for what is missing, or a plain "not done", and the card's outcome says
+  which. A follow-up a restart cut off runs only if it had not started (`Noticings.recover`).
+- A follow-up turn only reads, plus the one write its card is for (`CARD_WRITES`). So a failure says whether
+  anything may have changed, and never invites a repeat of something that may have gone through.
+- At most one small model call per night, attributed to "reflection" and strictly under the spend cap; and at most one
+  more a week, to draft what Dom found for his interest card (dom.companion).
 """
 
 from __future__ import annotations
@@ -20,8 +25,10 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
+from functools import partial
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
@@ -32,7 +39,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from dom import goals as goals_mod
 from dom import public_id
 from dom.review import CHANGED, ReviewChanged, noticing_revision
-from dom import fact_match, interests, notes, plugin_pitches, projects, reflection, selfwork
+from dom import companion, discretion, fact_match, interests, notes, plugin_pitches, projects, reflection, selfwork, turn_effects
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
@@ -41,11 +48,14 @@ from dom.style import DASHES
 from dom.home import Home, PrivateAccessError
 from dom.jobs import Unfinished
 from dom.memory import known
+from dom.started import UNCHECKED
 from dom.memory import visibility as vis
 from dom.models import StoredMessage, VISIBILITY_OWNER_PRIVATE
 from dom.presence import read_habits
+from dom.reminders import IMPORTANCE, REPEATS, PastReminderTime, TooManyReminders
 from dom.telegram import executor
 from dom.telegram.executor import FloodBudget, retry_telegram, send_text
+from dom.tools import Tool, TurnCtx
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
 
 if TYPE_CHECKING:
@@ -71,6 +81,49 @@ MAX_TITLE = 140
 MAX_BODY = 500
 MAX_GROUP_PARAPHRASE = 200
 MAX_OUTCOME = 300
+
+# What an accepted card's `outcome` says while Dom follows it up in chat, and what it came to. CLAIMED (any action),
+# FOLLOW_QUEUED, FOLLOW_WORKING and FOLLOW_ACTING are work still owed, which `Noticings.recover` reads.
+CLAIMED = "On it"  # the tap is taken and its action is being carried out
+FOLLOW_QUEUED = "Queued: following up in your DM."
+FOLLOW_WORKING = "Working on it in your DM."  # nothing has been changed yet
+FOLLOW_ACTING = "Making the change this card is for."  # its one write began: it may have gone through
+FOLLOW_REPLIED = "Replied in your DM."  # a reply, which may only ask for a detail: never a claim that it is done
+FOLLOW_FAILED = "Not done. Told you in your DM."
+FOLLOW_UNTOLD = "Not done, and the DM saying so could not be sent."
+FOLLOW_UNSURE = "Unfinished: part of it may have gone through. Check before asking again."
+FOLLOW_STOPPED = "Interrupted before anything was changed. Not repeated."
+FOLLOW_TOO_OLD = "Not done: it was interrupted, and the tap is too old to act on."
+FOLLOW_WITHDRAWN = "Left alone: this tap isn't on record as yours."
+UNFINISHED = "I couldn't finish “{title}”. Nothing was changed. Tell me in here if you still want it."
+PAUSED = "Model calls are paused, so I haven't finished “{title}”. Nothing was changed."
+UNSURE = (
+    "I couldn't finish “{title}”, and part of it may already have gone through. Check for it before asking me to do "
+    "it again."
+)
+TAPPED_BY_KEY = "noticings:tapped_by:{}"  # the owner who accepted a card, so no other owner is followed up with it
+
+# What a tapped card's follow-up turn may use. Everything else is refused: the tap covers what the card describes,
+# and code cannot tell whether some other change is that.
+READ_TOOLS = frozenset({"search", "web_search", "carried_history", "skills_list", "skill_view", "self_inspect", "own_code"})
+READ_ACTIONS = {
+    "calendar": ("calendars", "list", "freebusy"), "gmail": ("search", "read"), "drive": ("list", "read"),
+    "contacts": ("lookup",), "files": ("list", "read"), "goals": ("list",), "remind": ("list",), "jobs": ("list",),
+    "between_chats": ("list",),
+}
+CARD_WRITES = {"brief": "write_brief", "cross_chat": "message_chat"}  # by action kind, used once; a send gets a card
+CARD_REFUSAL = (
+    "error: tapping this card doesn't allow that, so nothing was done. Say what you would do, and that they can tell "
+    "you to in a message."
+)
+FOLLOW_NOTE = (
+    "That tap is their go-ahead for what the card describes, once, and nothing wider. Do the part you can now and "
+    "show the result: reading, looking things up, working something out and writing a draft in your reply need no "
+    "further permission. This turn can't change, create or send anything, except a brief or an approval card for a "
+    "message to another chat when the card is for one: for the rest, say what you would do and they can tell you in "
+    "a message. If a needed detail is missing (who, when, which, how much), ask for just that and never guess it. "
+    "Always answer with at least one message, and never say something is done unless a tool result this turn shows it."
+)
 
 NOTICINGS_DAY_KEY = "job:reflection:noticings:last"
 NOTICINGS_LAST_END_KEY = "noticings:last_end"
@@ -583,16 +636,22 @@ def r13_facts(facts: Iterable[tuple[str, str]], owner_id: int, approved_group_id
     return ("[memory]\n" + "\n".join(kept))[:6000] if kept else "", group_lines
 
 
-def card_markup(public_id: str, kind: str = "") -> InlineKeyboardMarkup:
+def is_discovery(row: dict) -> bool:
+    """An interest card that already says what Dom found (dom.companion), so it asks for nothing."""
+    return is_interest_card(row) and plugin_pitches.payload(row).get("discovery") is True
+
+
+def card_markup(public_id: str, kind: str = "", discovery: bool = False) -> InlineKeyboardMarkup:
     if kind == plugin_pitches.KIND:  # a plugin pitch: Build it starts the build; Not that declines it for good
         return InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="Build it", callback_data=f"notice:do:{public_id}"),
             InlineKeyboardButton(text="Not now", callback_data=f"notice:no:{public_id}"),
             InlineKeyboardButton(text="Not that", callback_data=f"notice:never:{public_id}"),
         ]])
+    yes, no = ("Tell me more", "Not this one") if discovery else ("Let's do it", "Not now")
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="Let's do it", callback_data=f"notice:do:{public_id}"),
-        InlineKeyboardButton(text="Not now", callback_data=f"notice:no:{public_id}"),
+        InlineKeyboardButton(text=yes, callback_data=f"notice:do:{public_id}"),
+        InlineKeyboardButton(text=no, callback_data=f"notice:no:{public_id}"),
     ]])
 
 
@@ -615,6 +674,10 @@ def format_card(row: dict) -> str:
     body = (row.get("body") or "").strip()
     title = (row.get("title") or "").strip()
     return body or title
+
+
+class _Withdrawn(Exception):
+    """The card was deleted, or the owner changed, while its follow-up was being written."""
 
 
 class Noticings:
@@ -717,7 +780,8 @@ class Noticings:
     async def _due_card(self, since: str, now: datetime) -> dict | None:
         """The newest interest card still waiting to be sent, checked again now: one past its CARD_WAITS days, one
         whose topic an earlier card already used (sent, or decided on the dashboard, by `interests.covered`), or one
-        Dom moved on from (or the owner removed) since it was made, is settled unsent instead."""
+        Dom moved on from (or the owner removed) since it was made, is settled unsent instead. So is a discovery whose
+        reading is gone, whose topic was turned down since, or with the pilot switched off."""
         cards = await self.app.store.labelled_noticings(interests.CARD_LABEL)
         await self._settle_stale(cards, since, now)
         used = _used_topics(cards)
@@ -728,6 +792,8 @@ class Noticings:
                 outcome = "Already brought up"
             elif not await self._still_into(card["title"]):
                 outcome = "Moved on before it was sent"
+            elif is_discovery(card) and (why := await self._discovery_gone(card)):
+                outcome = why
             else:
                 return card
             await self.app.store.decide_noticing(card["id"], "shadow", outcome, now.isoformat())
@@ -745,12 +811,45 @@ class Noticings:
         sheet = await asyncio.to_thread(interests.read, self.app.home.scoped(allow_private=False))
         return interests.key(topic) in {interests.key(line.text) for line in sheet.into}
 
+    async def _discovery_gone(self, card: dict) -> str | None:
+        """Why a drafted discovery may no longer go, or None."""
+        app = self.app
+        if not companion.enabled(app):
+            return "Switched off before it was sent"
+        if await companion.reading_task(app, plugin_pitches.payload(card).get("source", "")) is None:
+            return "Its reading is gone"
+        if interests.mentioned(card["title"], await app.started.turned_down(app.owner_id)):
+            return "A topic you turned down"
+        return None
+
+    async def _discovery(self, line: interests.Line, day: date) -> tuple[str, str]:
+        """What the card for one interest says instead of offering to tell it, as `companion.discover` answers: ("thin",
+        "") also when it raises a topic the owner turned down; ("wait", "") when that can't be checked now."""
+        app = self.app
+        task = await companion.reading_task(app, line.source)
+        if task is None:
+            return "failed", ""
+        kind, text = await companion.discover(app, task)
+        if kind == "found":
+            turned_down = await app.started.turned_down(app.owner_id)
+            why = await app.started.against(app.owner_id, [text], turned_down, app.dispatch.jev)
+            if why == UNCHECKED:
+                return "wait", ""
+            if why is not None:
+                kind, text = "thin", ""
+        if kind == "thin":
+            await companion.thin(app, day.isoformat(), line.source)
+        return kind, text
+
     async def _interest_card(self, day: date, now: datetime) -> None:
         """At most one card a week about something Dom is into lately (#211 slice 3): his own initiative, made in code
         from his own Into lately, so no model call and nothing the owner seeded. A topic the owner said Not now to, or
         one an earlier card already brought up, is never carded again. No card is made within CARD_EVERY of the last
         one being made or sent, whatever became of it; it is made after the night's noticings and outside their cap,
-        so it never costs one of them, and `opener_due` sends it first."""
+        so it never costs one of them, and `opener_due` sends it first.
+
+        With the social pilot on (dom.companion), a card about a reading says what he found (one model call that week),
+        and a week with nothing in it worth a message has no card at all."""
         app = self.app
         home = app.home.scoped(allow_private=False)
         cards = await app.store.labelled_noticings(interests.CARD_LABEL)
@@ -763,12 +862,31 @@ class Noticings:
                 sent and now - datetime.fromisoformat(sent) < interests.CARD_EVERY
             ):
                 return
-        line = interests.card_topic(await asyncio.to_thread(interests.read, home), day, _used_topics(cards))
+        sheet = await asyncio.to_thread(interests.read, home)
+        used = _used_topics(cards)
+        pilot = companion.enabled(app)
+        if pilot:
+            last, thin = await companion.thin(app)
+            if last and day - date.fromisoformat(last) < interests.CARD_EVERY:
+                return
+            turned_down = await app.started.turned_down(app.owner_id)
+            used += [
+                topic.text for topic in sheet.into
+                if topic.source in thin or interests.mentioned(topic.text, turned_down)
+            ]
+        line = interests.card_topic(sheet, day, used)
         if line is None:
             return
+        body, payload = interests.card_body(line), {"source": line.source}
+        if pilot and line.source.startswith("reading:"):
+            kind, found = await self._discovery(line, day)
+            if kind in ("thin", "wait"):
+                return
+            if kind == "found":
+                body, payload["discovery"] = found, True
         await app.store.create_noticings(day.isoformat(), [{
-            "kind": "idea", "title": line.text, "body": interests.card_body(line), "action_kind": "chat",
-            "action_payload_json": json.dumps({"source": line.source}), "source_kind": "memory",
+            "kind": "idea", "title": line.text, "body": body, "action_kind": "chat",
+            "action_payload_json": json.dumps(payload), "source_kind": "memory",
             "source_chat_id": None, "source_msg_id": None, "source_label": interests.CARD_LABEL,
         }], now.isoformat(), daily_cap=None)
 
@@ -808,6 +926,7 @@ class Noticings:
         end_utc = now_local.astimezone(timezone.utc)
 
         owner_msgs, group_msgs = await app.store.noticing_messages_since(start, end_utc)
+        group_msgs = await discretion.withheld_rows(app.store, group_msgs, end_utc)
         # A plugin pitch may be made tonight (spec §6): the owner DM's earlier days and refused tools, read by code.
         evidence = await plugin_pitches.ready(app, end_utc, start)
         active_goals = await app.goals.active()
@@ -1057,7 +1176,8 @@ class Noticings:
         pending = await app.store.get_noticing(noticing_id)
         if pending is not None and pending["kind"] == plugin_pitches.KIND:
             return await self._build(pending, now, settle_telegram, revision)
-        row = await app.store.decide_noticing(noticing_id, "accepted", "On it", now, revision=revision)
+        await app.store.kv_set(TAPPED_BY_KEY.format(noticing_id), str(owner))  # before the claim, so no accepted row lacks it
+        row = await app.store.decide_noticing(noticing_id, "accepted", CLAIMED, now, revision=revision)
         if row is None:
             return False, "Already handled.", None
         if settle_telegram:
@@ -1065,10 +1185,17 @@ class Noticings:
         try:
             outcome = await self._execute(row)
         except Exception as exc:  # never leave an accepted noticing silent and stuck
-            log.exception("noticing #%s could not be carried out", noticing_id)
-            outcome = f"Couldn't do that: {type(exc).__name__}"
-            await self._notify_owner_dm(f"Couldn't follow up on “{row['title']}”. Ask me in here and I'll try again.")
+            log.exception("noticing #%s could not be carried out (%s)", noticing_id, type(exc).__name__)
+            # A "chat" card only queues its follow-up here; any other action may have got part of the way.
+            if (row.get("action_kind") or "chat") == "chat":
+                sent = await self._notify_owner_dm(UNFINISHED.format(title=row["title"]))
+                outcome = FOLLOW_FAILED if sent else FOLLOW_UNTOLD
+            else:
+                await self._notify_owner_dm(UNSURE.format(title=row["title"]))
+                outcome = FOLLOW_UNSURE
         await app.store.update_noticing_outcome(noticing_id, outcome[:MAX_OUTCOME])
+        if outcome == FOLLOW_QUEUED:  # only once the card says it is queued, so the follow-up can take it from there
+            app.dispatch._spawn(self._follow_up(row), committed=True)
         updated = await app.store.get_noticing(noticing_id) or {**row, "outcome": outcome[:MAX_OUTCOME]}
         return True, outcome, updated
 
@@ -1140,27 +1267,9 @@ class Noticings:
         payload = plugin_pitches.payload(row)
 
         if action_kind == "reminder":
-            try:
-                rid = await app.dispatch.reminders.create(
-                    payload.get("when", ""),
-                    payload.get("text", ""),
-                    payload.get("importance", "normal"),
-                    payload.get("repeat", ""),
-                )
-                goal_id = await app.store.resolve("g", payload.get("goal_id"))
-                if goal_id is not None:
-                    try:
-                        await app.goals.link_reminder(goal_id, rid, source="dom")
-                    except ValueError:
-                        pass
-                ref = await app.store.public_id("r", rid)
-                outcome = f"Scheduled reminder #{ref}."
-                await self._notify_owner_dm(f"Done, set reminder #{ref}: {payload.get('text', '')}")
-                return outcome
-            except ValueError as exc:
-                log.info("noticing #%s reminder payload could not run directly (%s); falling back to chat", row["id"], exc)
+            return await self._remind(row, payload)
 
-        elif action_kind == "self_work":
+        if action_kind == "self_work":
             task = selfwork.parse_task(
                 payload, app.config.self_work.max_minutes, app.config.self_work.max_steps, app.self_work.searchable(),
             )
@@ -1199,13 +1308,181 @@ class Noticings:
         await app.store.record_owner_event(
             f"Owner said 'Let's do it' to noticing #{row['public_id']} ({row['title']}): {row['body']}"
         )
-        app.dispatch._spawn(self._act_in_chat(row), committed=True)
-        return "Following up in your DM."
+        return FOLLOW_QUEUED
 
-    async def _notify_owner_dm(self, text: str) -> None:
+    async def _remind(self, row: dict, payload: dict) -> str:
+        """Set the reminder a tapped card describes. Whatever the card lacks is asked for, never made up."""
+        app = self.app
+        text = payload.get("text")
+        text = text.strip() if isinstance(text, str) else ""
+        when = payload.get("when")
+        when = when.strip() if isinstance(when, str) else ""
+        repeat = payload.get("repeat") or ""
+        importance = payload.get("importance")
+        missing = [need for need, value in (("what should it say", text), ("what day and time", when)) if not value]
+        subject = f"“{text or row['title']}”"
+        if missing:
+            question = " and ".join(missing)
+            return await self._ask(row, f"I haven't set the reminder for {subject} yet. {question.capitalize()}?")
+        if repeat not in REPEATS:
+            return await self._ask(row, f"I haven't set {subject} yet. How often: daily, weekdays, weekly or just once?")
+        try:
+            rid = await app.dispatch.reminders.create(
+                when, text, importance if importance in IMPORTANCE else "normal", repeat,
+            )
+        except PastReminderTime:
+            return await self._ask(row, f"I haven't set {subject}: that time has passed. What day and time instead?")
+        except TooManyReminders as exc:
+            sent = await self._notify_owner_dm(f"I couldn't set {subject}: you can have {exc}. Cancel one and ask me again.")
+            return FOLLOW_FAILED if sent else FOLLOW_UNTOLD
+        except ValueError:  # a time that can't be read, a day with no clock time, or one the clocks skip
+            return await self._ask(row, f"I haven't set {subject} yet. What day and time?")
+        ref = await app.store.public_id("r", rid)
+        try:
+            if (goal_id := await app.store.resolve("g", payload.get("goal_id"))) is not None:
+                await app.goals.link_reminder(goal_id, rid, source="dom")
+        except Exception:  # the reminder is set either way, and is told as set
+            log.warning("could not link reminder #%s to its goal", ref, exc_info=True)
+        said = f"Done, set reminder #{ref}: {text}"
+        if (saved := await app.store.get_reminder(app.owner_id, rid)) is not None:
+            due = datetime.fromisoformat(saved["due_at"]).astimezone(self._tz).isoformat()
+            said += f" ({day_label(due, clock=True, year=False)}{f', repeats {repeat}' if repeat else ''})"
+        await self._notify_owner_dm(said)
+        return f"Scheduled reminder #{ref}."
+
+    async def _ask(self, row: dict, question: str) -> str:
+        """Ask the owner for what a card lacks. Their answer is an ordinary message, with its own authority."""
+        if not await self._notify_owner_dm(question):
+            return "Not set, and the DM asking for the rest could not be sent."
+        await self.app.store.record_owner_event(
+            f"Owner said 'Let's do it' to noticing #{row['public_id']} ({row['title']}): no reminder is set yet; "
+            f"you asked: {question}"
+        )
+        return "Not set yet. Asked you in your DM for what's missing."
+
+    async def _tapped_by_owner(self, noticing_id: int) -> bool:
+        owner = self.app.owner_id
+        return owner is not None and await self.app.store.kv_get(TAPPED_BY_KEY.format(noticing_id)) == str(owner)
+
+    async def _stands(self, row: dict) -> bool:
+        """Whether this accepted card is still there and still the current owner's. Read again after every wait that
+        a delete or a change of owner could land in."""
+        current = await self.app.store.get_noticing(row["id"])
+        return (
+            current is not None and current["status"] == "accepted" and current["created_at"] == row.get("created_at")
+            and await self._tapped_by_owner(row["id"])
+        )
+
+    async def recover(self) -> None:
+        """At startup, take up the accepted cards a stopped process left unfinished. One whose follow-up never started
+        runs now, if the tap is recent. One that had started is never repeated: the owner is told, and told whether
+        anything may have changed. A card another owner accepted is left alone, with not a word about it."""
+        app = self.app
+        if app.owner_id is None:
+            return
+        for row in await app.store.noticings_left_at((CLAIMED, FOLLOW_QUEUED, FOLLOW_WORKING, FOLLOW_ACTING)):
+            state = row["outcome"]
+            if not await self._tapped_by_owner(row["id"]):
+                await app.store.move_noticing_outcome(row["id"], state, FOLLOW_WITHDRAWN)
+                continue
+            # A claimed "chat" card had nothing to carry out but the follow-up, which wasn't queued yet.
+            unstarted = state == FOLLOW_QUEUED or (state == CLAIMED and row["action_kind"] == "chat")
+            recent = self._now() - datetime.fromisoformat(row["decided_at"]) <= turn_effects.TELL_WITHIN
+            if unstarted and recent:
+                if await app.store.move_noticing_outcome(row["id"], state, FOLLOW_QUEUED):
+                    app.dispatch._spawn(self._follow_up({**row, "outcome": FOLLOW_QUEUED}), committed=True)
+                continue
+            if unstarted:
+                came_to, notice = FOLLOW_TOO_OLD, None
+            elif state == FOLLOW_WORKING:
+                came_to, notice = FOLLOW_STOPPED, (
+                    f"I was interrupted working on “{row['title']}”. Nothing was changed. Ask me in here if you still "
+                    "want it."
+                )
+            else:
+                came_to, notice = FOLLOW_UNSURE, (
+                    f"I was interrupted working on “{row['title']}”, and part of it may already have gone through. I "
+                    "haven't repeated it. Check for it before asking me to do it again."
+                )
+            if not await app.store.move_noticing_outcome(row["id"], state, came_to):
+                continue
+            await app.store.record_owner_event(f"Noticing #{row['public_id']} ({row['title']}): {came_to}")
+            if recent and notice:
+                await self._notify_owner_dm(notice)
+
+    async def _follow_up(self, row: dict) -> None:
+        """Run a queued follow-up once, and keep on the card what it came to. A shutdown mid-way leaves it at
+        FOLLOW_WORKING or FOLLOW_ACTING for `recover`. A card deleted meanwhile, or no longer the owner's, is not
+        answered at all."""
+        app = self.app
+        if not await app.store.move_noticing_outcome(row["id"], FOLLOW_QUEUED, FOLLOW_WORKING):
+            return
+        stands = partial(self._stands, row)
+        paused = False
+        try:
+            if await stands() and await self._act_in_chat(row, stands):
+                await app.store.update_noticing_outcome(row["id"], FOLLOW_REPLIED)
+                return
+        except ModelCallSkipped:
+            log.info("noticing #%s follow-up turn skipped", row["id"])
+            paused = True
+        except _Withdrawn:
+            pass
+        except Exception:
+            log.exception("could not follow up on accepted noticing #%s", row["id"])
+        current = await app.store.get_noticing(row["id"])
+        if current is None:
+            return
+        if not await stands():
+            await app.store.update_noticing_outcome(row["id"], FOLLOW_WITHDRAWN)
+            return
+        acted = current["outcome"] == FOLLOW_ACTING
+        words = UNSURE if acted else PAUSED if paused else UNFINISHED
+        sent = await self._notify_owner_dm(words.format(title=row["title"]))
+        await app.store.update_noticing_outcome(
+            row["id"], FOLLOW_UNSURE if acted else FOLLOW_FAILED if sent else FOLLOW_UNTOLD,
+        )
+        came_to = "part of it may have gone through, so check before redoing it" if acted else "nothing was changed"
+        await app.store.record_owner_event(
+            f"Noticing #{row['public_id']} ({row['title']}): the follow-up did not finish; {came_to}"
+        )
+
+    def _card_tools(self, row: dict, tools: list[Tool]) -> list[Tool]:
+        """The follow-up turn's tools, held to the card: reads, and the one write the card is for. The others keep
+        their place and schema, so the cached prefix holds, and refuse."""
+        write = CARD_WRITES.get(row.get("action_kind"))
+        used = False
+
+        def scoped(tool: Tool) -> Tool:
+            if tool.name in READ_TOOLS:
+                return tool
+
+            async def handler(args: dict, ctx: TurnCtx) -> str:
+                nonlocal used
+                if args.get("action") in READ_ACTIONS.get(tool.name, ()):
+                    return await tool.handler(args, ctx)
+                if tool.name != write or used:
+                    return CARD_REFUSAL
+                used = True  # taken before the first wait, so two calls in one round make one write
+                if not await self._stands(row) or not await self.app.store.move_noticing_outcome(
+                    row["id"], FOLLOW_WORKING, FOLLOW_ACTING,
+                ):
+                    return CARD_REFUSAL
+                result = await tool.handler(args, ctx)  # raising leaves the card saying it may have gone through
+                if result.startswith("error:"):  # refused: nothing changed
+                    used = False
+                    await self.app.store.move_noticing_outcome(row["id"], FOLLOW_ACTING, FOLLOW_WORKING)
+                return result
+
+            return replace(tool, handler=handler)
+
+        return [scoped(tool) for tool in tools]
+
+    async def _notify_owner_dm(self, text: str) -> bool:
+        """Send `text` to the owner's DM; whether it went."""
         owner = self.app.owner_id
         if owner is None:
-            return
+            return False
         try:
             sent = await send_text(self.app.bot, owner, text, sleep=self.app.sleep, budget=FloodBudget(), literal=True)
             if sent is not None:
@@ -1213,47 +1490,49 @@ class Noticings:
                     chat_id=str(owner), msg_id=sent.message_id, role="assistant", is_bot=True,
                     visibility_scope=VISIBILITY_OWNER_PRIVATE, text=text, created_at=self._now().isoformat(),
                 ))
+            return sent is not None
         except Exception:
             log.warning("could not notify owner DM about noticing action")
+            return False
 
-    async def _act_in_chat(self, row: dict) -> None:
-        """Run one owner-DM follow-up turn when the owner tapped 'Let's do it'."""
+    async def _act_in_chat(self, row: dict, stands: Callable[[], Awaitable[bool]] | None = None) -> bool:
+        """Run one owner-DM follow-up turn for a tapped card; whether a written reply reached the chat. `stands` is
+        asked again before each send (`_Withdrawn` once it says no)."""
         app = self.app
         owner = app.owner_id
         if owner is None:
-            return
+            return False
         note = (
             "The owner just tapped \"Let's do it\" on something you noticed:\n"
             f"<accepted_noticing title=\"{escape(row['title'])}\">{escape(row['body'])}</accepted_noticing>\n"
-            "Help them with it right now in character using your existing tools (reminders, web search, desktop task, "
-            "goals, brief, etc.). Remember: anything that messages another chat or changes shared files still needs "
-            "the owner's approval card."
+            f"{FOLLOW_NOTE}"
         )
         if is_interest_card(row):
             note = await self._interest_note(row)
-        try:
-            async with app.locks[owner]:
-                habits = read_habits(app.home)
-                window = await app.dispatch._window(owner)
-                until = app.dispatch.now() + timedelta(minutes=app.dispatch.presence.session_minutes(habits))
-            with model_request("chat", owner, lambda: app.dispatch.turn_allowed(owner, "owner_dm"), unprompted=True):
-                await check_model_allowed()
-                actions = await app.dispatch._compose_turn(
-                    owner, "owner_dm", None, None, window, until, 0, False, habits, extra_note=note,
-                )
-            if actions.no_response or not actions.bubbles:
-                return
-            async with app.dispatch._dispatch_slot(owner, wait_media=False):
-                await executor.perform(
-                    app.bot, app.store, owner, None, actions,
-                    sleep=app.sleep, now=app.dispatch.now,
-                    stickers=app.stickers.sendable(), gifs=app.gifs,
-                    sticker_description=app.stickers.known_description,
-                )
-        except ModelCallSkipped:
-            log.info("noticing #%s follow-up turn skipped", row["id"])
-        except Exception:
-            log.exception("could not follow up on accepted noticing #%s", row["id"])
+        async with app.locks[owner]:
+            habits = read_habits(app.home)
+            window = await app.dispatch._window(owner)
+            until = app.dispatch.now() + timedelta(minutes=app.dispatch.presence.session_minutes(habits))
+        with model_request("chat", owner, lambda: app.dispatch.turn_allowed(owner, "owner_dm"), unprompted=True):
+            await check_model_allowed()
+            actions = await app.dispatch._compose_turn(
+                owner, "owner_dm", None, None, window, until, 0, False, habits, extra_note=note,
+                tap_tools=partial(self._card_tools, row),
+            )
+        if actions.no_response or not any(bubble.text.strip() for bubble in actions.bubbles):
+            return False
+        async def authorize() -> None:
+            if stands is not None and not await stands():
+                raise _Withdrawn
+
+        async with app.dispatch._dispatch_slot(owner, wait_media=False):
+            sent = await executor.perform(
+                app.bot, app.store, owner, None, actions,
+                sleep=app.sleep, now=app.dispatch.now,
+                stickers=app.stickers.sendable(), gifs=app.gifs,
+                sticker_description=app.stickers.known_description, authorize_message=authorize,
+            )
+        return bool(sent)
 
     async def _interest_note(self, row: dict) -> str:
         """The turn note for a "Let's do it" on an interest card: tell the owner about it from what Dom actually read

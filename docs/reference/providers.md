@@ -20,7 +20,8 @@ chat effort means auto too). Jev picks one level per turn in the triage call Dom
 **light** for a turn that needs a lookup, a tool or a few steps, **deep** for a hard question. Dom reads Jev's probability
 for each level: off needs 0.70 and deep 0.55 (live, hard questions put deep at 0.65 to 0.84 and easy ones at most
 0.14). A turn nobody judged, or one Jev failed on, runs at light. A turn with a required tool, a skill, a long task or an
-attachment never runs at off, and a group turn never runs above light. The level holds for every call of the turn:
+attachment, or a question that compares times ([Time questions](../guides/models-and-providers.md#time-questions)), never
+runs at off, and a group turn never runs above light. The level holds for every call of the turn:
 tool rounds, put-backs, the repair round and fallbacks.
 
 Each provider maps the level to its own model's levels: light is the model's lowest level above off, deep is `high`

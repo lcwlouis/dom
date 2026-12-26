@@ -359,6 +359,45 @@ class ReadingMixin:
             f"AND NOT (media_json IS NOT NULL AND text LIKE '[%'){hide} ORDER BY id DESC LIMIT ?", (limit,),
         )))
 
+    async def dom_said(
+        self, chat_id: int | str, match: str, *, thread_id: int | None, since: tuple[int, str], shortest: int,
+        limit: int,
+    ) -> list[tuple[int, str, str]]:
+        """Dom's own messages in one chat (and one side thread, or the main chat) that match an FTS query, best first,
+        as (row id, when, text): none before `since` (first row id, after this time), never a deleted one, one Dom was
+        told to forget, a code-written notice, media or a reply composed under an activity status (dom.companion)."""
+        return await self._run(lambda: [tuple(row) for row in self._conn.execute(
+            "SELECT m.id, m.created_at, m.text FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid "
+            "WHERE messages_fts MATCH ? AND m.chat_id = ? AND m.role = 'assistant' AND m.thread_id IS ? "
+            "AND m.id >= ? AND m.created_at > ? "
+            "AND m.is_deleted = 0 AND m.is_command = 0 AND m.excluded_from_memory = 0 AND m.pac_seen = 0 "
+            "AND m.media_json IS NULL AND m.origin IS NULL AND length(m.text) >= ? "
+            "ORDER BY messages_fts.rank LIMIT ?",
+            (match, str(chat_id), thread_id, *since, shortest, limit),
+        )])
+
+    async def chat_said(
+        self, chat_id: int | str, *, thread_id: int | None, since: tuple[int, str], limit: int,
+    ) -> list[StoredMessage]:
+        """The newest `limit` messages from people and from Dom in one chat and side thread (or the main chat) that may
+        still be quoted back, oldest first (dom.companion): the same ones left out as `dom_said`, and outside the
+        owner's DM his private scopes."""
+        hide = "" if self._is_owner_chat(str(chat_id)) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        return await self._run(lambda: [_row_to_message(row) for row in reversed(self._conn.execute(
+            f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND thread_id IS ? "
+            "AND role IN ('user', 'assistant') AND id >= ? AND created_at > ? "
+            "AND is_deleted = 0 AND is_command = 0 AND excluded_from_memory = 0 AND pac_seen = 0 "
+            f"AND text != ''{hide} ORDER BY id DESC LIMIT ?", (str(chat_id), thread_id, *since, limit),
+        ).fetchall())])
+
+    async def forgotten_at(self, chat_id: int | str) -> str | None:
+        """When something was last forgotten: the latest Forget of a fact anywhere, or the newest message of this chat
+        that was told to be left out of memory."""
+        return await self._run(lambda: self._conn.execute(
+            "SELECT MAX(at) FROM (SELECT MAX(created_at) AS at FROM memory_events WHERE op = 'forget' UNION ALL "
+            "SELECT MAX(created_at) FROM messages WHERE chat_id = ? AND excluded_from_memory = 1)", (str(chat_id),),
+        ).fetchone()[0])
+
     async def get_recent_chat_window(
         self, chat_id: int | str, limit: int = 35, *, through_id: int | None = None,
         thread_id: int | None = None, filter_thread: bool = False,
@@ -658,14 +697,24 @@ class ReadingMixin:
                 f"AND m.visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
             )
         rows = self._conn.execute(
-            "SELECT m.role, m.text, COALESCE(NULLIF(c.title, ''), m.chat_id) "
+            "SELECT m.role, m.text, COALESCE(NULLIF(c.title, ''), m.chat_id), m.chat_id, m.sender_user_id, m.media_json "
             f"FROM messages m JOIN chats c ON c.chat_id = m.chat_id WHERE {bounds} AND {scope} "
             "ORDER BY julianday(m.created_at) DESC, m.id DESC",
             (start, end, owner) if private else (start, end),
-        )
+        ).fetchall()
+        if not private:
+            from dom.discretion import holds, words_of  # here: it reads the store's own module
+
+            # The diary is read in the owner's DM: a chat where someone asked for something to be kept back that day is
+            # left out of it (dom.discretion), since what was meant cannot be told apart reliably enough for a summary.
+            kept = {
+                row["chat_id"] for row in rows
+                if row["role"] == "user" and row["sender_user_id"] != self.owner_id and holds(words_of(row))
+            }
+            rows = [row for row in rows if row["chat_id"] not in kept]
         parts = []
         remaining = 12000
-        for role, text, title in rows:
+        for role, text, title, *_ in rows:
             header = f"<message chat={quoteattr(title[:256])} role={quoteattr(role)}>"
             footer = "</message>"
             room = remaining - len(header) - len(footer)

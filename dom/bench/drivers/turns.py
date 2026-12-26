@@ -4,7 +4,8 @@ It is called the way `Dispatcher._respond` calls it once a message is judged wor
 inside `model_request("chat", ...)` and `turn_effort(settle_effort(<verdict>, group=...))` after `attach_listed`, with a
 `TurnAttempt` and the live `IncomingMessage`. The verdict is a `Triage` carrying the case's level and think_more, as
 Jev's would, so the level reaches the request through `settle` and `Adapter.turn_effort` as in production. A case with
-`pinned` replies runs the same way: the run's transport answers them before any live call (`dom.bench.capture`).
+`pinned` replies runs the same way: the run's transport answers them before any live call (`dom.bench.capture`). A
+case with a `jev` table has Jev (StubJev) on for the questions the reply path asks itself.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from functools import partial
 
 from dom import turn_log
 from dom.bench.drivers import register_driver
+from dom.bench.stubs import StubJev
 from dom.dispatch import QueueWaits, TurnAttempt
 from dom.effort import settle as settle_effort
 from dom.llm import current_effort, turn_effort
@@ -45,6 +47,8 @@ async def turn(world) -> None:
         raise ValueError(f"{case.id}: a turn case needs a message")
     chat_id = world.chat_id
     newest = await store.get_message(chat_id, live.msg_id)
+    if case.jev:  # the decisions the reply path asks for itself; unnamed questions stay unanswered
+        dispatch.jev = StubJev(case.jev)
     scope = store.scope_for(chat_id, live.chat_type)
     habits = dispatch._habits()
     until = await dispatch.presence.go_online(chat_id, habits)

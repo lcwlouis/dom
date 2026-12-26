@@ -53,10 +53,13 @@ async def test_remind_case_records_the_production_request(tmp_path, bench_templa
     assert any(frame[0] == "dom/agent.py" and frame[1].startswith("run_turn") for frame in calls[0]["frames"])
     assert calls[1]["content_type"] == "text/event-stream" and calls[1]["state"] == "complete"
     assert json.loads(calls[1]["response"]["content"])["bubbles"] == [{"text": "done, friday 10am"}]
-    assert outcome.tools == [{"name": "remind", "arguments": {"action": "create", "text": "Water the cactus",
+    # Keep what the model proposed in the trace. Only the receipt and the row say what was really saved.
+    assert outcome.tools == [{"name": "remind", "arguments": {"action": "create", "text": "Water Prickles",
                                                              "when": "2026-03-06T10:00"},
                               "result": calls[1]["request"]["messages"][-2]["content"]}]
-    assert json.loads(outcome.tools[0]["result"])["day"] == "Fri 6 Mar 2026, 10:00"
+    receipt = json.loads(outcome.tools[0]["result"])
+    assert receipt["day"] == "Fri 6 Mar 2026, 10:00"
+    assert receipt["text"] == outcome.store["reminders"][0]["text"] == "water the cactus"
     assert [bubble["text"] for bubble in outcome.delivered["bubbles"]] == ["done, friday 10am"]
     assert [item["text"] for item in outcome.sent] == ["done, friday 10am"]
     assert outcome.provenance["label"] == "first" and outcome.provenance["bubbles_from"] == 1

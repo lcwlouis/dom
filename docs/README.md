@@ -17,7 +17,7 @@
 | [Spend limits](guides/spend-limits.md) | [Dom's own life](guides/doms-own-life.md) | [T3 Code](guides/t3-code.md) |
 | [Troubleshooting](guides/troubleshooting.md) | [Activity sharing](guides/activity-sharing.md) | [Video links](guides/video-links.md) |
 | [Social continuity evaluation](guides/social-continuity-evaluation.md) | [Reminders and assistant mode](guides/reminders-and-assistant.md) | [WhatsApp reader (Mac)](guides/whatsapp-reader.md) |
-| | [Stickers and GIFs](guides/stickers-and-gifs.md) | |
+| | [Stickers and GIFs](guides/stickers-and-gifs.md) | [Today sources](guides/today-services.md) |
 
 ## Concepts
 

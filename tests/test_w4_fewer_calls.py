@@ -197,6 +197,8 @@ async def test_note_says_when_the_vibe_cannot_switch_and_the_tool_list_stays_put
     await dispatch.presence.go_online(GROUP, parse_habits(""))
     await deliver(app)  # can switch: no note
     await pick(app, "fboy", source="switch")  # already switched today
+    dispatch.now.advance(minutes=11)  # past the yield after his last line
+    await dispatch.presence.go_online(GROUP, parse_habits(""))
     await deliver(app, 2)
 
     assert SETTLED not in note(app, 0) and SETTLED in note(app, 1)

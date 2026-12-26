@@ -20,6 +20,7 @@ from xml.sax.saxutils import escape, quoteattr
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from dom import notes
 from dom.jev import JevUnavailable, confident, probability
 from dom.secrets import redact_secrets
 from dom.telegram import executor
@@ -39,7 +40,7 @@ MOST_LIKED = 3
 LOG_SIZE = 12  # unrated ones on the dashboard; every rated one is listed besides
 BUTTON_WAIT = 20.0  # seconds of Telegram's flood waits an edit of the buttons may take, all told
 # Jev's look at whether something Dom means to start with raises a topic the owner turned down in that chat. Only a sure
-# "no" lets it go; with Jev down it waits for another time. Without Jev at all the note above is what keeps him off.
+# "no" lets it go; with Jev down it waits for another time. Without Jev set up, check for shared topic words locally.
 ELSEWHERE_MIN = 0.70
 TURNED_DOWN = "a topic you turned down"
 UNCHECKED = "could not check it against topics you turned down"
@@ -105,6 +106,17 @@ LIKED_NOTE = (
     "\nThese openings of yours went down well here. They show the kind of thing that is welcome; never repeat them:\n"
     "{openings}"
 )
+
+
+def declined_matcher(topics: list[str]) -> Callable[[str], bool]:
+    """Match each declined topic separately, using the same topic words as memory."""
+    declined = [notes.topic_words(topic) for topic in topics]
+
+    def matches(text: str) -> bool:
+        words = notes.topic_words(text)
+        return any(notes.same_topic(words, subject) for subject in declined)
+
+    return matches
 
 
 def topic(row: dict) -> str:
@@ -203,8 +215,10 @@ class Started:
     async def against(self, chat_id: int, said: list[str], topics: list[str], jev) -> str | None:
         """Why Dom may not start with this in this chat, by Jev (ABOUT): TURNED_DOWN, UNCHECKED, or None when he is sure
         it raises none of these topics. Openers ask it with their own question (`Openers._not_worth_it`)."""
-        if jev is None or not topics:
+        if not topics:
             return None
+        if jev is None:
+            return TURNED_DOWN if any(map(declined_matcher(topics), said)) else None
         state = redact_secrets("\n".join([*opener_block(said), *topics_block(topics)]), self.app.config)
         dispatch = self.app.dispatch
         try:

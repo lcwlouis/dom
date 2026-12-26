@@ -340,6 +340,125 @@ def promised_action(text: str) -> str | None:
     return None
 
 
+# A commitment about later: after this reply Dom will reach the owner, bring news back, watch or chase something, or
+# tell someone else. `promised_action` leaves these out, since a deferral is not something due now, but nothing runs
+# after a reply, so each needs a real mechanism behind it (turn_ledger.later_claim). What is read is a first person
+# lead and then what Dom says he will do; offers, questions, negations, quoted words and anything that waits on the
+# owner's next message ("send it over and i'll check") promise nothing that can't be kept.
+_LATER_LEAD = re.compile(
+    r"(?:\b(?:i'll|ill|i\s+will|i'm\s+going\s+to|im\s+going\s+to|i\s+am\s+going\s+to|i'm\s+gonna|im\s+gonna|imma|i'ma|"
+    r"let\s+me|lemme)\s+|\b(?:i'm|im|i\s+am)\s+(?=(?:(?:still|also|now)\s+)?(?:keeping|watching|monitoring|chasing)\b)|"
+    r"(?:^|[.!;,:\u2014])\s*(?:(?:ok(?:ay)?|yep|yeah|sure|and|also|will\s+do)[\s,!]+)*will\s+)"
+    r"(?:(?:just|also|then|still|definitely|totally|def|quietly|now|be\s+sure\s+to|make\s+sure\s+to|remember\s+to|"
+    r"try\s+(?:to|and)|go\s+and|be)\s+)*",
+    re.IGNORECASE,
+)
+_YOU = r"(?:you|u|ya)\b"
+# Whom a relay names. A name is read by its capital letter, whatever the pattern's flags.
+_THEM = r"(him|her|them|the\s+owner|(?-i:[A-Z][a-z]+))\b"  # the only capturing group in a duty
+# (kind, what follows the lead, whether only a later time or condition makes it a commitment about later)
+_LATER_DUTIES = tuple((kind, re.compile(pattern, re.IGNORECASE), needs_mark) for kind, pattern, needs_mark in (
+    ("ping", rf"(?:remind|nudge|ping|buzz|message|text|dm|alert|notify)\s+{_YOU}(?!\s+(?:that|of|how|what)\b)", False),
+    ("ping", rf"(?:check(?:ing)?\s+(?:up\s+on|on|in\s+on|in\s+with|back\s+with)|follow(?:ing)?\s+up\s+with|"
+             rf"circle\s+back\s+(?:to|with))\s+{_YOU}", False),
+    ("report", rf"let\s+{_YOU}\s+know(?!\s*:|\s+(?:that|what\s+i\s+think)\b)|keep(?:ing)?\s+{_YOU}\s+"
+               r"(?:posted|updated|in\s+the\s+loop)|report(?:ing)?\s+back(?!\s+to\s+(?!you\b|u\b))|"
+               rf"get\s+back\s+to\s+{_YOU}", False),
+    ("report", rf"(?:tell|update|fill|give)\s+{_YOU}(?!\s+(?:what|something|this)\s*[,:])", True),
+    ("relay", rf"(?:tell|ask|message|text|dm|remind|ping|nudge|notify|email)\s+{_THEM}|let\s+(?!me\b){_THEM}\s+know\b|"
+              rf"(?:check(?:ing)?\s+with|follow(?:ing)?\s+up\s+with|get\s+back\s+to|report\s+back\s+to)\s+{_THEM}|"
+              r"pass(?:ing)?\s+(?:it|that|this|them|(?:your|the|his|her|their)\s+[\w'-]+)\s+(?:on|along)\b|"
+              r"pass(?:ing)?\s+(?:on|along)\s+(?:your|the|that|this)\s+(?:message|note|answer|word|info|news|details?)\b|"
+              r"pass(?:ing)?\s+(?:it|that|this|them|(?:your|the|his|her|their)\s+(?:answer|reply|message|note|news))\s+to\b|"
+              r"forward(?:ing)?\s+(?:it|that|this|your\s+\w+)", False),
+    ("ping", r"(?:check(?:ing)?\s+(?:in|back)(?!\s+(?:on|with)\b)|circle\s+back)\b", False),
+    ("watch", r"(?:check(?:ing)?\s+(?:(?:in|back)\s+(?:on|with)|again\b|on\b|up\s+on)|follow(?:ing)?[\s-]+up\b|"
+              r"chas(?:e|ing)\b|keep(?:ing)?\s+(?:a\s+(?:close\s+)?|an\s+)?(?:eye|watch|tabs|lookout)\b|"
+              r"watch(?:ing)?\s+(?:out\s+)?for\b|watch(?:ing)?\s+(?:[\w'-]+\s+){1,3}?for\s+(?:you|u)\b|"
+              r"look\s+out\s+for\b|monitor(?:ing)?\b)", False),
+    # Not bare "watch": "i'll watch it tonight" is a film.
+    ("watch", r"(?:check(?:ing)?|look(?:ing)?\s+(?:(?:it|that|this)\s+)?(?:up|into))\b", True),
+))
+# A further duty of the same lead: "i'll ask mei and let you know".
+_ALSO = re.compile(r"(?:,\s*|\s+(?:and|then)\s+)(?:(?:then|also|will)\s+)*", re.IGNORECASE)
+_LATER_MARK = re.compile(
+    r"\b(?:later|tomorrow|tonight|soon|afterwards?|next\s+\w+|every\b|each\b|in\s+(?:a\s+(?:bit|while|few)|an?\s+hour|\d+)|"
+    r"in\s+the\s+(?:morning|afternoon|evening)|(?:on\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|at\s+\d|by\s+then|"
+    r"after\b|when\b|whenever\b|once\b|as\s+soon\s+as|the\s+(?:moment|second|minute)\b|if\b|until\b|"
+    # "i'll tell you what she says": it waits on their answer
+    r"what\s+(?!(?:i|you|u|it|that|this|the|we)\b)[\w'-]+(?:\s+and\s+[\w'-]+)?\s+(?:says?|picks?|taps?|chooses?)\b(?!\s*:)|(?:her|his|their)\s+(?:reply|answer)\b(?!\s*:))",
+    re.IGNORECASE,
+)
+_TRIGGER = re.compile(
+    r"\b(?:when(?:ever)?|once(?!\s+(?:a|per)\b)|as\s+soon\s+as|after|if|until|the\s+(?:moment|second|minute))\s+"
+    r"(?P<event>[^,.;!?\n]*)", re.IGNORECASE,
+)
+# The event is the owner's own next message or choice, which a reply turn answers.
+_ON_THEIR_MESSAGE = re.compile(
+    r"^(?:you|u)(?:'d|\s+would)?\s+(?:send|tell|say|share|paste|forward|give|drop|message|text|reply|ask|let\s+me|decide|"
+    r"want|like|need|wish|prefer|pick|choose|confirm|show|wanna)\b", re.IGNORECASE,
+)
+_AFTER_THEIR_WORD = re.compile(
+    r"\b(?:say|tell\s+me|text\s+me|ping\s+me|message\s+me|nudge\s+me|send\s+(?:me|it|that|the)|share|paste|show\s+me|"
+    r"give\s+me|drop\s+(?:me|it)|lmk|let\s+me\s+know|ask(?:\s+me)?)\b[^.!?;]*?(?:\band\b|\bthen\b|,)\s*$",
+    re.IGNORECASE,
+)
+# Watching one's own self is talk, not a job: "i'll monitor my sass".
+_OWN_SELF = re.compile(r"\s*(?:on\s+)?(?:my|myself)\b", re.I)
+_NOT_PROMISED = re.compile(r"n't\b|\b(?:not|never|cannot|cant|wont|no\s+longer|only)\b", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Later:
+    """One thing a sentence says Dom will do after this reply."""
+
+    kind: str  # "ping" (reach the owner), "report" (bring news back), "watch" (check or chase), "relay" (tell someone)
+    trigger: str = ""  # the event it waits on ("they reply"), "" for a set time or none
+    to: str = ""  # whom a relay names, as written
+
+
+def later_commitments(sentence: str) -> tuple[Later, ...]:
+    """What a sentence commits Dom to doing later (see the note above). Quoted words are not looked at."""
+    text = _QUOTED.sub(lambda quoted: " " * len(quoted.group()), sentence.replace("\u2019", "'")).rstrip()
+    found: list[Later] = []
+    for lead in _LATER_LEAD.finditer(text):
+        before = text[:lead.start()]
+        if _AFTER_THEIR_WORD.search(before) or re.search(r"\b(?:said|says|wrote|texted|quoted|goes)[\s:,'\u2018]*$", before, re.I):
+            continue
+        starts = [lead.end(), *(join.end() for join in _ALSO.finditer(text, lead.end()))]
+        for start in starts:
+            duty = next(((kind, match, needs) for kind, pattern, needs in _LATER_DUTIES
+                         if (match := pattern.match(text, start))), None)
+            if duty is None:
+                continue
+            kind, match, needs_mark = duty
+            # "let me check again" is done now, in this turn.
+            immediate = lead.group().lower().startswith(("let me", "lemme")) and text[start:].lower().startswith("check")
+            needs_mark = needs_mark or immediate
+            clause = re.split(r"[,;]|\bbut\b", text[:match.end()])[-1]
+            if kind == "watch" and _OWN_SELF.match(text, match.end()):
+                continue
+            if _NOT_PROMISED.search(clause) or re.match(r"\s*(?:less|fewer)\b", text[match.end():], re.I):
+                continue
+            # "i'll ping you at 5?" asks; "i'll ping you at 5, ok?" commits.
+            if text.endswith("?") and not re.search(r"[,;]", text[match.end():]):
+                continue
+            own = _FOR_A_TIME.sub(" ", text)
+            if needs_mark and not _LATER_MARK.search(own):
+                continue
+            event = _TRIGGER.search(text)
+            trigger = event["event"].strip() if event else ""
+            # A tap on a card is no next message of theirs: "once you approve" is a wait like any other.
+            theirs = needs_mark and kind == "report" and re.match(r"(?:you|u)\b(?!\s+(?:approve|ok|tap)\b)", trigger)
+            if _ON_THEIR_MESSAGE.match(trigger) or theirs:
+                continue
+            to = next((name for name in match.groups() if name), "")
+            later = Later(kind, trigger, to)
+            if later not in found:
+                found.append(later)
+    return tuple(found)
+
+
 # An explicit request from the owner for an action one of Dom's tools does, and how a reply would claim it done. The
 # request is an imperative at the start of a sentence or clause ("set a reminder for 9", "can you add it to my calendar",
 # "pls send it to the group"), never a plan ("i'm going to book it"), reported speech or a question about the owner.
@@ -380,14 +499,21 @@ class RequestedAction:
     claim: re.Pattern[str]
 
 
+def _acknowledgement(words: str) -> str:
+    """A bare acknowledgement or one adding a detail, without a question, alternative or qualification."""
+    return rf"(?:{words})(?=\W*$|\s*[,;:](?![^.!?\n]*\b(?:{_NOT_YET})\b)|\s+(?:and|now|for)\b)"
+
+
+CHAT_ACK = re.compile(_CLAIM_LEAD + _acknowledgement(r"got\s+it|noted|will\s+do"), re.I)
+
+
 def _requested(kind: str, tools: set[str], request: str, verbs: str, acknowledged: str = "") -> RequestedAction:
     """`acknowledged`: words that, standing alone after the request, say it is taken care of ("got it", "locked in")."""
     claim = (
         _CLAIM_LEAD + r"(?:"
         # an acknowledgement that ends the sentence or adds a detail ("got it, 9pm"); never one that goes on to ask,
         # offer a choice or say it isn't done ("noted, what time", "got it, 9 or 10", "noted, but it's past")
-        + (rf"(?:{acknowledged})(?=\W*$|\s*[,;:](?![^.!?\n]*\b(?:{_NOT_YET})\b)|\s+(?:and|now|for)\b)|"
-           if acknowledged else "")
+        + (_acknowledgement(acknowledged) + "|" if acknowledged else "")
         +
         # "done", "all done ✅", "done, it's in for 9"; never "done for the day"
         r"(?:all\s+)?done(?=\W*$|\s*[,;:]|\s+(?:and|now)\b)"
@@ -639,6 +765,20 @@ class Actions(BaseModel):
             return {**data, "bubbles": kept}
         raise ValueError("a text reply needs a nonblank bubble")
 
+    def owner_only(self) -> "Actions":
+        """A private reply cannot feed a summary or a mention in another chat."""
+        return self.model_copy(update={"private": True, "elsewhere": None, "side_summary": None})
+
+    @staticmethod
+    def marked_private(data: object) -> bool:
+        """The audience is meaningful even when the rest of a draft fails validation."""
+        if not isinstance(data, dict):
+            return False
+        bubbles = data.get("bubbles")
+        return data.get("private") is True or (
+            isinstance(bubbles, list) and any(isinstance(b, dict) and b.get("private") is True for b in bubbles)
+        )
+
     @model_validator(mode="before")
     @classmethod
     def _private_in_bubbles(cls, data: object) -> object:
@@ -649,7 +789,7 @@ class Actions(BaseModel):
         bubbles = data["bubbles"]
         if not any(isinstance(b, dict) and "private" in b for b in bubbles):
             return data
-        marked = any(isinstance(b, dict) and b.get("private") is True for b in bubbles)
+        marked = cls.marked_private(data)
         cleaned = [{k: v for k, v in b.items() if k != "private"} if isinstance(b, dict) else b for b in bubbles]
         return {**data, "bubbles": cleaned, **({"private": True} if marked else {})}
 

@@ -4,13 +4,14 @@ Jev only judges and counts. It never writes: every word of the rescued bubbles i
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
 from pydantic import ValidationError
 
-from dom.actions import MAX_BUBBLES, TELEGRAM_TEXT_LIMIT, Actions, Bubble, fake_media, utf16_len
+from dom.actions import MAX_BUBBLES, NOTE_LINE, TELEGRAM_TEXT_LIMIT, Actions, Bubble, fake_media, utf16_len
 from dom.jev import JevClient, JevUnavailable
 from dom.models import Scope
 from dom.telegram.format import format_text
@@ -52,6 +53,58 @@ def _plausible(text: str, names: set[str]) -> bool:
         and not _JSON_BITS.search(text)
         and not _mentions(text, names)
     )
+
+
+def plain_text_array(raw: str) -> list[str] | None:
+    """Only a complete array of ordinary chat lines can be recovered from an unusual wrapper."""
+    if len(raw) > MAX_TEXT:
+        return None
+    try:
+        return _plain_lines(json.loads(raw))
+    except (ValueError, RecursionError):
+        return None
+
+
+def _plain_lines(values: object) -> list[str] | None:
+    if not isinstance(values, list) or not 1 <= len(values) <= MAX_BUBBLES or any(
+        not isinstance(line, str) or not line.strip() or line.strip() == "message text"
+        or not _plausible(line.strip(), set()) or fake_media(line) or NOTE_LINE.search(line) for line in values
+    ):
+        return None
+    return values
+
+
+def closed_text_reply(reply: dict) -> Actions | None:
+    """Recover a text-only retry with a missing brace, a null reply target or one unescaped quote pair.
+
+    Parse the array itself so a repeated key, real routing field or unfinished string cannot become an answer.
+    The caller requires a normally finished, tools-off retry in the owner's DM.
+    """
+    raw = reply.get("content")
+    if (not isinstance(raw, str) or len(raw) > MAX_TEXT or reply.get("role") != "assistant"
+            or reply.get("tool_calls") not in (None, []) or reply.get("function_call") or reply.get("refusal")):
+        return None
+    match = re.fullmatch(
+        r'\s*\{\s*"bubbles"\s*:\s*(\[.*\])\s*(?:,\s*"reply_to"\s*:\s*null\s*}\s*)?', raw, flags=re.S,
+    )
+    if match:
+        values = plain_text_array(match[1])
+    else:
+        # A quoted title inside one otherwise complete line. Whitespace on both sides of the pair
+        # keeps a JSON delimiter, second bubble or field from being reinterpreted as part of the text.
+        quoted = re.fullmatch(
+            r'\s*\{\s*"bubbles"\s*:\s*\[\s*"([^"\\{}\[\]\r\n]*[ \t])"([^"\\{}\[\]\r\n]+)"'
+            r'([ \t][^"\\{}\[\]\r\n]*)"\s*\]\s*}\s*', raw,
+        )
+        if not quoted or not any(c.isalnum() for c in quoted[2]):
+            return None
+        values = _plain_lines(['"'.join(quoted.groups())])
+    if not values:
+        return None
+    try:
+        return Actions(bubbles=[Bubble(text=line) for line in values]).without_dashes()
+    except (ValueError, RecursionError):
+        return None
 
 
 def lookup_reply(reply: dict, history: list[dict], names: set[str]) -> Actions | None:

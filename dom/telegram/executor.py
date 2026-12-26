@@ -510,8 +510,10 @@ async def perform(
     queue_studio: Callable[[], None] | None = None,
     stand_in: bool = True,
     report_send_failure: bool = True,
+    reply_markup=None,
 ) -> PerformResult:
     """Send the bubbles, reaction, sticker and GIF; returns the sent message ids. no_response does nothing at all.
+    `reply_markup` goes under the last bubble.
     `sticker_description` gives what Dom knows of a sticker by its file id, recorded with the sent sticker.
     `commit_with` makes more writes in the transaction that records each sent message (see `Store.record_new_message`).
     `stand_in=False` sends no emoji or query in place of a failed sticker or GIF: the rest of a cut-off reply, whose
@@ -586,6 +588,8 @@ async def perform(
         if not reaction_done:
             reaction_done = True
             if actions.react and trigger_msg_id is not None:
+                if authorize_message is not None:
+                    await authorize_message()
                 reaction_result = await react(bot, chat_id, trigger_msg_id, actions.react, sleep=sleep, budget=flood)
                 if flood.exhausted:
                     return False
@@ -634,6 +638,8 @@ async def perform(
         options = {} if link_previews else {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
         if disable_notification:
             options["disable_notification"] = True
+        if reply_markup is not None and index == len(bubbles) - 1:
+            options["reply_markup"] = reply_markup
         try:
             if not await enter_send_boundary():
                 return PerformResult(sent_ids, reacted=False, reaction_result=None, flood_limited=True)

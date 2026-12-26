@@ -136,7 +136,7 @@ async def test_tell_owner_notes_an_ask_and_refuses_a_second_while_it_is_open(mak
     sent = await call_tool(
         app, "friend_dm", FRIEND, "tell_owner", text="Fran wants to know if Sunday lunch is still on.", reason="She asked",
     )
-    assert sent == "Sent to the owner."
+    assert sent.startswith("Queued for the owner")
     await process_ready(app)
     [item] = items(app)
     assert (item["source_msg_id"], item["said_by"], item["source_scope"], item["state"]) == (3, FRIEND, "friend_dm", "waiting")
@@ -202,7 +202,7 @@ async def test_a_refused_alert_does_not_stop_doms_own_note(make_app, mode):
     [item] = items(app)
     assert (item["state"], item["drop_reason"]) == ("dropped", "not sent: you wrote in this chat in the last 15 minutes")
     sent = await call_tool(app, "group", GROUP, "tell_owner", text="Fran is asking if he's coming tonight.", reason="Asked")
-    assert sent == "Sent to the owner."
+    assert sent.startswith("Queued for the owner")
     await process_ready(app)
     assert [row["kind"] for row in await app.store.cross_chat_items()] == ["owner_note"]
     assert len(items(app)) == 1
@@ -1465,8 +1465,8 @@ async def test_never_words_weigh_on_doms_own_note_too(make_app):
     await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, msg_id=4, text="also can he call me?").model_copy(
         update={"date": app.dispatch.now()},
     ))
-    assert await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="Fran asks you to call.", reason="She asked") \
-        == "Sent to the owner."
+    told = await call_tool(app, "friend_dm", FRIEND, "tell_owner", text="Fran asks you to call.", reason="She asked")
+    assert told.startswith("Queued for the owner")
     app.dispatch.jev = None  # no Jev to weigh his words: no note
     await handle_message(app, tg(chat_id=FRIEND, sender=FRIEND, msg_id=5, text="and another meme").model_copy(
         update={"date": app.dispatch.now() + timedelta(hours=2)},
@@ -1610,6 +1610,8 @@ def test_tell_owner_asks_for_who_where_and_what():
 
     words = TELL_OWNER.description
     assert "who wants what, and where" in words and "never post it yourself" in words
+    assert "straight to the owner" in words and "no chat IDs" in words
+    assert "another chat" in words.split("never post it yourself")[0]
 
 
 @pytest.mark.parametrize("delete_history", [True, False])

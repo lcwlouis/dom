@@ -25,7 +25,9 @@ from test_bench_rehearsal import (  # noqa: F401 (bench is a fixture every test 
 VOICE_TURNS = [case.id for case in load_cases("full") if case.samples and case.driver == "turn"]
 FULL_IDS = [*VOICE_TURNS, "social.closing-quiet", "social.initiative-open-quiet", "tools.goals-move", MARKUP]
 FULL = load_cases("full", FULL_IDS)
-PAIRS = sum(case.samples or 0 for case in FULL)  # every voice sample is a pair: past the voice rule's minimum
+# The group has moved on. We score all three deliberate silences, but the voice judge needs words on both sides.
+SPOKEN = {(case.id, f"0-{i}") for case in FULL if case.id != "chat.group-said-once" for i in range(case.samples or 0)}
+PAIRS = len(SPOKEN)
 assert PAIRS > verdict.VOICE_MIN_PAIRS and 3 * len(VOICE_TURNS) >= verdict.MIN_TURN_SAMPLES
 
 
@@ -69,7 +71,9 @@ def test_a_clean_full_candidate_is_go_with_the_judge_nav_and_sim(full_runs):
     assert set(result["cases"]) == set(FULL_IDS) and not result["unstable"] and not result["baseline_gaps"]
     assert sum(body["model"] == judge.MAIN for body in fake.seen) == PAIRS  # every voice pair judged once
     folder = cand.parent / f"compare-{base.name}-vs-{cand.name}"
-    assert len(json.loads((folder / judge.KEY).read_text())["pairs"]) == PAIRS
+    pairs = json.loads((folder / judge.KEY).read_text())["pairs"]
+    assert len(pairs) == PAIRS
+    assert {(p["case"], p["sample"]) for p in pairs} == SPOKEN
     for run in (base, cand):
         manifest = manifest_of(run)
         assert manifest["components"] == {"probes": True, "cases": True, "nav": True, "sim": True}

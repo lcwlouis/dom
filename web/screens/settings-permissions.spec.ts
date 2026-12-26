@@ -81,6 +81,7 @@ test("memory and relay have distinct policies and leak screening still needs con
   for (const [id, labels] of [
     ["memory_self_edit", ["Off", "Approval"]],
     ["cross_chat_auto_send", ["Approval", "Undo window"]],
+    ["owner_group_mail", ["Off", "Preview", "When asked"]],
     ["leak_check", ["Off", "Allow"]],
   ] as const) {
     const label = data.items.find(item => item.id === id)!.label;

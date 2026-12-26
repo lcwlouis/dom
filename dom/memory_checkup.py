@@ -16,8 +16,9 @@ import json
 import re
 from collections import Counter
 from collections.abc import Sequence
+from datetime import timezone
 
-from dom import fact_match, notes
+from dom import discretion, fact_match, notes
 from dom.global_search import PREVIEW, one_line
 from dom.memory import visibility as vis
 from dom.memory_doctor import MemoryDoctor, NoteLine
@@ -129,6 +130,8 @@ async def _checkup(args: dict, ctx: TurnCtx) -> str:
     messages = [row for row in rows if row.pac_seen == 0
                 # Outside his DM, media Dom made shows only its kind, as on the dashboard: never its script or scene.
                 and not (chat_id != owner and media_label(row.role, row.media_json))]
+    # What someone asked to keep back is not read into his DM, or into what the check-up writes down.
+    messages = await discretion.without_asides(ctx.store, chat_id, messages, app.dispatch.now().astimezone(timezone.utc))
     mine = [row for row in messages if row.role == "assistant" and row.text.strip()]
     if chat_id != owner and messages:
         ctx.mark_untrusted()  # other people's words, and Dom's replies to them

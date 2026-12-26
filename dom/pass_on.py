@@ -31,7 +31,7 @@ from unicodedata import name as unicode_name
 from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
-from dom import guard, secret_guard, turn_log
+from dom import discretion, guard, secret_guard, turn_log
 from dom.active_context.words import sensitive_kind, stem
 from dom.agent import model_id, unfence
 from dom.attention import filter_fact
@@ -302,7 +302,7 @@ def same_state(gist: str, fresh: str) -> str:
 
 def kept_here(texts: list[str]) -> bool:
     """Whether anyone asked to keep it in the chat, or it is a surprise: code's own check, before Jev's."""
-    return any(_KEPT.search(text or "") for text in texts)
+    return any(_KEPT.search(text or "") or discretion.holds(text) for text in texts)
 
 
 @dataclass(frozen=True)

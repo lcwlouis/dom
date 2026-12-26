@@ -168,6 +168,38 @@ def test_money_draft_generates_distinct_examples_only_when_all_are_omitted(field
             draft_page_spec({**page, "records": bad})
 
 
+@pytest.mark.parametrize("request_text,field,expected", [
+    ("List a payer, an item and an amount in dollars, with a total.", "amount_dollars", "amount"),
+    ("Track unit price in DOLLARS and a part number.", "unit_price_dollars", "unit_price"),
+    ("Total the price in dollars. Keep price_dollars as the key.", "price_dollars", "price_dollars"),
+    ("Record cost in dollars.", "toll_dollars", "toll_dollars"),
+    ("Use price dollars as the field name.", "price_dollars", "price_dollars"),
+    ("", "price_dollars", "price_dollars"),
+])
+def test_money_draft_keeps_the_field_separate_from_its_unit(request_text, field, expected):
+    from dom.plugins.tools import draft_page_spec
+
+    page = {"scope": "group", "shared_state": True,
+            "records": {"fields": ["item", field], "list_total": field}}
+    spec = draft_page_spec(page, owner_text=request_text)
+    records = spec["records"]
+    assert records["fields"] == ["item", expected]
+    assert records["list_total"] == expected
+    assert records["create"]["row"].endswith(f"{expected}: 2.40 units")
+    assert records["create"]["values"][1] == "240"
+    assert draft_page_spec(spec, owner_text="Use a price in dollars.") == spec
+
+
+def test_money_draft_does_not_collapse_two_distinct_fields():
+    from dom import projects
+    from dom.plugins.tools import draft_page_spec
+
+    page = {"scope": "group", "shared_state": True,
+            "records": {"fields": ["cost", "cost_dollars"], "list_total": "cost_dollars"}}
+    with pytest.raises(projects.ProjectError, match="distinct money field"):
+        draft_page_spec(page, owner_text="Group log with cost in dollars.")
+
+
 def test_counter_draft_only_unwraps_an_unambiguous_counter():
     from dom import projects
     from dom.plugins.tools import draft_page_spec

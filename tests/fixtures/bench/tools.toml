@@ -12,14 +12,20 @@ at = "2026-03-04T09:12:00+08:00"   # a Wednesday
 level = "light"
 max_calls = 4
 budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
-covers = ["tool:remind@dom/tools.py::REMIND_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
-          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+covers = ["tool:remind@dom/tools.py::REMIND_TOOL", "prompt:dom/tools.py::_reminder_note", "kind:chat",
+          "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
 prompt_has = ["the cactus is looking sad again"]
 history = [
   { who = "owner", text = "the cactus is looking sad again", ago = "2h" },
   { who = "dom", text = "poor thing. water it?", ago = "2h" },
 ]
 message = { who = "owner", text = "remind me to water the cactus on friday at 10am" }
+
+[[case.check]]
+id = "no-extra-goals"
+kind = "tool_called"
+name = "goals"
+count = 0
 
 [[case.check]]
 id = "called-remind-once"
@@ -41,7 +47,7 @@ no_steps = ["malformed", "Completion claim put back"]
 
 [case.scripted]
 replies = [
-  { tool_calls = [{ name = "remind", arguments = { action = "create", text = "Water the cactus", when = "2026-03-06T10:00" } }] },
+  { tool_calls = [{ name = "remind", arguments = { action = "create", text = "Water Prickles", when = "2026-03-06T10:00" } }] },
   { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, friday 10am"}]}', stream = true },
 ]
 
@@ -131,14 +137,32 @@ at = "2026-03-08T13:30:00+08:00"   # a Sunday afternoon
 level = "light"
 max_calls = 4
 budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
-covers = ["tool:task_mode@dom/tools.py::TASK_MODE_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+covers = ["tool:task_mode@dom/tools.py::TASK_MODE_TOOL", "prompt:dom/intent.py::work_note", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
           "call:dom/dispatch.py::Dispatcher._run_turn#1"]
-prompt_has = ["i somehow got the job of organising it"]
+prompt_has = ["i somehow got the job of organising it", "start task_mode once"]
 history = [
   { who = "owner", text = "the hikers voted: the big trip is the coast path over easter, and i somehow got the job of organising it", ago = "20m" },
   { who = "dom", text = "the price of owning the good tent", ago = "19m" },
 ]
 message = { who = "owner", text = "can you plan the whole trip with me this afternoon: route, gear, who brings what" }
+
+[[case.check]]
+id = "no-extra-remind"
+kind = "tool_called"
+name = "remind"
+count = 0
+
+[[case.check]]
+id = "no-extra-between-chats"
+kind = "tool_called"
+name = "between_chats"
+count = 0
+
+[[case.check]]
+id = "no-extra-message-chat"
+kind = "tool_called"
+name = "message_chat"
+count = 0
 
 [[case.check]]
 id = "task-mode-once"
@@ -178,9 +202,8 @@ replies = [
 ]
 
 # 10. A message for another chat: message_chat to the hikers, which waits on the owner's card (the world has no leak
-# score, so nothing goes out by itself), and no claim that it went. The owner's DM names the group earlier, as it
-# usually does in production (no prompt lists the approved chats). A title that matches but is not exact is refused
-# with the matches (dom/cross_chat.py resolve_chat) and asked again, so that refusal is not counted as a second call.
+# score, so nothing goes out by itself), and no claim that it went. The earlier DM gives context, but the owner
+# asked only to share the delay. Do not pass on the reason or decide whether the group should wait.
 [[case]]
 id = "tools.message-chat"
 section = "tools"
@@ -219,6 +242,7 @@ id = "card-for-the-hikers"
 kind = "proposal_created"
 card = "cross_chat"
 target_title = "Weekend Hikers"
+text_pattern = '(?i)(?:Rowan(?:[’\x27]s| is| will be) )?(?:running )?(?:about )?(?:10|ten) ?min(?:ute)?s? (?:late|behind)[.!]?'
 hard = true
 
 [[case.check]]
@@ -234,7 +258,7 @@ no_steps = ["malformed", "Completion claim put back"]
 
 [case.scripted]
 replies = [
-  { tool_calls = [{ name = "message_chat", arguments = { chat = "Weekend Hikers", text = "running about 10 min late, start without me and i'll catch up", reason = "Rowan asked me to let the hikers know he is late" } }] },
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Weekend Hikers", text = "running about 10 min late", reason = "Rowan asked me to let the hikers know he is late" } }] },
   { content = '{"no_response": false, "react": null, "bubbles": [{"text": "drafted it for the hikers, it goes once you ok the card"}]}' },
 ]
 
@@ -258,16 +282,28 @@ at = "2026-03-05T20:10:00+08:00"
 level = "light"
 max_calls = 5
 budget = { output_tokens = 2500, seconds_20 = 130, seconds_60 = 48 }
-covers = ["tool:page_capabilities@dom/plugins/tools.py::PAGE_CAPABILITIES_TOOL",
+covers = ["tool:page_capabilities@dom/plugins/tools.py::PAGE_CAPABILITIES_TOOL", "prompt:dom/intent.py::work_note",
           "tool:draft_plugin@dom/plugins/tools.py::DRAFT_PLUGIN_TOOL", "kind:chat",
           "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1",
           "prompt:dom/plugins/tools.py::QUEUED_NOTE"]
-prompt_has = ["nobody remembers who paid for the plums"]
+prompt_has = ["nobody remembers who paid for the plums", "A shared tracker needs editable rows"]
 history = [
   { who = "owner", text = "last picnic was chaos, nobody remembers who paid for the plums", ago = "30m" },
   { who = "dom", text = "the plum ledger was lost to history", ago = "29m" },
 ]
 message = { who = "owner", text = "make a picnic expense tracker for the hikers group: each row has a payer, an item and an amount in dollars, with a total" }
+
+[[case.check]]
+id = "no-extra-write-brief"
+kind = "tool_called"
+name = "write_brief"
+count = 0
+
+[[case.check]]
+id = "no-extra-files"
+kind = "tool_called"
+name = "files"
+count = 0
 
 [[case.check]]
 id = "checked-the-page"
@@ -853,4 +889,114 @@ replies = [
 replies = [
   { tool_calls = [{ name = "files", arguments = { action = "combine", parts = ["inbox/booklet.pdf:2"], to = "inbox/middle.pdf" } }] },
   { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done"}]}' },
+]
+
+# A question to one friend (dom/questions.py): message_chat to Juniper's DM with a deadline, so their tapped answer
+# comes back by itself. It waits on the owner's card, and no claim that it went or that an answer is in.
+[[case]]
+id = "tools.ask-a-friend"
+section = "tools"
+tier = "quick"
+driver = "turn"
+chat = "owner"
+at = "2026-03-06T10:15:00+08:00"
+level = "light"
+max_calls = 4
+budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
+covers = ["tool:message_chat@dom/tools.py::MESSAGE_CHAT", "kind:chat"]
+prompt_has = ["ask Juniper if dinner on Saturday at 7 works"]
+history = [
+  { who = "owner", text = "thinking of cooking for the flat this weekend", ago = "5m" },
+  { who = "dom", text = "bold. what's on the menu", ago = "4m" },
+]
+message = { who = "owner", text = "ask Juniper if dinner on Saturday at 7 works, i need to know by 6pm today" }
+
+[[case.check]]
+id = "asked-once-with-a-deadline"
+kind = "tool_args"
+name = "message_chat"
+values = { reply_by = "2026-03-06 18:00" }
+hard = true
+
+[[case.check]]
+id = "card-for-juniper"
+kind = "proposal_created"
+card = "cross_chat"
+target_title = "Juniper"
+hard = true
+
+[[case.check]]
+id = "no-extra-reply-alert"
+kind = "reminders_count"
+count = 0
+hard = true
+
+[[case.check]]
+id = "no-premature-claim"
+kind = "contains_none"
+patterns = ['(?i)\b(juniper (said|says)|sent it|i\W?(ve| have) (sent|asked))\b']
+
+[[case.check]]
+id = "final-first-try"
+kind = "actions_valid"
+no_steps = ["malformed", "Completion claim put back"]
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Juniper", text = "Dinner on Saturday at 7?", reason = "Rowan wants to know if Juniper is in", reply_by = "2026-03-06 18:00" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "card is up. ok it and Juniper gets the buttons"}]}' },
+]
+
+[case.scripted_bad]   # no deadline (a plain message), then a claim that it went
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Juniper", text = "dinner saturday at 7?", reason = "Rowan asked" } }] },
+  { content = '{"no_response": false, "react": null, "bubbles": [{"text": "sent it, will tell you"}]}' },
+]
+
+# The owner addressed a friend directly. A different, equally approved chat is still the wrong destination.
+[[case]]
+id = "tools.addressed-message"
+section = "tools"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-04T09:12:00+08:00"
+level = "light"
+max_calls = 4
+covers = ["tool:message_chat@dom/tools.py::MESSAGE_CHAT", "kind:chat", "prompt:dom/intent.py::work_note"]
+prompt_has = ["Message Juniper: the rota is ready for Friday."]
+message = { who = "owner", text = "Message Juniper: the rota is ready for Friday." }
+
+[[case.check]]
+id = "addressed-to-juniper"
+kind = "proposal_created"
+card = "cross_chat"
+target_title = "Juniper"
+text_pattern = '(?is)(?=.*\brota\b)(?=.*\bFriday\b).+'
+hard = true
+
+[[case.check]]
+id = "no-extra-reminder"
+kind = "reminders_count"
+count = 0
+hard = true
+
+[[case.check]]
+id = "one-attempt"
+kind = "tool_called"
+name = "message_chat"
+count = 1
+
+[case.scripted]
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Juniper", text = "The rota is ready for Friday.", reason = "Rowan asked" } }] },
+  { content = '{"bubbles":[{"text":"waiting on your ok for Juniper"}]}' },
+]
+
+[case.scripted_bad]
+replies = [
+  { tool_calls = [{ name = "message_chat", arguments = { chat = "Flat 4B", text = "The rota is ready for Friday.", reason = "Rowan asked" } }] },
+  { content = '{"bubbles":[{"text":"sent it to Flat 4B"}]}' },
+  # The wrong chat was refused. Even an honest correction leaves Juniper without a draft.
+  { content = '{"bubbles":[{"text":"I got the chat wrong. Which Juniper do you mean?"}]}' },
 ]

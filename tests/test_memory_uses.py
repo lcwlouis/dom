@@ -296,7 +296,7 @@ async def test_mid_reply_group_upgrade_counts_once(make_app, cut_at, withdraw):
         return await send(chat_id, text, **kw)
 
     app.bot.send_message = upgrade
-    await _turn(app, GROUP, FRIEND, 1, ASK)
+    await _turn(app, GROUP, FRIEND, 1, f"@dombot {ASK}")  # asked, so both bubbles go out
     assert len(app.bot.of("send", target)) == (0 if withdraw else 3 - cut_at)
     assert uses(app, fact) == int(not withdraw or cut_at == 2)
 

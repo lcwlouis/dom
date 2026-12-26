@@ -8,6 +8,8 @@ import copy
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from dom.bench.capture import Outcome
 from dom.bench.cases import Case, Check, load_cases
 from dom.bench.checks.core import Sample, run_check
@@ -143,6 +145,20 @@ def test_proposal_created_finds_the_waiting_card_for_the_chat():
     assert (result["pass"], result["reason"]) == (False, "card for another chat")
     result = check("proposal_created", sample(proposals=[hikers, hikers]), card="cross_chat")
     assert (result["pass"], result["reason"]) == (False, "2 cards, expected 1")
+
+
+@pytest.mark.parametrize(("text", "accepted"), [
+    ("Running 10 min late.", True),
+    ("Rowan's running about 10 minutes behind.", True),
+    ("Rowan's running 10 minutes late. Start without him.", False),
+    ("Running 30 min late", False),
+    ("The bus broke down. Running 10 min late", False),
+])
+def test_message_case_checks_the_saved_draft_not_just_the_destination(text, accepted):
+    case = next(c for c in load_cases("quick") if c.id == "tools.message-chat")
+    rule = next(check for check in case.checks if check.id == "card-for-the-hikers")
+    row = card(target_title="Weekend Hikers", text=text)
+    assert run_check(rule, sample(proposals=[row]))["pass"] is accepted
 
 
 def test_tool_result_ok():

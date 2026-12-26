@@ -22,6 +22,44 @@ a small screen rides its ring on the desktop, a small clock during a scheduled j
 dims to a crescent while he sleeps, and shows an amber dot when something waits for you. The pill always says the same
 in words, and with reduced motion on the Orbit stays still.
 
+## Your day
+
+Open **Today** for the current day or switch the schedule to **Tomorrow**. Times use Dom's time zone.
+An event and its linked reminder share a row. **Waiting for you** takes you to the decision or task that needs
+you. An overdue item stays visible even if the calendar or another service cannot be reached.
+
+**Connections** lets you show or hide each optional source. You can add [travel emails](../guides/google.md#travel-email-on-today),
+[Google Tasks and shared calendars](../guides/google.md#tasks-and-shared-calendars-on-today), and
+[GitHub, Home Assistant and Proxmox](../guides/today-services.md). Work and home summaries expand below the schedule.
+The refresh button checks the calendar and enabled connections. A partial result means some items could be missing.
+These dashboard reads never give a group access to your accounts.
+
+## What Today reads about your day
+
+`/api/home` carries your day, for your dashboard sign-in only, in `day`. It is put together from what Dom already
+holds: reading it calls no model and no service, and changes nothing.
+
+| Field | What it holds |
+| --- | --- |
+| `zone`, `weather` | Your timezone, and the last weather line Dom fetched (empty when there is none or it is stale). |
+| `items` | Overdue reminders and those due by the end of tomorrow, goal target dates up to tomorrow (past ones are overdue), goal check-ins due by then, and messages waiting out their undo window. |
+| `handoffs` | Desktop tasks stopped for you, then everything that needs your decision, named by kind without its text or anyone's name. |
+| `attention` | Faults Dom already knows about: Google needs reconnecting, the memory check failed, a critical reminder can't be delivered, or part of the list is missing. |
+
+Each item has `id`, `kind` (`reminder`, `checkin`, `target` or `sending`), `at` (with its offset), `all_day`, `title`,
+`href`, `state` (`overdue`, `now` or `upcoming`) and, where it has them, `end` and `event_key`. At most 100 overdue
+reminders and 100 ahead are listed.
+
+Google Calendar stays a separate request, `/api/home/calendar`, so a slow Google never holds up the page. Its `status`
+is `ok`, `partial`, `failed`, `off` or `disconnected`, and `more` says it left events out. Ask with `limit` above 3
+(up to 20) to include what is already in progress. An event and the reminder Dom set as its nudge carry the same
+`event_key`. Copies of a single invitation across calendars use the same `occurrence_key` for that time slot.
+
+`/api/today/sources` lists the connection settings locally. Each request for `/api/today/feed` reads one enabled
+source using the revision shown in the list. A changed account, permission or choice invalidates that revision.
+Google results can be reused in memory for up to a minute. The dashboard stops starting new Google reads once
+36 of the last minute's 60 calls have been used, leaving capacity for Dom's other work.
+
 ## Talk and your chats
 
 Talk opens on your DM, the conversation you have with Dom in Telegram. What you write there goes to Telegram too, and

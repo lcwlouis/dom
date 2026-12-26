@@ -95,6 +95,7 @@ Run commands in the Dom app environment. Here `<home>` is the path to your home 
 | `dom memory migrate <home>` | Count where every line of the notes would go in [layered memory](../concepts/memory.md#layered-memory), read-only (the default, or `--dry-run`). `--apply`, with Dom stopped and `[memory] layered = true`, backs up `state.db` and the notes, then moves them over once. |
 | `dom memory requeue-import <home>` | Count approved imports still waiting to be filed. `--apply` backs up and requeues eligible facts. |
 | `dom import-v2 <old_workspace> <home> --owner-id <id>` | Import a V2 workspace. |
+| `dom bench tailor <home>` | From a checkout: try reply hints on the chat model on your network and print what to add to `config.toml` if one helps ([tune the replies](../guides/models-and-providers.md#tune-the-chat-models-replies)). Changes nothing. |
 | `dom eval tone --home <home>` and `dom eval pairs --home <home> --out <file>` | Inspect reply style or write a set of reply comparisons inside the home. |
 
 ### `dom setup`

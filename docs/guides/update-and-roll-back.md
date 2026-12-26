@@ -77,6 +77,11 @@ already has the command, so deploy that one with `dom deploy` by hand.
 To go back to the previous release, stop Dom, make the config readable by that
 release, then repoint `app`, using the folder name `dom deploy` reported as kept.
 
+Before returning to a release without group mail requests, reject or cancel any open group mail
+previews and let active sends finish. Older releases cannot check these permissions. Remove
+`owner_group_mail` from `config.toml` if you saved it. A restart invalidates outstanding permissions
+on versions that support this feature.
+
 From v0.8.3 the dashboard can save any reasoning effort a provider lists, such as
 `high`. v0.8.2 and older accept only `low` and `medium`, and refuse to start with
 any other `reasoning_effort` in `config.toml`. So when rolling back past v0.8.3,
@@ -117,3 +122,22 @@ current instance home aside and use the old release's
 `backups/pre-update/`, named in the update's report) before starting
 the old service. Preserve the moved home for recovery of data written after the
 update. Keep the bot stopped during the restore.
+
+### Before going back to a release without group email previews
+
+Reject pending email previews and cancel any email facts still waiting to go out. Wait for any send already in
+progress to settle. Older releases cannot check the original group, topic and request again before sending.
+Finish or reject pending approvals that depend on an edited message before downgrading. Older releases do not track
+request edits separately from background changes to a photo or file.
+
+### Rolling back past questions to a friend
+
+The `questions` table (migration 0087) only adds, so an older release runs on the migrated database. That release
+does not know about it: it would send a question still waiting to go without its buttons, ignore taps on buttons
+already sent, and never report a deadline. Before rolling back, ask Dom what he carries between chats,
+which lists the questions waiting, and tell him to stop waiting on each. Upgrading again picks up what is left, and
+reports a passed deadline once.
+
+The migration also adds a trigger on `chats` that marks a friend's questions revoked when their chat is closed to Dom.
+It stays active on an older release and changes only the `questions` table, so a chat closed while rolled back stays
+closed to those questions after upgrading.

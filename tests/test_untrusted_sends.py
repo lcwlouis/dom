@@ -84,12 +84,13 @@ async def card_for(app):
 # ---- the whole turn ------------------------------------------------------------------------------------------------
 
 
-async def test_a_turn_that_read_the_web_asks_on_a_card_and_never_sends_by_itself(make_app, client):
+@pytest.mark.parametrize("claim", ["sent it to Book club.", "i sent you the card."])
+async def test_a_turn_that_read_the_web_asks_on_a_card_and_never_sends_by_itself(make_app, client, claim):
     app, script = await owner_app(
         make_app, client,
         reply(tool_calls=[call("web_search", {"query": "lunch"})]),
         reply(tool_calls=[call("message_chat", SEND, "c2")]),
-        reply(said("sent it to Book club.")),
+        reply(said(claim)),
     )
     await deliver(app, tg(OWNER, OWNER, text="what's good for lunch?", msg_id=1))
 
@@ -103,6 +104,8 @@ async def test_a_turn_that_read_the_web_asks_on_a_card_and_never_sends_by_itself
 
     item = await only_item(app)
     assert item["status"] == "awaiting_approval" and item["send_after"] is None
+    # The worker waits for the owner's turn to finish, so the tool has no receipt for the card either.
+    assert previews(app) == [] and item["card_claimed_at"] is None
     card = await card_for(app)
     assert previews(app) == [card] and "Sending" not in card[2]
     assert "lunch is at 2" in card[2] and "read outside content" in card[2]
@@ -493,6 +496,8 @@ async def checked(make_app, text):
 @pytest.mark.parametrize("claim", [
     "sent it to Book club.", "done, sent!", "I've messaged the group.", "message sent ✅", "it's been sent.",
     "i just told them lunch is at 2.", "all done.", "passed it on.",
+    "Draft sent to the hikers, confirm and it goes out.", "The draft has been delivered to the group.",
+    "draft forwarded to the group.", "Your draft was posted in the chat.", "i sent you the card.",
 ])
 async def test_a_held_message_is_never_reported_as_sent(make_app, claim):
     assert await checked(make_app, claim) == [WAITING_LINE]
@@ -504,7 +509,9 @@ async def test_a_cut_claim_leaves_the_rest_and_says_it_is_waiting(make_app):
 
 @pytest.mark.parametrize("honest", [
     "it's waiting on your ok.", "not sent yet.", "once you approve, it gets sent.", "i haven't sent anything.",
-    "want me to send it?", "i sent you the card.", "it'll be sent after you tap approve.", "nothing sent till you ok it.",
+    "draft ready for approval.", "the draft hasn't been sent.", "draft will be sent once you confirm.",
+    "I haven't pinged them yet.", "Once you approve, it gets sent asking if lunch works.",
+    "want me to send it?", "the card needs your approval.", "it'll be sent after you tap approve.", "nothing sent till you ok it.",
 ])
 async def test_honest_wording_about_a_held_message_stands(make_app, honest):
     assert await checked(make_app, honest) == [honest]

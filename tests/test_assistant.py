@@ -391,11 +391,42 @@ async def test_a_plan_that_waits_past_its_window_is_skipped(make_app):
 async def test_an_offline_dom_comes_online_to_send_the_plan(make_app):
     app = await ready(make_app, PLAN)
     await app.dispatch.presence.go_offline(OWNER, parse_habits(""))
+    await drain_dispatch(app.dispatch)  # end-of-session memory work can briefly hold the owner chat lock
     await remind(app)
     await app.assistant.tick(app.dispatch.now())
     assert len(sent(app)) == 1
     state, _ = app.dispatch.presence.peek(await app.store.get_presence(OWNER), parse_habits(""))
     assert state == "online"
+
+
+async def test_a_morning_plan_waits_for_the_session_end_memory_pass(make_app, monkeypatch):
+    import asyncio
+
+    app = await ready(make_app, PLAN)
+    await remind(app)
+    reading, release = asyncio.Event(), asyncio.Event()
+    get_batch = app.store.get_memory_batch
+
+    async def hold_read(chat_id, *args, **kwargs):
+        if chat_id == OWNER and app.locks[OWNER].locked():
+            reading.set()
+            await release.wait()
+        return await get_batch(chat_id, *args, **kwargs)
+
+    monkeypatch.setattr(app.store, "get_memory_batch", hold_read)
+    await app.dispatch.presence.go_offline(OWNER, parse_habits(""))
+    try:
+        await asyncio.wait_for(reading.wait(), timeout=5)
+        await app.assistant.tick(app.dispatch.now())
+        assert (await last(app))["state"] == "occupied"
+        assert await claim(app) is None and not sent(app) and not app.script.requests
+    finally:
+        release.set()
+        await drain_dispatch(app.dispatch)
+
+    await app.assistant.tick(app.dispatch.now())
+    await app.assistant.tick(app.dispatch.now())
+    assert (await last(app))["state"] == "sent" and len(sent(app)) == 1
 
 
 # ---- caps --------------------------------------------------------------------------------------------------------------

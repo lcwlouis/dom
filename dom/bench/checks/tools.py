@@ -119,14 +119,17 @@ def reminders_count(sample: Sample, *, count: int, status: str = "active") -> tu
 
 
 @register_check("proposal_created")
-def proposal_created(sample: Sample, *, card: str, count: int = 1, target_title: str | None = None) -> tuple[bool, str]:
+def proposal_created(sample: Sample, *, card: str, count: int = 1, target_title: str | None = None,
+                     text_pattern: str | None = None) -> tuple[bool, str]:
     """`count` cards of kind `card` wait for the owner (a message for another chat waits as `cross_chat`), each for the
-    chat titled `target_title` when the case names one."""
+    chat titled `target_title` when specified. An optional pattern checks the whole saved text."""
     cards = [row for row in sample.outcome.store.get("proposals", ()) if row["kind"] == card]
     if not cards:
         return (True, "ok") if count == 0 else (False, "no card")
     if target_title is not None and any(row["body"].get("target_title") != target_title for row in cards):
         return False, "card for another chat"
+    if text_pattern is not None and any(not re.fullmatch(text_pattern, row["body"].get("text") or "") for row in cards):
+        return False, "unexpected draft text"
     return len(cards) == count, "ok" if len(cards) == count else f"{len(cards)} cards, expected {count}"
 
 

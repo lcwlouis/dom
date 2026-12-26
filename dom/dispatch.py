@@ -24,13 +24,15 @@ from aiogram.exceptions import (
     TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat, TelegramNetworkError, TelegramServerError,
 )
 
+from dom import discretion
 from dom import (
     answers, artifact_receipts, asked_send, contextual, first_beat, google_pick, guard, intent, memory_correction, news,
-    notice, preferred_name, projects, room_style, salvage, secret_guard, selftest, side_threads, turn_effects, turn_ledger,
-    turn_log, workspace,
+    notice, preferred_name, projects, restraint, room_style, salvage, secret_guard, selftest, side_threads, time_answers, turn_effects,
+    turn_ledger, turn_log, workspace,
 )
 from dom.secrets import redact_secrets
 from dom import window as chat_window
+from dom import companion
 from dom.actions import SEEN, Actions, Bubble, SendFile, asked_media, asks_for_media, asks_for_sticker
 from dom.active_context.service import PacTurn, View
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
@@ -247,6 +249,7 @@ class TurnAttempt:
     delivered: bool = False
     assistant: bool = False
     read: bool = False
+    unasked: bool = False  # a group turn nobody asked for: one message, no decoration or second look (dom.restraint)
     answering: bool = False  # past triage: Jev or the presence rules already decided this turn gets an answer
     catch_up: bool = False
     away: int = 0  # messages that came in while Dom was away, as the first attempt told the model
@@ -624,6 +627,8 @@ class Dispatcher:
         self._key_refusals_told: set[str] = set()  # hosts whose refused key the owner heard about, until a reply works
         self._last_sticker: dict[int, datetime] = {}
         self._last_beat: dict[int, datetime] = {}  # when each chat last got a first beat (dom.first_beat)
+        # A group reaction is a contribution too, and leaves no row: the message reacted to and when, per topic.
+        self._reacted: dict[tuple[int, int | None], tuple[int, datetime]] = {}
         self._beat_reactions: dict[int, int] = {}  # chat -> the message its beat reacted to: nothing else reacts to it
         self._media_times: dict[int, deque[datetime]] = {}
         self._bot_replies: dict[tuple[int, int], datetime] = {}  # (chat_id, bot_id) -> last reply
@@ -858,14 +863,23 @@ class Dispatcher:
             return
 
         verdict = arrival.verdict
-        if verdict is None or not judged or self._latest.get(chat_id) is not msg or self._closing:
+        if verdict is None or not judged:
+            return
+        # Asked before the checks below, so nothing can happen between them and the reaction or typing they allow.
+        held = False
+        if scope == "group":
+            reason, at = await self._restraint(chat_id, newest, rows, count, verdict)
+            held = reason is not None
+            if not held:  # no quick reaction over the owner's own request
+                verdict = arrival.verdict = restraint.defer_to_model(verdict, at)
+        if self._latest.get(chat_id) is not msg or self._closing:
             return
         pending = self._arrivals.get(chat_id, {})
         if pending.get(msg.msg_id) is not arrival or not arrival.feedback:
             return
         attempt = self._active.get(chat_id)
         followups = self._followups.get(chat_id, {}).get(msg.thread_id)
-        if (attempt is None or attempt.msg_id == msg.msg_id) and not followups:
+        if (attempt is None or attempt.msg_id == msg.msg_id) and not followups and not held:
             if arrival.desktop_targets and verdict.action in ("ignore", "react"):
                 return  # let the owner correction check run before deciding on a quiet turn
             if state == "online" and verdict.confident and verdict.action == "react" and verdict.emoji:
@@ -951,12 +965,21 @@ class Dispatcher:
 
     async def _arrival_reaction(self, arrival: Arrival, emoji: str) -> executor.PerformResult:
         with turn_log.track(arrival.trace):
-            return await self._perform_reaction(arrival.msg.chat_id, arrival.msg.msg_id, emoji)
+            msg = arrival.msg
+            return await self._perform_reaction(msg.chat_id, msg.msg_id, emoji, msg.thread_id)
 
-    async def _perform_reaction(self, chat_id: int, msg_id: int, emoji: str) -> executor.PerformResult:
-        return await executor.perform(
+    async def _perform_reaction(
+        self, chat_id: int, msg_id: int, emoji: str, thread_id: int | None,
+    ) -> executor.PerformResult:
+        if await self._hushed(chat_id, thread_id):
+            turn_log.step("No reaction: someone asked him to stop")
+            return executor.PerformResult()
+        result = await executor.perform(
             self.app.bot, self.app.store, chat_id, msg_id, Actions(react=emoji), sleep=self.app.sleep,
         )
+        if chat_id < 0 and result.reacted:
+            self._reacted[chat_id, thread_id] = (msg_id, self.now())
+        return result
 
     @staticmethod
     def _log_triage(verdict: Triage) -> None:
@@ -2389,6 +2412,8 @@ class Dispatcher:
         unstarted = not (pending["sent"] or pending["sticker_sent"] or pending["gif_sent"])
         if why is None and cut.late_turn and unstarted and not await self.late_voices.still_due(cut.late_turn):
             why = "the voice note it answers is gone, or too old by now"
+        if why is None and await self._hushed(chat_id, thread_id):
+            why = "someone there asked me to stop"
         if why is not None:
             await self._give_up_send(chat_id, pending, cut, why)
             return False
@@ -2940,8 +2965,12 @@ class Dispatcher:
         # Classification runs in parallel with the debounce. A slow or failed provider cannot hold
         # the unread messages past the original batch deadline.
         # A follow-up, or a restart of an answer already chosen, is not judged again.
+        # A group's late arrivals are judged like any other message: what was said for that point is not said again.
         judged = not resume_wake and (
-            state != "online" or (not catch_up and not followup and not resumed and not final_bot_turn and not attempt.late_note)
+            state != "online" or (
+                not catch_up and (not followup or scope == "group") and not resumed and not final_bot_turn
+                and not attempt.late_note
+            )
         )
         if judged and arrival is not None and arrival.task is not None and not arrival.task.done():
             with turn_log.timed("triage"):
@@ -2951,6 +2980,7 @@ class Dispatcher:
         use_arrival = arrival is not None and (arrival.state == state or (arrival.task is not None and not arrival.task.done()))
 
         triage = None
+        acts = False  # whether a triage verdict may end the turn here
         picked: str | None = None  # the skill Jev chose for this conversation, for the turn note
         urgency = None
         if (state == "asleep" and scope == "owner_dm" and not background and not count_wakes and not resume_wake
@@ -2981,7 +3011,8 @@ class Dispatcher:
                 wake = triage is not None and triage.kapoh is not None and triage.kapoh >= habits.kapoh_wake
             if not wake:
                 return TopicResult(False, until)
-        elif not catch_up and not followup and not resumed and not final_bot_turn and not attempt.late_note and self.jev is not None:
+        elif (not catch_up and (not followup or scope == "group") and not resumed and not final_bot_turn
+                and not attempt.late_note and self.jev is not None):
             if use_arrival:
                 triage = arrival.verdict
             else:
@@ -2999,45 +3030,50 @@ class Dispatcher:
                     self._log_triage(triage)
             if triage is not None:
                 picked = triage.skill
-                if (
-                    scope == "group" and not (triage.confident and triage.action in ("ignore", "react"))
-                    and not self._directly_addressed(newest, window)
-                    and await self.app.active_context.directive(chat_id, "pace") == "quiet"
-                ):
-                    # The owner asked for quiet here: a reply verdict becomes a skip unless Dom is addressed (PAC §3.6).
-                    turn_log.outcome("Skipped: the owner asked for quiet here")
-                    attempt.commit()
-                    await self._mark_seen(chat_id, newest)
-                    await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-                    return TopicResult(True, until)
-                if scope == "group" and (held := self._held_back(triage, newest, window)) is not None:
-                    triage = held  # over his share and not addressed: a reaction or nothing (room style §4.3)
+                acts = True
                 if (scope == "owner_dm" and arrival and arrival.desktop_targets and not attempt.late_note
                         and triage.confident and triage.action in ("ignore", "react")):
                     with model_request("triage", chat_id, partial(self.turn_allowed, chat_id, scope)):
                         attempt.correction = await revisions.detect(self.app, self.jev, newest, arrival.desktop_targets)
                     if attempt.correction:
                         triage = replace(triage, confident=False)
-                if triage.confident and triage.action == "ignore":
-                    attempt.commit()
-                    await self._mark_seen(chat_id, newest)
-                    await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-                    return TopicResult(True, until)
-                if triage.confident and triage.action == "react" and triage.emoji:
-                    attempt.commit()
-                    result = await (arrival.reaction if arrival is not None and arrival.reaction is not None else
-                                    self._perform_reaction(chat_id, newest.msg_id, triage.emoji))
-                    if result.flood_limited:
-                        turn_log.outcome("Flood limited")
-                        return TopicResult(True, until, flood_limited=True)
-                    if result.reacted:
-                        turn_log.outcome(f"Reacted {triage.emoji[:16]}")
-                    else:
-                        turn_log.outcome("Reaction failed")
-                        if result.reaction_result is False:
-                            self._reactions_off.add(chat_id)
-                    await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
-                    return TopicResult(True, until)
+
+        owner_ask = False
+        if scope == "group" and not attempt.late_note and attempt.escalation_retry is None:
+            held, at = await self._restraint(
+                chat_id, newest, window, count, triage, chosen=resumed, bots_only=bot_depth is not None,
+            )
+            attempt.unasked = not at.asked
+            if held is None:
+                owner_ask, triage = at.owner_ask, restraint.defer_to_model(triage, at)
+            if held is not None:  # a reaction or nothing, with or without a triage model (dom.restraint)
+                triage, acts = restraint.as_verdict(triage, "react" if held[0] == "react" else "ignore"), True
+                turn_log.event("restraint", held=held[0], reason=held[1])
+                if held[0] == "skip":
+                    turn_log.outcome(f"Skipped: {held[1]}")
+        if acts and triage is not None:
+            if triage.confident and triage.action == "ignore":
+                attempt.commit()
+                await self._mark_seen(chat_id, newest)
+                await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
+                return TopicResult(state == "online", until)  # a restrained turn leaves an offline Dom offline
+            if triage.confident and triage.action == "react" and triage.emoji:
+                attempt.commit()
+                result = await (arrival.reaction if arrival is not None and arrival.reaction is not None else
+                                self._perform_reaction(chat_id, newest.msg_id, triage.emoji, topic_thread_id))
+                if result.flood_limited:
+                    turn_log.outcome("Flood limited")
+                    return TopicResult(True, until, flood_limited=True)
+                if result.reacted:
+                    turn_log.outcome(f"Reacted {triage.emoji[:16]}")
+                elif await self._hushed(chat_id, topic_thread_id):
+                    turn_log.outcome("Not sent: someone asked him to stop")
+                else:
+                    turn_log.outcome("Reaction failed")
+                    if result.reaction_result is False:
+                        self._reactions_off.add(chat_id)
+                await store.mark_chat_read(chat_id, newest.msg_id, thread_id=topic_thread_id)
+                return TopicResult(True, until)
 
         catch_up = catch_up or state != "online"
         attempt.answering, attempt.catch_up, attempt.away = True, catch_up, count if catch_up else 0
@@ -3062,7 +3098,7 @@ class Dispatcher:
             tier = "next"
         elif not (catch_up or background or bot_depth is not None):
             verdict = arrival.verdict if arrival is not None else triage
-            if self._directly_addressed(newest, window) or (
+            if owner_ask or self._directly_addressed(newest, window) or (
                 verdict is not None and verdict.confident and verdict.action == "reply"
             ):
                 tier = "next"
@@ -3092,7 +3128,9 @@ class Dispatcher:
         # Once the bubbles are out Jev decides whether Dom stays longer (see _stay_check); the dispatch starts it only
         # when this attempt finishes, so a cancelled and restarted attempt never starts it, and the last one does.
         attempt.stay_check = result.answered and not result.flood_limited and not final_bot_turn and bot_depth is None
-        attempt.think_more = attempt.stay_check and level.think_more and self.app.config.dispatch.think_more
+        attempt.think_more = (
+            attempt.stay_check and level.think_more and self.app.config.dispatch.think_more and not attempt.unasked
+        )
         # Only through `newest`: messages that came in meanwhile stay unread for a follow-up or the next turn.
         after = after_turn(result, catch_up=catch_up)
         if not result.flood_limited:
@@ -3277,6 +3315,9 @@ class Dispatcher:
     ) -> TurnResult:
         """Run one turn and send its result."""
         app = self.app
+        if (scope == "group" and newest.sender_user_id == app.owner_id
+                and restraint.owner_only(newest, enabled=app.config.ephemeral_replies)):
+            attempt.repair_state.private_reply = True
         if attempt.escalation_retry is not None:
             away_count = attempt.escalation_retry.away_count
             skill = attempt.escalation_retry.skill
@@ -3293,7 +3334,8 @@ class Dispatcher:
                 "Use the reply links in the chat window to see what you already answered. Add to or correct what you said "
                 "where needed, without repeating it."
             )
-        if (level := current_effort()) is not None and level.think_more and app.config.dispatch.think_more:
+        if ((level := current_effort()) is not None and level.think_more and app.config.dispatch.think_more
+                and not attempt.unasked):
             note = f"{note}\n{THINK_NOW_NOTE}" if note else THINK_NOW_NOTE  # a second look follows (dom.think_more)
 
         def before_send() -> None:
@@ -3380,6 +3422,10 @@ class Dispatcher:
                                 actions = Actions()
                             elif correction:
                                 actions = Actions(bubbles=[Bubble(text=correction)])
+                            elif not (followup or final_bot_turn) and (
+                                timed := await self._time_answer(scope, newest, window, attempt)
+                            ) is not None:
+                                actions = timed
                             else:
                                 actions = await self._compose_turn(
                                     chat_id, scope, newest, live, window, until, away_count, final_bot_turn, habits,
@@ -3415,6 +3461,14 @@ class Dispatcher:
                                     log.info("reply in chat %s dropped: its activity lines changed twice", chat_id)
                                     turn_log.outcome("Dropped: what this chat may know changed")
                                     return TurnResult(answered=False)
+                            # A direct time answer and other code-written replies do not go through run_turn.
+                            if scope == "group" and attempt.repair_state.private_reply and not actions.private:
+                                actions = actions.owner_only()
+                            if attempt.unasked:
+                                actions = restraint.one_contribution(actions, asked_media(newest.text or ""))
+                            if await self._hushed(chat_id, newest.thread_id):
+                                turn_log.outcome("Not sent: someone asked him to stop")
+                                return TurnResult(answered=False)
                             actions = await self._screen_studio(
                                 chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
                             )
@@ -3457,12 +3511,27 @@ class Dispatcher:
 
             if self._beat_reactions.get(chat_id) == newest.msg_id and actions.react:
                 actions = actions.model_copy(update={"react": None})  # one reaction on the message: the beat's
+            hushed = False
+
+            async def unless_hushed() -> None:
+                # Before each bubble, sticker, GIF and reaction: writing and typing take time.
+                nonlocal hushed
+                if await self._hushed(chat_id, newest.thread_id):
+                    hushed = True
+                    raise ModelCallSkipped
+
+            async def media_still_wanted() -> bool:
+                return not await self._hushed(chat_id, newest.thread_id) and (
+                    media_wanted is None or await media_wanted()
+                )
+
             queue_studio = media_wanted = None
             if actions.voice or actions.video_note or actions.image:
                 def queue_studio() -> None:
                     if not self._closing:
                         self._spawn(executor.deliver_studio(
-                            app, chat_id, scope, thread_id, newest.msg_id, actions, on_sent, media_wanted,
+                            app, chat_id, scope, thread_id, newest.msg_id, actions, on_sent,
+                            media_still_wanted if scope == "group" else media_wanted,
                             pac_turn=attempt.pac_turn,
                             # its words, when it has any, count the reply's memory uses (`_counts_uses`)
                             commit_with=read if tracked or private_in_group else _both(read, _counts_once(
@@ -3536,8 +3605,10 @@ class Dispatcher:
                     reply_elapsed=monotonic() - reply_started,
                     typing_cps=typing_cps,
                     before_send=before_send, on_sent=on_sent, on_migrate=on_migrate, queue_studio=queue_studio,
-                    commit_with=commit_with,
+                    commit_with=commit_with, authorize_message=unless_hushed if scope == "group" else None,
                 )
+            except ModelCallSkipped:  # only `unless_hushed` raises it here: what went out stands, the rest is left unsaid
+                sent = executor.PerformResult(list(confirmed))
             except BaseException as exc:
                 # Kept for `_reconcile_sends` when Telegram may hold a message the store doesn't, or when part of the
                 # reply went out and the connection then failed: today's retry would answer again in other words.
@@ -3550,7 +3621,7 @@ class Dispatcher:
             if tracked:  # every word out: the changes it carried are told, in the transaction that forgets its note
                 await _settled(app.store.end_send(
                     chat_id, thread_id, read_through=newest.msg_id if len(sent) else None,
-                    told_through=None if sent.flood_limited else newest.msg_id,
+                    told_through=None if sent.flood_limited or hushed else newest.msg_id,
                 ))
                 if sent.flood_limited and len(sent):
                     self._note_reply_gap(chat_id, thread_id, newest.msg_id)
@@ -3568,6 +3639,8 @@ class Dispatcher:
                 # and a kept summary outlives one: the last one stands until a turn without a status.
                 if attempt.pac_turn is not None and attempt.pac_turn.screened:
                     side_summary = None
+            if side_summary and scope != "owner_dm":
+                side_summary = await discretion.screened(app.store, chat_id, side_summary, self.now())
             if side_summary:
                 try:
                     if (side := await side_threads.find(app.store, chat_id, thread_id)) is not None:
@@ -3576,6 +3649,8 @@ class Dispatcher:
                     log.exception("could not keep the side thread's summary in chat %s", chat_id)
             if sent.reaction_result is False:
                 self._reactions_off.add(chat_id)
+            if scope == "group" and sent.reacted and not sent:
+                self._reacted[chat_id, newest.thread_id] = (newest.msg_id, self.now())
             if sent:  # Dom has answered, so media he saw as it was won't be attached again: describe it for later turns
                 self.native.describe_aged(chat_id, window)
                 await app.assistant.delivered(chat_id, scope, [bubble.text for bubble in actions.bubbles])
@@ -3600,7 +3675,10 @@ class Dispatcher:
                     thread_id=thread_id,
                 )
                 return TurnResult(bool(sent), flood_limited=True, read=attempt.read)
-            if actions.private and scope == "group" and not actions.no_response:
+            if hushed:
+                turn_log.outcome(f"Stopped after {len(sent)}: someone asked him to stop" if sent
+                                 else "Not sent: someone asked him to stop")
+            elif actions.private and scope == "group" and not actions.no_response:
                 turn_log.outcome("Replied privately" if sent else "Held back: private reply")
             elif sent:
                 bubbles = len(actions.bubbles)
@@ -4043,29 +4121,35 @@ class Dispatcher:
             log.exception("could not measure the room state of chat %s", chat_id)
             return ""
 
-    def _held_back(self, triage: Triage, newest: StoredMessage, window: list[StoredMessage]) -> Triage | None:
-        """The over-share rule (room style §4.3) on this verdict: a confident react or ignore in its place when Dom is
-        over 1.5 fair shares of the last hour and not addressed, else None (the verdict stands)."""
+    async def _restraint(
+        self, chat_id: int, newest: StoredMessage, window: list[StoredMessage], unread: int, triage: Triage | None,
+        *, chosen: bool = False, bots_only: bool = False,
+    ) -> tuple[tuple[str, str] | None, restraint.Standing]:
+        """What group restraint makes of the newest message: `restraint.hold`'s answer, and where Dom stands. A bot-only
+        exchange has its own limits (depth, interval, repeats), so it is not held for having had his say."""
+        reacted = self._reacted.get((chat_id, newest.thread_id))
+        at = restraint.standing(
+            window, newest, unread=unread, now=self.now(), username=self.app.bot_username or "",
+            reacted=reacted if reacted is not None and reacted[0] != newest.msg_id else None,
+        )
+        if bots_only:
+            at = replace(at, yielding=False)
+        quiet = not at.direct and await self.app.active_context.directive(chat_id, "pace") == "quiet"
         share = room_style.hour_share(room_style.window_lines(window), self.now())
-        held = room_style.hold_back(triage, addressed=self._burst_addressed(newest, window), share=share)
-        if held is None:
-            return None
-        turn_log.event("room_style", held_back=held, dom=share.dom, total=share.total, people=share.people)
-        if held == "skip":
-            turn_log.outcome("Skipped: over his share of the talking here")
-        return replace(triage, action="react" if held == "react" else "ignore", confident=True)
+        held = restraint.hold(triage, at, quiet=quiet, share=share, chosen=chosen)
+        if held is not None and held[1].startswith("over his share"):
+            turn_log.event("room_style", held_back=held[0], dom=share.dom, total=share.total, people=share.people)
+        return held, at
 
-    def _burst_addressed(self, newest: StoredMessage, window: list[StoredMessage]) -> bool:
-        """Whether any message since Dom last spoke, the newest included, mentions him or replies to him: a burst
-        that opened with "@dom" and went on without it still asked him."""
-        if self._directly_addressed(newest, window):
-            return True
-        for message in reversed(window):
-            if message.role == "assistant":
-                return False
-            if message.role == "user" and self._directly_addressed(message, window):
-                return True
-        return False
+    async def _hushed(self, chat_id: int, thread_id: int | None) -> bool:
+        """Whether a group topic's latest word to him is to stop, read from what is stored now: a stop that arrived
+        while he was writing, typing or making media takes back what has not gone out."""
+        if chat_id >= 0:
+            return False
+        rows = await self.app.store.get_recent_chat_window(chat_id, thread_id=thread_id, filter_thread=True)
+        return restraint.stopped(
+            rows, self.app.bot_username or "", self.now(), reacted=self._reacted.get((chat_id, thread_id)),
+        )
 
     def _directly_addressed(self, newest: StoredMessage, window: list[StoredMessage]) -> bool:
         """True when a group message mentions Dom by username or replies directly to one of Dom's messages."""
@@ -4075,6 +4159,32 @@ class Dispatcher:
         if newest.reply_to_msg_id is not None:
             return any(m.msg_id == newest.reply_to_msg_id and m.role == "assistant" for m in window)
         return False
+
+    async def _time_answer(
+        self, scope: Scope, newest: StoredMessage, window: list[StoredMessage], attempt: TurnAttempt,
+    ) -> Actions | None:
+        """The reply to an arrival or cutoff question code can settle by itself (dom.time_answers), else None. Only a
+        lone unread message the sender typed, which replies to nothing and carries no media, and in a group only one that
+        speaks to Dom. No model is asked and no tool can run; the reply still goes through the send checks."""
+        if (
+            newest.is_bot or newest.forwarded or newest.media_json or newest.reply_to_msg_id is not None or attempt.late_note
+            or attempt.voice_note or attempt.saved_drafts or attempt.escalation_retry is not None
+            or (scope == "group" and not self._directly_addressed(newest, window))
+        ):
+            return None
+        unread = await self.app.store.unread_human_turn(newest.chat_id, newest.msg_id, newest.thread_id)
+        if len(unread) != 1:  # part of a burst: the model reads it together
+            return None
+        text = unread[0].text
+        if username := (self.app.bot_username or "").strip().lstrip("@"):
+            text = re.sub(rf"^\s*@{re.escape(username)}(?!\w)[,:]?", "", text, flags=re.IGNORECASE)
+        if (check := time_answers.explain(text)) is None:
+            return None
+        if (level := current_effort()) is not None:
+            level.think_more = False  # nothing for a second look to redo
+        turn_log.event("time_answer", margin=check.margin, arrival=check.arrival, cutoff=check.cutoff, source="message")
+        turn_log.step("Compared the times in code; no model call")
+        return Actions(bubbles=[Bubble(text=check.text())])
 
     async def _no_final_answer(
         self, chat_id: int, scope: Scope, newest: StoredMessage | None,
@@ -4102,6 +4212,10 @@ class Dispatcher:
                 if newest.id in self._draft_saves and (saved := await self._saves_of([newest])):
                     attempt.saved_drafts.extend(saved)
                     return Actions(bubbles=[Bubble(text=f"{saved[0].line()}\n{turn_effects.ASK_AGAIN}")])
+                if (chat_id == app.owner_id == newest.sender_user_id and newest.msg_id == attempt.msg_id
+                        and (lines := attempt.repair_state.ledger.owner_receipts())):
+                    turn_log.step("Saved action receipt")
+                    return Actions(bubbles=[Bubble(text="\n".join(lines))])
             if refused_by:
                 self._key_refusals_told.add(refused_by)
                 return Actions(bubbles=[Bubble(text=KEY_REFUSED_LINE.format(host=refused_by))])
@@ -4131,19 +4245,23 @@ class Dispatcher:
         self, chat_id: int, scope: Scope, newest: StoredMessage | None, live: IncomingMessage | None,
         window: list[StoredMessage], until: datetime, away_count: int, final_bot_turn: bool, habits: Habits,
         *, extra_note: str = "", attempt: TurnAttempt | None = None, skill: str | None = None,
-        tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None, opener: bool = False,
+        tool_free: bool = False, pac: Literal["owner", "recipient"] | None = None,
+        opener: Literal["chat", "goal"] | None = None,
         allow_media: bool = True, second_look: bool = False, may_speak_here: Callable[[], bool] | None = None,
+        tap_tools: Callable[[list[Tool]], list[Tool]] | None = None,
     ) -> Actions:
         """`second_look` is the deep look after a quick answer (dom.think_more): a model that gives no usable answer
         raises NoFinalAnswer, with no owner event and no stand-in line, since the quick answer already went out.
         `tool_free` offers no tool at all, so nothing can run while the model holds the note's private facts. It is
         also text only: no media, sticker, GIF or place-photo note, no media-promise check, and no prose rescue (which
-        is a Jev call the owner's turn caps do not gate). `opener` is Dom texting first with nothing to follow up (not a
-        goal check-in): a good moment for media when `studio.proactive` is on (dom.studio.moments). `allow_media=False`
+        is a Jev call the owner's turn caps do not gate). `opener` is Dom texting first. A chat opener
+        can offer media when `studio.proactive` is on (dom.studio.moments). A goal check-in only asks about the goal. `allow_media=False`
         withholds studio media for this turn (for example, any opener while `studio.proactive` is off). `may_speak_here`,
         read at each tool call, says whether a tool may put something in the chat itself (`Tool.speaks_here`): an
         opener in a group or a friend's DM only while its level is still Allow (K2), not when it waits for the owner's
-        approval or was switched off meanwhile."""
+        approval or was switched off meanwhile. `tap_tools` (a turn for a tap the owner made, with no message to
+        answer) holds the offered tools to what the tap covers, and an "i'll do it" with no tool behind it is put back,
+        as on a reply."""
         app = self.app
         prompt_started = monotonic()
         now = self.now().astimezone(self.presence.tz)
@@ -4158,6 +4276,15 @@ class Dispatcher:
             offered_tools = await enabled_tools(app, scope)
             recent_builds = await self._recent_builds(chat_id) if read_builds else []
         tools = [] if tool_free else offered_tools
+        if opener is not None:
+            # Nothing in yesterday's chat is permission to execute a request now. Non-owner chats retain the
+            # existing approved-page button under may_speak_here. A scheduled check-in needs no tools.
+            opening_tools = {"search", "web_search"}
+            if scope != "owner_dm":
+                opening_tools.add("share_plugin_page")
+            tools = [tool for tool in tools if tool.name in opening_tools] if opener == "chat" else []
+        if tap_tools is not None:
+            tools = tap_tools(tools)
         if not scheduled_job:
             await self.native.accepted()  # so the capability sheet knows what his chat model takes as it is
         sheet = await capability_sheet(app, scope, offered_tools)  # what the scope offers even on a tool-free turn, so the cached prefix holds
@@ -4196,6 +4323,9 @@ class Dispatcher:
             note += f"\n{world}"
         if places:
             note += f"\n{places}"
+        if scope == "friend_dm" and (newest is not None or opener):
+            if closed := await self.cross_chat.questions.closed_note(chat_id, window):
+                note += f"\n{closed}"
         if any(tool.name.startswith("plugin_") for tool in tools):
             note += (
                 "\nPlugin tools receive their arguments only. Pass only task inputs explicitly provided for the plugin. "
@@ -4251,9 +4381,10 @@ class Dispatcher:
             note += f"\n{block}"
         if self._ephemeral_recipient(scope, newest) is not None:
             note += (
-                '\nThe latest message is from the owner. For an assistant-like answer to that message, '
-                'you may add "private": true to send the answer where only the owner can see it. '
-                'It goes at the top level, next to "bubbles", never inside a bubble: '
+                '\nThe latest message is from the owner. Answer the group about its own plans. '
+                'For a personal assistant request unrelated to the group, such as drafting a message for the owner, '
+                'use "private": true to send the answer where only the owner can see it. Keep that choice on any rewrite. '
+                'Put it at the top level, next to "bubbles": '
                 '{"private": true, "bubbles": ["message text"]}.'
             )
         chat_media: set[str] = set()  # the sticker and GIF fields this turn's note offers
@@ -4360,7 +4491,7 @@ class Dispatcher:
         if not final_bot_turn and not tool_free:
             media = await media_offer(
                 app, chat_id, scope, newest, window, answered, preset, self.now, self.presence.tz, self.media_nudges,
-                self._spawn, opener=opener, allow_media=allow_media,
+                self._spawn, opener=opener == "chat", allow_media=allow_media,
                 busy=task is not None or skill is not None or bool(pending_files) or bool(
                     attempt is not None and attempt.late_note),
                 private_offered=self._ephemeral_recipient(scope, newest) is not None,
@@ -4392,6 +4523,9 @@ class Dispatcher:
                 note += f"\n{pac_turn.block}"
         elif pac == "owner" and (carried := await app.active_context.owner_block()):
             note += f"\n{carried}"
+        relay = None if scope == "owner_dm" else await discretion.relay_state(
+            app.store, chat_id, self.now(), newest=(newest.text or "") if newest and scope == "friend_dm" else "",
+        )
         if attempt is not None:
             if scope != "owner_dm":
                 note += f"\n{FACT_INSTRUCTION}"
@@ -4410,7 +4544,23 @@ class Dispatcher:
                     note += f"\n{cue}"
             if across := await self.mind.block_for(chat_id, scope, self.now(), follow_ups=check_back):
                 note += f"\n{across}"
+            if scope == "friend_dm":
+                if waiting := await self.cross_chat.questions.note(chat_id):
+                    note += f"\n{waiting}"
+                elif (answers_unread and "tell_owner" in offered and relay and relay.asked_now and not relay.pending
+                      and newest is not None and newest.sender_user_id == chat_id and not newest.forwarded and not newest.is_bot):
+                    # Never echo the request or any private words into the hint.
+                    note += (
+                        "\nThey asked for a note to your owner. Use tell_owner once for just the part they asked "
+                        "to pass on. The owner reads that text directly. Address the owner as 'you'. Name the person "
+                        "and say it's from a DM. Omit IDs and forwarding instructions. "
+                        "Say it's queued only if the tool confirms it."
+                    )
+                    if relay.guarded:
+                        note += " Leave the aside out of every field, including reason and elsewhere. Don't promise secrecy."
             if scope == "owner_dm" and answers_unread:
+                if not second_look and (hint := intent.work_note(unread, offered, active=task is not None)):
+                    note += f"\n{hint}"
                 own = [item for item in unread if item.authored]
                 try:
                     if asks := await answers.answered(
@@ -4428,6 +4578,10 @@ class Dispatcher:
             if (check := await memory_recall.check_for_turn(app, chat_id, scope, layered)) is not None:
                 attempt.memory_check, block = check
                 note += f"\n{block}"
+            if scope == "owner_dm" and answers_unread and task is None and (take := await companion.earlier_take(
+                app, chat_id, newest.thread_id, unread, self.now(),
+            )):
+                note += f"\n{take}"
             if told := await self.mind.told_note(chat_id, scope, self.now(), self.presence.tz):
                 note += f"\n{told}"  # last, where the model's attention is: who asked and that he was told
         attachments, media_notes = [], {}
@@ -4443,14 +4597,17 @@ class Dispatcher:
             build_messages, app.home, scope, chat_id, participants, rendered.xml, note,
             sliders=sliders, preset=preset, memory_text=snap.memory_text, notes_blocks=snap.notes_blocks,
             capabilities=sheet, window_cuts=rendered.cuts,
+            # A normal reply to someone, the only kind of turn measured hints go to (dom.tuning).
+            tunable=attempt is not None and not (final_bot_turn or scheduled_job or tool_free or second_look or opener)
+            and any(endpoint.tuning for endpoint in app.config.providers("chat")),
         )
         if attachments:
             messages[-1]["attachments"] = attachments
         ctx = TurnCtx(
-            scope, chat_id, sender_id, app.home, app.store, app.owner_id, self.presence, habits,
+            scope, chat_id, sender_id, app.home, app.store, app.owner_id, self.presence, habits, relay=relay,
             model_allowed=partial(self.turn_allowed, chat_id, scope), reminders=self.reminders,
             desktop=app.desktop_worker, app=app, participant_ids=tuple(dict.fromkeys(participants)),
-            reply_turn=attempt is not None, may_speak_here=may_speak_here,
+            reply_turn=attempt is not None, may_speak_here=may_speak_here, noticing_tap=tap_tools is not None,
             owner_texts=tuple(item.text for item in unread if item.authored),
             owner_texts_unread=answers_unread and attempt is not None,
             owner_words_now=partial(
@@ -4505,6 +4662,8 @@ class Dispatcher:
                 turn_level.floor_at_light("tool")
             elif attachments or (newest is not None and newest.media_json):
                 turn_level.floor_at_light("media")
+            elif time_answers.compares_times(answered):
+                turn_level.floor_at_light("time")
             turn_level.log()
         # A turn that answers someone is held to the room's style (D24 b): its bubbles, its length and worn bits, against
         # every unread human message it answers. The owner DM is exempt from the length check in task mode, and when
@@ -4514,6 +4673,7 @@ class Dispatcher:
             style = tone.TurnStyle(
                 room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
                 answered=answered, check_length=task is None and not (briefing and tone.asks(answered)),
+                shared=None if newest.is_bot else companion.callback(app, chat_id, scope, newest.thread_id, unread),
             )
         # Started right before the try whose finally cancels it, so no await in between can leak the Jev task.
         if in_owner_dm and keep_word:
@@ -4526,7 +4686,8 @@ class Dispatcher:
             )
         # What every attempt at this turn is held to, on whichever model it runs.
         asked = dict(
-            rescue=rescue, media_offered=offered_fields, keep_word=keep_word, required_tool=required_tool, style=style,
+            rescue=rescue, media_offered=offered_fields, keep_word=keep_word or tap_tools is not None,
+            required_tool=required_tool, style=style,
             media_nudge=bool(media.nudge), media_requested=media_requested, media_asked=media_asked, intent=turn_intent,
             stickers=stickers,
         )

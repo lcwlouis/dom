@@ -22,6 +22,36 @@ def test_a_draft_or_example_is_not_the_final_answer(text):
     assert parse_actions(text) is None
 
 
+def test_two_different_answers_are_ambiguous():
+    text = '{"bubbles":["first"]}```json\n{"bubbles":["second"]}\n```'
+    assert parse_actions(text) is None
+
+
+@pytest.mark.parametrize("other", [
+    '{"bubbles":["message text"]}',
+    '{"bubbles":["[photo] dog"]}',
+    '{"bubbles":["ok","elsewhere: neighbour"]}',
+    '{"bubbles":[""]}',
+    '{"bubbles":["ok"],"private":true}',
+    '{"bubbles":["ok"],"reply_to":123}',
+    '{"bubbles":["ok"],"bubbles":["ok"]}',
+    '{"bubbles":[{"text":"ok"}]}',
+    '{"bubbles":["ok"],"react":"👍"}',
+    '{"bubbles":["<think>draft</think>"]}',
+    '{"bubbles":["ok"]',
+])
+def test_a_fenced_copy_cannot_change_or_add_an_action(other):
+    first = '{"bubbles":["original"]}'
+    assert parse_actions(first + '```json\n' + other + '\n```') is None
+    assert parse_actions(other + '```json\n' + other + '\n```') is None
+
+
+@pytest.mark.parametrize("prefix, suffix", [("Example: ", ""), ("", " or maybe not"), ("", "\n{")])
+def test_an_echo_in_prose_is_not_an_answer(prefix, suffix):
+    raw = '{"bubbles":["ok"]}'
+    assert parse_actions(prefix + raw + '```json\n' + raw + '\n```' + suffix) is None
+
+
 def test_the_answer_after_reasoning_keeps_its_own_content():
     text = '<THINK>{"bubbles":["draft"]}</THINK>\n```json\n' + said('here is {a} token') + '\n```'
     assert parse_actions(text).bubbles[0].text == "here is {a} token"

@@ -142,6 +142,35 @@ async def test_a_goal_update_refuses_a_field_it_would_ignore(make_app):
     assert padded["target_date"] == "2026-12-22"
 
 
+async def test_goals_show_tool_ids_and_accept_the_old_display_marker_only_on_real_goal_ids(make_app):
+    from dom.goals import checkin_opener_note
+
+    app = make_app()
+    ctx = TurnCtx("owner_dm", OWNER, OWNER, app.home, app.store, OWNER, reminders=app.dispatch.reminders, app=app)
+    target = app.dispatch.now().date() + timedelta(days=10)
+    first = await app.goals.create("Finish the batch", target_date=target.isoformat())
+    other = await app.goals.create("Finish the draft", target_date=target.isoformat())
+    gid = first["public_id"]
+    for note in (prompt_block([first], "owner_dm", OWNER, OWNER), checkin_opener_note(first)):
+        assert f'goal_id="{gid}"' in note and f"#{gid}" not in note
+
+    later = (target + timedelta(days=2)).isoformat()
+    move = {"action": "update", "target_date": later}
+    for wrong in ("##" + gid, "#r" + gid[1:], "#" + str(first["id"]), "#" + gid + "x", "#g000000000000000"):
+        assert (await GOALS_TOOL.handler({**move, "goal_id": wrong}, ctx)).startswith("error:")
+    assert (await app.goals.get(first["id"]))["target_date"] == target.isoformat()
+    old = "#" + gid
+    created = json.loads(await REMIND_TOOL.handler(
+        {"when": f"{target.isoformat()}T09:00", "text": "Check the batch", "goal_id": old}, ctx))
+    assert created["goal_id"] == gid
+    rid = await app.store.resolve("r", created["id"])
+    assert await app.store.reminder_goal(rid) == first["id"]
+    moved = json.loads(await GOALS_TOOL.handler({**move, "goal_id": old}, ctx))
+    assert moved["id"] == gid
+    assert (await app.goals.get(first["id"]))["target_date"] == later
+    assert (await app.goals.get(other["id"]))["target_date"] == target.isoformat()
+
+
 async def test_moving_a_goals_date_moves_its_linked_one_off_reminders_with_it(make_app):
     """Live R2-2: the goal moved from 28 to 29 Dec, its "day before" check-in was reworded and still fired on the 27th."""
     from zoneinfo import ZoneInfo
@@ -439,7 +468,8 @@ async def test_goal_checkin_respects_rhythm_and_opener_daily_limit(make_app):
     await openers.maybe(now())
     assert not app.bot.of("send", OWNER)
     assert (await app.goals.get(weekly["id"]))["last_checkin_at"] is None
-    assert "Stretch every morning" in turn_requests(app)[-1]["messages"][1]["content"]
+    assert "Stretch every morning" in app.script.requests[-1]["messages"][1]["content"]
+    assert not app.script.requests[-1].get("tools")  # checking in cannot edit the goal or schedule work
 
     # Wait spacing (3h) and try again -> sends check-in and records last_checkin_at
     now.advance(hours=3)

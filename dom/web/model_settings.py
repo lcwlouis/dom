@@ -47,6 +47,7 @@ from dom.config import (
     MAX_BOT_REPLY_INTERVAL_SECONDS,
     MAX_DESKTOP_STEPS,
     MAX_TRIAGE_CONFIDENCE,
+    TuningPin,
     MEDIA_ADDRESS_RULE,
     MEDIA_KEY_RULE,
     MEDIA_PROVIDER_KEY_RULE,
@@ -172,6 +173,13 @@ class ProviderInput(ProviderEndpoint):
     def _model(cls, value: str) -> str:
         if any(char.isspace() or not char.isprintable() for char in value) or _looks_like_secret(value):
             raise ValueError("Enter a model ID without spaces or credentials.")
+        return value
+
+    @field_validator("tuning")
+    @classmethod
+    def _tuning(cls, value: object) -> object:
+        if value is not None:
+            raise ValueError("Add measured reply hints in config.toml.")
         return value
 
     @field_validator("api_key_env")
@@ -532,9 +540,9 @@ def _dump_slot(role: SettingsRole, provider: ProviderEndpoint) -> dict:
 
 
 def _kept(table) -> dict[tuple[str, str], dict]:
-    """The `input` and `stream_draft_page` overrides in a role's saved table (and its fallbacks), by provider address
-    and model: the dashboard's forms don't carry them, so a save puts them back on the providers that stay. A later
-    entry for the same provider wins, field by field."""
+    """The `input` and `stream_draft_page` settings in a role's saved table (and its fallbacks), by provider address and
+    model: the dashboard's forms don't carry them, so a save puts them back on the providers that stay. A later entry for
+    the same provider wins, field by field."""
     found: dict[tuple[str, str], dict] = {}
     if table is None:
         return found
@@ -552,6 +560,23 @@ def _kept(table) -> dict[tuple[str, str], dict]:
     return found
 
 
+def _kept_pins(table, slots: list[ProviderEndpoint]) -> list[TuningPin | None]:
+    """The reply-hint pin each new slot keeps from the saved chain `table`. A pin is an approval of one route (address,
+    model and key variable), so it stays only where that route is named once before and once after, at the same place.
+    Anything moved, renamed, removed from above, or ambiguous loses it: run `dom bench tailor` again."""
+    old = [] if table is None else [table, *table.get("fallbacks", ())]
+    before = [(str(entry.get("base_url", "")), str(entry.get("model", "")), str(entry.get("api_key_env") or ""))
+              for entry in old]
+    after = [(slot.base_url, slot.model, slot.api_key_env or "") for slot in slots]
+    pins: list[TuningPin | None] = []
+    for index, route in enumerate(after):
+        pin = None
+        if index < len(before) and before[index] == route and before.count(route) == 1 and after.count(route) == 1:
+            pin = old[index].get("tuning")
+        pins.append(None if pin is None else TuningPin.model_validate(dict(pin)))
+    return pins
+
+
 def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[ProviderEndpoint]) -> None:
     """Write one role's whole chain into config.toml's document, or drop the role when `slots` is empty."""
 
@@ -561,6 +586,7 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
         return document["models"]
 
     kept = _kept(models().get(role))
+    saved = models().get(role)
     legacy = [name for name in ("fallback", "chat_fallback") if name in models()]
     if legacy:
         # The backup chat role of earlier versions is read as chat's last fallbacks (fold_legacy_fallback), and any
@@ -569,6 +595,7 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
         for name in legacy:
             models().pop(name)
         if role == "chat":
+            saved = fold_legacy_fallback(plain).get("chat")
             for name in legacy:
                 for key, overrides in _kept(plain[name]).items():
                     kept[key] = overrides | kept.get(key, {})
@@ -589,7 +616,9 @@ def set_role(document: tomlkit.TOMLDocument, role: SettingsRole, slots: list[Pro
         updates = {field: value for field, value in overrides.items() if getattr(slot, field) is None}
         return slot.model_copy(update=updates) if updates else slot
 
-    slots = [restore(slot) for slot in slots]
+    # A pin carried in on a slot (a provider moved to a new address or key) is never written: only the saved one is.
+    slots = [restore(slot).model_copy(update={"tuning": pin})
+             for slot, pin in zip(slots, _kept_pins(saved, slots), strict=True)]
     if not slots:
         models().pop(role, None)
     else:
@@ -1036,6 +1065,9 @@ PERMISSIONS = (
                "refused with no card; one whose leak scan is raised or missing, or that Dom starts elsewhere, waits "
                "for your Approve. So does one from a reply that read web pages, mail or files, unless your own message "
                "named that chat and what to send."),
+    Permission("owner_group_mail", ("owner_group_mail",), "Check my email from a group",
+               "Only your own direct request in an approved Telegram group can start a lookup. Gmail reading must be on. "
+               "Nobody else gets mailbox access. Preview asks before sharing. When asked can share one verified time after your undo window."),
     Permission("openers", ("openers", "enabled"), "Start conversations in your DM",
                "Dom may message you first a few times a day."),
     Permission("assistant", ("assistant", "enabled"), "Assistant mode",
@@ -1090,7 +1122,7 @@ STUDIO_NEEDS = {
     "profile_photo_follows_preset": "Set up the local studio first: the profile photo uses its portraits.",
 }
 PermissionId = Literal[
-    "memory_self_edit", "cross_chat_auto_send", "openers", "assistant", "jobs", "plugin_pitches", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
+    "memory_self_edit", "cross_chat_auto_send", "owner_group_mail", "openers", "assistant", "jobs", "plugin_pitches", "openers_groups", "openers_friends", "ephemeral_replies", "bot_media",
     "workspace_share", "leak_check", "studio_voice", "studio_video", "studio_images", "studio_special", "studio_profile",
     "acp_codex", "acp_claude", "acp_antigravity",
 ]
@@ -1104,6 +1136,7 @@ Level = access.Level
 SWITCH_LEVELS: dict[str, tuple[Level, Level]] = {
     "memory_self_edit": ("off", "ask"), "cross_chat_auto_send": ("ask", "allow"),
 }
+MAIL_LEVELS: dict[Level, str] = {"off": "off", "ask": "preview", "allow": "requested"}
 LEVEL_WORDS = {"off": "Off", "ask": "Ask first", "allow": "Allow"}
 
 
@@ -1265,6 +1298,8 @@ class LevelUpdate(BaseModel):
 
 
 def _permission_value(config: Config, permission: Permission) -> bool:
+    if permission.path == ("owner_group_mail",):
+        return config.owner_group_mail != "off"
     value = config
     for key in permission.path:
         value = getattr(value, key)
@@ -1291,6 +1326,8 @@ def _unserved(config: Config, permission: Permission) -> str | None:
 
 def _setting_levels(config: Config, permission: Permission) -> tuple[Level, list[Level]]:
     """A switch's level and the levels its control offers. Ask first for openers is read through the gate."""
+    if permission.id == "owner_group_mail":
+        return next(k for k, v in MAIL_LEVELS.items() if v == config.owner_group_mail), list(MAIL_LEVELS)
     if permission.id in access.ASK_FIRST:
         return access.level(config, permission.id), access.levels(config, permission.id)  # type: ignore[arg-type]
     off, on = SWITCH_LEVELS.get(permission.id, ("off", "allow"))
@@ -1362,6 +1399,8 @@ async def update_permission(request: Request) -> Permissions:
     app = owner_app(request)
     update = await _input(request, PermissionUpdate)
     permission = next(item for item in PERMISSIONS if item.id == update.id)
+    if permission.id == "owner_group_mail":
+        raise HTTPException(422, "Choose Off, Preview or When asked.")
     # An old page's Off or Allow for openers also removes the capability's `[ask_first]` key, so it never leaves a
     # hidden Ask first behind (K2 §7.3).
     also = {("ask_first", permission.id): None} if permission.id in access.ASK_FIRST else None
@@ -1384,6 +1423,8 @@ async def _save_switch(
             raise HTTPException(409, needs)
 
     async def turned_on(was_on: bool) -> None:
+        if permission.id == "cross_chat_auto_send" and not enabled:
+            app.group_mail.revoke()
         if permission.id == "studio_profile" and enabled and not was_on:
             await app.store.kv_set(PROFILE_AT, "")  # the first sync after turning it on may happen at once
         if permission.id == "jobs" and getattr(app, "scheduled", None) is not None:
@@ -1420,6 +1461,16 @@ async def update_level(request: Request) -> Permissions:
     def offered(config: Config) -> None:  # checked against the file the revision names, in the same write
         if update.level not in _setting_levels(config, permission)[1]:
             raise HTTPException(409, "This one can't be set to Ask first." if update.level == "ask" else "This one can't be set to that.")
+
+    if permission.id == "owner_group_mail":
+        mode = MAIL_LEVELS[update.level]
+
+        async def changed(_: bool) -> None:
+            app.group_mail.revoke()
+            await app.store.record_owner_event(f"Group email requests set to {mode}.")
+
+        saved = await _save_now(app, update.revision, permission.path, mode, offered, changed)
+        return await _view(app, saved)
 
     if permission.id in access.ASK_FIRST:
         (_, enabled), *rest = access.encoding(permission.id, update.level).items()  # type: ignore[arg-type]

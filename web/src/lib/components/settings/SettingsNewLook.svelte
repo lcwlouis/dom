@@ -376,12 +376,17 @@
   const rollout = $derived(permissions.some(item => opener(item.id) && item.levels.includes("ask")));
   function word(item: Control, value: AccessLevel) {
     if (value === "off") return "Off";
+    if (item.id === "owner_group_mail") return value === "ask" ? "Preview" : "When asked";
     if (value === "ask") return rollout ? "Ask first" : "Approval";
     return item.id === "cross_chat_auto_send" ? "Undo window" : "Allow";
   }
 
   function explain(item: Control, value: AccessLevel) {
     if (value === "off") return "Dom will skip this.";
+    if (item.id === "owner_group_mail") {
+      return value === "ask" ? "See the exact line in your DM and approve it before anything goes to the group."
+        : "Explicitly ask Dom to tell this group one verified time or deadline. You can cancel in your DM. Other requests get a private preview.";
+    }
     if (item.id === "cross_chat_auto_send") {
       return value === "ask" ? "Every draft needs approval. /relay is disabled."
         : "Eligible drafts send after the undo period. /relay sends immediately. Sensitive drafts still need approval.";
@@ -440,7 +445,7 @@
     {
       id: "messaging", label: "Messaging", icon: MessageCircle, panels: 2,
       summary: "When Dom starts a conversation, where he may answer privately, how he handles other bots, and pings between chats.",
-      ids: ["openers", "openers_friends", "openers_groups", "ephemeral_replies", "bot_media"],
+      ids: ["openers", "openers_friends", "openers_groups", "ephemeral_replies", "owner_group_mail", "bot_media"],
       words: "triage jev confidence silent ignore react bot loop depth cap cooldown reply media voice photo between chats pings asks for you shadow follow-ups check back",
     },
     {

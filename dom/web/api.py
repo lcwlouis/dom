@@ -20,7 +20,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from dom import traits
-from dom.google_tools import next_calendar_events
+from dom.google_tools import event_key, next_calendar_events
 from dom.models import media_label
 from dom.presence import parse_habits
 from dom.web import APP_INDEX, NOT_BUILT
@@ -29,7 +29,7 @@ from dom.web.home_presence import home_habits, preview as _preview, surfacing, u
 from dom.noticings import format_card
 from dom.review import noticing_revision
 from dom.web.shared import owner_app, presence_line, presence_rows
-from dom.web import owner_queue
+from dom.web import day, owner_queue
 
 if TYPE_CHECKING:
     from dom.telegram.handlers import App
@@ -82,7 +82,7 @@ async def status(app: App, waiting: int, automatic: int = 0) -> dict:
     habits = home_habits(app)
     rows = await presence_rows(app, habits=habits if habits is not None else parse_habits(""))
     state, _, _ = presence_line(rows, now)
-    desktop_tasks = await app.store.desktop_tasks(app.owner_id, active=True) if app.desktop_worker is not None else []
+    desktop_tasks = await day.live_desktop_tasks(app)
     job = app.scheduled.current
     pose = activity(replying=app.dispatch.turn_running(), desktop_task=bool(desktop_tasks), presence=state, job=job is not None)
     line: str
@@ -118,7 +118,7 @@ async def status(app: App, waiting: int, automatic: int = 0) -> dict:
 async def chat_summary(app: App, rows: list[dict], now: datetime, *, queue: dict, vibe: traits.Vibe) -> dict:
     """The DM panel, also part of Today. Only a turn in the owner's DM counts as replying here."""
     state, title, detail = presence_line([row for row in rows if row["scope"] == "owner_dm"], now)
-    tasks = await app.store.desktop_tasks(app.owner_id, active=True) if app.desktop_worker is not None else []
+    tasks = await day.live_desktop_tasks(app)
     task = {"brief": tasks[0]["brief"], "status": tasks[0]["status"]} if tasks else None
     return {
         "dm_presence": {"state": state, "title": title, "detail": detail},
@@ -147,8 +147,8 @@ async def home(app: App) -> dict:
     titles = {str(row["id"]): row["title"] for row in rows}
     pending_noticings = await app.noticings.pending(limit=None)  # all: the count is true and older nights fold open
     active_goals = await app.goals.active()
-    queue = await owner_queue.read(app, summaries=True)
-    sending = queue.pop("sending")
+    queue = await owner_queue.read(app, summaries=True, handoffs=True)
+    sending, waiting_on = queue.pop("sending"), queue.pop("handoffs")
     summary = await chat_summary(app, rows, now, queue=queue, vibe=vibe)
     desktop = summary["desktop"]["task"]
     replying = app.dispatch.turn_running()
@@ -208,6 +208,9 @@ async def home(app: App) -> dict:
             ],
         },
         "goals": {"active_count": len(active_goals)},
+        "day": await day.read(
+            app, now, reminders=active, goals=active_goals, sending=sending, waiting_on=waiting_on, memory_failed=memory_failed,
+        ),
     }
 
 
@@ -243,13 +246,20 @@ async def home_calendar_api(request: Request, limit: int = Query(3, ge=1, le=20)
             "Some calendars couldn't be read." if result["failed"] else "Calendar results are incomplete."
         ),
     }
-    return {
-        "status": status, "reason": reasons[status], "scope": "primary + Dom's calendars", "days": 2,
-        "now": now.isoformat(), "timezone": app.config.timezone,
-        "events": [upcoming_row(
+    events = []
+    for item in result["items"]:
+        row = upcoming_row(
             item["start"], now, "calendar", item["title"],
             ("Today" if item["start"].date() <= now.date() else "Tomorrow") + " · all day" if item["all_day"] else "",
-        ) | {"end": item["end"].isoformat(), "all_day": item["all_day"]} for item in result["items"]],
+        ) | {"end": item["end"].isoformat(), "all_day": item["all_day"]}
+        if isinstance(item["id"], str) and item["id"]:
+            row["event_key"] = event_key(f"{item['calendar_id']}/{item['id']}")
+        if "occurrence_key" in item:
+            row["occurrence_key"] = item["occurrence_key"]
+        events.append(row)
+    return {
+        "status": status, "reason": reasons[status], "scope": "primary + Dom's calendars", "days": 2,
+        "now": now.isoformat(), "timezone": app.config.timezone, "more": result.get("more", False), "events": events,
     }
 
 

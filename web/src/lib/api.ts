@@ -13,14 +13,33 @@ export type ShellStatus = {
 export type ShellData = { waiting: number; queue?: { count: number; decisions: number; automatic_sends: number; as_of: string | null }; version: string; status: ShellStatus | null; memory_layered?: boolean; carried?: boolean; session?: boolean };
 
 export type Upcoming = {
-  at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string;
+  at: string; when: string; kind: "reminder" | "calendar" | "checkin" | "sending"; text: string; event_key?: string;
 };
 
 export type CalendarData = {
   status: "ok" | "partial" | "failed" | "off" | "disconnected";
-  reason: string; scope: string; days: number; now: string; timezone: string;
-  events: (Upcoming & { end: string; all_day: boolean })[];
+  reason: string; scope: string; days: number; now: string; timezone: string; more?: boolean;
+  events: (Upcoming & { end: string; all_day: boolean; occurrence_key?: string })[];
 };
+
+export type DayItem = {
+  id: string; kind: "reminder" | "checkin" | "target" | "sending"; title: string; href: string;
+  at: string; end?: string; all_day: boolean; state: "overdue" | "upcoming" | "now"; event_key?: string;
+};
+export type PersonalDay = {
+  zone: string; weather: string; items: DayItem[];
+  handoffs: { id: string; title: string; href: string }[];
+  attention: { label: string; detail: string; href: string }[];
+};
+export type SourceKey = "travel" | "tasks" | "calendars" | "github" | "home_assistant" | "proxmox";
+export type DaySource = {
+  key: SourceKey; label: string; detail: string; revision: string; configured: boolean; enabled: boolean;
+};
+export type FeedItem = {
+  id: string; title: string; detail: string; href: string; at: string | null; end: string | null;
+  all_day: boolean; state: "overdue" | "now" | "upcoming" | "attention" | "normal"; occurrence_key?: string;
+};
+export type DayFeed = { status: CalendarData["status"]; detail: string; items: FeedItem[] };
 
 export type PresenceLink = { label: string; href: string };
 export type PresenceTile = { kind: "photo" | "voice" | "video_note"; when: string; label: string; src: string | null };
@@ -41,6 +60,7 @@ export type HomeData =
   | { setup: true }
   | {
       setup: false;
+      day?: PersonalDay;
       now: { greeting: string; date: string; clock: string; iso: string };
       presence: { state: "online" | "asleep" | "offline"; title: string; detail: string };
       /** Dom in the owner's DM alone: awake is per chat, and `presence` is his state across all of them. */
@@ -1492,7 +1512,7 @@ export type ServiceTestResult = { ok: boolean; detail: string; latency_ms: numbe
 /** GET /api/integrations/google and its writes (dom/web/api_google.py). The client id and secret are only ever set or
  * not set; the tokens never leave Dom. */
 export type GoogleSwitch = {
-  id: "calendar_read" | "calendar_write" | "gmail_read" | "gmail_drafts" | "drive_files" | "contacts_read";
+  id: "calendar_read" | "calendar_write" | "gmail_read" | "gmail_drafts" | "drive_files" | "contacts_read" | "tasks_read" | "calendar_list";
   label: string;
   on: boolean;
   granted: boolean;
@@ -1514,6 +1534,9 @@ export type GoogleView = {
   picker_ready: boolean;
   picker_path: string;
 };
+/** GET and POST /api/integrations/google/shared-calendars: the calendars that can show on the Today page. `id` is an opaque
+ * key, not Google's id; `max` is the most that can be chosen. POST takes { ids } and answers the same. */
+export type GoogleSharedCalendars = { calendars: { id: string; name: string; selected: boolean }[]; more: boolean; max: number };
 /** GET /api/integrations/google/files: Dom's folder and the files he may see, names only. */
 export type GoogleFiles = { folder: { name: string; url: string } | null; files: { name: string; kind: string }[]; more: boolean };
 /** GET and POST /api/integrations/google/booking (dom/web/api_google.py, dom/booking.py): when the owner is willing to meet friends. */

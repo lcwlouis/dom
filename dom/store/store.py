@@ -135,6 +135,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (85, "0084_private_artifacts.sql"),
     (86, "0085_thread_messages.sql"),
     (87, "0086_started_messages.sql"),
+    (88, "0087_questions.sql"),
 ]
 TARGET_VERSION = MIGRATIONS[-1][0]
 UNSEND_WINDOW = timedelta(hours=48)  # Telegram lets a bot delete its own message for this long
@@ -182,6 +183,9 @@ _UNREAD_SQL = (
 _ALL_ROWS = 1 << 62  # an era start after every row there is
 PENDING_ERA = "pending_era:"  # kv key prefix: a chat to move when its first message from the new bot arrives
 ERA_SUSPECT = "era_suspect:"  # kv key prefix: a chat that looks switched but is not yet proven; looked at again each start
+# kv key prefix, by local message id: how many edits changed a message's words or attachment. `updated_at` also moves
+# when Dom describes or evicts an attachment, so it can't say whether the sender changed anything.
+MESSAGE_REVISION = "msgrev:"
 RECOVERY_MIN_ROWS = 3  # the new run must have at least this many rows to be believed
 RECOVERY_DROP = 10  # and its first id must be under a tenth of the old run's newest
 
@@ -318,6 +322,10 @@ def forget_old_bot_cards(conn: sqlite3.Connection, chats: Iterable[str], now: st
         conn.execute("DELETE FROM turn_effects WHERE chat_id = ?", (chat_id,))
         conn.execute("DELETE FROM menu_cards WHERE chat_id = ?", (chat_id,))
         conn.execute("UPDATE cross_chat SET sent_msg_id = NULL WHERE target_chat_id = ?", (chat_id,))
+        conn.execute(  # a new bot can't see taps on the old one's buttons
+            "UPDATE questions SET state = 'cancelled', updated_at = ? "
+            "WHERE chat_id = ? AND state IN ('filed', 'open', 'withheld')", (now, chat_id),
+        )
         if chat_id == owner_chat:
             _forget_owner_cards(conn, now)
 
@@ -852,6 +860,7 @@ from dom.store.memory import MemoryMixin  # noqa: E402
 from dom.store.jobs import JobsMixin  # noqa: E402
 from dom.store.goals import GoalsMixin  # noqa: E402
 from dom.store.credentials import CredentialsMixin  # noqa: E402
+from dom.store.questions import QuestionsMixin  # noqa: E402
 
 
 class Store(
@@ -867,6 +876,7 @@ class Store(
     JobsMixin,
     GoalsMixin,
     CredentialsMixin,
+    QuestionsMixin,
 ):
     @classmethod
     def read_only(cls, home: Path | str, owner_id: int | None) -> Store:
@@ -876,6 +886,7 @@ class Store(
         store = cls.__new__(cls)
         store.home = Path(home)
         store.owner_id = owner_id
+        store._chat_revocations = {}
         store.db_path = store.home / "state.db"
         if not store.db_path.is_file():
             raise FileNotFoundError(f"no database at {store.db_path}")
@@ -897,6 +908,7 @@ class Store(
     def __init__(self, home: Path | str, owner_id: int | None) -> None:
         self.home = Path(home)
         self.owner_id = owner_id
+        self._chat_revocations: dict[str, int] = {}
         self.db_path = self.home / "state.db"
         migrate_database(self.db_path)
         self._lock = threading.RLock()

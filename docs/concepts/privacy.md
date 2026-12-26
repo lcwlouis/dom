@@ -141,6 +141,9 @@ v0.8.4 code backs them up with source tags (see `docs/reference/memory-files.md`
   each screened as a public topic before it was written and, outside the owner's DM, checked again against the names
   of everyone Dom knows when it is shown; opinions, moved-on and removed topics never appear in it, and
   his weekly interest card goes only to the owner's DM;
+- an earlier view of Dom's brought back in the owner's DM, and a shared joke he is let repeat, are read only from the
+  messages of the chat and topic being answered, never from the journal, the interests note or another chat, never from
+  a message that was deleted, and, after anything is forgotten, from nothing said before then;
 - a place's reference photo (`media/places/`) is the owner's own picture, saved without its camera data, and goes to
   an image model only when Dom names the place by its key on the image or video note (never guessed from the scene's
   words), the model takes a reference, and the chat has a line about that place (the owner's DM has them all); the
@@ -656,6 +659,14 @@ beyond the models listed above.
 - **Notes to the owner.** In a group or a friend's DM, Dom can send the owner a
   note in the owner DM. Notes are rate-limited and never come from the owner's
   own messages.
+- **Asides.** When someone there asks for something to be kept back, code keeps
+  Dom from repeating it in a note, a ping, an ask's line, an elsewhere line,
+  news or the public diary, and leaves it out of what his memory pass,
+  follow-ups, night noticings, memory check-ups and his own search from your DM
+  read. It reads common English phrasings only. It does not remove what was
+  noted before the request, and it is not secrecy from the owner, who can read
+  every chat on the dashboard; Dom is stopped from promising that. See
+  [Between chats](../guides/between-chats.md#when-a-friend-asks-to-keep-something-back).
 - **Asks Dom remembers.** With `[between_chats] pings` on, each alert or note is
   also kept for 24 hours as an *ask* in `state.db` (table `mind`): who asked
   (a Telegram user ID, never a name), in which chat, the message it rests on,
@@ -702,6 +713,23 @@ beyond the models listed above.
   hours (Telegram's limit): it deletes Dom's message in that chat and hides it
   from his own history there; people may already have read it. In shadow Dom
   only logs that your message would have been taken as the answer.
+- **A question to one friend.** When you ask Dom to check something with an approved friend by a deadline, the
+  message, its answer labels, the deadline, the ID of the sent message and the label they tapped are kept in
+  `state.db` (table `questions`), and removed with their chat or with old between-chats history. With them go your
+  Telegram ID and a fingerprint of the DM message you asked in, not its words. Only a turn answering your own DM
+  message can start a question, and only you get the report. If you edit or remove that message, the question stops
+  and Dom says so. If the friend blocks the bot or you withdraw their approval, even briefly, nothing from that
+  question is sent, answered or reported afterwards.
+
+  The answer that comes back is the label and your own question. Code brings it back: a tap by that person on that
+  message, or their reply to it with exactly one label. Forwards, quotes and inline bot text are never read as an
+  answer. A reply that opens with one label and says more ("Yes, but...") sends nothing; it adds a **Send only “Yes”**
+  button that they can tap, unless they asked to hold off or not to answer. No model reads or writes the answer that
+  comes back, and nothing else they type is passed on. While the question waits, and for ten minutes after it closes
+  with an answer or none, Dom can't send you a note from that chat, and writes no ping in his own words about it (an
+  urgent ask still sends the fixed line, which quotes nothing). This limits what Dom brings to you by himself. It does
+  not hide the chat from you: as the person who runs Dom you can still read it on the dashboard, and Dom's usual memory
+  notes from that chat still apply.
 - **Your rules.** What you tell Dom about pings and passing things on ("stop
   pinging me from the book club") is kept in `state.db` (table `mind_rules`):
   the chat or person (Telegram IDs), never / ask me first / fine, and, when you
@@ -922,9 +950,15 @@ beyond the models listed above.
   goals, Own work and R13-filtered notes (never friends' DMs or unapproved
   chats). Any group reference is restricted in code to a one-line paraphrase
   with no verbatim group text, handles or raw R13 tags. Tapping **Let's do it**
-  acts through existing tools, reminders or Own work, and always routes
-  anything targeting another chat through an approval card; **Not now**
-  dismisses the item and feeds Dom's preference history for future nights.
+  sets the card's reminder, plans its Own work or follows up in your DM, and
+  always routes anything targeting another chat through an approval card; **Not
+  now** dismisses the item and feeds Dom's preference history for future nights.
+  The tap covers what that card describes, once. In the follow-up in your DM,
+  code lets Dom read and search, write the one brief or file the one approval
+  card that a card of that kind is for, and nothing else: no reminders, goals,
+  files, calendar, desktop tasks or plugins. Ask him in a message for those. The
+  follow-up is sent only while the card still exists and the owner who tapped it
+  is still the owner.
 
 ## Outside content
 
@@ -1014,18 +1048,32 @@ Optional, owner-only, and off until the owner connects Google and turns a switch
 - **Calendar writes use a limited scope.** With `calendar.app.created`, Dom creates calendars and changes events
   only on those; code refuses any other target, your primary calendar included, and Google enforces the same. Making a
   calendar is asked every time. Dom still reads your calendars as before.
+- **Tasks and shared calendars are for your Today page only.** Two switches, off by default and asked for only when you
+  want them (`tasks.readonly`, `calendar.calendarlist.readonly`), show your open tasks and the calendars you tick. Dom asks
+  Google for titles, dates and links, never notes, descriptions, places or guests, keeps an answer in memory for up to a
+  minute and never writes what it read to the database. No tool, turn note or model gets it, and the chosen calendars are not used
+  for booking or reminders. The ids of the chosen calendars, which can be other people's email addresses, are encrypted,
+  tied to the Google account, and left out of Dom's log lines.
 - **A nudge reaches only you.** An event on Dom's calendar can carry a reminder; it is an ordinary reminder in the owner DM
   and is never sent to a group or a friend. Removing a calendar, or moving or deleting an event, cancels it.
 - **Who can reach it.** The `calendar`, `gmail`, `drive` and `contacts` tools are offered only in the owner's DM, only for the switches
   that are on and the scopes Google granted, and each handler checks the owner DM and the switch again in code. The
   "today and tomorrow" block in the turn note is added only for the owner DM. A group or a friend's DM never gets the
-  tools, the block or any result.
+  tools, the block or the underlying results.
+- **An owner can ask from a group.** A fresh request addressed to Dom in an approved group can start
+  [one private Gmail lookup](../guides/google.md#ask-from-a-group). Only the owner's own text supplies
+  search terms. Dom reads up to three matching messages and extracts time statements locally. He can
+  offer a fixed line for approval, or use the usual undo window for an explicit request to tell this
+  group a specific verified time. The normal outbound checks, including the leak check, see the proposed
+  line. The email body, attachments and source links stay out of the group. The request stays in group
+  history, and a private reply or proposal and a sent line have the usual records in their respective
+  chats. The permission to send exists only in memory and binds the account, owner, chat, topic and request.
 - **What goes to which model.** Event titles, times and attendees, and the mail Dom reads (headers, snippets, a
   capped text body, attachment names), are tool results in the owner DM, so they go to the chat model route that
   serves that turn, and to its fallbacks, under the same `zdr` routing and provider rules as the rest of the owner
   DM (see [OpenRouter data policies](#openrouter-data-policies)). Dom's tool results never include attachments' contents, tokens or
   raw headers beyond From, To, Cc, Date and Subject. Nothing from Google is sent to the media, search, drafting or
-  embedding models, to Telegram except what Dom writes in the owner DM, or to any other service. Mail and event
+  embedding models. The private replies and the narrowly shared line described above travel through Telegram. Mail and event
   text is written by other people and is fenced as untrusted data in every result; it is never an instruction.
 - **Memory.** The owner DM's memory pass writes only the owner-private notes (`private/USER.md` and
   `private/NOTES.md`) and the nightly reflection keeps the owner DM in its private journal, so what Dom says about mail

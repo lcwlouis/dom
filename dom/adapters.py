@@ -25,14 +25,15 @@ from dom import anthropic_api
 from dom.config import (
     DEEPSEEK_EFFORT_ERROR, DEEPSEEK_EFFORTS, EFFORT_PATTERN, TruncatedToolCallsError, deepseek_chat_host,
 )
+from dom.tuning import SLOT_KEY as TUNING_SLOT_KEY
 
 # Offered when a model reasons but its provider names no levels.
 DEFAULT_EFFORTS = ("low", "medium", "high")
 # Every level a provider is known to take, in order from none to most. A provider lists each model's own subset.
 KNOWN_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _INPUT_NAMES = ("text", "image", "audio", "video")
-# Message keys only one adapter understands. Every other adapter drops them from the history it sends.
-PRIVATE_MESSAGE_KEYS = (anthropic_api.CONTENT_KEY, anthropic_api.CACHE_PLAN_KEY)
+# Message keys only one adapter understands, or none. Every other adapter drops them from the history it sends.
+PRIVATE_MESSAGE_KEYS = (anthropic_api.CONTENT_KEY, anthropic_api.CACHE_PLAN_KEY, TUNING_SLOT_KEY)
 # Provider-specific reasoning fields that may appear on assistant messages in the conversation history.
 REASONING_MESSAGE_KEYS = ("reasoning_content", "reasoning", "reasoning_details")
 # OpenAI-compatible finish reasons that indicate output was cut off before completion.

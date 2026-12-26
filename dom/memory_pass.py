@@ -9,7 +9,7 @@ the shared notes. No pass writes HABITS.md.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 import json
@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from xml.sax.saxutils import escape
 
-from dom import memory_correction, notes, secret_guard, turn_log, word_diff
+from dom import companion, discretion, memory_correction, notes, secret_guard, turn_log, word_diff
 from dom.agent import malformed_shape, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.interests import NOT_A_SEED
@@ -44,7 +44,8 @@ log = logging.getLogger("dom.memory_pass")
 SYSTEM_PROMPT = (
     "You maintain Dom's notes. From the new messages, record only durable facts worth remembering weeks from now: "
     "preferences, plans, relationships, running jokes, important events. Skip small talk and anything already in "
-    "the notes. Prefer replace over add to keep notes short. Date what can go stale: end a fact that may change "
+    f"the notes. Prefer replace over add to keep notes short. {memory_writer.JOKE_RULE}"
+    "Date what can go stale: end a fact that may change "
     "(a job, a home, a status) with (as of YYYY-MM), and a plan or anything with an end with (until YYYY-MM-DD), "
     "working out real dates from the message dates. A replaced or removed line is kept in a former file, so "
     "nothing is lost. Lines ending in {core ...} are core memories: never edit or remove them. Pin a line as a "
@@ -544,7 +545,10 @@ class MemoryPass:
         if await memory_service.ready(app):  # layered memory: structured ops through the engine, never the notes
             return await memory_writer.run(self, chat_id)
         async with app.locks[chat_id]:
-            batch = await store.get_memory_batch(chat_id, BATCH_SIZE)
+            batch = await discretion.without_asides(
+                store, chat_id, await store.get_memory_batch(chat_id, BATCH_SIZE),
+                app.dispatch.now().astimezone(timezone.utc),
+            )
             messages = [m for m in batch if m.role != "event"]
             if not messages:
                 return False
@@ -648,6 +652,8 @@ class MemoryPass:
         a content-policy or too-long 4xx) counts toward the batch's tries like an unreadable reply, since asking again
         the same way fails the same way and, oldest first, nothing newer would reach memory; once they are spent the
         batch is let go: "" is returned with `let_go` set, and the caller moves the cursor on."""
+        if _asks_forget(messages, self.app.owner_id):  # an older reply may repeat what is to be forgotten
+            await companion.forgot(self.app)
         try:
             return await self._ask(chat_id, request)
         except httpx.HTTPStatusError as error:

@@ -124,4 +124,8 @@ def to_incoming(
         forwarded=(
             message.forward_origin is not None or message.via_bot is not None or message.external_reply is not None
         ),
+        quoted=message.quote is not None or any(
+            entity.type in ("blockquote", "expandable_blockquote")
+            for entity in message.entities or message.caption_entities or ()
+        ),
     )

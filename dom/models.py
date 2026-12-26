@@ -98,3 +98,4 @@ class IncomingMessage(BaseModel):
     replies_to_owner: bool = False  # the reply part alone: a reply to the owner's message that does not name him
     message_url: str | None = None
     forwarded: bool = False  # a forward, a reply quoting another chat or text from an inline bot: not the sender's words
+    quoted: bool = False  # it quotes part of an earlier message, so the words may not be the sender's

@@ -1,6 +1,6 @@
 """JSON API for connecting Google Calendar and Gmail (v0.8.5 W4), under Settings → Services.
 
-GET  /api/integrations/google             the card: credentials set or not (never their values), status, the four switches.
+GET  /api/integrations/google             the card: credentials set or not (never their values), status, the switches.
 POST /api/integrations/google/connect     starts the OAuth flow and returns Google's consent URL; it also sets the
                                           short-lived binding cookie that ties the flow to this browser.
 GET  /api/integrations/google/callback    where Google sends the browser back. It is a top-level cross-site navigation,
@@ -23,6 +23,10 @@ POST /api/integrations/google/files/picked  the Picker page reports what the own
                                           can now see each file, and the owner's DM history is told about those he can.
 
 
+GET  /api/integrations/google/shared-calendars   the calendars on the owner's list that can show on the Today page (0.21),
+                                          each by an opaque key, and which are chosen; read from Google on request.
+POST /api/integrations/google/shared-calendars   replaces the choice; only a calendar on the list right now can be chosen.
+
 GET  /api/integrations/google/booking     the owner's meeting windows and booking settings (v0.8.6 W2), and whether Dom can book.
 POST /api/integrations/google/booking     replaces them; an empty list of windows means no booking at all.
 
@@ -43,13 +47,16 @@ from dom.google_files import confirm_picked, overview
 from dom.google_tools import calendar_rows
 from dom.google import BINDING_COOKIE, CALLBACK_PATH, SETTINGS_PATH, GoogleError, InvalidCallback
 from dom.web.model_settings import _input
+from dom.today_google import MAX_CHOSEN, choices, choose
 from dom.web.shared import Strict, owner_app
 
 log = logging.getLogger("dom.web")
 router = APIRouter()
 PREFIX = "/api/integrations/google"
-JSON_POSTS = {f"{PREFIX}/connect", f"{PREFIX}/disconnect", f"{PREFIX}/switch", f"{PREFIX}/calendars/remove", f"{PREFIX}/files/picked", f"{PREFIX}/booking"}
-SwitchId = Literal["calendar_read", "calendar_write", "gmail_read", "gmail_drafts", "drive_files", "contacts_read"]
+JSON_POSTS = {f"{PREFIX}/connect", f"{PREFIX}/disconnect", f"{PREFIX}/switch", f"{PREFIX}/calendars/remove", f"{PREFIX}/files/picked", f"{PREFIX}/booking", f"{PREFIX}/shared-calendars"}
+SwitchId = Literal[
+    "calendar_read", "calendar_write", "gmail_read", "gmail_drafts", "drive_files", "contacts_read", "tasks_read", "calendar_list",
+]
 
 
 class Empty(Strict):
@@ -59,7 +66,7 @@ class Empty(Strict):
 class ConnectInput(Strict):
     """`also`: the switches whose scopes this connect should ask for besides the base ones ("Reconnect to allow Files")."""
 
-    also: list[SwitchId] = Field(default_factory=list, max_length=6)
+    also: list[SwitchId] = Field(default_factory=list, max_length=8)
 
 
 class SwitchInput(Strict):
@@ -69,6 +76,10 @@ class SwitchInput(Strict):
 
 class PickedInput(Strict):
     ids: list[str] = Field(min_length=1, max_length=10)
+
+
+class SharedInput(Strict):
+    ids: list[str] = Field(max_length=MAX_CHOSEN)  # the opaque keys the list gave
 
 
 class CalendarInput(Strict):
@@ -160,6 +171,25 @@ async def remove_calendar(request: Request) -> dict:
     except GoogleError as exc:
         raise HTTPException(409, str(exc)) from None
     return await g.view()
+
+
+@router.get(f"{PREFIX}/shared-calendars")
+async def read_shared_calendars(request: Request) -> dict:
+    app = owner_app(request)
+    try:
+        return await choices(app)
+    except GoogleError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.post(f"{PREFIX}/shared-calendars")
+async def save_shared_calendars(request: Request) -> dict:
+    app = owner_app(request)
+    body = await _input(request, SharedInput)
+    try:
+        return await choose(app, body.ids)
+    except GoogleError as exc:
+        raise HTTPException(409, str(exc)) from None
 
 
 @router.get(f"{PREFIX}/files")

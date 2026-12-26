@@ -605,6 +605,19 @@ def observed(captured: list[dict], *, returns: dict[str, list[str]] | None = Non
             if kind:
                 found.add(f"kind:{kind}")
     shown = offered(captured)
+    # A single create uses the same tool with a reduced schema. Count only the exact generated contract.
+    if any(name == "remind" for name, _ in shown):
+        from dom.tools import REMIND_TOOL, reminder_create_schema
+
+        single = reminder_create_schema(REMIND_TOOL.openai_schema())
+        if ("remind", schema_hash(single["function"]["parameters"])) in shown:
+            shown.add(("remind", schema_hash(REMIND_TOOL.schema)))
+    if any(name == "message_chat" for name, _ in shown):
+        from dom.tools import MESSAGE_CHAT, plain_message_schema, question_schema
+
+        variants = (make(MESSAGE_CHAT.openai_schema()) for make in (question_schema, plain_message_schema))
+        if any(("message_chat", schema_hash(v["function"]["parameters"])) in shown for v in variants):
+            shown.add(("message_chat", schema_hash(MESSAGE_CHAT.schema)))
     # A preview alone never demonstrates the page contract.
     if any(name == "draft_plugin" for name, _ in shown):
         from dom.plugins.tools import DRAFT_PLUGIN_TOOL

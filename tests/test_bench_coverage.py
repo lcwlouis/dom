@@ -121,6 +121,18 @@ async def test_a_claim_the_case_never_observes_fails_its_sync_test(tmp_path, ben
     assert all(claim in str(raised.value) for claim in claims)
 
 
+def test_one_time_reminder_coverage_requires_the_exact_create_schema_and_a_call():
+    from dom.tools import REMIND_TOOL, reminder_create_schema
+
+    tool = reminder_create_schema(REMIND_TOOL.openai_schema())
+    calls = [{"request": {"tools": [tool]}}]
+    site = "tool:remind@dom/tools.py::REMIND_TOOL"
+    assert site in coverage.observed(calls, called={"remind"})
+    assert site not in coverage.observed(calls, called=set())
+    tool["function"]["parameters"]["required"].remove("when")
+    assert site not in coverage.observed(calls, called={"remind"})
+
+
 def test_streamed_draft_coverage_requires_the_exact_wire_schema():
     from dom.plugins.draft_stream import streamable
     from dom.plugins.tools import DRAFT_PLUGIN_TOOL

@@ -109,6 +109,7 @@ CHAT_COLUMNS: dict[tuple[str, str], _Move | str] = {
     ("pac_events", "target"): _LOG,
     ("pending_sends", "chat_id"): "a reply cut off in the old chat stays with it: the old id takes no messages",
     ("pending_turns", "chat_id"): _HISTORY,
+    ("questions", "chat_id"): "a friend's DM: private chats are never upgraded",
     ("turn_effects", "chat_id"): "a change cut off in the old chat is told there: the old id takes no messages",
     ("side_threads", "chat_id"): _HISTORY,
     ("studio_stills", "chat_id"): _LOG,
@@ -365,6 +366,10 @@ class ChatsMixin:
 
     # ---- chat authorization and pending turns ----------------------------
 
+    def chat_revocations(self, chat_id: int | str) -> int:
+        """For in-process grants. Reapproving the same chat cannot revive an earlier permission."""
+        return self._chat_revocations.get(str(chat_id), 0)
+
     async def is_chat_approved(self, chat_id: int | str) -> bool:
         """Read-only: unlike get_chat_auth_status, never creates a row for an unknown chat."""
         return await self._run(self._is_chat_approved, str(chat_id))
@@ -399,6 +404,8 @@ class ChatsMixin:
     ) -> dict[str, Any]:
         if status not in _CHAT_AUTH_STATUSES:
             raise ValueError(f"Unknown chat authorization status: {status!r}")
+        if status != "approved":
+            self._chat_revocations[str(chat_id)] = self.chat_revocations(chat_id) + 1
         return await self._run(
             self._set_chat_auth_status, str(chat_id), status, title, invited_by_handle, approval_prompt_sent
         )
@@ -635,6 +642,7 @@ class ChatsMixin:
             conn.execute("DELETE FROM pending_turns WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM pending_sends WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM turn_effects WHERE chat_id = ?", (chat_id,))
+            conn.execute("DELETE FROM questions WHERE chat_id = ? OR owner_id = ?", (chat_id, chat_id))
             conn.execute("DELETE FROM chat_topic_reads WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM booking_offers WHERE chat_id = ?", (chat_id,))
             conn.execute("DELETE FROM video_watched WHERE chat_id = ?", (chat_id,))

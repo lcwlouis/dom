@@ -283,7 +283,10 @@ async def test_a_prose_reply_is_sent_as_bubbles_in_each_chat_type(make_app, chat
     app.dispatch.jev = fake = FakeJev(count=2)
     # A message long enough that the two-bubble answer keeps to the room's length (W1's gate).
     await deliver(app, tg(chat_id=chat, sender=sender, text="we're doing the picnic tonight, you in"))
-    assert [c[2] for c in app.bot.of("send", chat)] == ["Yeah, that sounds great. I will bring snacks!", "See you at eight."]
+    bubbles = ["Yeah, that sounds great. I will bring snacks!", "See you at eight."]
+    if chat == GROUP:  # nobody asked him there: the rescued bubbles go out as one message
+        bubbles = ["\n".join(bubbles)]
+    assert [c[2] for c in app.bot.of("send", chat)] == bubbles
     assert len(app.script.requests) == 1
     [(state, _)] = fake.calls
     assert "<chat_window" in state and "Dom's persona" in state and "<candidate_reply>" in state
@@ -307,7 +310,7 @@ async def test_the_rescue_never_fails_the_turn(make_app):
     app.dispatch.jev = FakeJev(error=JevUnavailable("down"))
     await deliver(app, tg())
     assert len(app.script.requests) == 2  # the old retry ran
-    assert [c[2] for c in app.bot.of("send", GROUP)] == ["the code is", "7319"]
+    assert [c[2] for c in app.bot.of("send", GROUP)] == ["the code is\n7319"]  # unasked: one message
 
 
 async def test_rescued_prose_drops_a_paragraph_that_imitates_media():

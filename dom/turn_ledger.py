@@ -14,10 +14,10 @@ from functools import partial
 from statistics import median
 from typing import Literal
 
-from dom import contextual, projects, turn_log
+from dom import contextual, discretion, intent, projects, restraint, turn_log
 from dom.actions import (
-    MOVE_REMINDER_REQUEST, REQUESTED_ACTIONS, Actions, Bubble, RequestedAction, completion_sentences, promised_action,
-    requested_actions,
+    CHAT_ACK, MOVE_REMINDER_REQUEST, REQUESTED_ACTIONS, Actions, Bubble, Later, RequestedAction, completion_sentences,
+    later_commitments, promised_action, requested_actions,
 )
 from dom.desktop.revisions import MIXED_EDIT, NO_EDIT
 from dom.jev import JevUnavailable
@@ -41,6 +41,7 @@ UNDO_PREVIEW = "Shown to the owner in his DM once this turn ends."
 WAITING_LINE = "that message is waiting on your ok before it goes out."
 QUEUED_LINE = "that message is queued. you can cancel it from the preview."
 REFUSED_LINE = "i couldn't send that message."
+UNFILED_LINE = "i haven't sent that message."
 # The same for `start_desktop_task` (dom.tools): the task waits on a card and nothing has started.
 HELD_TASK_RESULT = (
     "Waiting for the owner's OK on a card: this turn read outside content, so the task starts only if he taps Approve. "
@@ -59,6 +60,20 @@ HELD_PLUGIN_RESULT = (
     "is waiting on his OK to start."
 )
 WAITING_TASK_LINE = "that task is waiting on your ok before it starts."
+
+
+class FiledQuestion(str):
+    """A committed question card. Only message_chat may issue this receipt.
+
+    Keep the model's ordinary tool text, but never take an answer promise from
+    wording (including a chat title) or untrusted arguments alone.
+    """
+
+
+# The reminder refusals made before anything is written, so the very same call can only be refused again.
+_UNWRITTEN_REMINDER = (
+    "error: text", "error: when", "error: goal_id", "error: this text", "error: that time", "error: repeat",
+)
 
 Outcome = Literal["done", "pending", "refused"]
 _READ_ACTIONS = {"list", "status", "read", "search", "get", "calendars", "freebusy", "windows", "context"}
@@ -181,7 +196,17 @@ def receipt(function: dict, result: str) -> Receipt:
         facts["held_task"] = True
     if name == "start_desktop_task":
         facts.update(_build_asked(args, plugin_draft, facts))
+    if name == "start_desktop_task":
+        facts["about"] = " ".join(value for value in args.values() if isinstance(value, str))
+    if name == "message_chat" and args.get("reply_by") and isinstance(result, FiledQuestion):
+        facts["question"] = str(args.get("text") or "")
+    if name == "message_chat" and isinstance(to := args.get("chat"), str) and not to.strip().lstrip("-").isdigit():
+        facts["to"] = to  # the chat by name, so "i'll tell Mei" is not backed by a message to someone else
     lower = result.strip().lower()
+    if name == "tell_owner" and lower.startswith(("error: you already told", "error: you've already let")):
+        facts["already_told"] = True
+    if name == "remind" and lower.startswith(_UNWRITTEN_REMINDER):
+        facts["invalid"] = True
     if lower.startswith("uncertain:"):
         facts["uncertain"] = True
     if name == "search" and isinstance(parsed, list) and all(
@@ -280,12 +305,22 @@ class TurnLedger:
         """Drafts this turn actually filed. Delivery happens separately, after approval or an undo window."""
         return [item for item in self.entries if item.tool == "message_chat" and item.outcome == "pending"]
 
+    def question_filed(self) -> bool:
+        return any("question" in e.facts for e in self.filed_messages())
+
     def message_lines(self) -> list[str]:
         """Where the drafts stand. A rejected attempt followed by a successful retry isn't a failed send."""
-        lines = [WAITING_LINE if item.facts.get("held") else QUEUED_LINE for item in self.filed_messages()]
+        lines = [_filed_line(item) for item in self.filed_messages()]
         if not lines and any(item.tool == "message_chat" and item.outcome == "refused" for item in self.entries):
             return [REFUSED_LINE]
         return list(dict.fromkeys(lines))
+
+    def owner_receipts(self) -> list[str]:
+        """Local changes and cross-chat drafts to report if the final model reply is lost."""
+        lines = confirmed_lines(_confirmed(self), self, "")
+        if self.filed_messages():
+            lines.extend(self.message_lines())
+        return lines
 
     def held_task(self) -> bool:
         """A desktop task waits on its card because the turn read outside content: nothing started."""
@@ -342,6 +377,22 @@ class TurnLedger:
     def queued_tasks(self) -> list[Receipt]:
         """The desktop tasks this turn really queued (a held one is pending too, but only on its card)."""
         return [item for item in self.match("start_desktop_task", "run", outcome="pending") if not item.facts.get("held_task")]
+
+    def only_build_after_withdrawal(self, withdrawn: set[str]) -> bool:
+        """One plugin was queued and a call to a withdrawn tool was refused. Use the original name:
+        draft_plugin and start_desktop_task share the same receipt type, but only one may be withdrawn."""
+        queued = self.queued_tasks()
+        if len(queued) != 1 or "plugin_name" not in queued[0].facts:
+            return False
+        refused = False
+        for (name, _, _), entry in self.by_call.items():
+            if entry is queued[0] or name == "page_capabilities":
+                continue
+            if entry.outcome != "refused" or (name not in withdrawn and name != "draft_plugin"):
+                return False
+            if name in withdrawn:
+                refused = True
+        return refused
 
     def goal_changed(self) -> bool:
         """Whether this turn changed a goal: a goals call, or a reminder set, moved or cancelled on a goal (S7)."""
@@ -670,7 +721,7 @@ _MEMORY_COMPLETION = re.compile(
     r"\b(?:noted|saved|forgot|forgotten|removed|deleted|gone)\b|^\s*(?:both done|nothing kept)\b", re.I,
 )
 _NOTE_OBJECT = re.compile(r"\b(?:notes?|memory)\b", re.I)
-_BARE_DONE = re.compile(r"^\s*(?:all\s+)?(?:done|sorted|all set)[.! ,]*$", re.I)
+_BARE_DONE = re.compile(r"^\s*(?:all\s+)?(?:done(?: deal)?|sorted|all set)[.! ,]*$", re.I)
 _EDIT_CONFIRMATION = re.compile(
     r"^(?:(?:all )?(?:done|sorted|all set)[,!:\u2014]\s+.+|"
     r"(?:(?:ok(?:ay)?|yep|done)[,! ]+)?(?:i(?:'ve| have)?\s+)?(?:just )?"
@@ -788,15 +839,39 @@ def _unbacked_job_claim(clean: str, ledger: TurnLedger) -> bool:
 
 
 # A claim that a message went out. While a draft is held on its card nothing was sent, whatever the owner asked for.
-_SENT = re.compile(
+_SENDER = (
     r"(?:^\W*(?:(?:ok(?:ay)?|yep|yup|yeah|ya|sure|alright|cool|done)\b\W*)*(?:i(?:'ve| have)?\s+)?(?:(?:just|already|now)\s+)?"
     r"|\bi(?:'ve| have)?\s+(?:(?:just|already|also|now)\s+)?)"
-    r"(?:sent|messaged|texted|relayed|forwarded|posted|told|passed\s+(?:it|that|this|the\s+message)\s+(?:on|along))\b"
+)
+# Filing a proposal and getting the approval card to its owner are separate steps.
+_CARD_SENT = re.compile(
+    _SENDER + r"(?:sent|posted|delivered)\s+(?:you|u|ya)\s+(?:an?|the|your)\s+(?:approval\s+)?card\b", re.I,
+)
+_SENT = re.compile(
+    _SENDER + r"(?:sent|messaged|texted|pinged|relayed|forwarded|posted|told|passed\s+(?:it|that|this|the\s+message)\s+(?:on|along)"
+    r"|(?:acknowledged|answered|replied|responded)\s+(?:(?:it|that|them)\s+)?(?:there|in (?:the |that )?(?:group|chat)))\b"
     r"(?!\s+(?:you|u|ya)\b)"
-    r"|\b(?:it|that|this|message|msg)(?:'s|\s+is|\s+has\s+been|\s+was|'s\s+been)?\s+(?:(?:now|already|just)\s+)?"
-    r"(?:sent|delivered|posted|gone\s+(?:out|through|off))\b"
+    r"|\b(?:it|that|this|message|msg|draft)(?:'s|\s+is|\s+has\s+been|\s+was|'s\s+been)?\s+(?:(?:now|already|just)\s+)?"
+    r"(?:sent|delivered|posted|forwarded|gone\s+(?:out|through|off))\b"
     r"|\b(?:sent|delivered)(?=\W*$)",
     re.I,
+)
+# "Asked Sora if dinner works" asserts delivery. The "if" introduces the question, not a condition on sending.
+_ASKED_OTHER = re.compile(
+    r"(?:^\W*(?:(?:ok(?:ay)?|yep|sure|done)\b\W*)*|\bi(?:'ve| have|'m| am)?\s+)(?:(?:just|already|also|now)\s+)?"
+    r"(?:asked\b(?:\s+@?([\w-]+)\b|(?=\s*(?:[,;:.!\u2014-]|$)))|asking\s+@?([\w-]+)\s+now\b)", re.I,
+)
+# A reply deadline guarantees a report even if the friend never answers. It cannot guarantee their answer.
+_ANSWER_BY = re.compile(
+    r"\byou(?:'ll| will)\s+(?:know|hear back|find out|"
+    r"(?:get|have|receive)\s+(?:an?|the|her|his|their|[\w-]+'s)\s+(?:answer|reply|response)(?:\s+back)?)"
+    r"\s+(?:by|before)\s+"
+    r"(?:\d|noon|midnight|today|tonight|tomorrow|the deadline|(?:mon|tues|wednes|thurs|fri|satur|sun)day)", re.I,
+)
+_ANSWER_CONDITION = re.compile(
+    r"\b(?:if|once|when|after)\s+(?!(?:you|i|we|it)\b)[\w-]+\s+"
+    r"(?:repl(?:y|ies)|answers?|responds?|taps?|picks?|chooses?)\b"
+    r"|\bor\s+(?:a |an )?(?:time[ -]?out|notice|note|update|message|confirmation|i'll)\b", re.I,
 )
 # The same for a held desktop task: nothing is queued or running.
 _TASK_BEGUN = re.compile(
@@ -821,6 +896,9 @@ def _claims_held(pattern: re.Pattern, text: str) -> bool:
         before = text[:match.start()]
         clause = _CLAUSE.split(before)[-1]
         rest = _SENT_CLAUSE_END.split(text[match.end():])[0]
+        if pattern is _SENT:
+            # In "sent a note asking if she can come", "if" belongs to the note, not the send.
+            rest = re.split(r"\b(?:asking|saying|checking|to (?:ask|see|check))\b", rest, maxsplit=1, flags=re.I)[0]
         if not (_NEGATED.search(clause) or _REPORTED.search(clause) or _USER_ACTION.search(clause + match.group())
                 or _NOT_SENT_YET.search(before + match.group() + rest)):
             return True
@@ -1333,6 +1411,311 @@ async def _goal_claims(
     return flagged
 
 
+_ABOUT_A_REPLY = re.compile(
+    r"\b(?:repl(?:y|ies|ied)|answer(?:s|ed)?|respond(?:s|ed)?|response|writes?\s+back|gets?\s+back|hears?\s+back)\b", re.I,
+)
+# What a desktop task's own report speaks of.
+_THE_WORK = re.compile(
+    r"\b(?:it|that|task|build|worker|draft|page|site|website|plugin|job|done|finished|completed?|ready|running|opened|"
+    r"loaded|visited|tests?|checks?|results?)\b", re.I,
+)
+_NAMES_THE_WORK = re.compile(
+    r"\b(?:task|build|draft|page|site|plugin|done|finished|completed?|ready|result|tests?)\b|\bhow it goes\b", re.I,
+)
+# Words that can only mean the task just queued: "keep an eye on it", "i'll check again".
+_ON_IT = re.compile(r"\b(?:on|check(?:ing)?)\s+(?:it|that)\b|\bcheck(?:ing)?\s+(?:again|back|in)\b(?!\s+(?:on|with)\b)", re.I)
+# A group message that names or asks for the owner alerts him by itself (dom.cross_chat).
+_ALERTED = re.compile(r"\b(?:asks?\s+(?:for|after)|asking\s+for|looking\s+for|mentions?|tags?)\s+(?:you|u)\b", re.I)
+_REMINDER_FIRES = re.compile(
+    r"(?:it|that|the\s+(?:reminder|alarm|ping)|each\s+one)\s*(?:goes\s+off|fires|rings|pops\s+up|comes?\s+due|is\s+due|'s\s+due)",
+    re.I,
+)
+# A condition that is something happening ("they reply", "the flight lands"), not a time ("lunch", "it's 9").
+_AN_EVENT = re.compile(
+    r"(?:you|u|they|he|she|it|we|the|your|my|their|his|her|someone|anyone|anything|something|that|this|(?-i:[A-Z][a-z]+))"
+    r"\s+[\w']+", re.I,
+)
+_AT_THAT_TIME = re.compile(r"\b(?:then|at\s+that\s+time|when\s+it'?s\s+time)\b", re.I)
+_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_WEEKDAY = re.compile(
+    r"\b((?:mon|tues|wednes|thurs|fri|satur|sun)day|(?<=on )(?:mon|tues?|wed|thur?s?|fri|sat|sun)|"
+    r"(?<=next )(?:mon|tues?|wed|thur?s?|fri|sat|sun))s?\b", re.I,
+)
+_AT_HOUR = re.compile(r"\bat\s+(\d{1,2})\b(?![:.]\d|\s*(?:am|pm|%))", re.I)
+_REMIND_OF = re.compile(r"\b(?:remind|nudge|ping|message|buzz)\s+(?:you|u|ya)\s+(?:to|about)\s+(?P<what>[^,.;!?\n]+)", re.I)
+
+
+# Someone else's answer coming back. "your answer" is the owner's own, on its way out.
+_OWNERS_ANSWER = re.compile(
+    r"\byour\s+(?:reply|replies|answers?|response)\b|\byou(?:'ve)?\s+(?:repl(?:y|ied)|answer(?:ed)?|respond(?:ed)?)\b", re.I,
+)
+_THEIR_ANSWER = re.compile(
+    r"\b(?:she|he|they)\s+(?:says?|picks?|taps?|chooses?|decides?|gets?\s+back)\b|\bhears?\s+(?:back\s+)?from\b|"
+    r"\bwhat\s+(?!(?:i|you|u|it|that|this|the|we)\b)[\w'-]+\s+(?:says|picks|taps|chooses)\b|"
+    r"\b(?:her|his|their)\s+(?:pick|choice|tap|yes|no|rsvp)\b", re.I,
+)
+# Who is said to answer: "sora replies", "Kai's answer", "hear from mum".
+_ANSWERER = re.compile(
+    r"(?<![\w'])([\w-]+)'s\s+(?:\w+\s+)?(?:reply|answer|response|pick|choice)\b|"
+    r"(?<![\w'])([\w'-]+)(?:\s+and\s+([\w'-]+))?\s+(?:repl(?:y|ies)|answers?|responds?|says?|picks|taps|chooses|"
+    r"gets\s+back|writes\s+back)\b|\b(?:hears?(?:\s+back)?|reply|answer)\s+from\s+([\w-]+)", re.I,
+)
+_TO_SOMEONE = re.compile(r"\b(?i:to)\s+(?!(?:You|U|Me|The|Him|Her|Them)\b)([A-Z]\w+)")
+_DETERMINER = re.compile(r"\b(?:a|an|the|her|his|their|any)\s+$", re.I)  # "an exact reply": not a name
+_NOBODY = STOP_WORDS | {"an", "actually", "finally", "ever", "back", "soon", "someone", "maybe", "eventually"}
+# What a promise says it is about: "about the flight", "an eye on the price".
+_OBJECT = re.compile(r"\b(?:about|on|for|monitor(?:ing)?|chas(?:e|ing)|watch(?:ing)?)\s+(?P<what>[^,.;!?\n]+)", re.I)
+
+
+def _their_answer(words: str) -> bool:
+    words = _OWNERS_ANSWER.sub(" ", words)
+    return bool(_ABOUT_A_REPLY.search(words) or _THEIR_ANSWER.search(words))
+
+
+def _answerers(sentence: str) -> set[str]:
+    found = set()
+    for match in _ANSWERER.finditer(sentence):
+        for group, word in enumerate(match.groups(), 1):
+            if not word or _DETERMINER.search(sentence[:match.start(group)]):
+                continue
+            name = word.casefold().split("'")[0]
+            if name not in _NOBODY and not name.endswith("ly"):
+                found.add(name)
+    return found
+
+
+def _other_topic(sentence: str, texts: list[str]) -> bool | None:
+    """Whether what a promise is about is something none of these speak of. None when it names nothing in particular."""
+    named = frozenset(
+        word for match in _OBJECT.finditer(sentence)
+        for word in topic_words(_NAMES_THE_WORK.sub(" ", match["what"])) if not everyday(word)
+    )
+    if not named:
+        return None
+    return not shared_words(named, frozenset(word for text in texts for word in topic_words(text)))
+
+
+def _awaited(later: Later, sentence: str, ledger: TurnLedger) -> str | None:
+    """How a question this turn filed stands behind a promise to bring its answer: "queued", or "held" on its card.
+    None when no question does: none was filed, or the promise is about someone or something else."""
+    asked = [item for item in ledger.filed_messages() if "question" in item.facts]
+    if not asked:
+        return None
+    names = _answerers(sentence)
+    waiting = [set(re.findall(r"\w+", str(item.facts.get("to") or "").casefold())) for item in asked]
+    if not all(any(name in words for words in waiting) for name in names):
+        return None
+    theirs = bool(names) or _their_answer(sentence)
+    if later.kind == "relay":
+        # "i'll ask mei" is the message itself; only "i'll pass it on" brings an answer back, and only to the owner.
+        if later.to or _TO_SOMEONE.search(sentence):
+            return None
+    elif later.kind in ("ping", "watch") and not theirs:
+        return None
+    if later.kind == "ping" and (clock_times(sentence) or _AT_HOUR.search(sentence)):
+        return None  # a question brings its answer when it comes, never at a set time
+    if later.trigger and not (_their_answer(later.trigger) or _answerers(later.trigger) or _ON_APPROVAL.search(sentence)):
+        return None
+    if not theirs and _other_topic(sentence, [item.facts["question"] for item in asked]):
+        return None
+    relevant = [item for item, words in zip(asked, waiting) if not names or names & words]
+    return "held" if any(item.facts.get("held") for item in relevant) else "queued"
+
+
+def _relayed(later: Later, sentence: str, ledger: TurnLedger, ctx) -> bool:
+    """A message to someone this turn really filed, or a note to the owner from another chat."""
+    if ctx.scope != "owner_dm" and (
+        ledger.match("tell_owner", "run", outcome="pending") or any(item.facts.get("already_told") for item in ledger.entries)
+    ):
+        return True
+    if ledger.match("gmail", "send", outcome="pending") or ledger.match("gmail", "send"):
+        return True
+    name = later.to if later.to[:1].isupper() else ""
+    if not later.to and (other := _TO_SOMEONE.search(sentence)):
+        name = other[1]
+    return any(not name or not (to := item.facts.get("to")) or name.casefold() in str(to).casefold()
+               for item in ledger.filed_messages())
+
+
+def _work_reports(later: Later, sentence: str, ledger: TurnLedger, ctx) -> bool:
+    """A queued or running desktop task reports how it ended: news of that work, never of anyone's reply."""
+    if _ABOUT_A_REPLY.search(sentence) or (later.trigger and not _THE_WORK.search(later.trigger)):
+        return False
+    named = bool(_NAMES_THE_WORK.search(sentence) or _DESKTOP.search(sentence))
+    queued = ledger.queued_tasks()
+    rows = [item.facts for item in queued] or _active(ctx, ledger, "desktop")
+    other = _other_topic(sentence, [str(value) for row in rows for value in row.values() if isinstance(value, str)])
+    if other or not rows:
+        return False  # "i'll let you know about the flight" after a task on something else
+    if queued:
+        # A task just queued is no watch on something it was not given ("i'll keep an eye on the price").
+        return later.kind != "watch" or other is False or named or bool(_ON_IT.search(sentence))
+    return named
+
+
+def _reminder_backs(later: Later, sentence: str, ledger: TurnLedger, ctx) -> bool:
+    """A reminder reaches the owner at its time, and does nothing else. One set or moved this turn that the words don't
+    contradict, or an active one they point at (by its time or what it says)."""
+    made = ledger.match("remind", "create", "update") + ledger.goal_moved_reminders()
+    rows = [item.facts for item in made] or _active(ctx, ledger, "remind")
+    if not rows or (made and _reminder_claim(sentence, made, ctx) is False):
+        return False
+    times = clock_times(sentence)
+    days = {_DAYS.index(match[1].casefold()[:3]) for match in _WEEKDAY.finditer(sentence)}
+    hours = {int(match[1]) % 12 for match in _AT_HOUR.finditer(sentence)}  # "at 5": morning or evening
+
+    def fires(row: dict) -> bool:
+        """Whether a reminder goes off at the time and on a weekday the words name."""
+        if not row.get("when"):
+            return not (times or days or hours)
+        due = datetime.fromisoformat(row["when"])
+        on = {0, 1, 2, 3, 4, 5, 6} if row.get("repeat") == "daily" else {due.weekday()}
+        if row.get("repeat") == "weekdays":
+            on |= {0, 1, 2, 3, 4}
+        if hours and due.hour % 12 not in hours:
+            return False
+        return (not times or (due.hour, due.minute) in times) and days <= on
+
+    if (times or days or hours) and not any(map(fires, rows)):
+        return False
+
+    def about(words: str) -> bool | None:
+        """Whether a reminder speaks of these words. None when they name nothing in particular ("it", "that")."""
+        named = frozenset(word for word in topic_words(words) if not everyday(word))
+        if not named:
+            return None
+        return any(shared_words(named, topic_words(str(row.get("text") or ""))) for row in rows)
+
+    if (what := _REMIND_OF.search(sentence)) and about(what["what"]) is False:
+        return False
+    if times or (made and later.kind == "ping"):
+        return True
+    if _REMINDER_FIRES.match(later.trigger) or (made and _AT_THAT_TIME.search(sentence)):
+        return True
+    return about(" ".join([sentence, *(ctx.owner_texts or ())])) is True
+
+
+def _later_backed(later: Later, sentence: str, ledger: TurnLedger, ctx) -> bool:
+    """Whether something will really do what a sentence takes on for later (dom.actions.later_commitments). A plan, a
+    goal with no reminder, a refused call or a change to something else is nothing."""
+    if standing := _awaited(later, sentence, ledger):
+        return standing == "queued" or bool(_ON_APPROVAL.search(sentence))
+    # Someone's answer comes back only through a question: no card, rule or other message brings it.
+    theirs = _their_answer(sentence)
+    if not theirs and ledger.awaits_approval() and _ON_APPROVAL.search(sentence):
+        return True  # the card: once approved, it runs
+    if not theirs and later.kind != "watch" and ledger.match("between_chats", "add", "remove"):
+        return True  # a rule about pings or passing things on, just saved
+    if later.kind == "relay":
+        if theirs and not later.to:
+            return False
+        return not later.trigger and _relayed(later, sentence, ledger, ctx)
+    if later.kind in ("ping", "report") and _ALERTED.search(later.trigger):
+        return True
+    if _work_reports(later, sentence, ledger, ctx):
+        return True
+    if later.kind == "watch":
+        listed = [row for item in ledger.match("jobs", "list") for row in item.facts.get("jobs", ())]
+        return bool(ledger.match("jobs", "resume")) or any(
+            row.get("status") == "active" and row.get("title") and str(row["title"]).casefold() in sentence.casefold()
+            for row in listed
+        )
+    if later.trigger and not _REMINDER_FIRES.match(later.trigger) and _AN_EVENT.match(later.trigger):
+        return False  # a reminder goes off at a time, never because something happened
+    return _reminder_backs(later, sentence, ledger, ctx)
+
+
+def _sentence_breaks(text: str):
+    # The claim checks ignore balanced quotes. Find breaks outside them so a multi-sentence
+    # example stays quoted, and keep the original offsets for putting the reply back together.
+    masked = _QUOTED.sub(lambda match: "_" * len(match[0]), text)
+    return _WORDS.finditer(masked)
+
+
+def _sentences(text: str) -> list[str]:
+    parts, start = [], 0
+    for gap in _sentence_breaks(text):
+        parts.append(text[start:gap.start()])
+        start = gap.end()
+    return [*parts, text[start:]]
+
+
+def later_claim(sentence: str, ledger: TurnLedger, ctx) -> str | None:
+    """Why a sentence takes on something for later that nothing will do ("later watch"), else None."""
+    if ctx.scheduled_job:
+        return None
+    for later in later_commitments(sentence):
+        if not _later_backed(later, sentence, ledger, ctx):
+            # A question on its card will bring the answer, once approved: that is what gets said instead.
+            return "later answer" if _awaited(later, sentence, ledger) == "held" else f"later {later.kind}"
+    return None
+
+
+def _letter_body(text: str, parts: list[str], ctx) -> range:
+    """Identify the body of a requested email. Keep Dom's commentary on either side separate."""
+    if (not ctx.reply_turn or ctx.sender_id != ctx.owner_id or not ctx.owner_texts
+            or not restraint.personal_draft(ctx.owner_texts[-1])):
+        return range(0)
+    for start, opening in enumerate(parts[:-1]):
+        previous = parts[start - 1] if start else ""
+        subject = re.match(r"subject:\s*\S", previous, re.I)
+        intro = r"(?:something like(?: this)?|try this|you could (?:write|say)|(?:here's )?a draft):\s*"
+        greeting = re.sub("^" + intro, "", opening, count=1, flags=re.I)
+        if not (subject or greeting != opening or re.fullmatch(intro, previous, re.I)):
+            continue
+        if not re.match(r"(?:hi|hello|dear) [\w\[\] '’-]{1,50},", greeting, re.I):
+            continue
+        # A signed example can start with "Something like: Hi Jo," instead of a subject.
+        for end in range(start + 1, len(parts)):
+            if re.fullmatch(r"(?:thanks|thank you|(?:kind |best )?regards|best),[\w\[\] '’-]*[.!]?", parts[end], re.I):
+                return range(start, end)
+        # An introduced example ("Try this:"), subject and greeting can also frame
+        # a single unsigned paragraph. Never extend it into the following note.
+        if subject and start > 1 and parts[start - 2].rstrip().endswith(":"):
+            for end, gap in enumerate(_sentence_breaks(text)):
+                if end >= start and "\n\n" in gap[0]:
+                    return range(start, end + 1)
+        break
+    return range(0)
+
+
+def _later_problems(text: str, parts: list[str], ledger: TurnLedger, ctx):
+    """Only the email writer can offer to keep their addressee updated. Dom still needs receipts for his own promises."""
+    body = _letter_body(text, parts, ctx)
+    for index, sentence in enumerate(parts):
+        reason = later_claim(sentence, ledger, ctx)
+        if reason and not (index in body and reason in {"later watch", "later report"}):
+            yield index, reason
+
+
+def later_issue(actions: Actions, ledger: TurnLedger, ctx) -> str | None:
+    """The first sentence of a draft that takes on something for later with nothing behind it, to be put back."""
+    for bubble in actions.bubbles:
+        parts = _sentences(bubble.text)
+        for index, _ in _later_problems(bubble.text, parts, ledger, ctx):
+            return parts[index][:160]
+    return None
+
+
+_LATER_REASONS = frozenset({"later ping", "later report", "later watch", "later relay", "later answer"})
+
+
+def _later_lines(reasons: set[str], ledger: TurnLedger, ctx) -> list[str]:
+    """What is true instead of a promise that was cut, and the one thing Dom can do about it."""
+    lines = [NOT_PASSED] if "later relay" in reasons else []
+    if "later answer" in reasons:
+        lines += ledger.message_lines()
+    if reasons & {"later watch", "later report"}:
+        offer = ctx.scope == "owner_dm" and ctx.reminders is not None and not ledger.reminder_created()
+        if ledger.queued_tasks():
+            lines.append(TASK_REPORTS_ONLY)  # it does come back on the task: only the rest is not promised
+        else:
+            lines.append(f"{NO_FOLLOW_UP} {REMINDER_OFFER}" if offer else NO_FOLLOW_UP)
+    if "later ping" in reasons and not ledger.match("remind", "create", "update"):
+        lines.append(UNSET_REMINDER)
+    return lines
+
+
 def _promise(clean: str, ledger: TurnLedger, ctx) -> tuple[bool | None, str]:
     """A future-tense promise is kept when an action is waiting on someone, or when the change it promises was made."""
     if any(item.outcome == "pending" for item in ledger.entries):
@@ -1354,6 +1737,23 @@ def _chat_claim(clean: str, ledger: TurnLedger) -> bool | None:
     messages = [item for item in ledger.entries if item.tool == "message_chat"]
     if not messages:
         return None
+    if ledger.filed_messages() and _claims_held(_CARD_SENT, clean):
+        return False
+    question = ledger.question_filed()
+    if question and _claimed(_ANSWER_BY, clean) and not _ANSWER_CONDITION.search(clean):
+        return False
+    for match in _said(_ASKED_OTHER, clean):
+        if not match[1] and not question:
+            continue  # Only a filed question gives a bare "Asked." or "Asking her now" this meaning.
+        if not (recipient := match[1] or match[2]):
+            return False
+        who = recipient.casefold()
+        if question and who in {"if", "whether"}:
+            return False
+        if who in {"him", "her", "them"} or any(
+            who in str(item.facts.get("to", "")).casefold().lstrip("@").split() for item in messages
+        ):
+            return False
     if _claims_held(_SENT, clean):
         if ledger.match("gmail", "send") and re.fullmatch(r"(?:i )?sent (?:the |your )?email[.! ]*", clean, re.I):
             return True
@@ -1493,6 +1893,17 @@ async def _unbacked_reminder_claims(
     return flagged
 
 
+def _noted(ledger: TurnLedger) -> list[str]:
+    return [item.outcome for item in ledger.entries if item.tool == "tell_owner"]
+
+
+def _discretion_line(reasons: set[str], ledger: TurnLedger, ctx) -> str | None:
+    """What stands in for a cut claim about passing something on, or a cut promise of secrecy."""
+    if discretion.UNBACKED in reasons:
+        return discretion.correction_line(ctx.relay, _noted(ledger))
+    return discretion.NO_PROMISE_OF_SECRECY if discretion.SECRECY in reasons else None
+
+
 def _verdict(
     text: str, ledger: TurnLedger, requested: tuple[RequestedAction, ...], owner_text: str, ctx, keep_word: bool,
     before: str = "",
@@ -1504,6 +1915,10 @@ def _verdict(
     if ledger.queued_tasks() and _claimed(_PAGE_OPENED, _OTHER_OPEN.sub("", clean)):
         return False, "desktop"
     question = _is_question(clean) and not _QUESTION_BREAK.search(clean)
+    if ctx.scope != "owner_dm" and not question and (
+        issue := discretion.reply_issue(clean, getattr(ctx, "relay", None), _noted(ledger))
+    ):
+        return False, issue
     if not question and _claimed(_RUNNING_NOW, _FUTURE_RUNNING.sub("", clean)):
         # Resolve explicit subjects before consulting this turn's queue. An unrelated
         # running task cannot prove a new launch, nor should a new queue hide it.
@@ -1527,6 +1942,13 @@ def _verdict(
     ):
         return False, "timing"
     if ctx.scope == "owner_dm" and not question:
+        # "Message the team: pickup at eleven" needs a draft, not just "Noted, eleven".
+        # Ask for a correction only. This check never requires a send or supplies a recipient.
+        if (not ledger.entries and any(a.kind == "send" for a in requested)
+                and ctx.answers_owner_request() and len(ctx.owner_texts or ()) == 1
+                and not ctx.contextual and not ctx.date_only and intent.addressed_message(owner_text)
+                and (CHAT_ACK.match(clean) or _claims_held(_SENT, clean))):
+            return False, "missing chat draft"
         # Even when intent classification missed the request, a refused edit is no basis for "done".
         # A later successful retry or a pending card still owns its normal, more specific checks.
         if (_BARE_DONE.fullmatch(clean) or _EDIT_CONFIRMATION.fullmatch(clean)
@@ -1728,6 +2150,11 @@ def _verdict(
         if _claimed(pattern, clean):
             return (None if ledger.match(tool, *actions) else False), kind
 
+    # A tap can start a turn without any requested_actions. A bare success still needs a real change.
+    if ctx.noticing_tap and _BARE_DONE.fullmatch(clean) and not any(
+        item.mutation and item.outcome == "done" for item in ledger.entries
+    ):
+        return False, "noticing"
     if note_request and _NOTE_PROMISE.search(clean):
         return True, ""
     if keep_word and (promised_action(clean) or (_HOLD_ON.search(clean) and requested)):
@@ -1858,12 +2285,46 @@ BUILD_QUEUED_LINE = "i've queued the build."
 GOAL_UNCHANGED = "i haven't changed that goal."
 FOLLOW_UP_OPEN = "i haven't dropped that follow-up."
 NOTHING_TO_BACK = "i can't say that for sure from what i've got here."
+NOT_PASSED = "i haven't passed that on."
+NO_FOLLOW_UP = "i can't watch for that or come back to you on my own."
+REMINDER_OFFER = "i can set you a reminder if you give me a time."
+TASK_REPORTS_ONLY = "the task i queued reports how it ended. i can't promise more than that."
+
+
+def _filed_line(item: Receipt) -> str:
+    """Where one filed message stands. A question also says what will come back, which only its delivery starts."""
+    held = item.facts.get("held")
+    if "question" not in item.facts:
+        return WAITING_LINE if held else QUEUED_LINE
+    return question_line(item.facts.get("to"), held=bool(held))
+
+
+def question_line(friend: str | None, *, held: bool) -> str:
+    to = f" to {friend}" if friend else ""
+    state = "waiting on your ok" if held else "queued"
+    return f"that question{to} is {state}. once it's delivered, you'll get their choice or a note if no answer is confirmed."
+
+
+def _done_lines(ledger: TurnLedger, reasons: set[str]) -> list[str]:
+    """What did go through this turn, or waits on the owner, from the receipts alone."""
+    lines = [_receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done"]
+    if ledger.filed_messages() or "chat send" in reasons:
+        lines.extend(ledger.message_lines())
+    if ledger.held_task():
+        lines.append(WAITING_TASK_LINE)
+    if ledger.job_proposed():
+        lines.append("the job card is waiting on your ok. nothing runs until you approve it.")
+    return list(dict.fromkeys(lines))
 
 
 def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> list[Bubble]:
     reminder_changes = ledger.match("remind", "create", "update", "cancel")
+    if line := _discretion_line(reasons, ledger, ctx):
+        return [Bubble(text=line)]
     if ledger.job_proposed() and reasons <= {"job", "reminder", "unset reminder"} and not reminder_changes:
         return [Bubble(text="that job card is waiting on your ok. nothing runs until you approve it.")]
+    if reasons == {"missing chat draft"}:
+        return [Bubble(text=UNFILED_LINE)]
     if reasons == {"artifact history"}:
         return [Bubble(text="check Library → Artifacts for the saved versions.")]
     if reasons == {"artifact"}:
@@ -1946,15 +2407,8 @@ def _fallback(ledger: TurnLedger, reasons: set[str], ctx, draft: str = "") -> li
     if reasons == {"follow-up"}:
         return [Bubble(text=FOLLOW_UP_OPEN)]
     # Never deny what a receipt shows went through: say what did, from the receipts alone.
-    lines = [_receipt_line(item) for item in ledger.entries if item.mutation and item.outcome == "done"]
-    if ledger.filed_messages() or "chat send" in reasons:
-        lines.extend(ledger.message_lines())
-    if ledger.held_task():
-        lines.append(WAITING_TASK_LINE)
-    if ledger.job_proposed():
-        lines.append("the job card is waiting on your ok. nothing runs until you approve it.")
-    if lines:
-        return [Bubble(text="\n".join(dict.fromkeys(lines)))]
+    if lines := _done_lines(ledger, reasons):
+        return [Bubble(text="\n".join(lines))]
     return [Bubble(text=NOT_DONE)]
 
 
@@ -2008,7 +2462,7 @@ def _without_orphan_approvals(kept: list[Bubble]) -> list[Bubble]:
     """The kept bubbles without a sentence asking the owner to approve or review, when nothing is there to approve."""
     out = []
     for bubble in kept:
-        parts = _WORDS.split(bubble.text)
+        parts = _sentences(bubble.text)
         drop = {index for index, part in enumerate(parts)
                 if _APPROVE_PROMPT.search(part) and not _NOT_A_BUILD.search(part) and not _NEGATED.search(part)}
         if remainder := _without(bubble.text, parts, drop):
@@ -2074,7 +2528,7 @@ def draft_issue(actions: Actions, ledger: TurnLedger, requested: tuple[Requested
     owner_text = "\n".join(ctx.owner_texts or ())
     before = ""
     for bubble in actions.bubbles:
-        for sentence in _WORDS.split(bubble.text):
+        for sentence in _sentences(bubble.text):
             verdict, reason = _verdict(sentence, ledger, requested, owner_text, ctx, keep_word, before)
             before += f" {sentence}"
             if verdict is False and reason == "search":
@@ -2101,7 +2555,7 @@ _JOB_CLAIM = re.compile(
 def _without(text: str, parts: list[str], dropped: set[int]) -> str:
     """The text without the dropped sentences, each kept one joined to the last by the widest break between them
     (a list keeps its lines; sentences in a line keep their space)."""
-    breaks = _WORDS.findall(text)
+    breaks = [gap[0] for gap in _sentence_breaks(text)]
     out, gap = "", ""
     for index, part in enumerate(parts):
         if index and (not gap or breaks[index - 1].count("\n") > gap.count("\n")):
@@ -2497,7 +2951,7 @@ async def verify(
             for bubble in actions.bubbles
         ):
             ledger, ctx = await _read_again(ledger, ctx)
-    sentences = [_WORDS.split(bubble.text) for bubble in actions.bubbles]
+    sentences = [_sentences(bubble.text) for bubble in actions.bubbles]
     bad: dict[tuple[int, int], str] = {}
     uncertain = []
     before = ""
@@ -2520,6 +2974,12 @@ async def verify(
         sentences, bad, ledger, requested, ctx, required_reminder=required_reminder,
     ):
         bad.setdefault(at, "unset reminder")
+    reminded = ledger.match("remind", "create", "update", "cancel")
+    for b, parts in enumerate(sentences):
+        for s, reason in _later_problems(actions.bubbles[b].text, parts, ledger, ctx):
+            # A generic "nothing did that" reason gives way to what is true about the promise.
+            if bad.get((b, s)) in (None, "promise", *(() if reminded else ("reminder",))):
+                bad[b, s] = reason
     if not bad:
         return actions
     turn_log.step("Unsupported action claim blocked")
@@ -2528,18 +2988,25 @@ async def verify(
     # "Updated the draft. Sunday is indoors now." The rest of that bubble can still imply a save.
     # Keep independent answers in other bubbles, alongside the missing confirmation.
     draft_failure = "artifact" in bad.values() and not ledger.match("artifact", "create", "revise")
-    if draft_failure:
-        for (b, _), reason in bad.items():
-            if reason == "artifact":
-                dropped[b].update(range(len(sentences[b])))
+    for (b, s), reason in bad.items():
+        # An invented reply in another chat can leave a false account of that chat in the same bubble.
+        if (draft_failure and reason == "artifact") or (
+            reason == "missing chat draft" and _claims_held(_SENT, sentences[b][s].replace("’", "'"))
+        ):
+            dropped[b].update(range(len(sentences[b])))
     left = " ".join(_without(bubble.text, sentences[b], dropped[b]) for b, bubble in enumerate(actions.bubbles))
     cut_words = " ".join(sentences[c][t] for c, t in bad)
     parts = [list(each) for each in sentences]
     # A goal change said and not made: where it stood, Dom says the goal did not change (no goal changed this turn); a
     # follow-up said to be dropped and not dropped, that it wasn't.
     unchanged = [GOAL_UNCHANGED] if "goal" in bad.values() and not ledger.goal_changed() else []
+    unchanged += [UNFILED_LINE] if "missing chat draft" in bad.values() else []
     unchanged += [UNMOVED_REMINDER] if "unmoved reminder" in bad.values() else []
     unchanged += [FOLLOW_UP_OPEN] if "follow-up" in bad.values() else []
+    later = _later_lines(set(bad.values()), ledger, ctx)
+    if later and ledger.filed_messages() and not re.search(r"\b(?:queued|sent|waiting|preview)\b", left, re.I):
+        unchanged += ledger.message_lines()  # the message did go: only the promise about it is taken back
+    unchanged += [line for line in later if line not in unchanged]
     if draft_failure:
         unchanged.append(DRAFT_UNCONFIRMED)
     if left.strip() and (lines := unchanged + confirmed_lines(await _unsaid(ledger, left, ctx), ledger, cut_words)):
@@ -2588,13 +3055,25 @@ async def verify(
                 kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     if kept and "chat send" in bad.values():
         for line in ledger.message_lines():
-            if line == WAITING_LINE and any(_WAITING.search(bubble.text) for bubble in kept):
+            if "waiting on your ok" in line and any(_WAITING.search(bubble.text) for bubble in kept):
+                continue
+            if line in " ".join(bubble.text for bubble in kept):
                 continue
             kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     if kept and "held task" in bad.values() and not any(_WAITING.search(bubble.text) for bubble in kept):
         kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{WAITING_TASK_LINE}"})
+    if kept and (line := _discretion_line(set(bad.values()), ledger, ctx)):
+        kept[-1] = kept[-1].model_copy(update={"text": f"{kept[-1].text}\n{line}"})
     draft = " ".join(bubble.text for bubble in actions.bubbles)
-    fallback = kept or _fallback(ledger, set(bad.values()), ctx, draft)
+    others = set(bad.values()) - _LATER_REASONS
+    fallback = kept or (_fallback(ledger, others, ctx, draft) if others else [])
+    if not kept and later:
+        if not others and (done := _done_lines(ledger, others)):
+            fallback = [Bubble(text="\n".join(done))]
+        said = " ".join(bubble.text for bubble in fallback)
+        if new := [line for line in later if line not in said]:
+            fallback = [*fallback, Bubble(text="\n".join(new))]
+    fallback = fallback or _fallback(ledger, set(bad.values()), ctx, draft)
     if not requested and not requested_actions(owner_text) and [bubble.text for bubble in fallback] == [NOT_DONE]:
         # Nothing was asked for this turn (a question, G-5): no denial of an action nobody asked for
         fallback = [Bubble(text=NOTHING_TO_BACK)]

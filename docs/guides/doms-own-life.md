@@ -26,11 +26,38 @@ written. An interest he doesn't touch for three weeks moves on by itself.
 In conversation, every chat's turn note carries a line with two of his current interests. In your DM he may bring one
 up; in groups and friends' DMs he only joins in if the chat gets there. At most once a week he may send you an
 interest card about something he touched that week: **Let's do it** has him tell you about it from what he actually
-read, and **Not now** means that topic never comes back as a card.
+read, and **Not now** means that topic never comes back as a card. When the card comes from a finished reading of his,
+it [says what he found](#takes-jokes-and-discoveries) instead of offering to.
 
 **Your control:** with layered memory, **Remove** a line on **Dom's life**. Its words are kept so it never comes
 back. See
 [Dom's interests](../reference/memory-files.md#doms-interests-memoryinterestsmd).
+
+## Takes, jokes and discoveries
+
+Three small things in conversations Dom is already part of. None adds a message, and each does nothing when in doubt.
+`[dispatch] companion = false` in `config.toml` turns all three off.
+
+- **His earlier take.** In your DM, when you are back on a subject he gave his own view on (more than half a day ago),
+  he is reminded of that one message of his. He holds the view unless you give him a reason or something has changed,
+  and says what changed his mind. It comes from what he said in your chat, never from his journal or his interests
+  note, and the same one comes back at most once a week.
+- **A shared joke.** Dom is normally asked to reword a phrase he has worn out. A name or bit that you have used too,
+  and not only quoted back at him, is let through when he hasn't used it for three days. It ends after a month without
+  you using it, rests after two of his that nobody picks up, and is dropped for good in that chat once someone asks him
+  to stop. A joke never leaves the chat it was made in. In a group it works only when he is answering someone who
+  shares it.
+- **A discovery.** The weekly interest card says what he found in one reading of his own, in a couple of sentences that
+  ask for nothing, with **Tell me more** and **Not this one** under it. It takes the card's place, so he writes first
+  no more often. When a reading holds nothing worth telling, that week has no card. If it can't be drafted, you get the
+  usual card.
+
+The first two need a decisions model ([Jev](models-and-providers.md)), which decides whether the moment is right. They
+send it the messages concerned: the new ones and the earlier ones of that chat and topic, with secrets masked.
+Messages you deleted or asked him to forget are never read back. An older reply of his may repeat something forgotten,
+so once you forget anything, or ask him to, or start a chat fresh, nothing said before then is brought back. Words like
+"delete" or "remove" can count as asking. A voice note or other media among the messages he is answering keeps the
+repeat check as it was.
 
 ## His places
 
@@ -42,8 +69,12 @@ sheet, not on it, so no chat is told it on every turn: like his other places, it
 ## Things he noticed
 
 After the journal, Dom may offer you a few things he noticed about your goals and your chats, as cards in your DM:
-**Let's do it** acts through his usual tools (anything for another chat still asks you on a card), and **Not now**
-dismisses it and teaches him what you don't want. These are owner-only: they exist only in your DM and on your
+**Let's do it** sets the card's reminder, plans its Own work or has him follow up in your DM (anything for another chat
+still asks you on a card), and **Not now** dismisses it and teaches him what you don't want. A tap either gets you help,
+a question for the one thing he's missing (such as a reminder's time), or a plain "I couldn't finish it", which says
+whether anything may already have changed. In that follow-up he only reads and searches, apart from the brief or
+approval card the card is for, so ask him in a message for anything else. If Dom restarts in the middle, he picks up a
+follow-up he hadn't started when the tap is under a day old. One he had started he doesn't repeat: he tells you. These are owner-only: they exist only in your DM and on your
 dashboard ([Goals and noticings](../concepts/privacy.md#between-chats)).
 
 When you keep asking him for something he can't do, on at least two different days in your DM, and a small plugin

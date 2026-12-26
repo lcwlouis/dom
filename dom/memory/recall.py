@@ -78,14 +78,15 @@ def _forms(word: str) -> set[str]:
     return forms
 
 
-def _term(word: str) -> str:
+def word_term(word: str) -> str:
+    """One word and its forms as an FTS match."""
     return "(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in sorted(_forms(word))) + ")"
 
 
 def _word_hits(conn: sqlite3.Connection, words: list[str]) -> tuple[list[int], bool]:
     if not words:
         return [], False
-    terms = [_term(word) for word in words]
+    terms = [word_term(word) for word in words]
     # Keep the FTS rowid order so SQLite can stop before ranking the whole index.
     sql = ("SELECT memory_facts_fts.rowid, bm25(memory_facts_fts) FROM memory_facts_fts "
            "WHERE memory_facts_fts MATCH ? ")  # active status and layer checked in fact_audiences after LIMIT

@@ -500,6 +500,12 @@ async def _turns(app: App, chat: str = "") -> dict:
     offered = {*approved, *(row["chat_id"] for row in rows), chat}
     cross_chat = await app.store.cross_chat_items()
     for item in cross_chat:
+        # The delivery log is visible to the current owner. Don't surface an
+        # answer from a previous owner or a note still subject to a hold.
+        if item["kind"] == "owner_note" and (
+            item["status"] != "sent" or item["target_chat_id"] != app.owner_id
+        ):
+            item.update(text="", reason="", source_message=None)
         item["source_title"] = title(str(item["source_chat_id"]))
         item["target_title"] = title(str(item["target_chat_id"]))
     return {
