@@ -825,7 +825,7 @@ async def run_turn(
             follow = (f"Use the remaining tools for the other requested work before answering. {FINAL_FORMAT}"
                       if tools_available else FINAL_REQUEST)
             correction = (
-                f"Correct the delivery claim. {states}. Tell the owner where the question stands in one line. "
+                f"Replace the unsent draft. {states}. Give the status in one line without announcing a correction. "
                 f"Keep any other verified results. {follow}"
             )
         elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,

@@ -35,8 +35,9 @@ def feedback(entry: Receipt) -> str:
         if entry.tool == "message_chat" and "question" in entry.facts:
             state = ("question needs the owner's approval on the card" if entry.facts.get("held")
                      else "question queued for delivery after the undo window")
-            return (f"{state}. Nobody has been asked yet. After delivery, the owner gets their choice "
-                    "or a notice if no answer is confirmed by the deadline. Never guarantee a reply")
+            return (f"{state}. Nobody has been asked yet. Report only that status. After delivery, the owner gets "
+                    "the friend's choice or a notice after the deadline if no answer is confirmed. "
+                    "Never promise a reply time")
         if entry.tool == "message_chat" and entry.facts.get("held"):
             return ("message drafted, pending the owner's approval. Report that it needs their OK. "
                     "Both card delivery and recipient delivery are unconfirmed. Do not repeat")

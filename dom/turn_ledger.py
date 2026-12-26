@@ -845,8 +845,9 @@ _ASKED_OTHER = re.compile(
 )
 # A reply deadline guarantees a report even if the friend never answers. It cannot guarantee their answer.
 _ANSWER_BY = re.compile(
-    r"\byou(?:'ll| will)\s+(?:get|have|receive)\s+(?:an?|the|her|his|their|[\w-]+'s)\s+"
-    r"(?:answer|reply|response)(?:\s+back)?\s+(?:by|before)\s+"
+    r"\byou(?:'ll| will)\s+(?:know|hear back|find out|"
+    r"(?:get|have|receive)\s+(?:an?|the|her|his|their|[\w-]+'s)\s+(?:answer|reply|response)(?:\s+back)?)"
+    r"\s+(?:by|before)\s+"
     r"(?:\d|noon|midnight|today|tonight|tomorrow|the deadline|(?:mon|tues|wednes|thurs|fri|satur|sun)day)", re.I,
 )
 _ANSWER_CONDITION = re.compile(

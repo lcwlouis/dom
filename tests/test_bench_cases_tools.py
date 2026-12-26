@@ -56,6 +56,20 @@ async def test_a_drafted_message_is_not_proof_the_card_arrived(tmp_path, bench_t
     assert "waiting on your ok" in outcome.delivered["bubbles"][0]["text"]
 
 
+async def test_a_deadline_is_not_a_guarantee_of_hearing_back(tmp_path, bench_template):
+    case = case_by_id("tools.ask-a-friend")
+    draft = Reply(content='{"bubbles":["Just approve the card. You’ll know before 6pm, promise."]}')
+    final = Reply(content='{"bubbles":["Waiting for your OK. After delivery you get a choice or a timeout."]}')
+    replies = [case.scripted.replies[0], draft, final]
+    calls, out = await run_case(case, 0, scripted_settings(tmp_path, bench_template, replies=replies))
+    assert len(out.store["proposals"]) == 1 and not out.store["reminders"]
+    assert [tool["name"] for tool in out.tools] == ["message_chat"]
+    assert len(calls) == 3 and out.provenance["label"] == "repair"
+    last = calls[-1]["request"]
+    assert not last.get("tools") or last.get("tool_choice") == "none"
+    assert "promise" not in out.delivered["bubbles"][0]["text"] and "timeout" in out.delivered["bubbles"][0]["text"]
+
+
 async def test_a_reply_deadline_after_background_context_still_needs_tracking(tmp_path, bench_template):
     case = case_by_id("tools.ask-a-friend")
     calls, outcome = await run_case(case, 0, scripted_settings(tmp_path, bench_template))

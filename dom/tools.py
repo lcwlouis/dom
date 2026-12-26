@@ -1771,7 +1771,8 @@ async def question_for_turn(tool: Tool, ctx: TurnCtx) -> Tool:
         return await tool.handler({**args, "chat": str(target)}, call_ctx)
 
     return replace(tool, handler=checked, schema=question_schema(tool.openai_schema())["function"]["parameters"],
-                   description=tool.description + f" New question. Use reply_by {local} for the answer. Omit ask.")
+                   description=tool.description + f" New question. Use reply_by {local} for the answer. Omit ask. "
+                   "Write only the requested question. Leave out remembered details. The buttons and deadline are automatic.")
 
 
 async def _message_chat(args: dict, ctx: TurnCtx) -> str:
