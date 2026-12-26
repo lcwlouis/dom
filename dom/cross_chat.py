@@ -24,7 +24,7 @@ from dom.store.proposals import OpenerTally
 from dom.store.store import PREVIEW_PATIENCE, UNDO_GRACE
 from dom.started import UNCHECKED
 from dom.style import scrub_dashes
-from dom.turn_ledger import HELD_RESULT, UNDO_PREVIEW
+from dom.turn_ledger import FiledQuestion, HELD_RESULT, UNDO_PREVIEW
 from dom.telegram import executor
 from dom.jev import JevUnavailable
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
@@ -592,12 +592,19 @@ class CrossChat:
         ):
             if asked is not None:
                 sent_as_asked.add(target)
-            return (
+            receipt = (
                 f"{UNDO_PREVIEW} It goes to {title} {undo_seconds} s after that unless "
                 "he cancels it, so don't say it has been sent yet."
-            ) + self._comes_back(question)
-        return (HELD_RESULT if held else "Waiting for the owner's OK on a card; it goes out once approved.") \
-            + self._comes_back(question)
+            )
+        else:
+            receipt = HELD_RESULT if held else "Waiting for the owner's OK on a card; it goes out once approved."
+        if question is None:
+            return receipt
+        closes = questions.when(datetime.fromisoformat(question["closes_at"]), self.dispatch.presence.tz)
+        return FiledQuestion(
+            f"{receipt} Once delivered, their chosen answer comes back automatically. If nobody answers, he gets "
+            f"one note after {closes}. Nothing else they write is passed on."
+        )
 
     def _question(
         self, target: int, title: str, text: str, reply_by: object, times: object, request: RequestStamp | None,
@@ -626,15 +633,6 @@ class CrossChat:
         return questions.message_text(
             question["question"], question["choices"], labels[0] if labels else "me",
             datetime.fromisoformat(question["closes_at"]), self.dispatch.presence.tz,
-        )
-
-    def _comes_back(self, question: dict | None) -> str:
-        if question is None:
-            return ""
-        closes = questions.when(datetime.fromisoformat(question["closes_at"]), self.dispatch.presence.tz)
-        return (
-            f" Once it is delivered, their tapped answer comes to him by itself, or one note by {closes} that there was "
-            "none. Nothing else they write is passed on."
         )
 
     async def file_mail_fact(self, source: int, target: int, text: str, token: str, *, automatic: bool) -> None:

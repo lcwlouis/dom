@@ -30,13 +30,16 @@ def test_the_paired_questions(question, margin):
 
 def test_the_next_departure_answer():
     assert explain(PAIRED["bus18"][0]).text() == (
-        "You'd be 2 min late.\nThe bus after 6:04 pm is due at 6:16 pm (every 12 min); you'd get there at 6:18 pm. "
-        "Margin -2 min, if they keep exactly to that interval. The one you can catch is due at 6:28 pm."
+        "You'd be 2 min late. On that 12-minute schedule the bus after 6:04 pm is due at 6:16 pm. "
+        "You'd arrive at 6:18 pm. The next one after you arrive is due at 6:28 pm."
     )
     early = explain(PAIRED["bus14"][0]).text()
-    assert early.startswith("You'd be 2 min early.") and "catch is due" not in early
+    assert early.startswith("You'd be 2 min early.") and "after you arrive" not in early
     much_later = explain("Trams run every 10 minutes. A tram left at 9:00. I'll arrive at 9:30. Will I catch the next one?")
-    assert much_later.margin == -20 and "catch is due at 9:30" in much_later.text()
+    assert much_later.margin == -20 and "arrive at 9:30" in much_later.text()
+    assert "no time to spare" in much_later.text()
+    crosses = explain("Trams run every 10 minutes. A tram left at 23:45. I'll arrive at 23:57. Will I catch the next one?")
+    assert crosses.margin == -2 and "0:05 tomorrow" in crosses.text()
 
 
 FIVE_AND_THREE = "Five minutes to the platform, train in three."
@@ -50,7 +53,7 @@ def test_minutes_from_now_get_the_same_answer_however_it_is_pushed(push):
     check = explain(f"{FIVE_AND_THREE} {push}")
     assert check.margin == -2 and compares_times(f"{FIVE_AND_THREE} {push}")
     assert check.text() == (
-        "You'd be 2 min late.\nTrain leaves in 3 min; getting there takes 5 min. Margin -2 min, counting both from now."
+        "You'd be 2 min late. The train leaves in 3 min and getting there takes 5 min."
     )
 
 
@@ -89,19 +92,18 @@ def test_bare_or_unclear_durations_are_left_to_the_model(question):
     assert explain(question) is None
 
 
-def test_the_answer_states_the_times_their_source_and_the_signed_margin():
+def test_the_answer_shows_the_calculation_and_gives_the_margin_once():
     assert explain(PAIRED["ferry45"][0]).text() == (
-        "You'd be 5 min late.\nCheck-in closes at 4:40 pm (20 min before the 5:00 pm departure); you'd get there at "
-        "4:45 pm. Margin -5 min, going by your times in the same time zone."
+        "You'd be 5 min late. Check-in closes at 4:40 pm (20 min before the 5:00 pm departure). "
+        "You'd get there at 4:45 pm."
     )
     assert explain(PAIRED["gate25"][0]).text() == (
-        "You'd be 3 min early.\nGate closes at 8:25 am; 8:14 am + 2 min lift + 6 min walk gets you there at 8:22 am. "
-        "Margin +3 min, going by your times in the same time zone."
+        "You'd be 3 min early. The gate closes at 8:25 am. 8:14 am + 2 min lift + 6 min walk gets you there at 8:22 am."
     )
-    assert "That's measured to departure" in explain(PAIRED["train7"][0]).text()
-    assert "That's measured to departure" not in explain(PAIRED["train3"][0]).text()
+    assert "That's to departure" in explain(PAIRED["train7"][0]).text()
+    assert "That's to departure" not in explain(PAIRED["train3"][0]).text()
     exact = explain("The shop closes at 17:00. I'll arrive at 17:00. Can I make it?").text()
-    assert exact.startswith("You'd arrive exactly at the cutoff") and "Margin 0 min" in exact
+    assert exact.startswith("You'd arrive exactly at the cutoff") and "no time to spare" in exact
 
 
 @pytest.mark.parametrize("question", [

@@ -12,7 +12,7 @@ from dom.tool_feedback import SKIPPED_FAILURE
 from dom.tools import JUST_SET_REMINDER, REMIND_TOOL, STILL_MISSING_REMINDER, TurnCtx
 from dom.turn_ledger import (
     HELD_RESULT, NO_FOLLOW_UP, NOT_PASSED, QUEUED_LINE, REMINDER_OFFER, TASK_REPORTS_ONLY, UNDO_PREVIEW, UNSET_REMINDER,
-    TurnLedger, later_claim, verify,
+    FiledQuestion, TurnLedger, later_claim, verify,
 )
 from test_agent import call, reply, said
 from test_confirmed_action_survives import owner_ctx
@@ -144,15 +144,14 @@ async def test_a_queued_message_is_told_as_queued_and_the_wait_for_its_answer_is
     assert "when she replies" not in said_back
 
 
-# What a successful `message_chat` with `reply_by` answers (dom.cross_chat `_comes_back`), queued behind the undo preview
-# or held on either card.
+# Even the exact words of a tool response do not carry its receipt.
 COMES_BACK = (
     " Once it is delivered, their tapped answer comes to him by itself, or one note by Thu 1 Jan, 15:00 UTC that there "
     "was none. Nothing else they write is passed on."
 )
 PREVIEW = f"{UNDO_PREVIEW} It goes to Sora 30 s after that unless he cancels it, so don't say it has been sent yet."
-QUEUED_ASK = PREVIEW + COMES_BACK
-HELD_ASKS = [HELD_RESULT + COMES_BACK, "Waiting for the owner's OK on a card; it goes out once approved." + COMES_BACK]
+QUEUED_ASK = FiledQuestion(PREVIEW + COMES_BACK)
+HELD_ASKS = [FiledQuestion(HELD_RESULT + COMES_BACK), FiledQuestion("Waiting for the owner's OK on a card." + COMES_BACK)]
 QUEUED_Q = "that question to Sora is queued. once it's delivered, their tapped answer comes to you."
 HELD_Q = "that question to Sora is waiting on your ok. once it's delivered, their tapped answer comes to you."
 
@@ -180,7 +179,8 @@ async def test_a_waiting_question_backs_only_that_friends_answer(make_app, line,
     asked(PREVIEW),  # no signature: a normal message
     asked(reply_by=None),  # the words without the argument
     asked("error: reply_by must be between 5 minutes and 14 days from now."),
-    asked(QUEUED_ASK + " And more."),  # not how a filed question ends
+    asked(str(QUEUED_ASK)),  # identical words without the receipt
+    asked(QUEUED_ASK + " And more."),
 ])
 async def test_only_a_signed_question_brings_an_answer_back(make_app, entry):
     ctx = owner_ctx(make_app(), "ask Sora about dinner")

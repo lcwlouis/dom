@@ -108,26 +108,27 @@ class TimeCheck:
             else f"You'd be {-self.margin} min late." if self.margin < 0
             else "You'd arrive exactly at the cutoff, with no time to spare."
         )
-        margin = f"Margin {self.margin:+d} min" if self.margin else "Margin 0 min"
         departs = self.departure is None and self.verb != "closes" and self.margin >= 0
-        caveat = " That's measured to departure; doors or boarding may close sooner." if departs else ""
+        caveat = " That's to departure. Doors or boarding may close sooner." if departs else ""
         if self.kind == "interval":
             text = (
-                f"{verdict}\nThe {self.what} after {clock(self.last)} is due at {clock(self.cutoff)} (every {self.every} "
-                f"min); you'd get there at {clock(self.arrival)}. {margin}, if they keep exactly to that interval."
+                f"{verdict} On that {self.every}-minute schedule the {self.what} after {clock(self.last)} "
+                f"is due at {clock(self.cutoff)}. You'd arrive at {clock(self.arrival)}."
             )
             if self.margin < 0:
                 following = self.cutoff - self.margin // self.every * self.every
-                text += f" The one you can catch is due at {clock(following)}."
+                tomorrow = " tomorrow" if following >= 24 * 60 else ""
+                if following == self.arrival:
+                    text += " That's right when another one is due, with no time to spare."
+                else:
+                    text += f" The next one after you arrive is due at {clock(following)}{tomorrow}."
             return text + caveat
-        cutoff = f"{self.what.capitalize()} {self.verb}"
+        subject = self.what.capitalize() if self.what in {"check-in", "boarding", "bag drop"} else f"The {self.what}"
+        cutoff = f"{subject} {self.verb}"
         if self.kind == "from_now":
             parts = " + ".join(str(minutes) for _, minutes in self.travel)
             takes = f"{parts} = {self.arrival}" if len(self.travel) > 1 else parts
-            return (
-                f"{verdict}\n{cutoff} in {self.cutoff} min; getting there takes {takes} min. {margin}, "
-                f"counting both from now.{caveat}"
-            )
+            return f"{verdict} {cutoff} in {self.cutoff} min and getting there takes {takes} min.{caveat}"
         cutoff += f" at {clock(self.cutoff)}"
         if self.departure is not None:
             cutoff += f" ({self.lead} min before the {clock(self.departure)} departure)"
@@ -135,8 +136,8 @@ class TimeCheck:
             legs = " + ".join(f"{minutes} min {leg}" for leg, minutes in self.travel)
             there = f"{clock(self.now)} + {legs} gets you there at {clock(self.arrival)}"
         else:
-            there = f"you'd get there at {clock(self.arrival)}"
-        return f"{verdict}\n{cutoff}; {there}. {margin}, going by your times in the same time zone.{caveat}"
+            there = f"You'd get there at {clock(self.arrival)}"
+        return f"{verdict} {cutoff}. {there}.{caveat}"
 
 
 def _clock(minutes: int, twelve_hour: bool) -> str:

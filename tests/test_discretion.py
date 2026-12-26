@@ -268,12 +268,21 @@ async def test_told_lately_backs_an_earlier_telling_and_other_talk_is_left_alone
     app = await make(make_app)
     for said_so, state in [
         ("I told him earlier.", relay(told=True, pending=True)),
-        ("I'll pass it on.", relay(pending=True)),
         ("I already told him, no reply yet.", relay(told=True, pending=True, asked=True)),
         ("I told him to get lost, in my head.", relay(asked=False)),
     ]:
         checked = await verify(Actions(bubbles=[Bubble(text=said_so)]), ledger(None), (), ctx(app, state), False)
         assert [bubble.text for bubble in checked.bubbles] == [said_so]
+
+
+async def test_an_earlier_queued_ping_does_not_carry_a_new_ask(make_app):
+    app = await make(make_app)
+    state = relay(pending=True)
+    line = "I'll pass it on."
+    assert discretion.reply_issue(line, state, []) == discretion.UNBACKED
+    checked = await verify(Actions(bubbles=[Bubble(text=line)]), ledger(None), (), ctx(app, state), False)
+    assert [bubble.text for bubble in checked.bubbles] == [NOTE_NOT_SENT]
+    assert not await stored(app)
 
 
 async def test_a_refused_second_note_leaves_the_earlier_telling_true(make_app):

@@ -361,7 +361,8 @@ def reply_issue(sentence: str, relay: Relay | None, noted: Sequence[str]) -> str
     earlier = not (noted and relay.guarded)
     if done.search(sentence) and (queued or not (relay.told and earlier)):
         return UNBACKED
-    if promise.search(sentence) and not (queued or relay.pending and earlier):
+    # A previous ping from this chat cannot carry a new request.
+    if promise.search(sentence) and not queued:
         return UNBACKED
     return None
 

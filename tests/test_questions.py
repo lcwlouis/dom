@@ -212,7 +212,12 @@ async def test_an_unlinked_answer_is_never_guessed_and_the_friend_turn_cannot_te
     note = await app.dispatch.cross_chat.questions.note(FRIEND)
     assert "tap" in note and "don't tell him anything" in note
     assert await app.dispatch.cross_chat.questions.note(OTHER) == ""
-    assert await call_tool(app, "friend_dm", OTHER, "tell_owner", text="Call me", reason="x") == "Sent to the owner."
+    result = await call_tool(app, "friend_dm", OTHER, "tell_owner", text="Call me", reason="x")
+    assert result.startswith("Queued for the owner, not delivered yet.")
+    [item] = [row for row in await app.store.cross_chat_items() if row["kind"] == "owner_note"]
+    assert (item["source_chat_id"], item["text"], item["status"]) == (OTHER, "Call me", "queued")
+    await process_ready(app)
+    assert [call[2] for call in app.bot.of("send", OWNER) if "Call me" in call[2]] == ["Call me"]
 
 
 async def test_arrival_pings_carry_nothing_while_a_question_waits(make_app, monkeypatch):

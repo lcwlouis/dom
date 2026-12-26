@@ -60,12 +60,15 @@ HELD_PLUGIN_RESULT = (
 )
 WAITING_TASK_LINE = "that task is waiting on your ok before it starts."
 
-# What `message_chat` adds to the result of a question it filed (`reply_by`, dom.cross_chat `_comes_back`). Only a result
-# that ends so says an answer will come back by itself.
-_ANSWER_COMES_BACK = re.compile(
-    r" Once it is delivered, their tapped answer comes to him by itself, or one note by [^\n]*? that there was none\. "
-    r"Nothing else they write is passed on\.\Z"
-)
+
+class FiledQuestion(str):
+    """A committed question card. Only message_chat may issue this receipt.
+
+    Keep the model's ordinary tool text, but never take an answer promise from
+    wording (including a chat title) or untrusted arguments alone.
+    """
+
+
 # The reminder refusals made before anything is written, so the very same call can only be refused again.
 _UNWRITTEN_REMINDER = (
     "error: text", "error: when", "error: goal_id", "error: this text", "error: that time", "error: repeat",
@@ -194,7 +197,7 @@ def receipt(function: dict, result: str) -> Receipt:
         facts.update(_build_asked(args, plugin_draft, facts))
     if name == "start_desktop_task":
         facts["about"] = " ".join(value for value in args.values() if isinstance(value, str))
-    if name == "message_chat" and args.get("reply_by") and _ANSWER_COMES_BACK.search(result):
+    if name == "message_chat" and args.get("reply_by") and isinstance(result, FiledQuestion):
         facts["question"] = str(args.get("text") or "")
     if name == "message_chat" and isinstance(to := args.get("chat"), str) and not to.strip().lstrip("-").isdigit():
         facts["to"] = to  # the chat by name, so "i'll tell Mei" is not backed by a message to someone else
