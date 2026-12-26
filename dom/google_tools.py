@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import html
 import logging
 import re
@@ -262,7 +263,17 @@ async def next_calendar_events(g: GoogleIntegration, now: datetime, limit: int =
         if await g.permits(ticket) or g.stale(ticket):
             return await unavailable()
     items = [item for item in result["items"] if item["end"] > now and (limit > 3 or _still_upcoming(item, now))]
-    return {**result, "items": items[:limit]}
+    return {**result, "items": items[:limit], "more": len(items) > limit}
+
+
+def event_key(book_key: str) -> str:
+    """An opaque name for one event, from its "calendar/event" key: the same for a calendar row and its nudge."""
+    return "e" + hashlib.sha256(book_key.encode()).hexdigest()[:24]
+
+
+async def nudge_event_keys(g: GoogleIntegration) -> dict[int, str]:
+    """Reminder id -> `event_key` of the event it is the nudge for. Read from Dom's own book, never from Google."""
+    return {nudge["reminder"]: event_key(key) for key, nudge in (await g.nudges()).items()}
 
 
 def _still_upcoming(item: dict, now: datetime) -> bool:
@@ -279,10 +290,11 @@ async def _read_home_calendar(g: GoogleIntegration, ticket: Ticket, now: datetim
     async def read(calendar_id: str) -> tuple[list[dict], bool] | None:
         try:
             with g.budget(FOREGROUND_SECONDS):
-                return await _events(
+                found, more = await _events(
                     g, now, end, 24, pages=2, calendar_id=calendar_id,
                     fields="id,summary,start,end,status,attendees(self,responseStatus)", ticket=ticket, accept=eligible,
                 )
+            return [{**item, "calendar_id": calendar_id} for item in found], more
         except Exception as exc:
             log.info("Home calendar read skipped (%s)", type(exc).__name__)
             return None

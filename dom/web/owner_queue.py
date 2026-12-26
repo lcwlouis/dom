@@ -39,7 +39,11 @@ IMMINENT = timedelta(seconds=60)  # a send due this soon is worth a nudge, apart
 QUEUE = {"type": "queue", "href": "/app/waiting"}  # no safe address of its own: the page, never a secret-entry link
 
 
-async def read(app, kind: str = "", source: str = "", *, summaries: bool = False, eligibility: bool = False) -> dict:
+async def read(
+    app, kind: str = "", source: str = "", *, summaries: bool = False, eligibility: bool = False, handoffs: bool = False,
+) -> dict:
+    """`summaries` adds the first few rows and the pending sends; `handoffs` (with it) adds every row that needs a
+    decision, named by its kind only, for the owner's day (dom/web/day.py)."""
     await app.proposals.close_stale()
     await app.secret_requests.expire_pending()
     now = app.dispatch.now().astimezone(timezone.utc)
@@ -75,9 +79,9 @@ async def read(app, kind: str = "", source: str = "", *, summaries: bool = False
             "FROM chats WHERE authorization_status = 'pending_approval' AND reachable = 1 AND hidden = 0",
             order="chat_id",
         ) if (not kind or kind == "chat_approval") and not source else []
-        desktop = collect("action, site, detail" if summaries else "",
+        desktop = collect("id, task_id, action, site, detail" if summaries else "",
                           "FROM desktop_permission_history WHERE status = 'pending'") if everything else []
-        secrets = collect("label" if summaries else "", "FROM secret_requests WHERE status = 'pending' AND expires_at > ?",
+        secrets = collect("public_id, label" if summaries else "", "FROM secret_requests WHERE status = 'pending' AND expires_at > ?",
                           (now.isoformat(),)) if everything else []
         sends = []
         if (not kind or kind == "cross_chat") and source in ("", UNDO_SENT_SOURCE):
@@ -102,29 +106,54 @@ async def read(app, kind: str = "", source: str = "", *, summaries: bool = False
     if eligibility:
         result["proposal_ids"] = {row["id"] for row in rows}
     if summaries:
-        result.update(items=_summaries(app, rows, chats, sends, desktop, secrets)[:SUMMARIES], href=QUEUE["href"])
-        # For Home's upcoming list: its caller takes this out before the answer goes to the dashboard.
-        result["sending"] = [{"title": send["title"] or "another chat", "seconds_left": send["seconds_left"]} for send in sends]
+        found = _summaries(app, rows, chats, sends, desktop, secrets)
+        refs = [item.pop("ref") for item in found]
+        result.update(items=found[:SUMMARIES], href=QUEUE["href"])
+        # For Home's upcoming list and day: their caller takes these out before the answer goes to the dashboard.
+        result["sending"] = [
+            {
+                "title": send["title"] or "another chat", "seconds_left": send["seconds_left"], "id": send["id"],
+                "public_id": send["public_id"], "send_after": send["send_after"] if send["preview_msg_id"] else None,
+            }
+            for send in sends
+        ]
+        if handoffs:
+            result["handoffs"] = [
+                _handoff(item, *ref) for item, ref in zip(found, refs) if item["mode"] == "requires_decision"
+            ]
     return result
 
 
+def _handoff(item: dict, kind: str, ref: object, public: bool, task_id: int | None) -> dict:
+    """One thing to decide, by its label alone: no title, text or name from the row."""
+    target = item["target"]
+    return {
+        "kind": kind, "ref": ref, "public": public, "task_id": task_id,
+        "title": f"{item['label']} ({item['units']} facts)" if item["units"] > 1 else item["label"],
+        "href": f"{QUEUE['href']}?proposal={target['publicId']}" if target["type"] == "proposal" else QUEUE["href"],
+    }
+
+
 def _summaries(app, rows: list[dict], chats: list[dict], sends: list[dict], desktop: list[dict], secrets: list[dict]) -> list[dict]:
-    """`label` and `detail` are what the old Home list showed; `target`, `mode`, `title` and `units` are the typed shape."""
+    """`label` and `detail` are what the old Home list showed; `target`, `mode`, `title` and `units` are the typed shape.
+    `ref` is (kind, id, whether the id is public, the desktop task asking), which `read` takes off."""
     from dom.desktop.permissions import ACTION_META
 
     found: list[dict] = []
     batches: dict[tuple, dict] = {}
 
-    def add(label: str, detail: str, target: dict, mode: str = "requires_decision") -> dict:
-        found.append({"target": target, "mode": mode, "title": label, "units": 1, "label": label, "detail": detail})
+    def add(label: str, detail: str, target: dict, ref: tuple, mode: str = "requires_decision") -> dict:
+        found.append({"target": target, "mode": mode, "title": label, "units": 1, "label": label, "detail": detail, "ref": ref})
         return found[-1]
 
     for request in desktop:
-        add(f"Permission: {ACTION_META.get(request['action'], {}).get('label', request['action'])}", request["site"] or request["detail"], QUEUE)
+        add(f"Permission: {ACTION_META.get(request['action'], {}).get('label', request['action'])}", request["site"] or request["detail"], QUEUE,
+            ("permission", request["id"], False, request["task_id"]))
     for request in secrets:
-        add("Secret requested", request["label"], QUEUE)  # the dedicated secret flow, never a link built from this
+        add("Secret requested", request["label"], QUEUE, ("secret", request["public_id"], True, None))  # the dedicated secret flow, never a link built from this
     for row in rows:
         target = {"type": "proposal", "publicId": row["public_id"]}
+        ref = ("proposal", row["public_id"], True, None)
         if row["kind"] == "memory_fact" and row["source"].startswith("import:"):
             key = (row["source"], row["batch"])
             if key in batches:
@@ -132,12 +161,13 @@ def _summaries(app, rows: list[dict], chats: list[dict], sends: list[dict], desk
                 batches[key]["detail"] = f"{batches[key]['units']} facts"
                 continue
             service = row["source"].partition(":")[2]
-            batches[key] = add(f"Memory imported from {IMPORT_SERVICES.get(service, service)}", "1 fact", target)
+            batches[key] = add(f"Memory imported from {IMPORT_SERVICES.get(service, service)}", "1 fact", target, ref)
         else:
-            add(_proposal_label(row["kind"], row["source"]), row["title"], target)
+            add(_proposal_label(row["kind"], row["source"]), row["title"], target, ref)
     for send in sends:
         target = {"type": "pendingSend", "id": send["id"], "proposalId": send["public_id"]} if send["public_id"] else QUEUE
-        add("Sending soon", send["title"] or "another chat", target, "automatic_send")
+        add("Sending soon", send["title"] or "another chat", target, ("send", send["id"], False, None), "automatic_send")
     for chat in chats:
-        add("Group approval" if int(chat["chat_id"]) < 0 else "Stranger DM approval", owner.display_title(chat, app.owner_id), QUEUE)
+        add("Group approval" if int(chat["chat_id"]) < 0 else "Stranger DM approval", owner.display_title(chat, app.owner_id), QUEUE,
+            ("chat", chat["chat_id"], False, None))
     return found

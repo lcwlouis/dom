@@ -362,6 +362,10 @@ class GoogleIntegration:
     async def own_calendars(self) -> list[dict[str, str]]:
         return (await self._book())["calendars"]
 
+    async def nudges(self) -> dict[str, dict[str, int]]:
+        """Every nudge of the connected account: "calendar/event" -> {reminder, minutes}."""
+        return (await self._book())["nudges"]
+
     async def nudge_for(self, calendar_id: str, event_id: str) -> dict[str, int] | None:
         return (await self._book())["nudges"].get(f"{calendar_id}/{event_id}")
 
