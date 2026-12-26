@@ -24,6 +24,8 @@
   let tomorrow = $state(false);
   let expanded = $state(false);
   let allDecisions = $state(false);
+  // A paused task can add a row and one import can group several decisions. Count decisions as the sidebar does.
+  const needsInput = $derived(waiting.decisions > 0 || day.handoffs.length > 0);
   const schedule = $derived(rowsForDay(day, calendar, connections.feeds, now, tomorrow));
   const items = $derived(schedule.rows);
   const enabled = $derived(connections.sources?.filter(s => s.enabled && s.configured) ?? []);
@@ -74,10 +76,15 @@
     <section class="decisions px-4 py-3 sm:px-6" aria-labelledby="waiting-title">
       <div class="flex min-h-11 items-center justify-between gap-2">
         <h2 id="waiting-title" class="flex items-center gap-2 text-base font-semibold">
-          <Inbox class="size-4 shrink-0 text-signal" aria-hidden="true" />{day.handoffs.length ? "Waiting for you" : "Nothing waiting"}
-          {#if day.handoffs.length}<span class="count">{day.handoffs.length}</span>{/if}
+          <Inbox class="size-4 shrink-0 text-signal" aria-hidden="true" />{needsInput ? "Waiting for you" : "Nothing waiting"}
+          {#if waiting.decisions}
+            <span class="count">{waiting.decisions}</span>
+            <span class="sr-only">{waiting.decisions === 1 ? "decision" : "decisions"}</span>
+          {/if}
         </h2>
-        <a class="action px-1 text-sm" href={waiting.href} aria-label="Open waiting items">Open<ChevronRight class="size-4" aria-hidden="true" /></a>
+        {#if waiting.decisions || waiting.automatic_sends}
+          <a class="action px-1 text-sm" href={waiting.href} aria-label="Open waiting items">Open<ChevronRight class="size-4" aria-hidden="true" /></a>
+        {/if}
       </div>
       {#if day.handoffs.length}
         <ul class="divide-y">
@@ -100,10 +107,10 @@
         </ul>
         {#if day.handoffs.length > 2}
           <button class="action text-sm" aria-expanded={allDecisions} onclick={() => allDecisions = !allDecisions}>
-            {allDecisions ? "Show fewer" : "Show all " + day.handoffs.length}
+            {allDecisions ? "Show fewer" : "Show all"}
           </button>
         {/if}
-      {:else}
+      {:else if !needsInput}
         <p class="hidden text-sm text-muted-foreground md:block">You’re caught up on decisions.</p>
       {/if}
       {#if waiting.automatic_sends}

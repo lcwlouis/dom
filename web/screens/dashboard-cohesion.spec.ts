@@ -25,6 +25,24 @@ test("the shell badge matches Today and Waiting on an unchanged queue", async ({
   expect(shell.waiting).toBeGreaterThan(0);
   expect(home.waiting.count).toBe(shell.waiting);
   expect(waiting.decisions + waiting.automatic_sends).toBe(shell.waiting);
+  // An import groups several decisions in one row. A paused task can add a row without another approval.
+  await page.goto("/app/today");
+  await expect(page.locator("#waiting-title .count")).toHaveText(String(waiting.decisions));
+});
+
+test("a task needing a sign-in is visible without an extra decision or an empty queue link", async ({ page }) => {
+  await quietShell(page);
+  await page.route("**/api/home", async route => {
+    const data = await (await route.fetch()).json();
+    Object.assign(data.waiting, { count: 0, decisions: 0, automatic_sends: 0, items: [] });
+    data.day.handoffs = [{ id: "task:d1", title: "Sign in to the library", href: "/app/work?task=d1" }];
+    await route.fulfill({ json: data });
+  });
+  await page.goto("/app/today");
+  const panel = page.locator('[aria-labelledby="waiting-title"]');
+  await expect(panel.getByRole("link", { name: /Sign in to the library/ })).toHaveAttribute("href", "/app/work?task=d1");
+  await expect(panel.locator("#waiting-title .count")).toHaveCount(0);
+  await expect(panel.getByRole("link", { name: "Open waiting items" })).toHaveCount(0);
 });
 
 for (const [width, height] of [[1280, 760], [1440, 800], [768, 900], [375, 568], [390, 600]]) {
@@ -84,6 +102,7 @@ for (const [width, height] of [[1280, 760], [1440, 800], [768, 900], [375, 568],
         const data = await (await route.fetch()).json();
         Object.assign(data.waiting, { count: 0, decisions: 0, automatic_sends: 0, items: [] });
         data.desktop.task = null;
+        data.day.handoffs = [];
         data.vibe.title = "";
         data.vibe.description = "";
         data.vibe.history = [];
