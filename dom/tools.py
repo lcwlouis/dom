@@ -226,8 +226,7 @@ class TurnCtx:
         if self.owner_words_now is not None:
             current = await self.owner_words_now()
         else:
-            # Through the newest, as the dispatcher reads it: a later "don't" must count.
-            unread = await self.store.unread_human_turn(self.owner_id, 2**62, request.thread_id)
+            unread = await self.store.unread_human_turn(self.owner_id, request.msg_id, request.thread_id)
             current = [item for item in unread if item.authored]
         if (not current or current[-1].msg_id != request.msg_id
                 or tuple(item.text for item in current) != self.owner_texts or key != self.request_key()):
