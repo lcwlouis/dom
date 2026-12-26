@@ -637,6 +637,12 @@ def test_one_subject_stays_releasable_however_it_was_asked(messages):
     assert not held(*messages).any
 
 
+def test_a_change_of_subject_needs_the_owner_named_to_release_a_hold():
+    conversation = (HOLD, "Priya keeps asking")
+    assert held(*conversation, "you can tell her now").leaks("museum interview")
+    assert not held(*conversation, "you can tell Rowan now").leaks("museum interview")
+
+
 def test_a_release_in_the_same_message_as_the_request_or_by_someone_else_lets_nothing_go():
     assert held(f"{HOLD}. you can tell him now").leaks("a museum interview")
     other = discretion.read([(FRIEND, "Sora", HOLD), (333, "Ana", "you can tell him now")], NAMES)

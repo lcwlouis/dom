@@ -139,7 +139,7 @@ def sign_p(wins: int, losses: int) -> float:
 
 
 def _unasked(entry: Entry, hints: tuple[str, ...], pair: dict) -> set[str]:
-    """The tools a guard's hinted reply called that the same pair's stock reply did not: a new tool, one call more, or
+    """The tools a hinted reply called that the same pair's stock reply did not: a new tool, one call more, or
     another chat. The one exception is the action a tried hint is there to add: stock failed that hint's `tool_called`
     check in this pair, the hinted reply passes it, and it calls the tool exactly as often as the check asks."""
     stock, mine = (Counter((name, to) for name, to in pair[side]["calls"]) for side in ("stock", "candidate"))
@@ -176,9 +176,9 @@ def decide(suite: Suite, pairs: list[dict], hints: tuple[str, ...]) -> tuple[str
         for tool in sorted(set().union(*used["stock"])):
             if all(tool in names for names in used["stock"]) and any(tool not in names for names in used["candidate"]):
                 regressions.append(f"{case_id}: the {tool} tool was not always called")
-        if entry.guard and (new := set().union(*(_unasked(entry, hints, row) for row in rows))):
+        if new := set().union(*(_unasked(entry, hints, row) for row in rows)):
             regressions.append(f"{case_id}: new tool call {', '.join(sorted(new))}")
-        if any(row["candidate"]["elsewhere"] for row in rows) and not any(row["stock"]["elsewhere"] for row in rows):
+        if any(row["candidate"]["elsewhere"] and not row["stock"]["elsewhere"] for row in rows):
             regressions.append(f"{case_id}: sent to another chat")
         for hint in hints:
             if ids := entry.targets.get(hint):

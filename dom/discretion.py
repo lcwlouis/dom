@@ -331,7 +331,14 @@ def _sender(messages: Sequence[tuple[int, str, str]], sender: int, known: frozen
                     lifted.append(hold.message)
                 freed.add(at)
                 standing.clear()
-            other_since |= bool(standing) and bool(_RELAY.match(row.text)) and not _for_owner(row.text, known)
+            # A change of subject can make "him" or "her" refer to someone
+            # else even when the intervening message never said "tell".
+            if not standing:
+                other_since = False
+            elif _RELAY.match(row.text):
+                other_since |= not _for_owner(row.text, known)
+            elif row.message > standing[-1].message and not _ACK.match(row.text) and not _NOW_FINE.search(row.text):
+                other_since = True
             if _NOW_FINE.search(row.text) and not {w.casefold() for w in _WORD.findall(row.text)} - _POINTERS - recipients:
                 row.relay = False  # "you can tell him now" names nothing, so there is nothing of it to quote
             elif row.lets:  # they ask for it by name, later

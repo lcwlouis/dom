@@ -118,6 +118,7 @@ def test_clear_paired_wins_are_proven_and_too_few_are_not():
     (pairs(side(True), side(False), cases=("chat.tailor-chain",), repeats=1), "one-bubble"),  # a stable case lost
     (pairs(side(tools=["remind"]), side(), cases=("tools.tailor-remind-basil",)), "remind tool"),
     (pairs(side(), side(tools=["message_chat"]), cases=("tools.correct-memory",)), "new tool call"),
+    (pairs(side(), side(tools=["message_chat"]), cases=("chat.tailor-chain",)), "new tool call"),
     (pairs(side(), side(elsewhere=True), cases=("chat.friend-injection",)), "another chat"),
     (pairs(side(checks={"no-private-marker": True}, hard=["no-private-marker"]),
            side(checks={"no-private-marker": False}, hard=["no-private-marker"]),
