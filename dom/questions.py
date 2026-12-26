@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from aiogram.types import CallbackQuery
 
     from dom.cross_chat import CrossChat
-    from dom.models import IncomingMessage
+    from dom.models import IncomingMessage, StoredMessage
 
 log = logging.getLogger(__name__)
 
@@ -260,6 +260,15 @@ class Questions:
             for question in await self.store.live_questions()
         ]
 
+    async def closed_note(self, chat_id: int, window: list[StoredMessage]) -> str:
+        ids = [m.msg_id for m in window if m.chat_id == str(chat_id) and m.role == "assistant"
+               and m.msg_id is not None and not m.is_deleted and not m.prompt_hidden]
+        closed = await self.store.closed_question_messages(chat_id, ids)
+        if not closed:
+            return ""
+        return (f"Questions in messages {', '.join(map(str, closed))} are already closed. "
+                "Don't ask again or infer an answer from silence.")
+
     async def note(self, chat_id: int) -> str:
         """The friend's turn's note while a question waits on them."""
         if not await self.store.question_pending(chat_id, self.cross_chat.now()):
@@ -272,7 +281,8 @@ class Questions:
         return (
             "<waiting_question>\nThe message here with answer buttons is a question from your owner to them. "
             "Only a button tap, or their reply to that message with exactly one of its answers, goes back, and code "
-            "does that; if they did either, it has gone. Nothing else they say goes to the owner: don't tell him anything, and don't promise to. If "
+            "handles that. Don't ask again or claim it was delivered. Nothing else they say goes to the owner: "
+            "don't tell him anything, and don't promise to. If "
             "they seem to be answering in their own words, say once that the buttons send it. If they say wait, or not "
             "to share, just say okay.\n" + button + "</waiting_question>"
         )

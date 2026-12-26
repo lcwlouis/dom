@@ -4313,6 +4313,9 @@ class Dispatcher:
             note += f"\n{world}"
         if places:
             note += f"\n{places}"
+        if scope == "friend_dm" and (newest is not None or opener):
+            if closed := await self.cross_chat.questions.closed_note(chat_id, window):
+                note += f"\n{closed}"
         if any(tool.name.startswith("plugin_") for tool in tools):
             note += (
                 "\nPlugin tools receive their arguments only. Pass only task inputs explicitly provided for the plugin. "

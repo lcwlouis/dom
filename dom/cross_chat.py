@@ -1451,6 +1451,8 @@ class CrossChat:
                     ):
                         raise DeliveryRefused("expired")
                     if opener is not None:  # an opener the owner approved (K2 §3.2): still its moment, still wanted
+                        if opener.get("scope") == "friend_dm" and await self.store.question_pending(target, self.now()):
+                            raise DeliveryRefused("the chat moved on")
                         latest = await self.store.latest_chat_message(target)
                         if (latest[0] if latest else None) != opener.get("anchor_msg_id"):
                             raise DeliveryRefused("the chat moved on")

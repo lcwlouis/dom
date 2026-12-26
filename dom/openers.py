@@ -241,6 +241,8 @@ class Openers:
                 return
             if (await store.get_unread(chat_id))[0] > 0:
                 return
+            if scope == "friend_dm" and await store.question_pending(chat_id, now):
+                return
             if self.rng.random() >= MINUTE_CHANCE:
                 return
             window = await dispatch._window(chat_id)
@@ -367,6 +369,8 @@ class Openers:
         if leak == "held":
             turn_log.outcome("Held back: possible leak")
             return
+        if scope == "friend_dm" and await store.question_pending(chat_id, dispatch.now()):
+            return
         if await rated_since():
             turn_log.step(f"Opener dropped: {TURNED_DOWN}")
             return
@@ -392,6 +396,8 @@ class Openers:
             expected_id = latest[0] if latest else None
 
             async def still_on() -> None:
+                if scope == "friend_dm" and await store.question_pending(chat_id, dispatch.now()):
+                    raise ModelCallSkipped
                 if await rated_since() or not self._still_on(chat_id, scope):
                     raise ModelCallSkipped
 

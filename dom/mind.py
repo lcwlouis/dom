@@ -235,6 +235,8 @@ class Mind:
     async def _still_said(self, item: dict, now: datetime) -> dict | None:
         """An item as the owner's DM may still hear it: someone may have asked, since it was noted, to keep it back."""
         if item["kind"] == "happening":
+            if item["source_scope"] == "friend_dm" and await self.store.question_pending(item["source_chat_id"], now):
+                return None
             return item if await discretion.screened(self.store, item["source_chat_id"], item["gist"], now) else None
         if item["kind"] == "ask" and item["gist"] != CODE_ASK:
             if (await discretion.for_chat(self.store, item["source_chat_id"], now)).leaks(item["gist"]):

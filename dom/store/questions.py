@@ -288,10 +288,25 @@ class QuestionsMixin:
         """Whether a question of the owner's holds this chat's words back: one sent or being sent with its deadline
         ahead, or one that closed with an answer or none in the last `SETTLING`. While it does, nothing this chat says
         may reach the owner by itself (no note, composed ping or summary); their tapped choice is all that goes."""
-        return await self._run(lambda: self._conn.execute(
+        return await self._run(self._question_pending, self._conn, chat_id, at)
+
+    @staticmethod
+    def _question_pending(conn: sqlite3.Connection, chat_id: int, at: datetime) -> bool:
+        return conn.execute(
             f"SELECT 1 FROM questions q WHERE q.chat_id = :chat AND {_PENDING} LIMIT 1",
             {"chat": chat_id, "now": _iso(at), "settling": _iso(at - SETTLING)},
-        ).fetchone() is not None)
+        ).fetchone() is not None
+
+    async def closed_question_messages(self, chat_id: int, message_ids: list[int]) -> list[int]:
+        """Only ids already in this chat's window. A settlement need not leave a visible reply."""
+        if not message_ids:
+            return []
+        return [row["message_id"] for row in await self._all(
+            "SELECT message_id FROM questions WHERE chat_id = ? AND owner_id = ? "
+            "AND state IN ('answered', 'expired', 'cancelled', 'failed') "
+            "AND message_id IN (SELECT value FROM json_each(?)) ORDER BY message_id",
+            (chat_id, self.owner_id, json.dumps(message_ids)),
+        )]
 
     async def live_questions(self, chat_id: int | None = None) -> list[dict[str, Any]]:
         """The current owner's questions not yet settled, soonest deadline first."""

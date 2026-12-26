@@ -22,9 +22,12 @@ class MindMixin:
     async def add_mind_item(
         self, kind: str, source_chat_id: int, source_scope: str, gist: str, at: datetime, expires_at: datetime,
         *, source_title: str = "", source_msg_id: int | None = None,
-    ) -> int:
-        def insert() -> int:
+    ) -> int | None:
+        def insert() -> int | None:
             with self._tx() as conn:
+                # Never save the friend's extra words for a later turn, even once the question has settled.
+                if kind == "happening" and source_scope == "friend_dm" and self._question_pending(conn, source_chat_id, at):
+                    return None
                 return self._insert_mind_item(
                     conn, kind, source_chat_id, at, source_scope=source_scope, gist=gist, expires_at=expires_at,
                     source_title=source_title, source_msg_id=source_msg_id,
@@ -72,7 +75,7 @@ class MindMixin:
         def select() -> tuple[bool, bool]:
             found = {row[0] for row in self._conn.execute(
                 "SELECT status FROM cross_chat WHERE kind IN ('alert', 'owner_note') AND source_chat_id = ? "
-                "AND julianday(created_at) >= julianday(?)", (chat_id, _iso(since)),
+                "AND COALESCE(source_message, '') NOT LIKE 'question:%' AND julianday(created_at) >= julianday(?)", (chat_id, _iso(since)),
             )}
             return "sent" in found, bool(found & {"queued", "sending", "sent"})
 
