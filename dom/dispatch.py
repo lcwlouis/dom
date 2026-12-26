@@ -4548,11 +4548,14 @@ class Dispatcher:
                     # Never echo the request or any private words into the hint.
                     note += (
                         "\nThey asked for a note to your owner. Use tell_owner once for just the part they asked "
-                        "to pass on. Say it's queued only if the tool confirms it."
+                        "to pass on. This is their DM, not a group. Leave out IDs and plans about sending. "
+                        "Say it's queued only if the tool confirms it."
                     )
                     if relay.guarded:
                         note += " Leave the aside out of every field, including reason and elsewhere. Don't promise secrecy."
             if scope == "owner_dm" and answers_unread:
+                if not second_look and (hint := intent.work_note(unread, offered, active=task is not None)):
+                    note += f"\n{hint}"
                 own = [item for item in unread if item.authored]
                 try:
                     if asks := await answers.answered(

@@ -396,6 +396,32 @@ def test_support_fallback_is_only_for_direct_owner_requests(text, expected):
         assert intent.required_lookup(own, {"search", "web_search"}) is None
 
 
+@pytest.mark.parametrize("text, cue", [
+    ("Please plan our entire move with me", "task_mode"),
+    ("Can you plan the whole trip with me this afternoon?", "task_mode"),
+    ("Make a shared mileage tracker with rows for driver and distance", "page_capabilities"),
+    ("Build an expense tracker for the choir group, each row has an amount", "page_capabilities"),
+    ("Make a shared expenses spreadsheet", ""),
+    ("Create a shared mileage tracker as an Excel file", ""),
+    ("Make me a tracker for my expenses", ""),
+    ("Do we already have a tracker for the choir group?", ""),
+    ("I don't want you to make a group tracker", ""),
+    ("Make a group tracker without a page", ""),
+])
+def test_an_owner_work_hint_depends_on_a_direct_request_and_available_tools(text, cue):
+    tools = {"task_mode", "page_capabilities", "draft_plugin"}
+    owner = [UnreadText(text, True)]
+    hint = intent.work_note(owner, tools, active=False)
+    assert bool(hint) == bool(cue) and cue in hint
+    assert not intent.work_note([UnreadText(text, False)], tools, active=False)
+    assert not intent.work_note(owner + [UnreadText("actually wait", True)], tools, active=False)
+    assert not intent.work_note(owner, set(), active=False)
+    if cue == "task_mode":
+        assert not intent.work_note(owner, tools, active=True)
+    if cue == "page_capabilities":
+        assert not intent.work_note(owner, {"draft_plugin"}, active=False)
+
+
 def test_unsure_or_truncated_support_cannot_invent_planning_work():
     fallback = intent.TurnIntent((), 0, "regex")
     assert intent.merge({"support": _choice("planning", confidence=.7)}, fallback).support is None

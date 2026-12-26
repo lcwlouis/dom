@@ -594,7 +594,7 @@ def one_time_create(arguments: str) -> bool:
 
 
 def reminder_create_schema(schema: dict) -> dict:
-    """`remind` as its one correction reads it: only what a one-time create needs."""
+    """Only the fields needed for a single create or its correction."""
     function = schema["function"]
     properties = function["parameters"]["properties"]
     return {**schema, "function": {**function, "parameters": {

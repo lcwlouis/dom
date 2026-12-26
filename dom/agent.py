@@ -1121,7 +1121,7 @@ async def run_turn(
                              and required_tool_missing())
         round_tools, round_schemas = toolset.for_step(
             required_tool, only_required=only_required, revision=revision, pick=pick,
-            remind_create=correcting_reminder,
+            remind_create=correcting_reminder, reminder_saved=toolset.single_reminder and ledger.reminder_created(),
         )
         try:
             with response_metadata() as metadata:
@@ -1203,6 +1203,11 @@ async def run_turn(
                     statuses.append("duplicate skipped, use earlier result")
                     turn_log.step("duplicate tool call skipped")
                     continue
+                elif name == "remind" and toolset.single_reminder and ledger.reminder_created():
+                    # A second call in the same response was written before the model saw the receipt.
+                    result = "error: the one reminder requested is already saved. Use its receipt."
+                elif name == "remind" and toolset.single_reminder and not one_time_create(key[1]):
+                    result = "error: only one plain create is available for this request."
                 elif (corrected_already and name == "remind" and one_time_create(key[1])
                       and not all(str(json.loads(key[1]).get(part) or "").strip() for part in ("text", "when"))):
                     result = STILL_MISSING_REMINDER

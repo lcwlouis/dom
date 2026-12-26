@@ -255,6 +255,32 @@ _CHAT_SEARCH = re.compile(
 _PLAN_TOGETHER = re.compile(
     _DIRECT + r"(?:help me )?plan (?:the |our )?(?:whole|entire) [\w -]{1,60} with me\b", re.I,
 )
+_TRACKER = re.compile(_DIRECT + r"(?:make|create|build|set up)\b[^.?!\n]{0,100}\b(?:tracker|logbook|ledger)\b", re.I)
+_OTHER_FORMAT = re.compile(
+    r"\b(?:files?|spreadsheets?|sheets?|workbooks?|csv|excel|xlsx?|docs?|pdf|download|offline|"
+    r"without|avoid|not|no|don['’]?t|instead|stop|cancel|never ?mind)\b", re.I,
+)
+
+
+def work_note(unread: Sequence[UnreadText], offered: Collection[str], *, active: bool) -> str:
+    """A pointer to tools already available for a clear request, never a grant or a reason to start a build."""
+    if len(unread) != 1 or not unread[0].authored:
+        return ""
+    words = unread[0].text
+    if not active and "task_mode" in offered and _PLAN_TOGETHER.match(words):
+        return (
+            "For planning together, start task_mode once. Use what they already told you in this chat. "
+            "Start with one useful suggestion and ask for the missing detail that changes the plan."
+        )
+    if ({"page_capabilities", "draft_plugin"}.issubset(offered) and _TRACKER.match(words)
+            and re.search(r"\b(?:shared|group)\b", words, re.I) and not _OTHER_FORMAT.search(words)):
+        return (
+            "A shared tracker needs editable rows. Check page_capabilities first (group records), then draft_plugin. "
+            "Request money_total only for a requested money sum. Building a draft does not share it."
+        )
+    return ""
+
+
 _LOOKUP_VERB = re.compile(
     r"\b(?:search|look\s+(?:up|through|back)|check|dig\s+(?:through|up)|find)\b",
     re.I,

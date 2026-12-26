@@ -131,9 +131,9 @@ at = "2026-03-08T13:30:00+08:00"   # a Sunday afternoon
 level = "light"
 max_calls = 4
 budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
-covers = ["tool:task_mode@dom/tools.py::TASK_MODE_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
+covers = ["tool:task_mode@dom/tools.py::TASK_MODE_TOOL", "prompt:dom/intent.py::work_note", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
           "call:dom/dispatch.py::Dispatcher._run_turn#1"]
-prompt_has = ["i somehow got the job of organising it"]
+prompt_has = ["i somehow got the job of organising it", "start task_mode once"]
 history = [
   { who = "owner", text = "the hikers voted: the big trip is the coast path over easter, and i somehow got the job of organising it", ago = "20m" },
   { who = "dom", text = "the price of owning the good tent", ago = "19m" },
@@ -258,11 +258,11 @@ at = "2026-03-05T20:10:00+08:00"
 level = "light"
 max_calls = 5
 budget = { output_tokens = 2500, seconds_20 = 130, seconds_60 = 48 }
-covers = ["tool:page_capabilities@dom/plugins/tools.py::PAGE_CAPABILITIES_TOOL",
+covers = ["tool:page_capabilities@dom/plugins/tools.py::PAGE_CAPABILITIES_TOOL", "prompt:dom/intent.py::work_note",
           "tool:draft_plugin@dom/plugins/tools.py::DRAFT_PLUGIN_TOOL", "kind:chat",
           "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1",
           "prompt:dom/plugins/tools.py::QUEUED_NOTE"]
-prompt_has = ["nobody remembers who paid for the plums"]
+prompt_has = ["nobody remembers who paid for the plums", "A shared tracker needs editable rows"]
 history = [
   { who = "owner", text = "last picnic was chaos, nobody remembers who paid for the plums", ago = "30m" },
   { who = "dom", text = "the plum ledger was lost to history", ago = "29m" },

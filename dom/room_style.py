@@ -196,7 +196,7 @@ def reply_note(state: str) -> str:
     return (
         "group manners: check who the latest messages are for. An earlier invitation ends when you answer it. "
         "Answer a new request by name or tag, a question in replies to you, or a clear follow-up to you. "
-        "Otherwise, only step in for important new information or a correction. One short message is enough, "
+        "Otherwise, only step in to correct a mistake or add a fact that changes the plan. One short message is enough, "
         f"with no reaction, sticker or GIF on top unless asked. Stop when told.{measured} "
         'If they carry on discussing your answer with each other, thank you, or wind down, return only '
         '{"no_response":true}. No last word, no reaction, no tools.'

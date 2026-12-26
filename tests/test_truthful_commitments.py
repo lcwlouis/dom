@@ -287,6 +287,34 @@ async def test_a_repaired_reply_with_a_real_reminder_goes_out_as_written(make_ap
     assert sent_texts(app) == ["set. i'll ping you at 1:30pm"]
 
 
+async def test_a_single_timed_create_ends_with_its_receipt_even_if_the_model_tries_another_write(make_app):
+    app, model = await turn_of(
+        make_app,
+        reply(tool_calls=[call("remind", CREATE, "first"),
+                          call("remind", dict(CREATE, text="Water the lawn"), "sibling")]),
+        reply(tool_calls=[call("remind", dict(CREATE, text="Walk the cat"), "later")]),
+        reply(said("Walk the dog, set for 1:30pm.")),
+        text="Remind me to walk the dog today at 1:30pm",
+    )
+    assert set(schema_of(model.requests[0])["properties"]) == {"action", "text", "when", "importance"}
+    assert all("remind" not in {t["function"]["name"] for t in r.get("tools", [])} for r in model.requests[1:])
+    [row] = await reminders(app)
+    assert row["text"] == "Walk the dog" and len(sent_texts(app)) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "Remind me to walk the dog every Friday at 1:30pm",
+    "Remind me to review goal #4 at 1:30pm",
+    "Remind me to walk the dog and to call Dad at 1:30pm",
+    "Remind me to send that tomorrow. Show my reminders at 1:30pm",
+    "Move my reminder to walk the dog to 1:30pm",
+])
+async def test_complex_reminders_still_have_the_full_schema(make_app, text):
+    _, model = await turn_of(make_app, reply(said("Which one?")), reply(said("Which one?")), text=text)
+    assert "cancel" in schema_of(model.requests[0])["properties"]["action"]["enum"]
+    assert "repeat" in schema_of(model.requests[0])["properties"]
+
+
 async def test_a_reminder_missing_its_text_gets_one_narrow_correction(make_app):
     app, model = await turn_of(
         make_app,
@@ -298,7 +326,8 @@ async def test_a_reminder_missing_its_text_gets_one_narrow_correction(make_app):
     first, second, third = model.requests
     assert set(schema_of(second)["properties"]) == {"action", "text", "when", "importance"}
     assert schema_of(second)["required"] == ["action", "text", "when"]
-    assert schema_of(third) == schema_of(first) and "cancel" in schema_of(third)["properties"]["action"]["enum"]
+    assert schema_of(first) == schema_of(second)
+    assert all(t["function"]["name"] != "remind" for t in third.get("tools", []))
     assert len(await reminders(app)) == 1 and sent_texts(app) == ["set for 1:30pm."]
 
 
@@ -324,9 +353,22 @@ async def test_after_one_failed_correction_no_more_incomplete_creates_run(make_a
         text="remind me to walk the dog at 1:30pm",
     )
     assert results(model.requests[3])[-1] == STILL_MISSING_REMINDER
-    assert "repeat" in schema_of(model.requests[2])["properties"]  # the narrow schema was for one step only
+    assert schema_of(model.requests[2]) == schema_of(model.requests[0])  # a correction cannot expand the request
+    assert "repeat" not in schema_of(model.requests[2])["properties"]
     assert await app.store.list_reminders(OWNER) == []
     assert sent_texts(app) == [UNSET_REMINDER]
+
+
+async def test_only_the_correction_is_narrow_for_a_mixed_request(make_app):
+    app, model = await turn_of(
+        make_app, reply(tool_calls=[call("remind", {"action": "create", "when": WHEN})]),
+        reply(tool_calls=[call("remind", CREATE)]), reply(said("set for 1:30pm.")),
+        text="Remind me to walk the dog at 1:30pm and list my reminders.",
+    )
+    first, second, third = model.requests
+    assert "repeat" not in schema_of(second)["properties"]
+    assert schema_of(third) == schema_of(first) and "cancel" in schema_of(third)["properties"]["action"]["enum"]
+    assert len(await reminders(app)) == 1
 
 
 async def test_two_reminders_in_one_reply_both_survive_a_correction(make_app):
