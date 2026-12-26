@@ -1742,7 +1742,7 @@ def plain_message_for_turn(tool: Tool, ctx: TurnCtx) -> Tool:
     request = ctx.artifact_request
     if not ctx.owner_texts or not request or request.reply_to_msg_id or request.media_json:
         return tool
-    words = ctx.owner_texts[0]
+    words = ctx.owner_texts[-1]
     delay = intent.delay_minutes(words)
     if not delay and not intent.arrival_question(words):
         return tool

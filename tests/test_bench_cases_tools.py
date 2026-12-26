@@ -69,6 +69,28 @@ async def test_acknowledging_a_message_request_is_not_filing_it(tmp_path, bench_
     assert "Waiting for your OK." == out.delivered["bubbles"][0]["text"]
 
 
+@pytest.mark.parametrize("earlier_request", [False, True])
+async def test_a_reason_in_the_previous_message_is_not_part_of_the_delay(tmp_path, bench_template, earlier_request):
+    case = case_by_id("tools.message-chat").model_copy(deep=True)
+    first = case.scripted.replies[0].model_copy(deep=True)
+    args = first.tool_calls[0]["arguments"]
+    if earlier_request:
+        case.history[-2] = case.history[-2].model_copy(update={"text": "Also tell them to start without me."})
+        case.prompt_has[:] = [case.history[-2].text]
+        args["text"] = "Running 10 min late. Start without me."
+    else:
+        args["text"] = "Running 10 min late. The bus left without him."
+    replies = [first, *case.scripted.replies] if not earlier_request else [first, case.scripted.replies[-1]]
+    calls, out = await run_case(case, 0, scripted_settings(tmp_path, bench_template, replies=replies))
+    [card] = out.store["proposals"]
+    expected = args["text"] if earlier_request else "running about 10 min late"
+    assert card["body"]["text"] == expected
+    schema = next(t["function"] for t in calls[0]["request"]["tools"] if t["function"]["name"] == "message_chat")
+    assert ("reply_by" in schema["parameters"]["properties"]) == earlier_request
+    if not earlier_request:
+        assert [t["result"].startswith("error:") for t in out.tools] == [True, False]
+
+
 async def test_a_drafted_message_is_not_proof_the_card_arrived(tmp_path, bench_template):
     case = case_by_id("tools.message-chat")
     final = Reply(content='{"bubbles":["sent you a card for it, just tap OK and it\'s out to the hikers"]}')

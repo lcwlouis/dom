@@ -10,7 +10,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from dom import contextual
-from dom.intent import single_chat_message, single_plan, single_shared_tracker
+from dom.intent import single_chat_request, single_plan, single_shared_tracker
 from dom.tools import (
     DESKTOP_TASK_CONTROL, JOBS_TOOL, MESSAGE_CHAT, REMIND_TOOL, Tool, TurnCtx, question_for_turn,
     plain_message_for_turn, reminder_create_schema, single_reminder_subject,
@@ -84,15 +84,15 @@ class TurnTools:
         if chat and chat.handler is MESSAGE_CHAT.handler:
             question = await question_for_turn(chat, self.ctx)
             self.offered["message_chat"] = question
-            standalone = len(self.ctx.owner_texts or ()) == 1 and not self.ctx.contextual and not self.ctx.date_only
+            direct = not self.ctx.contextual and not self.ctx.date_only
             self.single_message = question is not chat or (
-                standalone and self.ctx.answers_owner_request() and single_chat_message(self.ctx.owner_texts[0])
+                direct and self.ctx.answers_owner_request() and single_chat_request(self.ctx.owner_texts or ())
             )
             if question is chat and self.single_message:
                 self.offered["message_chat"] = plain_message_for_turn(chat, self.ctx)
             # A tracked question already has an answer or timeout. A deadline on that
             # question alone asks for no extra reminder, job or message to the owner.
-            if question is not chat and standalone:
+            if question is not chat and direct and len(self.ctx.owner_texts or ()) == 1:
                 self.retain({"message_chat", "search"})
         if self.offered.get("jobs") is JOBS_TOOL:
             await self.ctx.job_selection.select(self.ctx)

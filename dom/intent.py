@@ -321,6 +321,23 @@ def arrival_question(words: str) -> bool:
     return bool(_ARRIVAL_ONLY.fullmatch(" ".join(words.split())))
 
 
+def single_chat_request(lines: tuple[str, ...]) -> bool:
+    """Only a self-contained time update may follow background in the same burst of messages."""
+    if not lines or not single_chat_message(lines[-1]):
+        return False
+    if len(lines) == 1:
+        return True
+    if not (delay_minutes(lines[-1]) or arrival_question(lines[-1])):
+        return False
+    return not any(
+        requested_actions(line) or _OTHER_ACTION.search(line) or re.search(
+            r"[?!:]|\b(?:please|pls|also|include|start|wait|stop|hold|cancel|don['’]?t|do not|never mind|"
+            r"need|want|answer|reply|respond|deadline|instead)\b", line, re.I,
+        )
+        for line in lines[:-1]
+    )
+
+
 def addressed_message(words: str) -> bool:
     """An explicit 'Message NAME: TEXT' can make a bare acknowledgement misleading.
     'Message in the group' and 'Text on the invitation' describe content instead."""

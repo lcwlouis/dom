@@ -479,6 +479,20 @@ def test_only_a_plain_delay_has_one_duration_to_relay(words, minutes):
     assert intent.delay_minutes(words) == minutes
 
 
+@pytest.mark.parametrize("earlier, limited", [
+    ("My train is delayed.", True),
+    ("Also ask Lee if they need a ride", False),
+    ("Tell my sister too", False),
+    ("Start without me", False),
+    ("I need an answer by noon", False),
+    ("Don't send it yet", False),
+    ("Wait", False),
+])
+def test_a_delay_after_a_separate_instruction_keeps_the_ordinary_message_tool(earlier, limited):
+    assert intent.single_chat_request((earlier, "Tell the team I'm 15 min late.")) is limited
+    assert not intent.single_chat_request((earlier, "Tell the team about our meeting."))
+
+
 @pytest.mark.parametrize("words, single", [
     ("Tell the group I'm running 10 minutes late", True),
     ("Please text Juniper: I'm on my way.", True),
