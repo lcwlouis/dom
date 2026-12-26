@@ -1405,7 +1405,10 @@ class Proposals:
                     raise Refused(job_validation_message(error)) from None
                 except ValueError as error:
                     raise Refused(str(error)) from None
-            elif row["kind"] == "cross_chat" and now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME:
+            elif row["kind"] == "cross_chat" and (
+                now - datetime.fromisoformat(row["created_at"]) >= CARD_LIFETIME
+                or approve and "mail_grant" in body and not await app.group_mail.current_card(body)
+            ):
                 await app.store.change_cross_chat(body["item_id"], "awaiting_approval", "dropped", at, reason="expired")
                 return Decision("Expired", "expired")
             elif row["kind"] == "memory_fact" and approve and body.get("import_batch"):

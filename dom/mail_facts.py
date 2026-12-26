@@ -14,7 +14,7 @@ from email.utils import getaddresses
 _START = re.compile(
     r"(?:(?:can|could|would|will) (?:you|u) )?(?:please |pls )?"
     r"(?:check|search|look (?:up|in|through)|find|read|pull up)\s+(?:in )?"
-    r"(?:(?:my|our|the) )?(?P<before>[\w -]{0,65}?)\b(?:e-?mails?|gmail|inbox|mail)\b"
+    r"(?:(?P<whose>my|our|the) )?(?P<before>[\w -]{0,65}?)\b(?P<box>e-?mails?|gmail|inbox|mail)\b"
     r"(?P<after>.*)", re.I,
 )
 # A search topic must be in this message, never the previous speaker's suggestion.
@@ -49,13 +49,13 @@ _WHAT = (
 _HERE = r"(?:here|(?:in|with|to) (?:this|the) (?:group|chat))"
 _EXPLICIT = re.compile(
     r"(?:(?:can|could|would|will) (?:you|u) )?(?:please |pls )?(?:check|search|look up|read|find) "
-    rf"(?:(?:my|our|the) )?(?:{_SUBJECT} {_MAIL}|{_MAIL} (?:for|about|from) {_SUBJECT})"
+    rf"(?:(?:my|our|the) )?(?:(?P<before>{_SUBJECT}) {_MAIL}|{_MAIL} (?:for|about|from) (?P<after>{_SUBJECT}))"
     rf",? (?:and )?(?:tell (?:this group|the group|this chat|everyone here) {_WHAT}|"
     rf"(?:post|share|send) (?:{_WHAT} {_HERE}|{_HERE} {_WHAT}))[.!?]?", re.I,
 )
 _NONIMMEDIATE = re.compile(
     r"\b(?:if|unless|later|maybe|might|after|before|tomorrow|requested|asked|said|pretend|suggest|whether|or|"
-    r"when ready|when possible|should|could have|other|different|instead|example|draft|review|preview|wait)\b", re.I,
+    r"once|until|tonight|next|when ready|when possible|should|could have|other|different|instead|example|draft|review|preview|wait)\b", re.I,
 )
 _NON_TIME = re.compile(
     r"\b(?:ref(?:erence)?|numbers?|code|cabin|price|fare|names?|cost|link|address|password|pin|"
@@ -88,6 +88,15 @@ def request(words: str) -> Request | None:
         return None
     words = match[0]
     before, after = match["before"].strip(), match["after"].strip()
+    # A request about mail software, the postal service or an address is an ordinary group turn.
+    if re.match(r"(?:apps?|address(?:es)?|clients?|providers?|regex|templates?|servers?|services?|strike|settings?)\b", after, re.I):
+        return None
+    if (match["whose"] or "").lower() not in ("my", "our") and not (
+        match["box"].lower() in ("inbox", "gmail") and re.match(r"(?:for|from|about)\b", after, re.I)
+        or any(pattern.search(words) for pattern in _FIELDS.values())
+        or re.search(r"\b(?:cruise|itinerary|booking|flight|hotel|ferry|train)\b", before, re.I)
+    ):
+        return None
     if before and re.search(r"\b(?:not|no|never|don't|dont|and|or|if|whether|what|when|did|can|you)\b", before, re.I):
         return None
     if re.search(r"(?:^|\s)(?:to|from|as) (?:my|your) (?:friend|wife|partner|boss)\b", before, re.I):
@@ -101,7 +110,11 @@ def request(words: str) -> Request | None:
     preview = len(fields) <= 1 and not _PRIVATE.search(words) and not _NON_TIME.search(words)
     if re.search(r"\b(?:tell|send to|share with) (?!this group\b|this chat\b|the group\b|everyone here\b|us\b)\w+", words, re.I):
         preview = False
-    explicit = bool(preview and field and not read_only and _EXPLICIT.fullmatch(words) and not _NONIMMEDIATE.search(words))
+    instruction = _EXPLICIT.fullmatch(words) if preview and field and not read_only else None
+    # The entire subject must have been searched. A trailing condition like
+    # "when Ben arrives" must never be trimmed into permission to send now.
+    subject = (instruction["before"] or instruction["after"]).casefold() if instruction else ""
+    explicit = bool(instruction and query and subject == topic and not _NONIMMEDIATE.search(words))
     return Request(query, field, preview, explicit, "online" in words.casefold().split())
 
 
@@ -124,6 +137,24 @@ _CHANGED = re.compile(
     r"\b(?:amend(?:ed|ment)?|updat(?:ed|e)|chang(?:ed|e)|rescheduled|postponed|delay(?:ed)?|"
     r"cancell?ed|correction|incorrect|superseded|revised|tentative|example|ignore|disregard|unless)\b", re.I,
 )
+
+
+_QUALIFIED = re.compile(
+    r"\b(?:estimat(?:e|es|ed)|approximately|indicative|provisional|only|except|does not apply|appl(?:ies|y) to|"
+    r"new (?:time|deadline)|subject to|depends? on|for (?:all |other |suite |certain )?(?:guests?|passengers?)|"
+    r"group [a-z0-9]|if|otherwise|alternative|instead|not valid|invalid|void)\b", re.I,
+)
+# A single time can be surrounded by ordinary labels and a salutation. A
+# paragraph of conditions or another timetable needs the owner's eyes.
+_NEUTRAL = re.compile(
+    r"(?:hi|dear|hello|welcome|thanks?|thank you|best regards|regards|passenger name|booking (?:ref(?:erence)?|id)|"
+    r"reservation (?:ref(?:erence)?|id)|cabin|ticket (?:no|number)|itinerary|travel details)\b", re.I,
+)
+_OTHER_TIME = re.compile(r"\b\d{1,2}:\d{2}\b|\b\d+ *(?:am|pm|hours?|minutes?|days?|hrs?)\b", re.I)
+
+
+def uncertain(subject: str, text: str) -> bool:
+    return text.endswith("[cut]") or bool(_CHANGED.search(subject + "\n" + text) or _QUALIFIED.search(subject + "\n" + text))
 
 
 def _time(field: str, line: str) -> str | None:
@@ -151,21 +182,26 @@ def _time(field: str, line: str) -> str | None:
 
 def fact(field: str | None, subject: str, text: str) -> str | None:
     """Fail closed on more than one candidate, qualifications, a correction or a clipped source."""
-    if not field or text.endswith("[cut]") or _CHANGED.search(subject + "\n" + text):
+    if not field or uncertain(subject, text):
         return None
     lines = [line.strip().removesuffix(".") for line in re.split(r"\n|(?<=\.)\s+", text) if _FIELDS[field].search(line)]
     return _time(field, lines[0]) if len(lines) == 1 else None
 
 
-def verified(request: Request, message: dict, answer: str, now: datetime) -> bool:
+def verified(request: Request, message: dict, text: str, answer: str, now: datetime) -> bool:
     """Check evidence for an undo-window send, never a general judgment of a sender's trustworthiness.
 
     An imported, forwarded, old or oddly structured letter stays on a card. A single
     Gmail receiving hop and aligned signing and From domains are required. Never
     trust a sender's display name, an arbitrary pass token or the last copy of a header.
     """
-    if not request.explicit or request.online and "online" not in answer.lower():
+    if not request.explicit or not request.field or request.online and "online" not in answer.lower():
         return False
+    for line in text.splitlines():
+        if not line.strip() or _time(request.field, line.strip().removesuffix(".")) == answer:
+            continue
+        if not _NEUTRAL.match(line) or _OTHER_TIME.search(line):
+            return False
     try:
         age = now.timestamp() - int(message["internalDate"]) / 1000
     except (KeyError, TypeError, ValueError, OverflowError):

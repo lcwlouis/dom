@@ -341,3 +341,91 @@ def test_extract_only_a_single_unqualified_statement(field, line, result):
     from dom import mail_facts
 
     assert mail_facts.fact(field, "Cruise", line) == result
+
+
+@pytest.mark.parametrize("text", [
+    "Dom, look up the Royal Mail strike",
+    "Dom, find the best email app for Android",
+    "Dom, search for a python email regex",
+    "Dom, find the cruise company's email address",
+    "Dom, check my email app settings",
+])
+async def test_questions_about_mail_stay_in_the_group_turn(setup, monkeypatch, text):
+    app, fake = await connected(setup, mode="requested")
+    turns = []
+    monkeypatch.setattr(app.dispatch, "notify", turns.append)
+    await receive(app, question(app, text))
+    assert [turn.text for turn in turns] == [text]
+    assert not fake.sent("GET", "/messages") and not app.bot.of("send", OWNER)
+
+
+@pytest.mark.parametrize("condition", ["when Ben arrives", "in an hour", "on Friday", "once Ben arrives"])
+async def test_conditions_inside_the_search_subject_never_authorize_a_send(setup, http, condition):
+    app, fake = await automatic(setup, http)
+    text = f"Dom, check my email about the cruise {condition} and tell this group when online check-in closes."
+    await receive(app, question(app, text))
+    await process_ready(app)
+    app.dispatch.now.advance(minutes=3)
+    await process_ready(app)
+    assert not app.bot.of("send", GROUP)
+    assert len(await app.proposals.pending()) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "Online check-in closes 48 hours before departure\nfor suite guests. All other guests: 24 hours.",
+    FACT + " This applies to suite guests only.",
+    "For passengers in Group A:\nOnline check-in closes at 10:00",
+    FACT + "\nTimes shown are estimates.",
+    "Online check-in closes at 10:00.\nNew time: 21:00.",
+    "<del>Online check-in closes at 10:00.</del>\n21:00",
+])
+async def test_qualifiers_on_other_lines_and_hidden_text_are_not_shareable(setup, http, text):
+    app, fake = await automatic(setup, http)
+    fake.messages["m1"] = mail("m1", "Cruise booking", text)
+    if text.startswith("<"):
+        fake.messages["m1"]["payload"]["parts"][0]["mimeType"] = "text/html"
+    authenticated(app, fake)
+    await receive(app, question(app, SHARE))
+    await process_ready(app)
+    app.dispatch.now.advance(minutes=3)
+    await process_ready(app)
+    assert not app.bot.of("send", GROUP) and not await app.proposals.pending()
+    [private] = app.bot.of("send", OWNER)
+    assert "kept it private" in private[2] and private[3]["reply_markup"]
+
+
+async def test_a_single_fact_among_unrelated_emails_gets_a_preview_but_never_an_automatic_send(setup, http):
+    app, fake = await automatic(setup, http)
+    fake.messages["m2"] = mail("m2", "Cruise dinner menu", "Here are the options.")
+    await receive(app, question(app, SHARE))
+    await process_ready(app)
+    [proposal] = await app.proposals.pending()
+    assert json.loads(proposal["body_json"])["text"] == FACT
+    app.dispatch.now.advance(minutes=2)
+    await process_ready(app)
+    assert not app.bot.of("send", GROUP)
+    [card] = app.bot.of("send", OWNER)
+    assert [b.url for group in card[3]["reply_markup"].inline_keyboard for b in group if b.url] == [
+        "https://mail.google.com/mail/#all/m1",
+        f"https://dom.example.org/app/waiting?proposal={proposal['public_id']}",
+    ]
+
+
+@pytest.mark.parametrize("follow_up", ["See you all there", "Stop, please", "edit", "disconnect"])
+async def test_approval_reports_expiry_before_the_worker_can_settle_the_card(setup, monkeypatch, follow_up):
+    app, fake = await connected(setup)
+    monkeypatch.setattr(app.dispatch, "notify", lambda _: None)
+    msg = question(app)
+    await receive(app, msg)
+    [card] = await app.proposals.pending()
+    if follow_up == "edit":
+        await handle_edited_message(app, msg.model_copy(update={"text": "Actually no."}))
+    elif follow_up == "disconnect":
+        await app.google.set_switch("gmail_read", False)
+    else:
+        await receive(app, question(app, follow_up, message_id=2))
+    outcome = await app.proposals.decide(card["id"], True, revision=SERVER)
+    keep = follow_up == "See you all there"
+    assert outcome.approval == ("approved" if keep else "expired")
+    await process_ready(app)
+    assert [call[2] for call in app.bot.of("send", GROUP)] == ([FACT] if keep else [])

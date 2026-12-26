@@ -24,8 +24,8 @@ or a private link to check yourself. A sender check cannot tell you whether the 
 In **Settings → Permissions**, set **Check my email from a group** to **Preview** to require a tap
 every time, or **Off** to stop even the lookup. **When asked** is the default. The group never gets
 Gmail tools. Forwards, anonymous messages, edits and other people's requests can't start this lookup.
-Editing the request or speaking again in the topic withdraws any outstanding permission. It also expires
-after two hours or a restart. Ask again to make a new request.
+Editing the request or telling Dom to stop cancels it. Speaking again in the topic stops automatic
+sharing, but you can still approve a private preview. Permission expires after two hours or a restart.
 
 ## Set it up
 

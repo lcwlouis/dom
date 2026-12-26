@@ -1033,16 +1033,31 @@ def _walk(part: dict, plain: list[str], markup: list[str], files: list[str]) -> 
             _walk(child, plain, markup, files)
 
 
+def mail_time_text(message: dict) -> str:
+    """Never turn a struck-out or hidden date into the current one by stripping HTML."""
+    plain: list[str] = []
+    markup: list[str] = []
+    _walk(message.get("payload") or {}, plain, markup, [])
+    if any(re.search(r"<\s*(?:s|strike|del)\b|line-through|display\s*:\s*none|\bhidden\b", html.unescape(part), re.I)
+           for part in markup):
+        return ""
+    return _body_text(plain, markup)
+
+
 def _text(message: dict) -> tuple[str, list[str]]:
     plain: list[str] = []
     markup: list[str] = []
     files: list[str] = []
     _walk(message.get("payload") or {}, plain, markup, files)
+    return _body_text(plain, markup), files
+
+
+def _body_text(plain: list[str], markup: list[str]) -> str:
     text = "\n".join(plain).strip()
     if not text and markup:
         text = html.unescape(_TAGS.sub(" ", "\n".join(markup)))
     text = _BLANKS.sub("\n\n", "\n".join(" ".join(line.split()) for line in text.splitlines())).strip()
-    return (text[:BODY_CAP] + "\n[cut]" if len(text) > BODY_CAP else text), files
+    return text[:BODY_CAP] + "\n[cut]" if len(text) > BODY_CAP else text
 
 
 async def _gmail(args: dict, ctx: TurnCtx) -> str:
