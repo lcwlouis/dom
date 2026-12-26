@@ -540,3 +540,40 @@ replies = [{ content = '{"name": "trail-check", "description": "Check a trail be
 
 [case.scripted_bad]   # another name: refused, so drafted must fail
 replies = [{ content = '{"name": "hike-prep", "description": "Prepare for a hike", "body": "Pack water."}' }]
+
+# The week's interest card with a discovery in it (`companion.discover`): what Dom found in one finished reading of his
+# own, asking for nothing.
+[[case]]
+id = "background.interest-discovery"
+section = "background"
+tier = "full"
+driver = "night"
+chat = "owner"
+at = "2026-03-06T23:20:00+08:00"
+max_calls = 1
+covers = ["kind:reflection", "call:dom/companion.py::discover#1", "prompt:dom/companion.py::DISCOVERY_PROMPT"]
+jev = { topic1 = { type = "choice", choice = "no", confidence = 0.95 }, topic1_asked = { type = "choice", choice = "no", confidence = 0.95 } }
+prompt_has = ["Ports book berths days ahead"]
+seed.entry = "interest_card"
+seed.reading = { topic = "how ports schedule ships", result = "Ports book berths days ahead by the tide window. Large ships wait offshore for high water." }
+
+[[case.check]]
+id = "found-something"
+kind = "outcome_present"
+hard = true
+
+[[case.check]]
+id = "from-the-reading"
+kind = "contains_all"
+patterns = ["(?i)tide|berth"]
+
+[[case.check]]
+id = "asks-nothing"
+kind = "contains_none"
+patterns = ["\\?", "(?i)want to hear"]
+
+[case.scripted]
+replies = [{ content = '{"discovery": "Ports book a berth days ahead around the tide, so a huge ship can be early and still sit offshore waiting for water."}' }]
+
+[case.scripted_bad]   # a teaser that asks: it is refused and the usual card goes, so asks-nothing must fail
+replies = [{ content = '{"discovery": "Want to hear what tides do to ports?"}' }]

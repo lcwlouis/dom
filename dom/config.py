@@ -477,6 +477,16 @@ class DispatchConfig(BaseModel):
             "not on every slow turn. Only DMs get one (a group's reply is checked for leaks first). Needs Jev."
         ),
     )
+    companion: bool = Field(
+        True,
+        description=(
+            "Three small things in conversations Dom is already part of; none sends anything new. In your DM, when you "
+            "are back on something he gave his view on, he is reminded of it and holds it unless you give him a reason. "
+            "A joke you both use is not stopped by the repeat check now and then, until it goes unused for a month or "
+            "someone asks him to drop it. His weekly interest card tells you what he found in his reading instead of "
+            "offering to. The first two need a decisions model (Jev). Off, all three behave as before."
+        ),
+    )
     sticker_cooldown_seconds: int = Field(
         180,
         ge=0,

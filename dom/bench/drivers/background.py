@@ -14,8 +14,9 @@ The full tier (spec §6.1) adds, each returning what it wrote as `text` when it 
   the fleet hands a finished task over;
 - `reflection`: `seed.entry` `journal` is the nightly `reflection.run` (the public entry, and the private one when the
   owner wrote), `archive` the daily `journal_archive.run`, which summarises the weeks the seeded journal completed;
-- `night`: `seed.entry` `noticings` is `Noticings._reflect`, `plan` `SelfWork.plan`, `news` `news.run` and `reword`
-  `PassOn._reword` on `seed.gist`. Jev's answers come from the case's `jev` table (`StubJev`), and the web from its
+- `night`: `seed.entry` `noticings` is `Noticings._reflect`, `interest_card` `Noticings._interest_card` on
+  `seed.reading = {topic, result}`, `plan` `SelfWork.plan`, `news` `news.run` and `reword` `PassOn._reword` on
+  `seed.gist`. Jev's answers come from the case's `jev` table (`StubJev`), and the web from its
   `search` table (`stub_search`);
 - `soul_chat`: `web.shared.soul_chat` on `seed.turns`, timed (`timed_s`);
 - `look`: `studio.look.fix_for`, Dom looking at the self-test picture (a red circle) against `seed.scene`;
@@ -30,7 +31,7 @@ from datetime import timedelta
 from pathlib import Path
 from time import monotonic
 
-from dom import journal_archive, news, reflection, selftest
+from dom import interests, journal_archive, news, reflection, selftest
 from dom.bench.drivers import register_driver, seed_entry
 from dom.bench.stubs import StubJev, stub_search
 from dom.mind import CODE_ASK
@@ -136,6 +137,23 @@ async def _noticings(world) -> dict:
     return {"text": "\n".join(f"{card['title']}: {card['body']}" for card in cards)} if cards else {}
 
 
+async def _interest_card(world) -> dict:
+    """The week's interest card from one finished reading (`seed.reading = {topic, result}`)."""
+    app, seed = world.app, world.case.seed["reading"]
+    app.dispatch.jev = StubJev(world.case.jev)  # clears the reading
+    now = app.dispatch.now()
+    task = {"goal": seed["topic"], "why": "curious", "tools": ["browse"], "sites": ["example.org"], "minutes": 15,
+            "steps": 25}
+    [row] = await app.store.add_self_tasks([task], now - timedelta(hours=2), now, origin="own")
+    await app.store.update_self_task(row["id"], ("planned",), "done", result=seed["result"])
+    today = now.astimezone(world.clock().tzinfo).date()
+    line = interests.Line(seed["topic"], f"reading:{row['public_id']}", today, today)
+    app.home.write_file(interests.REL, interests.render(interests.Sheet(into=[line])))
+    await app.noticings._interest_card(today, now)
+    cards = await app.store.labelled_noticings(interests.CARD_LABEL)
+    return {"text": cards[0]["body"]} if cards else {}
+
+
 async def _plan(world) -> dict:
     world.app.dispatch.jev = StubJev(world.case.jev)  # checks the plan's topics
     await world.app.self_work.plan()
@@ -163,7 +181,9 @@ async def _reword(world) -> dict:
 
 @register_driver("night")
 async def night(world) -> dict:
-    return await seed_entry(world, {"noticings": _noticings, "plan": _plan, "news": _news, "reword": _reword})(world)
+    return await seed_entry(world, {
+        "noticings": _noticings, "interest_card": _interest_card, "plan": _plan, "news": _news, "reword": _reword,
+    })(world)
 
 
 @register_driver("soul_chat")

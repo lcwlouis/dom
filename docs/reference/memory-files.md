@@ -287,7 +287,9 @@ their three places; it goes out as the next noticing opener, ahead of newer noti
 is settled as never sent and leaves the pending list. **Let's do it** has him tell you about it from what he actually
 read, and **Not now** means that topic is never carded again, nor one holding all its words ("tide tables of Europe"
 after "tide tables"). A card whose topic he moved on from (or you removed), or that an earlier card already used, is
-never sent. The card is made in code from the note, with no model call.
+never sent. The card is made in code from the note. With `[dispatch] companion` on, a card about a finished reading
+instead [says what he found](../guides/doms-own-life.md#takes-jokes-and-discoveries), drafted by one model call, and a
+reading with nothing worth telling gets no card that week.
 
 Own-work planning reads Into lately and Moved on. Its plan check also asks Jev, in the same call as the sensitive-topic
 question, whether a topic is there only because you asked Dom to take it up in your DM; such a task is never planned.

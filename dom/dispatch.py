@@ -31,6 +31,7 @@ from dom import (
 )
 from dom.secrets import redact_secrets
 from dom import window as chat_window
+from dom import companion
 from dom.actions import SEEN, Actions, Bubble, SendFile, asked_media, asks_for_media, asks_for_sticker
 from dom.active_context.service import PacTurn, View
 from dom.attention import FACT_INSTRUCTION, Attention, Tier, filter_fact
@@ -4465,6 +4466,10 @@ class Dispatcher:
             if (check := await memory_recall.check_for_turn(app, chat_id, scope, layered)) is not None:
                 attempt.memory_check, block = check
                 note += f"\n{block}"
+            if scope == "owner_dm" and answers_unread and task is None and (take := await companion.earlier_take(
+                app, chat_id, newest.thread_id, unread, self.now(),
+            )):
+                note += f"\n{take}"
             if told := await self.mind.told_note(chat_id, scope, self.now(), self.presence.tz):
                 note += f"\n{told}"  # last, where the model's attention is: who asked and that he was told
         attachments, media_notes = [], {}
@@ -4553,6 +4558,7 @@ class Dispatcher:
             style = tone.TurnStyle(
                 room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
                 answered=answered, check_length=task is None and not (briefing and tone.asks(answered)),
+                shared=None if newest.is_bot else companion.callback(app, chat_id, scope, unread),
             )
         # Started right before the try whose finally cancels it, so no await in between can leak the Jev task.
         if in_owner_dm and keep_word:

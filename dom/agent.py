@@ -726,7 +726,7 @@ async def run_turn(
             return actions
         return actions.capped(tone.bubble_limit(style.answered, MAX_BUBBLES))
 
-    def style_faults(actions: Actions) -> list[str]:
+    async def style_faults(actions: Actions) -> list[str]:
         """Why the reply's style is put back, as notes for the model; empty when it isn't (or can't be: P2)."""
         if style is None or repair_state.put_back_used or actions.no_response or not actions.bubbles:
             return []
@@ -734,7 +734,8 @@ async def run_turn(
         notes = []
         if style.check_length and not tools_called and tone.too_long(texts, style.answered, style.room, style.factor):
             notes.append(tone.length_request(texts, style.answered, style.room))
-        if any(tone.repeated_bits(text, style.recent, topic=style.answered) for text in texts):
+        bits = [bit for text in texts for bit in tone.repeated_bits(text, style.recent, topic=style.answered)]
+        if bits and not (style.shared is not None and await style.shared(bits)):
             notes.append(tone.REPEAT_REQUEST)
         return notes
 
@@ -825,7 +826,7 @@ async def run_turn(
             unkept, labels, unknown = set(), [], None  # a label left goes out as its bare emoji (`succeed`)
         if not unkept and not labels and not unknown:
             actions = capped(actions)
-            notes = style_faults(actions) if restyle and not failed_over else []
+            notes = await style_faults(actions) if restyle and not failed_over else []
             if not notes:
                 return await succeed(actions)
             return await succeed(await restyled(actions, reply, notes))

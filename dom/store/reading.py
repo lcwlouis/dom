@@ -359,6 +359,30 @@ class ReadingMixin:
             f"AND NOT (media_json IS NOT NULL AND text LIKE '[%'){hide} ORDER BY id DESC LIMIT ?", (limit,),
         )))
 
+    async def dom_said(
+        self, chat_id: int | str, match: str, *, thread_id: int | None, shortest: int, limit: int,
+    ) -> list[tuple[int, str, str]]:
+        """Dom's own messages in one chat (and one side thread, or the main chat) that match an FTS query, best first,
+        as (row id, when, text): never a deleted one, one Dom was told to forget, a code-written notice, media or a
+        reply composed under an activity status (dom.companion)."""
+        return await self._run(lambda: [tuple(row) for row in self._conn.execute(
+            "SELECT m.id, m.created_at, m.text FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid "
+            "WHERE messages_fts MATCH ? AND m.chat_id = ? AND m.role = 'assistant' AND m.thread_id IS ? "
+            "AND m.is_deleted = 0 AND m.is_command = 0 AND m.excluded_from_memory = 0 AND m.pac_seen = 0 "
+            "AND m.media_json IS NULL AND m.origin IS NULL AND length(m.text) >= ? "
+            "ORDER BY messages_fts.rank LIMIT ?",
+            (match, str(chat_id), thread_id, shortest, limit),
+        )])
+
+    async def chat_said(self, chat_id: int | str, limit: int) -> list[StoredMessage]:
+        """One chat's newest `limit` messages from people and from Dom that may still be quoted back, oldest first
+        (dom.companion): the same ones left out as `dom_said`."""
+        return await self._run(lambda: [_row_to_message(row) for row in reversed(self._conn.execute(
+            f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND role IN ('user', 'assistant') "
+            "AND is_deleted = 0 AND is_command = 0 AND excluded_from_memory = 0 AND pac_seen = 0 AND text != '' "
+            "ORDER BY id DESC LIMIT ?", (str(chat_id), limit),
+        ).fetchall())])
+
     async def get_recent_chat_window(
         self, chat_id: int | str, limit: int = 35, *, through_id: int | None = None,
         thread_id: int | None = None, filter_thread: bool = False,

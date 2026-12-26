@@ -14,7 +14,8 @@ Rules enforced in code:
   which. A follow-up a restart cut off runs only if it had not started (`Noticings.recover`).
 - A follow-up turn only reads, plus the one write its card is for (`CARD_WRITES`). So a failure says whether
   anything may have changed, and never invites a repeat of something that may have gone through.
-- At most one small model call per night, attributed to "reflection" and strictly under the spend cap.
+- At most one small model call per night, attributed to "reflection" and strictly under the spend cap; and at most one
+  more a week, to draft what Dom found for his interest card (dom.companion).
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from dom import goals as goals_mod
 from dom import public_id
 from dom.review import CHANGED, ReviewChanged, noticing_revision
-from dom import fact_match, interests, notes, plugin_pitches, projects, reflection, selfwork, turn_effects
+from dom import companion, fact_match, interests, notes, plugin_pitches, projects, reflection, selfwork, turn_effects
 from dom.agent import unfence
 from dom.deletion import STALE_MESSAGE, prune_deletions, stage_deletion, stamp_matches
 from dom.desktop.receipts import shown_status
@@ -47,6 +48,7 @@ from dom.style import DASHES
 from dom.home import Home, PrivateAccessError
 from dom.jobs import Unfinished
 from dom.memory import known
+from dom.started import UNCHECKED
 from dom.memory import visibility as vis
 from dom.models import StoredMessage, VISIBILITY_OWNER_PRIVATE
 from dom.presence import read_habits
@@ -634,16 +636,22 @@ def r13_facts(facts: Iterable[tuple[str, str]], owner_id: int, approved_group_id
     return ("[memory]\n" + "\n".join(kept))[:6000] if kept else "", group_lines
 
 
-def card_markup(public_id: str, kind: str = "") -> InlineKeyboardMarkup:
+def is_discovery(row: dict) -> bool:
+    """An interest card that already says what Dom found (dom.companion), so it asks for nothing."""
+    return is_interest_card(row) and plugin_pitches.payload(row).get("discovery") is True
+
+
+def card_markup(public_id: str, kind: str = "", discovery: bool = False) -> InlineKeyboardMarkup:
     if kind == plugin_pitches.KIND:  # a plugin pitch: Build it starts the build; Not that declines it for good
         return InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="Build it", callback_data=f"notice:do:{public_id}"),
             InlineKeyboardButton(text="Not now", callback_data=f"notice:no:{public_id}"),
             InlineKeyboardButton(text="Not that", callback_data=f"notice:never:{public_id}"),
         ]])
+    yes, no = ("Tell me more", "Not this one") if discovery else ("Let's do it", "Not now")
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="Let's do it", callback_data=f"notice:do:{public_id}"),
-        InlineKeyboardButton(text="Not now", callback_data=f"notice:no:{public_id}"),
+        InlineKeyboardButton(text=yes, callback_data=f"notice:do:{public_id}"),
+        InlineKeyboardButton(text=no, callback_data=f"notice:no:{public_id}"),
     ]])
 
 
@@ -772,7 +780,8 @@ class Noticings:
     async def _due_card(self, since: str, now: datetime) -> dict | None:
         """The newest interest card still waiting to be sent, checked again now: one past its CARD_WAITS days, one
         whose topic an earlier card already used (sent, or decided on the dashboard, by `interests.covered`), or one
-        Dom moved on from (or the owner removed) since it was made, is settled unsent instead."""
+        Dom moved on from (or the owner removed) since it was made, is settled unsent instead. So is a discovery whose
+        reading is gone, whose topic was turned down since, or with the pilot switched off."""
         cards = await self.app.store.labelled_noticings(interests.CARD_LABEL)
         await self._settle_stale(cards, since, now)
         used = _used_topics(cards)
@@ -783,6 +792,8 @@ class Noticings:
                 outcome = "Already brought up"
             elif not await self._still_into(card["title"]):
                 outcome = "Moved on before it was sent"
+            elif is_discovery(card) and (why := await self._discovery_gone(card)):
+                outcome = why
             else:
                 return card
             await self.app.store.decide_noticing(card["id"], "shadow", outcome, now.isoformat())
@@ -800,12 +811,45 @@ class Noticings:
         sheet = await asyncio.to_thread(interests.read, self.app.home.scoped(allow_private=False))
         return interests.key(topic) in {interests.key(line.text) for line in sheet.into}
 
+    async def _discovery_gone(self, card: dict) -> str | None:
+        """Why a drafted discovery may no longer go, or None."""
+        app = self.app
+        if not companion.enabled(app):
+            return "Switched off before it was sent"
+        if await companion.reading_task(app, plugin_pitches.payload(card).get("source", "")) is None:
+            return "Its reading is gone"
+        if interests.mentioned(card["title"], await app.started.turned_down(app.owner_id)):
+            return "A topic you turned down"
+        return None
+
+    async def _discovery(self, line: interests.Line, day: date) -> tuple[str, str]:
+        """What the card for one interest says instead of offering to tell it, as `companion.discover` answers: ("thin",
+        "") also when it raises a topic the owner turned down; ("wait", "") when that can't be checked now."""
+        app = self.app
+        task = await companion.reading_task(app, line.source)
+        if task is None:
+            return "failed", ""
+        kind, text = await companion.discover(app, task)
+        if kind == "found":
+            turned_down = await app.started.turned_down(app.owner_id)
+            why = await app.started.against(app.owner_id, [text], turned_down, app.dispatch.jev)
+            if why == UNCHECKED:
+                return "wait", ""
+            if why is not None:
+                kind, text = "thin", ""
+        if kind == "thin":
+            await companion.thin(app, day.isoformat(), line.source)
+        return kind, text
+
     async def _interest_card(self, day: date, now: datetime) -> None:
         """At most one card a week about something Dom is into lately (#211 slice 3): his own initiative, made in code
         from his own Into lately, so no model call and nothing the owner seeded. A topic the owner said Not now to, or
         one an earlier card already brought up, is never carded again. No card is made within CARD_EVERY of the last
         one being made or sent, whatever became of it; it is made after the night's noticings and outside their cap,
-        so it never costs one of them, and `opener_due` sends it first."""
+        so it never costs one of them, and `opener_due` sends it first.
+
+        With the social pilot on (dom.companion), a card about a reading says what he found (one model call that week),
+        and a week with nothing in it worth a message has no card at all."""
         app = self.app
         home = app.home.scoped(allow_private=False)
         cards = await app.store.labelled_noticings(interests.CARD_LABEL)
@@ -818,12 +862,31 @@ class Noticings:
                 sent and now - datetime.fromisoformat(sent) < interests.CARD_EVERY
             ):
                 return
-        line = interests.card_topic(await asyncio.to_thread(interests.read, home), day, _used_topics(cards))
+        sheet = await asyncio.to_thread(interests.read, home)
+        used = _used_topics(cards)
+        pilot = companion.enabled(app)
+        if pilot:
+            last, thin = await companion.thin(app)
+            if last and day - date.fromisoformat(last) < interests.CARD_EVERY:
+                return
+            turned_down = await app.started.turned_down(app.owner_id)
+            used += [
+                topic.text for topic in sheet.into
+                if topic.source in thin or interests.mentioned(topic.text, turned_down)
+            ]
+        line = interests.card_topic(sheet, day, used)
         if line is None:
             return
+        body, payload = interests.card_body(line), {"source": line.source}
+        if pilot and line.source.startswith("reading:"):
+            kind, found = await self._discovery(line, day)
+            if kind in ("thin", "wait"):
+                return
+            if kind == "found":
+                body, payload["discovery"] = found, True
         await app.store.create_noticings(day.isoformat(), [{
-            "kind": "idea", "title": line.text, "body": interests.card_body(line), "action_kind": "chat",
-            "action_payload_json": json.dumps({"source": line.source}), "source_kind": "memory",
+            "kind": "idea", "title": line.text, "body": body, "action_kind": "chat",
+            "action_payload_json": json.dumps(payload), "source_kind": "memory",
             "source_chat_id": None, "source_msg_id": None, "source_label": interests.CARD_LABEL,
         }], now.isoformat(), daily_cap=None)
 

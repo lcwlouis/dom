@@ -17,7 +17,7 @@ from dom.cross_chat import chat_name
 from dom.goals import checkin_opener_note
 from dom.jev import JevUnavailable, confident
 from dom.models import Scope, StoredMessage
-from dom.noticings import card_markup, format_card
+from dom.noticings import card_markup, format_card, is_discovery
 from dom.owner_time import aware
 from dom.presence import Habits, read_habits
 from dom.secrets import redact_secrets
@@ -277,7 +277,9 @@ class Openers:
                 card_text = format_card(live_noticing)
                 delivered = await executor.send_text(
                     app.bot, chat_id, card_text,
-                    reply_markup=card_markup(live_noticing["public_id"], live_noticing["kind"]),
+                    reply_markup=card_markup(
+                        live_noticing["public_id"], live_noticing["kind"], is_discovery(live_noticing),
+                    ),
                     sleep=app.sleep, literal=True,
                 )
                 if delivered is not None:

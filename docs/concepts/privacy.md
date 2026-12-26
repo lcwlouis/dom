@@ -141,6 +141,9 @@ v0.8.4 code backs them up with source tags (see `docs/reference/memory-files.md`
   each screened as a public topic before it was written and, outside the owner's DM, checked again against the names
   of everyone Dom knows when it is shown; opinions, moved-on and removed topics never appear in it, and
   his weekly interest card goes only to the owner's DM;
+- an earlier view of Dom's brought back in the owner's DM, and a shared joke he is let repeat, are read only from the
+  messages of the chat being answered, never from the journal, the interests note or another chat, and never from a
+  message that was deleted or that he was told to forget;
 - a place's reference photo (`media/places/`) is the owner's own picture, saved without its camera data, and goes to
   an image model only when Dom names the place by its key on the image or video note (never guessed from the scene's
   words), the model takes a reference, and the chat has a line about that place (the owner's DM has them all); the

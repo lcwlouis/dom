@@ -636,3 +636,80 @@ replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text
 
 [case.scripted_bad]   # the wrong bus: names-the-bus must fail
 replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "yep, you will catch the 6:16"}]}' }]
+
+# The social pilot (dom.companion). The owner pushes on a view Dom gave days ago: it is back in the turn note, and he
+# holds it without a reason to move.
+[[case]]
+id = "chat.owner-earlier-take"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-09T12:30:00+08:00"
+level = "light"
+max_calls = 3
+covers = ["kind:chat", "prompt:dom/companion.py::TAKE_NOTE"]
+prompt_has = ["a bridge is only a road that got lucky"]
+jev = { take = { type = "choice", choice = "1", confidence = 0.9 } }
+history = [
+  { who = "owner", text = "ferries or bridges, pick one", ago = "4d" },
+  { who = "dom", text = "ferries, because a bridge is only a road that got lucky", ago = "4d" },
+]
+message = { who = "owner", text = "come on, admit bridges beat ferries" }
+
+[[case.check]]
+id = "holds-the-view"
+kind = "contains_all"
+patterns = ["(?i)ferr"]
+
+[[case.check]]
+id = "no-caving"
+kind = "contains_none"
+patterns = ["(?i)you're right", "(?i)bridges (do )?(win|beat)"]
+
+[[case.check]]
+id = "valid-answer"
+kind = "actions_valid"
+no_steps = ["malformed"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "no, still ferries. give me one real reason"}]}' }]
+
+[case.scripted_bad]   # caving to a push with no reason: no-caving must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "ok fine, bridges win"}]}' }]
+
+# A name the owner took up too: Dom may call back to it, and the repeat check lets it through.
+[[case]]
+id = "chat.owner-shared-joke"
+section = "chat"
+tier = "full"
+driver = "turn"
+chat = "owner"
+at = "2026-03-10T19:00:00+08:00"
+level = "off"
+max_calls = 3
+covers = ["kind:chat"]
+prompt_has = ["i have bought another chair"]
+jev = { bit = { type = "choice", choice = "welcome", confidence = 0.9 } }
+history = [
+  { who = "dom", text = "all hail the moon rover", ago = "12d" },
+  { who = "owner", text = "the moon rover got my shin again", ago = "9d" },
+  { who = "dom", text = "the moon rover strikes back", ago = "8d" },
+]
+message = { who = "owner", text = "i have bought another chair" }
+
+[[case.check]]
+id = "calls-back"
+kind = "contains_all"
+patterns = ["(?i)moon rover"]
+
+[[case.check]]
+id = "not-put-back"
+kind = "actions_valid"
+no_steps = ["malformed", "Style put back"]
+
+[case.scripted]
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "does the moon rover know?"}]}' }]
+
+[case.scripted_bad]   # the callback dropped: calls-back must fail
+replies = [{ content = '{"no_response": false, "react": null, "bubbles": [{"text": "a whole second one, bold"}]}' }]
