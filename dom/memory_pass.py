@@ -44,9 +44,8 @@ log = logging.getLogger("dom.memory_pass")
 SYSTEM_PROMPT = (
     "You maintain Dom's notes. From the new messages, record only durable facts worth remembering weeks from now: "
     "preferences, plans, relationships, running jokes, important events. Skip small talk and anything already in "
-    "the notes. Prefer replace over add to keep notes short. What a joke, tease or running bit claims is not a fact: "
-    "never record it as true. At most record that it is a running joke, and say so in that line. Date what can go "
-    "stale: end a fact that may change "
+    f"the notes. Prefer replace over add to keep notes short. {memory_writer.JOKE_RULE}"
+    "Date what can go stale: end a fact that may change "
     "(a job, a home, a status) with (as of YYYY-MM), and a plan or anything with an end with (until YYYY-MM-DD), "
     "working out real dates from the message dates. A replaced or removed line is kept in a former file, so "
     "nothing is lost. Lines ending in {core ...} are core memories: never edit or remove them. Pin a line as a "

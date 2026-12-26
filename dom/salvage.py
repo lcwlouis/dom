@@ -60,9 +60,12 @@ def plain_text_array(raw: str) -> list[str] | None:
     if len(raw) > MAX_TEXT:
         return None
     try:
-        values = json.loads(raw)
+        return _plain_lines(json.loads(raw))
     except (ValueError, RecursionError):
         return None
+
+
+def _plain_lines(values: object) -> list[str] | None:
     if not isinstance(values, list) or not 1 <= len(values) <= MAX_BUBBLES or any(
         not isinstance(line, str) or not line.strip() or line.strip() == "message text"
         or not _plausible(line.strip(), set()) or fake_media(line) or NOTE_LINE.search(line) for line in values
@@ -72,7 +75,7 @@ def plain_text_array(raw: str) -> list[str] | None:
 
 
 def closed_text_reply(reply: dict) -> Actions | None:
-    """Accept a complete array of text with a missing outer brace or a redundant null reply target.
+    """Recover a text-only retry with a missing brace, a null reply target or one unescaped quote pair.
 
     Parse the array itself so a repeated key, real routing field or unfinished string cannot become an answer.
     The caller requires a normally finished, tools-off retry in the owner's DM.
@@ -84,7 +87,19 @@ def closed_text_reply(reply: dict) -> Actions | None:
     match = re.fullmatch(
         r'\s*\{\s*"bubbles"\s*:\s*(\[.*\])\s*(?:,\s*"reply_to"\s*:\s*null\s*}\s*)?', raw, flags=re.S,
     )
-    if not match or not (values := plain_text_array(match[1])):
+    if match:
+        values = plain_text_array(match[1])
+    else:
+        # A quoted title inside one otherwise complete line. Whitespace on both sides of the pair
+        # keeps a JSON delimiter, second bubble or field from being reinterpreted as part of the text.
+        quoted = re.fullmatch(
+            r'\s*\{\s*"bubbles"\s*:\s*\[\s*"([^"\\{}\[\]\r\n]*[ \t])"([^"\\{}\[\]\r\n]+)"'
+            r'([ \t][^"\\{}\[\]\r\n]*)"\s*\]\s*}\s*', raw,
+        )
+        if not quoted or not any(c.isalnum() for c in quoted[2]):
+            return None
+        values = _plain_lines(['"'.join(quoted.groups())])
+    if not values:
         return None
     try:
         return Actions(bubbles=[Bubble(text=line) for line in values]).without_dashes()

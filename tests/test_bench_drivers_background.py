@@ -53,6 +53,11 @@ async def test_the_reminder_is_styled_by_in_character_and_never_sent_by_the_driv
     assert not outcome.sent
 
 
+@pytest.mark.parametrize("prompt", [memory_pass.SYSTEM_PROMPT, writer.SYSTEM_PROMPT], ids=["notes", "layered"])
+def test_memory_labels_a_joke_before_its_punchline(prompt):
+    assert 'start the sentence with "Running joke"' in prompt
+
+
 async def test_the_layered_memory_pass_files_both_requests_and_none_of_dom_s_words(tmp_path, bench_template):
     calls, outcome, checks = await run(tmp_path, bench_template, MEMORY)
     assert len(calls) == 1

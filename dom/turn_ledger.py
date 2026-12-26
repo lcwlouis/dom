@@ -314,6 +314,13 @@ class TurnLedger:
             return [REFUSED_LINE]
         return list(dict.fromkeys(lines))
 
+    def owner_receipts(self) -> list[str]:
+        """Local changes and cross-chat drafts to report if the final model reply is lost."""
+        lines = confirmed_lines(_confirmed(self), self, "")
+        if self.filed_messages():
+            lines.extend(self.message_lines())
+        return lines
+
     def held_task(self) -> bool:
         """A desktop task waits on its card because the turn read outside content: nothing started."""
         return any(item.facts.get("held_task") for item in self.entries)

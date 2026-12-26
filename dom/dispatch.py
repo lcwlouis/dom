@@ -4212,6 +4212,10 @@ class Dispatcher:
                 if newest.id in self._draft_saves and (saved := await self._saves_of([newest])):
                     attempt.saved_drafts.extend(saved)
                     return Actions(bubbles=[Bubble(text=f"{saved[0].line()}\n{turn_effects.ASK_AGAIN}")])
+                if (chat_id == app.owner_id == newest.sender_user_id and newest.msg_id == attempt.msg_id
+                        and (lines := attempt.repair_state.ledger.owner_receipts())):
+                    turn_log.step("Saved action receipt")
+                    return Actions(bubbles=[Bubble(text="\n".join(lines))])
             if refused_by:
                 self._key_refusals_told.add(refused_by)
                 return Actions(bubbles=[Bubble(text=KEY_REFUSED_LINE.format(host=refused_by))])

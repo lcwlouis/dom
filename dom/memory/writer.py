@@ -58,12 +58,14 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+JOKE_RULE = (
+    'What a joke, tease or running bit claims is not a fact. Never record it as true. If you keep a shared joke, '
+    'start the sentence with "Running joke" so its meaning is clear even when the note is read alone. '
+)
 SYSTEM_PROMPT = (
     "You maintain Dom's memory: facts on pages, one page per person, group, place, project or goal, and one for the "
     "owner. From the new messages, record only durable facts worth remembering weeks from now: preferences, plans, "
-    "relationships, running jokes, important events. Skip small talk and anything the known facts already hold. "
-    "What a joke, tease or running bit claims is not a fact: never record it as true. At most record that it is a "
-    "running joke, and say so in that sentence. "
+    f"relationships, running jokes, important events. Skip small talk and anything the known facts already hold. {JOKE_RULE}"
     "Each fact is one short sentence about one page. Say who it is about with `about`. Mark how you know it with "
     "`voice`: \"said\" when a person wrote it (give the id of their message in `msg`), \"inferred\" for a pattern you "
     "noticed that nobody said. When a known fact changes, use update with its id and the new wording; when it is no "

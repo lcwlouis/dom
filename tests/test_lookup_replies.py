@@ -78,6 +78,39 @@ async def play(env, text=ANSWER, *, reason="stop", scope="owner_dm", answer_to_o
     return [bubble.text for bubble in actions.bubbles], len(script.requests)
 
 
+async def test_a_quoted_title_in_a_finished_retry_keeps_the_models_words(tmp_path, bench_template):
+    case = case_by_id("tools.remind-weekday")
+    line = 'Done, "water the cactus" set for Friday 6 Mar, 10am'
+    broken = Reply(content='{"bubbles":["' + line + '"]}', stream=True)
+    replies = [case.scripted.replies[0], Reply(content="bad format"), broken]
+    calls, out = await run_case(case, 0, scripted_settings(tmp_path, bench_template, replies=replies))
+    assert [row["due_local"] for row in out.store["reminders"]] == ["2026-03-06T10:00"]
+    assert len(calls) == 3 and [t["name"] for t in out.tools] == ["remind"]
+    assert [b["text"] for b in out.delivered["bubbles"]] == [line]
+    assert out.provenance["bubbles_from"] == 2 and "closed text reply" in out.steps
+
+
+@pytest.mark.parametrize("case_id, expected", [
+    ("tools.remind-weekday", ("water the cactus", "10:00")),
+    ("tools.remind-two", ("vet", "09:00", "dry cleaning", "14:00")),
+    ("tools.message-chat", ("waiting on your ok",)),
+])
+async def test_a_lost_final_reply_never_asks_to_repeat_a_saved_action(tmp_path, bench_template, case_id, expected):
+    case = case_by_id(case_id)
+    replies = [*case.scripted.replies[:-1], Reply(content="{"), Reply(content="{")]
+    calls, out = await run_case(case, 0, scripted_settings(tmp_path, bench_template, replies=replies))
+    if case_id == "tools.message-chat":
+        assert len(out.store["proposals"]) == 1 and [t["name"] for t in out.tools] == ["message_chat"]
+    else:
+        count = 2 if case_id == "tools.remind-two" else 1
+        assert len(out.store["reminders"]) == count and [t["name"] for t in out.tools] == ["remind"] * count
+    text = " ".join(b["text"] for b in out.delivered["bubbles"]).lower()
+    assert "send that again" not in text and all(word in text for word in expected), text
+    assert "no answer" in out.steps and out.provenance["label"] == "stand-in"
+    checks = score_sample(Sample(case, "0-0", calls, out))["checks"]
+    assert any(c["id"] == "global.model-answered" and not c["pass"] for c in checks)
+
+
 @pytest.mark.parametrize("tail", ["", ', "reply_to": null}'])
 async def test_complete_owner_text_retry_has_no_reply_target(tmp_path, bench_template, tail):
     case = case_by_id("tools.task-mode")
@@ -98,7 +131,8 @@ async def test_complete_owner_text_retry_has_no_reply_target(tmp_path, bench_tem
 @pytest.mark.parametrize("case", ["stop", "length", "filtered", "no-reason", "tainted", "opener", "group",
                                   "tool", "blank", "quoted", "object", "action", "private", "cut", "example",
                                   "duplicate", "media", "nested", "unnamed", "too_many",
-                                  "target", "repeat_target", "private_and_null", "cut_null"])
+                                  "target", "repeat_target", "private_and_null", "cut_null", "quoted_private",
+                                  "quoted_cut", "quoted_key", "quoted_media", "quoted_many"])
 async def test_only_an_unambiguous_stopped_private_text_retry_is_recovered(make_app, case):
     from dom.agent import NoFinalAnswer
     from test_artifact_journey import request_turn
@@ -118,6 +152,11 @@ async def test_only_an_unambiguous_stopped_private_text_retry_is_recovered(make_
         "repeat_target": '{"bubbles":["Hi"],"reply_to":2,"reply_to":null}',
         "private_and_null": '{"bubbles":["Hi"],"private":true,"reply_to":null}',
         "cut_null": '{"bubbles":["Hi"],"reply_to":null',
+        "quoted_private": '{"bubbles":["set "tea" for 3"],"private":true}',
+        "quoted_cut": '{"bubbles":["set "tea" for 3"]',
+        "quoted_key": '{"bubbles":["set "reply_to" for 3"]}',
+        "quoted_media": '{"bubbles":["[photo] set "tea" for 3"]}',
+        "quoted_many": '{"bubbles":["set "tea" for 3","also "tea" at 4"]}',
         "media": '{"bubbles":["[voice] Hello"]',
         "nested": '{"bubbles":["<think>private</think>Hello"]',
         "too_many": '{"bubbles":["a","b","c","d","e","f","g","h","i","j","k","l"]',

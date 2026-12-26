@@ -137,6 +137,8 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
     if ("Timing receipt" in steps and len(sent.bubbles) == 1 and sent == Actions(bubbles=[Bubble(text=text)])
             and (text.endswith(TIMING_LIMIT) or text == NO_TIMINGS)):
         return result("stand-in", "timing receipt")
+    if NO_ANSWER in steps and "Saved action receipt" in steps:
+        return result("stand-in", "saved action receipt")
     if len(sent.bubbles) == 1 and sent.bubbles[0].text in STAND_INS:
         return result("stand-in")
     if named.candidate is None:
