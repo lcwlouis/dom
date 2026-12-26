@@ -53,8 +53,11 @@ Three small things in conversations Dom is already part of. None adds a message,
   usual card.
 
 The first two need a decisions model ([Jev](models-and-providers.md)), which decides whether the moment is right. They
-send it the messages concerned: the new ones and the earlier ones of that chat. Messages you deleted, or asked him to
-forget, are never read back.
+send it the messages concerned: the new ones and the earlier ones of that chat and topic, with secrets masked.
+Messages you deleted or asked him to forget are never read back. An older reply of his may repeat something forgotten,
+so once you forget anything, or ask him to, or start a chat fresh, nothing said before then is brought back. Words like
+"delete" or "remove" can count as asking. A voice note or other media among the messages he is answering keeps the
+repeat check as it was.
 
 ## His places
 

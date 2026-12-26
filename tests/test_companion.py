@@ -4,12 +4,17 @@ the interest card. Every wanted case sits beside the one that must not happen.""
 import json
 from datetime import timedelta
 
-from dom import interests
+import pytest
+
+from dom import companion, interests
 from dom.config import DispatchConfig
 from dom.memory.engine import hide_messages
+from dom.memory_pass import MemoryPass
 from dom.models import StoredMessage
 from dom.noticings import is_discovery
+from dom.store.store import UnreadText
 from dom.style import REPEAT_REQUEST
+from dom.window import start_fresh
 from test_interests import note
 from test_openers import always_try
 from test_reflection import finished_reading
@@ -26,12 +31,16 @@ ROVER = "the moon rover"
 class Jev:
     """Answers the pilot's two questions as told and nothing else, so triage and the rest fail open."""
 
-    def __init__(self, take=None, bit=None):
+    def __init__(self, take=None, bit=None, during=None):
         self.answers = {"take": take, "bit": bit}
         self.asked: list[tuple[str, str]] = []
+        self.during = during  # what happens while the pilot's call is out
 
     async def decide(self, state, questions):
-        self.asked += [(name, state) for name in questions if name in self.answers]
+        ours = [(name, state) for name in questions if name in self.answers]
+        self.asked += ours
+        if ours and self.during:
+            await self.during()
         return {name: pick(self.answers.get(name)) for name in questions}
 
 
@@ -67,7 +76,7 @@ async def take_app(make_app, jev, *, text=TAKE, ago=timedelta(days=3)):
     app = make_app()
     await online(app, OWNER)
     app.dispatch.jev = jev
-    await said(app, text, 10, ago=ago)
+    await said(app, text, 5, ago=ago)
     return app
 
 
@@ -113,7 +122,7 @@ async def test_a_deleted_or_forgotten_message_is_never_brought_back(make_app):
     jev = Jev(take="1")
     app = await take_app(make_app, jev)
     await said(app, "Night ferries beat every bridge, since you can sleep on one.", 11, ago=timedelta(days=4))
-    await app.store.record_message_delete(str(OWNER), [10])
+    await app.store.record_message_delete(str(OWNER), [5])
     [(row,)] = await sql(app, "SELECT id FROM messages WHERE msg_id = 11")
     await app.store._run(lambda: hide_messages(app.store._conn, [row]))
     await deliver(app, tg(OWNER, OWNER, ASKING, 100))
@@ -273,6 +282,162 @@ async def test_in_a_group_only_whoever_shares_it_brings_it_back(make_app):
     assert not await put_back(app, GROUP, FRIEND, msg_id=101)
 
 
+# --- What may be recalled ---------------------------------------------------------------------------------------------
+
+TOKEN = "ghp_" + "a1B2c3D4" * 5  # made up, in the shape of a GitHub token
+
+
+async def forget_event(app, ago):
+    """A Forget of some fact in layered memory, `ago` before now."""
+    at = (app.dispatch.now() - ago).isoformat()
+    await sql(app, "INSERT INTO memory_change_units (actor, label, created_at) VALUES ('owner', 'Forgot', ?)", at)
+    await sql(app, "INSERT INTO memory_events (unit_id, seq, op, summary, created_at) "
+                   "SELECT MAX(id), 1, 'forget', 'Forgotten', ? FROM memory_change_units", at)
+
+
+async def forget_pass(app, ago, text):
+    """The memory pass reading the owner's `text`."""
+    now = app.dispatch.now
+    at, now.at = now.at, now.at - ago
+    await said(app, text, 90, ago=timedelta(), who="owner")
+    app.script.contents.append(json.dumps({"ops": []}))
+    await MemoryPass(app).run(OWNER)
+    now.at = at
+
+
+async def hidden_message(app, ago):
+    """A message told to be left out of memory: the words of a Forget that had no fact to remove."""
+    row = await said(app, "my locker is the blue one", 91, ago=ago, who="owner")
+    await app.store._run(lambda: hide_messages(app.store._conn, [row]))
+
+
+async def fresh_start(app, ago):
+    row = await said(app, "starting over", 92, ago=ago, who="owner")
+    await start_fresh(app.store, OWNER, row, (app.dispatch.now() - ago).isoformat())
+
+
+FORGETS = [forget_event, hidden_message, fresh_start, lambda app, ago: forget_pass(app, ago, "forget what i said")]
+
+
+@pytest.mark.parametrize("forget", FORGETS)
+async def test_nothing_said_before_a_forget_comes_back(make_app, forget):
+    jev = Jev(take="1", bit="welcome")
+    app = await take_app(make_app, jev)
+    await joke(app)
+    await forget(app, timedelta(days=1))
+    await deliver(app, tg(OWNER, OWNER, ASKING, 100))
+    assert "your_earlier_take" not in note_of(app)
+    assert await put_back(app, msg_id=101) and not jev.asked
+    await said(app, TAKE, 102, ago=timedelta(hours=13))  # said since: it may come back
+    await deliver(app, tg(OWNER, OWNER, "ferries or bridges then?", 103))
+    assert "your_earlier_take" in note_of(app)
+
+
+async def test_a_pass_with_nothing_to_forget_leaves_recall_alone(make_app):
+    app = await take_app(make_app, Jev(take="1"))
+    await forget_pass(app, timedelta(days=1), "i booked the night train")
+    await deliver(app, tg(OWNER, OWNER, ASKING, 100))
+    assert "your_earlier_take" in note_of(app)
+
+
+async def test_secrets_are_masked_before_jev_sees_anything(make_app):
+    jev = Jev(take="1", bit="welcome")
+    long = TAKE + " " + "and so on " * 31  # the token lies across where the text is cut
+    app = await take_app(make_app, jev, text=f"{long}{TOKEN}")
+    await joke(app, theirs=f"the moon rover got my shin again, {'ow ' * 52}{TOKEN}")
+    await deliver(app, tg(OWNER, OWNER, ASKING, 100))
+    taken = note_of(app).split("<your_earlier_take>")[1].split("</your_earlier_take>")[0]
+    assert "road that got lucky" in taken and "ghp_" not in taken
+    assert not await put_back(app, msg_id=101)
+    assert [name for name, _ in jev.asked] == ["take", "bit"]
+    assert all("ghp_" not in state for _, state in jev.asked)
+    assert "road that got lucky" in jev.asked[0][1] and "got my shin" in jev.asked[1][1]
+
+
+def withheld_by(app, what):
+    async def edit():
+        await sql(app, "UPDATE messages SET text = text || ' (no longer)' WHERE msg_id IN (5, 10, 11)")
+
+    async def delete():
+        await app.store.record_message_delete(str(OWNER), [5, 10, 11])
+
+    async def off():
+        pilot(app, on=False)
+
+    async def forget():
+        await companion.forgot(app)
+
+    async def nothing():
+        pass
+
+    return {"edit": edit, "delete": delete, "off": off, "forget": forget, "nothing": nothing}[what]
+
+
+@pytest.mark.parametrize("what", ["nothing", "edit", "delete", "off", "forget"])
+async def test_a_take_changed_or_withdrawn_while_jev_answers_is_not_used(make_app, what):
+    jev = Jev(take="1")
+    app = await take_app(make_app, jev)
+    jev.during = withheld_by(app, what)
+    await deliver(app, tg(OWNER, OWNER, ASKING, 100))
+    assert jev.asked and ("your_earlier_take" in note_of(app)) == (what == "nothing")
+
+
+@pytest.mark.parametrize("what", ["nothing", "edit", "delete", "off", "forget", "stop"])
+async def test_a_joke_changed_or_withdrawn_while_jev_answers_is_put_back(make_app, what):
+    jev = Jev(bit="welcome")
+    app = await chat_app(make_app, jev)
+    await joke(app)
+    if what == "stop":
+        jev.during = lambda: said(app, "enough now", 200, ago=timedelta(), who="owner")
+    else:
+        jev.during = withheld_by(app, what)
+    assert await put_back(app) == (what != "nothing")
+    assert jev.asked
+
+
+async def test_a_voice_note_among_what_is_answered_keeps_the_check(make_app):
+    app = await chat_app(make_app, Jev(bit="welcome"))
+    typed = UnreadText("another chair", True, 100, OWNER)
+    heard = UnreadText("[voice]", True, 101, OWNER, "voice")
+    assert companion.callback(app, OWNER, "owner_dm", None, [typed]) is not None
+    assert companion.callback(app, OWNER, "owner_dm", None, [typed, heard]) is None
+
+
+def in_topic(msg_id, text, thread_id=None):
+    topic = {} if thread_id is None else {"message_thread_id": thread_id, "is_topic_message": True}
+    return tg(OWNER, OWNER, text, msg_id, **topic)
+
+
+@pytest.mark.parametrize("asked_in", [None, 7])
+async def test_a_take_and_a_joke_stay_in_the_topic_they_were_said_in(make_app, asked_in):
+    jev = Jev(take="1", bit="welcome")
+    app = await chat_app(make_app, jev)
+    await said(app, TAKE, 20, ago=timedelta(days=3), thread_id=7)
+    for msg_id, days, text, who in ((10, 12, "all hail the moon rover", "dom"), (11, 9, "the moon rover got my shin", "owner"),
+                                    (12, 8, "the moon rover strikes back", "dom")):
+        await said(app, text, msg_id, ago=timedelta(days=days), who=who, thread_id=7)
+    await deliver(app, in_topic(100, ASKING, asked_in))
+    assert ("your_earlier_take" in note_of(app)) == (asked_in == 7)
+    app.script.contents += [CALLBACK, PLAIN]
+    before = len(app.script.requests)
+    await deliver(app, in_topic(101, "i have bought another chair", asked_in))
+    assert ([name for name, _ in jev.asked].count("bit") == 1) == (asked_in == 7)
+    assert len(app.script.requests) - before == (1 if asked_in == 7 else 2)
+
+
+async def test_only_their_reactions_and_direct_replies_reach_jev(make_app):
+    jev = Jev(bit="welcome")
+    app = await chat_app(make_app, jev, GROUP)
+    await joke(app, chat=GROUP, who="friend")
+    await said(app, "lunch anyone", 20, ago=timedelta(days=7), chat=GROUP, who="owner")
+    await said(app, "please give the rover a rest", 21, ago=timedelta(days=7), chat=GROUP, who="owner", reply_to=12)
+    await said(app, "ha, never", 22, ago=timedelta(days=7), chat=GROUP, who="friend")
+    await put_back(app, GROUP, FRIEND)
+    [(_, state)] = jev.asked
+    assert "ha, never" in state and "lunch anyone" not in state
+    assert 'from="someone_else" at=' in state and "give the rover a rest" in state
+
+
 # --- A discovery ------------------------------------------------------------------------------------------------------
 
 FOUND = "Ports hand out berths by the tide, days ahead. The moon is running the loading bay."
@@ -370,6 +535,24 @@ async def test_a_drafted_discovery_is_settled_unsent_when_its_reading_goes_or_th
     [card] = await cards(app)
     assert card["status"] == "shadow" and card["outcome"] == "Its reading is gone"
     assert not any(send[3].get("reply_markup") for send in app.bot.of("send", OWNER))
+
+
+@pytest.mark.parametrize("what", ["nothing", "off", "gone", "secret"])
+async def test_a_discovery_is_checked_again_once_drafted(make_app, what):
+    app, task = await reading_app(make_app)
+    complete = app.client.complete
+
+    async def draft(request, tools, **kw):
+        reply = await complete(request, tools, **kw)
+        if what == "off" and "what_you_read" in json.dumps(request):
+            pilot(app, on=False)
+        if what == "gone" and "what_you_read" in json.dumps(request):
+            await sql(app, "DELETE FROM self_tasks WHERE id = ?", task["id"])
+        return reply
+
+    app.client.complete = draft
+    await reflect(app, drafted(f"{FOUND} The key was {TOKEN}." if what == "secret" else FOUND))
+    assert [is_discovery(card) for card in await cards(app)] == [what == "nothing"]
 
 
 async def test_switching_off_stops_a_discovery_already_drafted(make_app):

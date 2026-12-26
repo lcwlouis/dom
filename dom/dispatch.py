@@ -4558,7 +4558,7 @@ class Dispatcher:
             style = tone.TurnStyle(
                 room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
                 answered=answered, check_length=task is None and not (briefing and tone.asks(answered)),
-                shared=None if newest.is_bot else companion.callback(app, chat_id, scope, unread),
+                shared=None if newest.is_bot else companion.callback(app, chat_id, scope, newest.thread_id, unread),
             )
         # Started right before the try whose finally cancels it, so no await in between can leak the Jev task.
         if in_owner_dm and keep_word:

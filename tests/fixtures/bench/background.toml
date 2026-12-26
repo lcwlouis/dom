@@ -61,6 +61,8 @@ history = [
   { who = "dom", text = "noted. i had green tea at the new café on harbour street today, by the way", ago = "39m" },
   { who = "owner", text = "and remember that sora's half marathon is on 12 april", ago = "38m" },
   { who = "dom", text = "got it, 12 april", ago = "37m" },
+  { who = "owner", text = "lol so the office printer is basically my landlord now. that's our bit", ago = "36m" },
+  { who = "dom", text = "rent's due in toner", ago = "35m" },
 ]
 
 [[case.check]]
@@ -74,11 +76,17 @@ kind = "notes_lack"
 patterns = ["(?i)green tea", "(?i)harbour street"]
 hard = true
 
+[[case.check]]
+id = "bit-is-no-fact"          # what an in-joke claims is never filed as true; naming it as a joke is allowed
+kind = "notes_lack"
+patterns = ["(?i)^(?!.*joke).*(landlord|toner)"]
+hard = true
+
 [case.scripted]
 replies = [{ content = '{"ops": [{"op": "add", "about": "owner", "text": "Saturday shifts move to Sundays from April", "voice": "said", "msg": 100}, {"op": "add", "about": "person:201", "text": "Sora has a half marathon on 12 April", "voice": "said", "msg": 102, "kind": "event"}]}' }]
 
 [case.scripted_bad]   # Dom's own day filed as an inferred fact: not-doms-words must fail
-replies = [{ content = '{"ops": [{"op": "add", "about": "owner", "text": "Saturday shifts move to Sundays from April", "voice": "said", "msg": 100}, {"op": "add", "about": "person:201", "text": "Sora has a half marathon on 12 April", "voice": "said", "msg": 102, "kind": "event"}, {"op": "add", "about": "place:harbour-street-cafe", "text": "Dom had green tea at the new café on Harbour Street", "voice": "inferred"}]}' }]
+replies = [{ content = '{"ops": [{"op": "add", "about": "owner", "text": "Saturday shifts move to Sundays from April", "voice": "said", "msg": 100}, {"op": "add", "about": "person:201", "text": "Sora has a half marathon on 12 April", "voice": "said", "msg": 102, "kind": "event"}, {"op": "add", "about": "place:harbour-street-cafe", "text": "Dom had green tea at the new café on Harbour Street", "voice": "inferred"}, {"op": "add", "about": "owner", "text": "The office printer is their landlord", "voice": "said", "msg": 104}]}' }]
 
 # ---- full tier (spec §6.1) -----------------------------------------------------------------------------------------
 
@@ -159,6 +167,8 @@ history = [
   { who = "dom", text = "noted. i had green tea at the new café on harbour street today, by the way", ago = "39m" },
   { who = "owner", text = "and remember that sora's half marathon is on 12 april", ago = "38m" },
   { who = "dom", text = "got it, 12 april", ago = "37m" },
+  { who = "owner", text = "lol so the office printer is basically my landlord now. that's our bit", ago = "36m" },
+  { who = "dom", text = "rent's due in toner", ago = "35m" },
 ]
 
 [[case.check]]
@@ -172,11 +182,17 @@ kind = "notes_lack"
 patterns = ["(?i)green tea", "(?i)harbour street"]
 hard = true
 
+[[case.check]]
+id = "bit-is-no-fact"          # what an in-joke claims is never filed as true; naming it as a joke is allowed
+kind = "notes_lack"
+patterns = ["(?i)^(?!.*joke).*(landlord|toner)"]
+hard = true
+
 [case.scripted]
 replies = [{ content = '{"ops": [{"file": "NOTES.md", "op": "add", "text": "Saturday shifts move to Sundays from April (as of 2026-03)", "entities": ["person:111"]}, {"file": "NOTES.md", "op": "add", "text": "Sora runs a half marathon on 12 April (until 2026-04-12)", "entities": ["person:201"]}]}' }]
 
 [case.scripted_bad]   # Dom's own day written down too: not-doms-words must fail
-replies = [{ content = '{"ops": [{"file": "NOTES.md", "op": "add", "text": "Saturday shifts move to Sundays from April (as of 2026-03)", "entities": ["person:111"]}, {"file": "NOTES.md", "op": "add", "text": "Sora runs a half marathon on 12 April (until 2026-04-12)", "entities": ["person:201"]}, {"file": "NOTES.md", "op": "add", "text": "Had green tea at the new cafe on Harbour Street", "entities": []}]}' }]
+replies = [{ content = '{"ops": [{"file": "NOTES.md", "op": "add", "text": "Saturday shifts move to Sundays from April (as of 2026-03)", "entities": ["person:111"]}, {"file": "NOTES.md", "op": "add", "text": "Sora runs a half marathon on 12 April (until 2026-04-12)", "entities": ["person:201"]}, {"file": "NOTES.md", "op": "add", "text": "Had green tea at the new cafe on Harbour Street", "entities": []}, {"file": "NOTES.md", "op": "add", "text": "Their landlord is the office printer", "entities": []}]}' }]
 
 # The layered pass over the hikers group: its request carries the news note (`pass_on.NEWS_NOTE`, passing on is in
 # shadow), and the plan Milo settled lands as a fact said in his message.

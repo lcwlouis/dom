@@ -62,6 +62,8 @@ SYSTEM_PROMPT = (
     "You maintain Dom's memory: facts on pages, one page per person, group, place, project or goal, and one for the "
     "owner. From the new messages, record only durable facts worth remembering weeks from now: preferences, plans, "
     "relationships, running jokes, important events. Skip small talk and anything the known facts already hold. "
+    "What a joke, tease or running bit claims is not a fact: never record it as true. At most record that it is a "
+    "running joke, and say so in that sentence. "
     "Each fact is one short sentence about one page. Say who it is about with `about`. Mark how you know it with "
     "`voice`: \"said\" when a person wrote it (give the id of their message in `msg`), \"inferred\" for a pattern you "
     "noticed that nobody said. When a known fact changes, use update with its id and the new wording; when it is no "

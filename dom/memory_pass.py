@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from xml.sax.saxutils import escape
 
-from dom import memory_correction, notes, secret_guard, turn_log, word_diff
+from dom import companion, memory_correction, notes, secret_guard, turn_log, word_diff
 from dom.agent import malformed_shape, unfence
 from dom.capabilities import NO_CAPABILITY_NOTES, states_own_capability
 from dom.interests import NOT_A_SEED
@@ -44,7 +44,9 @@ log = logging.getLogger("dom.memory_pass")
 SYSTEM_PROMPT = (
     "You maintain Dom's notes. From the new messages, record only durable facts worth remembering weeks from now: "
     "preferences, plans, relationships, running jokes, important events. Skip small talk and anything already in "
-    "the notes. Prefer replace over add to keep notes short. Date what can go stale: end a fact that may change "
+    "the notes. Prefer replace over add to keep notes short. What a joke, tease or running bit claims is not a fact: "
+    "never record it as true. At most record that it is a running joke, and say so in that line. Date what can go "
+    "stale: end a fact that may change "
     "(a job, a home, a status) with (as of YYYY-MM), and a plan or anything with an end with (until YYYY-MM-DD), "
     "working out real dates from the message dates. A replaced or removed line is kept in a former file, so "
     "nothing is lost. Lines ending in {core ...} are core memories: never edit or remove them. Pin a line as a "
@@ -648,6 +650,8 @@ class MemoryPass:
         a content-policy or too-long 4xx) counts toward the batch's tries like an unreadable reply, since asking again
         the same way fails the same way and, oldest first, nothing newer would reach memory; once they are spent the
         batch is let go: "" is returned with `let_go` set, and the caller moves the cursor on."""
+        if _asks_forget(messages, self.app.owner_id):  # an older reply may repeat what is to be forgotten
+            await companion.forgot(self.app)
         try:
             return await self._ask(chat_id, request)
         except httpx.HTTPStatusError as error:
