@@ -696,7 +696,14 @@ class ProposalsMixin:
                     )
                 if text is not None:
                     conn.execute("UPDATE cross_chat SET text = ? WHERE id = ?", (text, item_id))
-                if quiet:
+                # Never copy an undelivered private note (or a former owner's
+                # send) into the current owner's event history or transcript.
+                if quiet or (status == "dropped" and row["kind"] == "owner_note") or (
+                    row["kind"] == "message" and row["source_chat_id"] != self.owner_id
+                    and row["approved_body"] and any(
+                        key in row["approved_body"] for key in ('"mail_grant"', '"question"')
+                    )
+                ):
                     event = None
                 elif note is not None and event is not None:
                     event = note

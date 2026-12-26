@@ -1416,6 +1416,8 @@ class CrossChat:
                         raise DeliveryRefused("the question was closed")
                     # A model-supplied reason never exempts a note. A later hold also covers an exact quote.
                     if row["kind"] == "owner_note" and reported is None:
+                        if await self.store.question_pending(row["source_chat_id"], self.now()):
+                            raise DeliveryRefused("a private question is pending")
                         held = await discretion.for_chat(self.store, row["source_chat_id"], self.now())
                         if held.leaks(row["text"]) or held.leaks(row["reason"]):
                             raise DeliveryRefused(discretion.KEPT_BACK)

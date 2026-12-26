@@ -458,6 +458,11 @@ async def test_a_request_made_after_something_was_noted_still_holds_it_back(make
     await app.dispatch.cross_chat.process_one()  # the note still waiting is not sent
     assert not told(repr(app.bot.of("send", OWNER)))
     assert [status for _, _, status, _ in await stored(app)] == ["dropped"]
+    from test_owner_events import events
+
+    assert not told(repr(await events(app)))
+    transcript = app.store.home / "transcripts" / f"{OWNER}.jsonl"
+    assert not transcript.exists() or not told(transcript.read_text())
 
 
 @pytest.mark.parametrize("indexed", [False, True])

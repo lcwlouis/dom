@@ -518,6 +518,32 @@ async def test_only_the_owner_who_asked_ever_gets_the_report(make_app, queued):
     await process_ready(app)
     assert not [call for call in app.bot.of("send") if "Your question" in call[2]]
     assert await app.store.live_questions() == []
+    from test_owner_events import events
+
+    transcript = app.store.home / "transcripts" / f"{OTHER}.jsonl"
+    for output in (repr(await events(app, OTHER)), transcript.read_text() if transcript.exists() else ""):
+        assert "Sora answered" not in output and QUESTION not in output
+
+
+async def test_note_filed_before_a_question_is_stopped_before_delivery(make_app):
+    app = await ready(make_app)
+    line = "Sora is waiting for a museum interview"
+    result = await call_tool(app, "friend_dm", FRIEND, "tell_owner", text=line, reason="asked")
+    assert result.startswith("Queued")
+    [note] = await app.store.cross_chat_items()
+    now = app.dispatch.now()
+    assert await app.store.change_cross_chat(note["id"], "queued", "sending", now.isoformat())
+    assert await app.store.change_cross_chat(
+        note["id"], "sending", "queued", now.isoformat(), retry_at=(now + timedelta(minutes=1)).isoformat(),
+    )
+    await delivered(app)
+    app.dispatch.now.advance(minutes=2)
+    assert await app.store.question_pending(FRIEND, app.dispatch.now())
+    await process_ready(app)
+    [item] = [row for row in await app.store.cross_chat_items() if row["kind"] == "owner_note"]
+    assert item["status"] == "dropped" and "private question" in item["drop_reason"]
+    assert line not in repr(app.bot.of("send", OWNER))
+    assert line not in (app.store.home / "transcripts" / f"{OWNER}.jsonl").read_text()
 
 
 # --- a reply that says more than the answer ---
