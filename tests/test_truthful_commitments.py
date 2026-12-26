@@ -247,6 +247,24 @@ async def test_only_a_signed_question_brings_an_answer_back(make_app, entry):
     assert "i'll let you know" not in await checked(ctx, saved, "i'll let you know when Sora replies.")
 
 
+@pytest.mark.parametrize("line, truthful", [
+    ("sent you a card for it, just tap OK and it's out to the hikers", False),
+    ("I've sent you the approval card.", False),
+    ("Just posted you a card.", False),
+    ("The draft is waiting for your OK.", True),
+    ("I haven't sent you a card.", True),
+    ("You said I sent you a card.", True),
+    ("Sora sent you a card.", True),
+])
+async def test_a_saved_message_does_not_confirm_card_delivery(make_app, line, truthful):
+    ctx = owner_ctx(make_app(), "tell the hikers I'm 10 min late")
+    entry = ("message_chat", {"chat": "Weekend Hikers", "text": "late"}, "Waiting for the owner's OK on a card.")
+    text = await checked(ctx, ledger_of(entry), line)
+    assert (line in text) == truthful
+    if not truthful:
+        assert "waiting on your ok" in text
+
+
 @pytest.mark.parametrize("result", [*HELD_ASKS, QUEUED_ASK])
 @pytest.mark.parametrize("line, truthful", [
     ("Asked Sora, waiting on your tap to send it.", False),
@@ -263,6 +281,10 @@ async def test_only_a_signed_question_brings_an_answer_back(make_app, entry):
     ("You asked Sora about dinner.", True),
     ("I haven't asked Sora yet.", True),
     ("I asked for your approval.", True),
+    ("I asked if 7pm works.", False),
+    ("Asked whether dinner works.", False),
+    ("I haven't asked if 7pm works.", True),
+    ("You said I asked if 7pm works.", True),
     ("Once you approve, Sora will get the question.", True),
 ])
 async def test_a_drafted_question_does_not_prove_the_friend_has_been_asked(make_app, result, line, truthful):

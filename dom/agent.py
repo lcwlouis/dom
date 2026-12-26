@@ -21,7 +21,7 @@ from dom.adapters import WithheldTools
 from dom.actions import MAX_BUBBLES, NOTHING_LEFT, TEXT_REPLY, Actions, Bubble, RequestedAction
 from dom.desktop.tools import OUTSIDE_RULE, carries_outside_content
 from dom.llm import ChatBudgetExhausted, ChatClient, FallbackClient, observe_route, response_metadata
-from dom.salvage import Salvaged, closed_text_reply, lookup_reply
+from dom.salvage import Salvaged, closed_text_reply, lookup_reply, plain_text_array
 from dom.stickers import resolve_sticker, shown_labels, without_labels
 from dom.studio.policy import NUDGE_WITHDRAWN
 from dom import notes as notes_mod
@@ -181,9 +181,17 @@ def _answer_object(text: str) -> object:
     final = re.split(r"(?im)^\s*final(?: answer)?\s*:\s*", text)[-1]
     if final.count("```") == 2:
         prefix, block, suffix = final.split("```")
+        fenced = unfence(f"```{block}```")
+        # Some templates echo the same complete answer in a fence. Accept only a single text array,
+        # never two competing drafts, routing metadata or extra actions.
+        if final == text and not suffix.strip() and prefix.strip() == fenced:
+            match = re.fullmatch(r'\{\s*"bubbles"\s*:\s*(\[.*\])\s*}', fenced, flags=re.S)
+            if match and (lines := plain_text_array(match[1])):
+                return {"bubbles": lines}
+            return None
         if "{" in prefix or "{" in suffix:
             return None
-        final = unfence(f"```{block}```")
+        final = fenced
     final = final.removesuffix("</answer>").strip()
     prefix, brace, rest = final.partition("{")
     if not brace or (prefix.strip() and not prefix.endswith("\n") and not prefix.rstrip().endswith((":", "<answer>"))):

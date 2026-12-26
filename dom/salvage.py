@@ -11,7 +11,7 @@ from xml.sax.saxutils import escape
 
 from pydantic import ValidationError
 
-from dom.actions import MAX_BUBBLES, TELEGRAM_TEXT_LIMIT, Actions, Bubble, fake_media, utf16_len
+from dom.actions import MAX_BUBBLES, NOTE_LINE, TELEGRAM_TEXT_LIMIT, Actions, Bubble, fake_media, utf16_len
 from dom.jev import JevClient, JevUnavailable
 from dom.models import Scope
 from dom.telegram.format import format_text
@@ -55,6 +55,22 @@ def _plausible(text: str, names: set[str]) -> bool:
     )
 
 
+def plain_text_array(raw: str) -> list[str] | None:
+    """Only a complete array of ordinary chat lines can be recovered from an unusual wrapper."""
+    if len(raw) > MAX_TEXT:
+        return None
+    try:
+        values = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(values, list) or not 1 <= len(values) <= MAX_BUBBLES or any(
+        not isinstance(line, str) or not line.strip() or line.strip() == "message text"
+        or not _plausible(line.strip(), set()) or fake_media(line) or NOTE_LINE.search(line) for line in values
+    ):
+        return None
+    return values
+
+
 def closed_text_reply(reply: dict) -> Actions | None:
     """Accept a complete array of text with a missing outer brace or a redundant null reply target.
 
@@ -68,15 +84,9 @@ def closed_text_reply(reply: dict) -> Actions | None:
     match = re.fullmatch(
         r'\s*\{\s*"bubbles"\s*:\s*(\[.*\])\s*(?:,\s*"reply_to"\s*:\s*null\s*}\s*)?', raw, flags=re.S,
     )
-    if not match:
+    if not match or not (values := plain_text_array(match[1])):
         return None
     try:
-        values = json.loads(match[1])
-        if not 1 <= len(values) <= MAX_BUBBLES or any(
-            not isinstance(line, str) or not line.strip() or line.strip() == "message text"
-            or not _plausible(line.strip(), set()) or fake_media(line) for line in values
-        ):
-            return None
         return Actions(bubbles=[Bubble(text=line) for line in values]).without_dashes()
     except (ValueError, RecursionError):
         return None

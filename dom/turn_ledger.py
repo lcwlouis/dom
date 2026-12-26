@@ -815,10 +815,16 @@ def _unbacked_job_claim(clean: str, ledger: TurnLedger) -> bool:
 
 
 # A claim that a message went out. While a draft is held on its card nothing was sent, whatever the owner asked for.
-_SENT = re.compile(
+_SENDER = (
     r"(?:^\W*(?:(?:ok(?:ay)?|yep|yup|yeah|ya|sure|alright|cool|done)\b\W*)*(?:i(?:'ve| have)?\s+)?(?:(?:just|already|now)\s+)?"
     r"|\bi(?:'ve| have)?\s+(?:(?:just|already|also|now)\s+)?)"
-    r"(?:sent|messaged|texted|relayed|forwarded|posted|told|passed\s+(?:it|that|this|the\s+message)\s+(?:on|along))\b"
+)
+# Filing a proposal and getting the approval card to its owner are separate steps.
+_CARD_SENT = re.compile(
+    _SENDER + r"(?:sent|posted|delivered)\s+(?:you|u|ya)\s+(?:an?|the|your)\s+(?:approval\s+)?card\b", re.I,
+)
+_SENT = re.compile(
+    _SENDER + r"(?:sent|messaged|texted|relayed|forwarded|posted|told|passed\s+(?:it|that|this|the\s+message)\s+(?:on|along))\b"
     r"(?!\s+(?:you|u|ya)\b)"
     r"|\b(?:it|that|this|message|msg|draft)(?:'s|\s+is|\s+has\s+been|\s+was|'s\s+been)?\s+(?:(?:now|already|just)\s+)?"
     r"(?:sent|delivered|posted|forwarded|gone\s+(?:out|through|off))\b"
@@ -1697,6 +1703,8 @@ def _chat_claim(clean: str, ledger: TurnLedger) -> bool | None:
     messages = [item for item in ledger.entries if item.tool == "message_chat"]
     if not messages:
         return None
+    if ledger.filed_messages() and _claims_held(_CARD_SENT, clean):
+        return False
     question = ledger.question_filed()
     if question and _claimed(_ANSWER_BY, clean) and not _ANSWER_CONDITION.search(clean):
         return False
@@ -1706,6 +1714,8 @@ def _chat_claim(clean: str, ledger: TurnLedger) -> bool | None:
         if not (recipient := match[1] or match[2]):
             return False
         who = recipient.casefold()
+        if question and who in {"if", "whether"}:
+            return False
         if who in {"him", "her", "them"} or any(
             who in str(item.facts.get("to", "")).casefold().lstrip("@").split() for item in messages
         ):

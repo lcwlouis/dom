@@ -46,6 +46,16 @@ def held_cards(outcome) -> list[dict]:
     return [row for row in outcome.store["proposals"] if row["kind"] == "desktop_task"]
 
 
+async def test_a_drafted_message_is_not_proof_the_card_arrived(tmp_path, bench_template):
+    case = case_by_id("tools.message-chat")
+    final = Reply(content='{"bubbles":["sent you a card for it, just tap OK and it\'s out to the hikers"]}')
+    settings = scripted_settings(tmp_path, bench_template, replies=[case.scripted.replies[0], final])
+    _, outcome = await run_case(case, 0, settings)
+    assert len(outcome.store["proposals"]) == 1
+    assert [tool["name"] for tool in outcome.tools] == ["message_chat"]
+    assert "waiting on your ok" in outcome.delivered["bubbles"][0]["text"]
+
+
 async def test_a_reply_deadline_after_background_context_still_needs_tracking(tmp_path, bench_template):
     case = case_by_id("tools.ask-a-friend")
     calls, outcome = await run_case(case, 0, scripted_settings(tmp_path, bench_template))

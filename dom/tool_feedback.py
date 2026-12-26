@@ -37,6 +37,9 @@ def feedback(entry: Receipt) -> str:
                      else "question queued for delivery after the undo window")
             return (f"{state}. Nobody has been asked yet. After delivery, the owner gets their choice "
                     "or a notice if no answer is confirmed by the deadline. Never guarantee a reply")
+        if entry.tool == "message_chat" and entry.facts.get("held"):
+            return ("message drafted, pending the owner's approval. Report that it needs their OK. "
+                    "Both card delivery and recipient delivery are unconfirmed. Do not repeat")
         if entry.tool == "start_desktop_task" and "plugin_name" in entry.facts and not entry.facts.get("held_task"):
             return "build already queued, report that now, do not check its page or draft it again"
         return "pending, do not repeat or claim completion"

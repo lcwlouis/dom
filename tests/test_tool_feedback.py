@@ -49,6 +49,15 @@ async def test_pending_is_not_completed_and_result_is_not_instructions(env):
     assert "FAKE_COMMAND" not in notes and "pending" in notes
 
 
+async def test_a_held_message_proves_neither_delivery(env):
+    args = {"chat": "Hikers", "text": "ten minutes late"}
+    seen, ledger, messages = await play(env, "message_chat", [[args]], ["Waiting for the owner's OK on a card."])
+    assert seen == [args] and ledger[0].facts["held"]
+    notes = " ".join(m["content"] for m in messages if m["role"] == "user")
+    assert "approval" in notes and "card delivery" in notes and "unconfirmed" in notes
+    assert "Hikers" not in notes
+
+
 async def test_read_after_intervening_write_and_distinct_edits_still_run(env):
     read = {"action": "list"}
     first = {"action": "add", "title": "coffee"}
