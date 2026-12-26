@@ -322,7 +322,7 @@ async def _calendars(g: GoogleIntegration, gate: _Gate, now: datetime) -> _Fetch
             items, more = await _pages(g, _events_url(calendar_id), {
                 "singleEvents": "true", "orderBy": "startTime", "timeMin": now.isoformat(), "timeMax": end.isoformat(),
                 "maxResults": str(EVENTS_PER_PAGE),
-                "fields": "nextPageToken,items(id,summary,start,end,status,htmlLink,attendees(self,responseStatus))",
+                "fields": "nextPageToken,items(id,iCalUID,summary,start,end,status,htmlLink,attendees(self,responseStatus))",
             }, events, EVENT_PAGES)
         except Exception as exc:
             log.info("Today shared calendar skipped (%s)", type(exc).__name__)
@@ -342,12 +342,16 @@ async def _calendars(g: GoogleIntegration, gate: _Gate, now: datetime) -> _Fetch
                 more = True
                 continue
             if start < end:
-                rows.append({
+                row = {
                     "id": _opaque("event", str(item.get("id"))),
                     # A private event on someone else's calendar comes without its title.
                     "title": _words(item.get("summary"), TITLE_LIMIT) or "Busy", "calendar": listed[calendar_id],
                     "start": start, "end": finish, "all_day": all_day, "href": _href(item.get("htmlLink")),
-                })
+                }
+                uid = item.get("iCalUID")
+                if isinstance(uid, str) and uid:  # the same across calendars and accounts; only its hash is kept
+                    row["occurrence_key"] = hashlib.sha256(uid.encode()).hexdigest()[:24]
+                rows.append(row)
         return rows, more
 
     groups = await asyncio.gather(*(upcoming(calendar_id) for calendar_id in chosen))
@@ -355,11 +359,21 @@ async def _calendars(g: GoogleIntegration, gate: _Gate, now: datetime) -> _Fetch
     if groups and not read_:
         return _Fetched("failed", FAILED["calendars"])
     partial = len(chosen) < len(gate.chosen) or len(read_) < len(groups) or any(more for _, more in read_)
-    once: dict[str, dict] = {}  # one event on two chosen calendars shows once
-    for rows, _ in read_:
-        for row in rows:
-            once.setdefault(row["id"], row)
-    return _Fetched("partial" if partial else "ok", PARTIAL["calendars"] if partial else "", tuple(once.values()))
+    return _Fetched("partial" if partial else "ok", PARTIAL["calendars"] if partial else "", _once([row for rows, _ in read_ for row in rows]))
+
+
+def _once(rows: list[dict]) -> tuple[dict, ...]:
+    """One occurrence invited to two chosen calendars shows once. A copy that has its title is kept over a private one."""
+    kept: list[dict] = []
+    seen: set[object] = set()
+    for row in sorted(rows, key=lambda row: row["title"] == "Busy"):
+        marks: set[object] = {row["id"]}
+        if "occurrence_key" in row:  # with the times: the instances of a repeating event share one UID
+            marks.add((row["occurrence_key"], row["start"], row["end"]))
+        if not marks & seen:
+            kept.append(row)
+        seen |= marks
+    return tuple(kept)
 
 
 # ---- the rows ----------------------------------------------------------------------------------------------------
@@ -372,13 +386,24 @@ def _result(status_: str, detail: str = "", items: list[dict] | None = None) -> 
 def _render(key: str, fetched: _Fetched, now: datetime) -> dict:
     """Rows as they stand now: a kept answer still moves from upcoming to now, and drops what has ended."""
     if key == "tasks":
-        ordered = sorted(fetched.rows, key=lambda row: (row["due"] is None, row["due"] or date.max))
+        ordered = sorted(fetched.rows, key=lambda row: _task_order(row["due"], now.date()))
         items = [_task_item(row, now) for row in ordered]
     else:
         ordered = sorted(fetched.rows, key=lambda row: (row["start"], row["title"]))
         items = [_event_item(row, now) for row in ordered if row["end"] > now]
     detail = fetched.detail or (f"Showing {MAX_ITEMS} of {len(items)}." if len(items) > MAX_ITEMS else "")
     return _result(fetched.status, detail, items[:MAX_ITEMS])
+
+
+def _task_order(due: date | None, today: date) -> tuple[int, int]:
+    """Due today and tomorrow first, so a backlog can't push them off the list; then overdue (newest first), later dates
+    and undated."""
+    if due is None:
+        return 3, 0
+    days = (due - today).days
+    if days < 0:
+        return 1, -days
+    return (0, days) if days <= 1 else (2, days)
 
 
 def _task_item(row: dict, now: datetime) -> dict:
@@ -399,11 +424,14 @@ def _task_item(row: dict, now: datetime) -> dict:
 
 
 def _event_item(row: dict, now: datetime) -> dict:
-    return {
+    item = {
         "id": row["id"], "title": row["title"], "detail": row["calendar"], "at": row["start"].isoformat(),
         "end": row["end"].isoformat(), "all_day": row["all_day"], "href": row["href"],
         "state": "now" if row["start"] <= now else "upcoming",
     }
+    if "occurrence_key" in row:  # for matching against the same occurrence from another source
+        item["occurrence_key"] = row["occurrence_key"]
+    return item
 
 
 def _words(value: object, limit: int) -> str:

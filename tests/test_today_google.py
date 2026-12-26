@@ -4,6 +4,7 @@ MockTransport of test_google.py, with the Tasks and calendar list endpoints adde
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 from datetime import timedelta
@@ -177,13 +178,13 @@ async def test_open_tasks_keep_their_date_in_any_timezone_and_carry_no_private_t
     result = await today_google.read(app, "tasks")
     assert result["status"] == "ok" and result["detail"] == ""
     assert [(row["title"], row["state"], row["at"], row["all_day"]) for row in result["items"]] == [
-        ("Renew pass", "overdue", "2025-12-30T00:00:00-08:00", True),
         ("Water plants", "now", "2026-01-01T00:00:00-08:00", True),
+        ("Renew pass", "overdue", "2025-12-30T00:00:00-08:00", True),
         ("Later", "upcoming", "2026-01-05T00:00:00-08:00", True),
         ("Someday", "normal", None, False),
     ]
-    assert [row["href"] for row in result["items"]] == ["", "https://tasks.google.com/task/abc", "", ""]
-    assert result["items"][1]["detail"] == "Due today · Home" and result["items"][0]["end"] is None
+    assert [row["href"] for row in result["items"]] == ["https://tasks.google.com/task/abc", "", "", ""]
+    assert result["items"][0]["detail"] == "Due today · Home" and result["items"][0]["end"] is None
     text = json.dumps(result)
     assert NOTE not in text and "t-today" not in text and "list-private-id" not in text
     assert len({row["id"] for row in result["items"]}) == 4
@@ -211,6 +212,23 @@ async def test_tasks_are_capped_and_a_list_that_fails_makes_the_answer_partial(s
     assert NOTE not in caplog.text and "Task 1" not in caplog.text
     fake.broken = set()
     assert (await today_google.read(app, "tasks"))["status"] == "ok"  # a failure is not kept
+
+
+async def test_a_backlog_of_overdue_tasks_never_hides_today_or_tomorrow(setup):
+    app, fake, client = await opened(setup, "tasks_read")
+    backlog = [task(f"old{n}", f"Old {n}", f"2025-12-{n:02d}") for n in range(1, 21)]
+    fake.task_lists = {"a": ("A", [
+        *backlog, task("none", "Undated"), task("far", "Next week", "2026-01-08"), task("tomorrow", "Tomorrow", "2026-01-02"),
+        task("today", "Today", "2026-01-01"),
+    ])}
+    result = await today_google.read(app, "tasks")
+    titles = [row["title"] for row in result["items"]]
+    assert titles == ["Today", "Tomorrow", *(f"Old {n}" for n in range(20, 7, -1))]  # then overdue, newest first
+    assert result["status"] == "ok" and result["detail"] == "Showing 15 of 24."
+    fake.task_lists = {"a": ("A", [backlog[0], task("none", "Undated"), task("far", "Next week", "2026-01-08"), backlog[1]])}
+    later(app)
+    result = await today_google.read(app, "tasks")
+    assert [row["title"] for row in result["items"]] == ["Old 2", "Old 1", "Next week", "Undated"] and result["detail"] == ""
 
 
 # ---- shared calendars: choosing ----------------------------------------------------------------------------------
@@ -279,6 +297,32 @@ async def test_today_and_tomorrow_on_the_chosen_calendars_only(setup):
     assert read.url.params["timeMin"] == "2026-01-01T12:00:00+00:00" and read.url.params["timeMax"] == "2026-01-03T00:00:00+00:00"
     assert "description" not in read.url.params["fields"] and "location" not in read.url.params["fields"]
     assert "Workshop" not in database_text(app)
+
+
+async def test_an_occurrence_on_two_chosen_calendars_shows_once_and_its_uid_stays_private(setup):
+    app, fake, client = await chosen(setup, PARTNER, HOLIDAYS)
+    uid, private = "meeting-uid-canary@example.org", "private-uid-canary@example.org"
+    fake.events_by = {
+        PARTNER: [
+            event("mine", "Planning", "2026-01-01T15:00:00Z", "2026-01-01T16:00:00Z", iCalUID=uid),
+            event("week1", "Weekly", "2026-01-01T17:00:00Z", "2026-01-01T18:00:00Z", iCalUID="weekly"),
+            {"id": "hidden", "iCalUID": private, "start": {"dateTime": "2026-01-01T19:00:00Z"},
+             "end": {"dateTime": "2026-01-01T20:00:00Z"}},
+            event("plain", "No UID", "2026-01-01T21:00:00Z", "2026-01-01T22:00:00Z"),
+        ],
+        HOLIDAYS: [
+            event("theirs", "Planning", "2026-01-01T23:00:00+08:00", "2026-01-02T00:00:00+08:00", iCalUID=uid),
+            event("week2", "Weekly", "2026-01-02T17:00:00Z", "2026-01-02T18:00:00Z", iCalUID="weekly"),
+            event("shown", "Review", "2026-01-01T19:00:00Z", "2026-01-01T20:00:00Z", iCalUID=private),
+        ],
+    }
+    result = await today_google.read(app, "calendars")
+    assert [row["title"] for row in result["items"]] == ["Planning", "Weekly", "Review", "No UID", "Weekly"]
+    assert result["items"][0]["occurrence_key"] == hashlib.sha256(uid.encode()).hexdigest()[:24]
+    assert result["items"][1]["occurrence_key"] == result["items"][4]["occurrence_key"]
+    assert "occurrence_key" not in result["items"][3]
+    assert "uid-canary" not in json.dumps(result) and "uid-canary" not in repr(app.google.today_cache)
+    assert "iCalUID" in fake.to("/events")[0].url.params["fields"]
 
 
 async def test_a_calendar_that_left_the_list_or_fails_is_partial_and_its_id_stays_out_of_the_log(setup, caplog):
