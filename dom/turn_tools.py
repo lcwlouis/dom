@@ -5,38 +5,20 @@ original scoped tool, so nothing here widens what a turn may do."""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Awaitable, Callable
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from dom import contextual
-from dom.tools import DESKTOP_TASK_CONTROL, JOBS_TOOL, REMIND_TOOL, Tool, TurnCtx, reminder_create_schema
+from dom.tools import (
+    DESKTOP_TASK_CONTROL, JOBS_TOOL, REMIND_TOOL, Tool, TurnCtx, reminder_create_schema, single_reminder_subject,
+)
 from dom.turn_ledger import reminder_management_requested
 
 if TYPE_CHECKING:
     from dom.actions import RequestedAction
 
 TASK_TOOLS = {"draft_plugin", "page_capabilities", "start_desktop_task"}
-
-
-# Only a standalone "remind me to ... at <time>". Leave bursts, recurring reminders, moves and links alone.
-_SINGLE_CREATE = re.compile(
-    r"(?:(?:please|can you|could you|pls) )*remind me to (?P<what>[\w '’\-]{1,120}) at "
-    r"(?:\d{1,2}(?::\d\d)?(?: ?[ap]m)?|noon|midnight)[.?!]?", re.I,
-)
-_MORE = re.compile(
-    r"\b(?:and|then|or|also|another|both|again|twice|two|each|every|repeat\w*|daily|weekly|weekdays?|"
-    r"(?:mon|tues|wednes|thurs|fri|satur|sun)days|goals?|remind\w*|instead|cancel|change|move|reschedule)\b", re.I,
-)
-
-
-def _single_create(ctx: TurnCtx) -> bool:
-    if not ctx.answers_owner_request() or len(ctx.owner_texts or ()) != 1 or ctx.contextual or ctx.date_only:
-        return False
-    words = " ".join(ctx.owner_texts[0].split())
-    match = _SINGLE_CREATE.fullmatch(words)
-    return bool(match and not _MORE.search(match["what"]))
 
 
 def turn_schemas(offered: dict[str, Tool], ctx: TurnCtx) -> list[dict]:
@@ -70,7 +52,7 @@ class TurnTools:
     def __init__(self, tools: list[Tool], ctx: TurnCtx):
         self.ctx = ctx
         self.offered: dict[str, Tool] = {t.name: t for t in tools if ctx.scope in t.scopes}
-        self.single_reminder = self.offered.get("remind") is REMIND_TOOL and _single_create(ctx)
+        self.single_reminder = self.offered.get("remind") is REMIND_TOOL and single_reminder_subject(ctx) is not None
         self.withdrawn: set[str] = set()
         self.schemas: list[dict] = []
 

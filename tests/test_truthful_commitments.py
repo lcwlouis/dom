@@ -15,6 +15,7 @@ from dom.turn_ledger import (
     FiledQuestion, TurnLedger, draft_issue, later_claim, later_issue, verify,
 )
 from test_agent import call, reply, said
+from test_artifact_journey import request_turn
 from test_confirmed_action_survives import owner_ctx
 from test_turn_effects import CREATE, Model, owner_message, reminders, sent_texts, use
 from test_usage import online
@@ -304,6 +305,37 @@ async def test_a_repaired_reply_with_a_real_reminder_goes_out_as_written(make_ap
     )
     assert len(await reminders(app)) == 1
     assert sent_texts(app) == ["set. i'll ping you at 1:30pm"]
+
+
+@pytest.mark.parametrize(("words", "proposed", "stored"), [
+    ("water the cactus on Friday", "Water Prickles 🌵", "water the cactus"),
+    ("bring the blue folder tomorrow", "Bring the folder", "bring the blue folder"),
+    ("take Route 41 home", "Take Route 14 home", "take Route 41 home"),
+    ("water it", "Water the cactus", "Water the cactus"),
+    ("walk the dog", "Walk the dog", "Walk the dog"),
+])
+async def test_an_explicit_reminder_keeps_the_owners_subject_in_the_row_and_receipt(make_app, words, proposed, stored):
+    when = "2026-01-02T10:00"
+    app, model = await turn_of(
+        make_app, reply(tool_calls=[call("remind", dict(CREATE, text=proposed, when=when))]),
+        reply(said("set for Friday at 10am")), text=f"Remind me to {words} at 10am",
+    )
+    [row] = await app.store.list_reminders(OWNER)
+    receipt = json.loads(results(model.requests[1])[0])
+    assert row["text"] == receipt["text"] == stored
+    assert receipt["when"].startswith(when)
+    assert sent_texts(app) == ["set for Friday at 10am"]
+
+
+@pytest.mark.parametrize("proposed", ["walk the dog", "walk Rufus"])
+async def test_an_edited_request_no_longer_creates_its_timed_reminder(make_app, proposed):
+    app = make_app()
+    ctx = await request_turn(app, 1, text="Remind me to walk the dog at 1:30pm")
+    ctx = replace(ctx, reminders=app.dispatch.reminders)
+    assert await ctx.owner_request_stands()
+    await app.store.record_message_edit(OWNER, 1, "Never mind", dom_was_online_and_read=False)
+    assert "request has changed" in await REMIND_TOOL.handler(dict(CREATE, text=proposed), ctx)
+    assert await app.store.list_reminders(OWNER) == []
 
 
 async def test_a_missed_single_timed_reminder_retries_only_with_its_create_tool(make_app):

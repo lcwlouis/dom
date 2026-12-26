@@ -1866,8 +1866,9 @@ async def test_an_explicit_reminder_requires_its_tool_after_a_final_reply(setup_
     await deliver(app, 5, chat_id=OWNER, sender=OWNER, text=owner)
 
     first, second = turn_requests(app)
-    assert "remind" in {tool["function"]["name"] for tool in first["tools"]}
-    assert second["tools"] == first["tools"]
+    [remind] = [tool for tool in first["tools"] if tool["function"]["name"] == "remind"]
+    # A plain timed request can only create its reminder on the retry. An open question keeps the full offer.
+    assert second["tools"] == (first["tools"] if answer == "What time?" else [remind])
     assert "call remind" in second["messages"][-1]["content"]
     assert [call[2] for call in app.bot.of("send")] == [correction]
     assert await app.dispatch.reminders.active() == []

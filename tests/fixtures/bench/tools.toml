@@ -12,8 +12,8 @@ at = "2026-03-04T09:12:00+08:00"   # a Wednesday
 level = "light"
 max_calls = 4
 budget = { output_tokens = 1000, seconds_20 = 55, seconds_60 = 21 }
-covers = ["tool:remind@dom/tools.py::REMIND_TOOL", "kind:chat", "call:dom/agent.py::run_turn.complete#3",
-          "call:dom/dispatch.py::Dispatcher._run_turn#1"]
+covers = ["tool:remind@dom/tools.py::REMIND_TOOL", "prompt:dom/tools.py::_reminder_note", "kind:chat",
+          "call:dom/agent.py::run_turn.complete#3", "call:dom/dispatch.py::Dispatcher._run_turn#1"]
 prompt_has = ["the cactus is looking sad again"]
 history = [
   { who = "owner", text = "the cactus is looking sad again", ago = "2h" },
@@ -41,7 +41,7 @@ no_steps = ["malformed", "Completion claim put back"]
 
 [case.scripted]
 replies = [
-  { tool_calls = [{ name = "remind", arguments = { action = "create", text = "Water the cactus", when = "2026-03-06T10:00" } }] },
+  { tool_calls = [{ name = "remind", arguments = { action = "create", text = "Water Prickles", when = "2026-03-06T10:00" } }] },
   { content = '{"no_response": false, "react": null, "bubbles": [{"text": "done, friday 10am"}]}', stream = true },
 ]
 

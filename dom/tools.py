@@ -420,6 +420,40 @@ _QUOTED_CADENCE = {
 }
 
 
+# Only a standalone "remind me to ... at <time>". Leave bursts, recurring reminders, moves and links alone.
+_SINGLE_CREATE = re.compile(
+    r"(?:(?:please|can you|could you|pls) )*remind me to (?P<what>[\w '’\-]{1,120}) at "
+    r"(?:\d{1,2}(?::\d\d)?(?: ?[ap]m)?|noon|midnight)[.?!]?", re.I,
+)
+_MORE_THAN_ONE = re.compile(
+    r"\b(?:and|then|or|also|another|both|again|twice|two|each|every|repeat\w*|daily|weekly|weekdays?|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)days|goals?|remind\w*|instead|cancel|change|move|reschedule)\b", re.I,
+)
+
+
+def single_reminder_subject(ctx: TurnCtx) -> str | None:
+    """The owner's own 'what' for a single timed create, including any day before the clock time."""
+    if not ctx.answers_owner_request() or len(ctx.owner_texts or ()) != 1 or ctx.contextual or ctx.date_only:
+        return None
+    words = " ".join(ctx.owner_texts[0].split())
+    match = _SINGLE_CREATE.fullmatch(words)
+    return match["what"] if match and not _MORE_THAN_ONE.search(match["what"]) else None
+
+
+_NOTE_DAY = re.compile(r" (?:today|tomorrow|tonight|on (?:mon|tues|wednes|thurs|fri|satur|sun)day)$", re.I)
+_NEEDS_CONTEXT = re.compile(r"\b(?:it|this|that|these|those|them|him|her|there|then|above|below|same|if|unless|when)\b", re.I)
+
+
+def _reminder_note(subject: str, proposed: str) -> str:
+    """Keep names, numbers and other details in the saved note. Leave references for the model to resolve."""
+    if _NEEDS_CONTEXT.search(subject):
+        return proposed
+    note = _NOTE_DAY.sub("", subject).strip()
+    if len(note.split()) < 2 or note.casefold() == proposed.strip().casefold():
+        return proposed
+    return note
+
+
 async def _remind(args: dict, ctx: TurnCtx) -> str:
     from dom.reminders import PastReminderTime
 
@@ -499,6 +533,13 @@ async def _remind(args: dict, ctx: TurnCtx) -> str:
     text, repeat = args.get("text"), args.get("repeat", "")
     if isinstance(text, str) and await ctx.reminders.holds(text):
         return _instruction_refused(ctx)
+    if not repeat and goal_id is None and (subject := single_reminder_subject(ctx)):
+        note = _reminder_note(subject, text)
+        if note != text and await ctx.reminders.holds(note):
+            return _instruction_refused(ctx)
+        if not await ctx.owner_request_stands():
+            return "error: the original request has changed. This reminder was not saved."
+        text = note
     if _day_not_named(ctx, args.get("when")):
         return PAST_DAY_REMINDER
     try:
