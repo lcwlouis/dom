@@ -583,3 +583,121 @@ async def test_the_diary_also_hears_a_request_made_in_a_voice_note(make_app):
     now = app.dispatch.now()
 
     assert await app.store.reflection_messages(now - timedelta(hours=1), now + timedelta(minutes=1), private=False) == ""
+
+
+# ---- letting go ----------------------------------------------------------------------------------------------------
+
+HOLD = "keep the museum interview between us"
+
+
+@pytest.mark.parametrize("release", [
+    "you can tell him now", "ok you can tell Rowan now.", "Alright, it's fine to tell them now!",
+    "feel free to share it with your boss now", "thanks. you can tell him now",
+    "you can tell him now. tell Rowan yes for 7", "Priya keeps asking. you can tell Rowan now",
+])
+def test_a_direct_release_to_the_owner_lets_the_one_held_subject_go(release):
+    read = held(HOLD, release)
+    assert not read.any and not read.leaks("Sora has a museum interview")
+    assert read.share in ("", "tell Rowan yes for 7")  # nothing said before is quoted
+
+
+@pytest.mark.parametrize("later", [
+    "You can tell Priya about dinner now", "you can tell him about dinner now", "you can tell Priya now",
+    'she wrote "you can tell him now"', "“you can tell him now”", "> you can tell him now",
+    "I don't think you can tell him now", "I don't think - you can tell him now", "not sure you can tell him now",
+    "she said you can tell him now", "she said, you can tell him now", "you can't tell him now",
+    "you can tell him now?", "you can tell him now if she says yes", "can you tell him now", "you can share it now",
+    "I don't think you can tell him about the interview now", "tell Priya hi. you can tell her now",
+    "you can tell Priya about the interview now", "you can tell him about dinner, not the interview, now",
+    "Priya keeps asking. you can tell her now", "you can tell them now. Sam and Ana are waiting.",
+])
+def test_nothing_else_lets_the_interview_go(later):
+    read = held(HOLD, later)
+    assert read.any and read.leaks("Sora has a museum interview")
+    assert "museum" not in read.share and "don't think" not in read.share and "wrote" not in read.share
+
+
+@pytest.mark.parametrize("holds_", [
+    (HOLD, "also keep the raise private"),
+    ("keep the interview and the raise between us",),
+    ("I have a museum interview", "keep that between us", "don't tell him about the diagnosis"),
+    ("keep the museum interview between us. keep the raise private",),
+    ("don't tell anyone yet. keep the museum interview between us. keep the raise private",),
+])
+def test_a_bare_release_never_clears_more_than_one_subject(holds_):
+    read = held(*holds_, "you can tell him now")
+    assert read.any and read.leaks("Sora has a museum interview") and not read.share
+
+
+@pytest.mark.parametrize("messages", [
+    ("keep the museum interview between you and me", "you can tell him now"),
+    (HOLD, "I don't think you can tell him now", "you can tell him now?", "ok you can tell him now"),
+])
+def test_one_subject_stays_releasable_however_it_was_asked(messages):
+    assert not held(*messages).any
+
+
+def test_a_release_in_the_same_message_as_the_request_or_by_someone_else_lets_nothing_go():
+    assert held(f"{HOLD}. you can tell him now").leaks("a museum interview")
+    other = discretion.read([(FRIEND, "Sora", HOLD), (333, "Ana", "you can tell him now")], NAMES)
+    assert other.leaks("a museum interview")
+
+
+def test_text_approved_by_name_is_quoted_and_only_that_is_let_go():
+    read = held(HOLD, "keep the raise private", "you can tell him about the raise now")
+    assert read.share == "you can tell him about the raise now"
+    assert not read.leaks("Sora got a raise") and read.leaks("Sora has a museum interview")
+
+
+async def test_history_read_after_a_direct_release_returns_the_held_words_and_nothing_else_from_around_them(make_app):
+    app = await make(make_app)
+    await said(app, "I have a museum interview", "keep that between us", start=1, ago=30)
+    await said(app, "Of course.", start=3, role="assistant", ago=29)
+    await said(app, "you can tell him now", start=4)
+
+    assert await read_as_leaving(app) == [
+        "I have a museum interview", "keep that between us", "", "you can tell him now"]
+
+
+async def test_a_release_never_frees_other_words_said_around_the_request(make_app):
+    app = await make(make_app)
+    await said(app, "my tests came back bad", "keep the museum interview between us", start=1, ago=30)
+    await said(app, "Of course.", start=3, role="assistant", ago=29)
+    await said(app, "ok you can tell him now", start=4)
+
+    assert await read_as_leaving(app) == [
+        "", "keep the museum interview between us", "", "ok you can tell him now"]
+
+
+@pytest.mark.parametrize(("later", "found"), [
+    ("you can tell him now", True),
+    ("I don't think you can tell him now", False),
+    ('she wrote "you can tell him now"', False),
+    ("you can tell him about dinner now", False),
+])
+async def test_the_owner_search_and_the_note_follow_the_same_release(make_app, later, found):
+    app = await make(make_app)
+    await said(app, HOLD, start=1, ago=30)
+    await said(app, "Of course.", start=2, role="assistant", ago=29)
+    await said(app, later, start=3)
+
+    hits = await global_search.search_all(app.store, app.home, "museum", discreet=True)
+
+    assert any("interview" in hit.text for hit in hits["chat"]) is found
+    assert (await discretion.for_chat(app.store, FRIEND, app.dispatch.now())).leaks("a museum interview") is not found
+
+
+@pytest.mark.parametrize("flags", [{"forwarded": True}, {"is_bot": True}])
+async def test_someone_elses_release_lets_nothing_go(make_app, flags):
+    app = await make(make_app)
+    await said(app, HOLD)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(FRIEND), msg_id=2, sender_user_id=FRIEND, sender_name="Sora", text="It's fine to tell him now",
+        visibility_scope=app.store.visibility_for(str(FRIEND)), created_at=app.dispatch.now().isoformat(),
+        **({"is_bot": True} if flags.get("is_bot") else {}),
+    ))
+    if flags.get("forwarded"):
+        await app.store._run(lambda: app.store._conn.execute("UPDATE messages SET forwarded = 1 WHERE msg_id = 2"))
+
+    assert "interview" not in " ".join(await read_as_leaving(app))
+    assert (await discretion.for_chat(app.store, FRIEND, app.dispatch.now())).leaks("a museum interview")
