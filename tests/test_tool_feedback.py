@@ -282,6 +282,7 @@ async def test_correction_of_a_filed_question_cannot_send_or_ask_twice(make_app,
     notes = " ".join(m["content"] for m in script.requests[-1]["messages"] if m["role"] == "user")
     assert "UNTRUSTED" not in notes
     assert ("queued" if status == "queued" else "approval") in notes
+    assert "no answer" in notes
     texts = [b.text for b in answer.bubbles]
     assert false not in texts
     if status == "unrepaired":

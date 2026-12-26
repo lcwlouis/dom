@@ -830,6 +830,17 @@ _ASKED_OTHER = re.compile(
     r"(?:^\W*(?:(?:ok(?:ay)?|yep|sure|done)\b\W*)*|\bi(?:'ve| have)?\s+)(?:(?:just|already|also|now)\s+)?"
     r"asked\s+@?([\w-]+)\b", re.I,
 )
+# A reply deadline guarantees a report even if the friend never answers. It cannot guarantee their answer.
+_ANSWER_BY = re.compile(
+    r"\byou(?:'ll| will)\s+(?:get|have|receive)\s+(?:an?|the|her|his|their|[\w-]+'s)\s+"
+    r"(?:answer|reply|response)(?:\s+back)?\s+(?:by|before)\s+"
+    r"(?:\d|noon|midnight|today|tonight|tomorrow|the deadline|(?:mon|tues|wednes|thurs|fri|satur|sun)day)", re.I,
+)
+_ANSWER_CONDITION = re.compile(
+    r"\b(?:if|once|when|after)\s+(?!(?:you|i|we|it)\b)[\w-]+\s+"
+    r"(?:repl(?:y|ies)|answers?|responds?|taps?|picks?|chooses?)\b"
+    r"|\bor\s+(?:a |an )?(?:time[ -]?out|notice|note|update|message|confirmation|i'll)\b", re.I,
+)
 # The same for a held desktop task: nothing is queued or running.
 _TASK_BEGUN = re.compile(
     r"(?:^\W*(?:(?:ok(?:ay)?|yep|yup|yeah|ya|sure|alright|cool|done)\b\W*)*(?:i(?:'ve| have|'m| am)?\s+)?(?:(?:just|already|now)\s+)?"
@@ -1686,6 +1697,8 @@ def _chat_claim(clean: str, ledger: TurnLedger) -> bool | None:
     messages = [item for item in ledger.entries if item.tool == "message_chat"]
     if not messages:
         return None
+    if ledger.question_filed() and _claimed(_ANSWER_BY, clean) and not _ANSWER_CONDITION.search(clean):
+        return False
     for match in _said(_ASKED_OTHER, clean):
         who = match[1].casefold()
         if who in {"him", "her", "them"} or any(
@@ -2233,7 +2246,7 @@ def _filed_line(item: Receipt) -> str:
 def question_line(friend: str | None, *, held: bool) -> str:
     to = f" to {friend}" if friend else ""
     state = "waiting on your ok" if held else "queued"
-    return f"that question{to} is {state}. once it's delivered, their tapped answer comes to you."
+    return f"that question{to} is {state}. once it's delivered, you'll get their choice or a note if no answer is confirmed."
 
 
 def _done_lines(ledger: TurnLedger, reasons: set[str]) -> list[str]:

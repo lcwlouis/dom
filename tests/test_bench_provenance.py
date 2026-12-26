@@ -111,7 +111,7 @@ def test_a_claim_cut_with_a_fixed_line_is_edited():
 
 def test_a_question_receipt_needs_the_matching_saved_card_and_cut():
     calls = [chat(answer("Dinner at seven. I asked Sora."))]
-    line = "that question to Sora is waiting on your ok. once it's delivered, their tapped answer comes to you."
+    line = "that question to Sora is waiting on your ok. once it's delivered, you'll get their choice or a note if no answer is confirmed."
     steps = ["Unsupported action claim blocked", "final"]
     outcome = sent(line)
     assert attribute(calls, steps, outcome).label == "unattributed"

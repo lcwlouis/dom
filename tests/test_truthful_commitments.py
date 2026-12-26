@@ -209,8 +209,8 @@ COMES_BACK = (
 PREVIEW = f"{UNDO_PREVIEW} It goes to Sora 30 s after that unless he cancels it, so don't say it has been sent yet."
 QUEUED_ASK = FiledQuestion(PREVIEW + COMES_BACK)
 HELD_ASKS = [FiledQuestion(HELD_RESULT + COMES_BACK), FiledQuestion("Waiting for the owner's OK on a card." + COMES_BACK)]
-QUEUED_Q = "that question to Sora is queued. once it's delivered, their tapped answer comes to you."
-HELD_Q = "that question to Sora is waiting on your ok. once it's delivered, their tapped answer comes to you."
+QUEUED_Q = "that question to Sora is queued. once it's delivered, you'll get their choice or a note if no answer is confirmed."
+HELD_Q = "that question to Sora is waiting on your ok. once it's delivered, you'll get their choice or a note if no answer is confirmed."
 
 
 def asked(result: str = QUEUED_ASK, *, reply_by: str | None = "2026-01-01 15:00") -> tuple[str, dict, str]:
@@ -260,6 +260,31 @@ async def test_only_a_signed_question_brings_an_answer_back(make_app, entry):
 async def test_a_drafted_question_does_not_prove_the_friend_has_been_asked(make_app, result, line, truthful):
     ctx = owner_ctx(make_app(), "ask Sora about dinner")
     assert (line in await checked(ctx, ledger_of(asked(result)), line)) == truthful
+
+
+@pytest.mark.parametrize("result", [HELD_ASKS[0], QUEUED_ASK])
+@pytest.mark.parametrize("line, truthful", [
+    ("Once you tap the card it goes to Sora and you'll get her answer back before 6pm.", False),
+    ("You’ll get Sora’s reply by 15:00.", False),
+    ("You will have an answer by tomorrow.", False),
+    ("Nothing's gone out yet, then it goes to Sora and you'll get her answer back before 6pm.", False),
+    ("You said you'll get a reply by noon.", True),
+    ("You'll get a reply by email.", True),
+    ("You'll get her answer or a note that nobody replied by 6pm.", True),
+    ("You'll get her answer by 6pm or a timeout.", True),
+    ("If she answers, you'll get her reply by 6pm.", True),
+    ("You'll get her answer by 6pm if she replies in time.", True),
+    ("You asked for an answer by 6pm.", True),
+    ("You’ll get the question on a card before 6pm.", True),
+])
+async def test_a_filed_question_does_not_guarantee_a_reply_by_the_deadline(make_app, result, line, truthful):
+    ctx = owner_ctx(make_app(), "ask Sora about dinner")
+    text = await checked(ctx, ledger_of(asked(result)), line)
+    if truthful:
+        assert text == line
+    else:
+        assert line not in text and ("queued" if result is QUEUED_ASK else "waiting on your ok") in text
+        assert "no answer" in text
 
 
 @pytest.mark.parametrize("result", HELD_ASKS)
