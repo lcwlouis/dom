@@ -1,9 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { getJSON, onWrite, type CalendarData, type Upcoming } from "$lib/api";
+  import { getJSON, onWrite, type CalendarData, type HomeData, type Upcoming } from "$lib/api";
   import { dated } from "./agenda";
 
-  let { local, now }: { local?: Upcoming[]; now: number } = $props();
+  import DayOverview from "$lib/components/home/DayOverview.svelte";
+
+  let { local, now, overview }: {
+    local?: Upcoming[]; now: number; overview?: Exclude<HomeData, { setup: true }> | null;
+  } = $props();
+  let retry = $state<() => void>(() => {});
   const today = $derived(local !== undefined);
   let calendar = $state<CalendarData | null>(null);
   let failed = $state(false);
@@ -29,7 +34,7 @@
     function refresh() {
       request?.abort();
       const current = request = new AbortController();
-      getJSON<CalendarData>("/api/home/calendar" + (today ? "" : "?limit=20"), current.signal).then(result => {
+      getJSON<CalendarData>("/api/home/calendar?limit=20", AbortSignal.any([current.signal, AbortSignal.timeout(23_000)])).then(result => {
         if (current.signal.aborted) return;
         calendar = result.status === "ok" || result.status === "partial" ? result : { ...result, events: [] };
         if (dismissed && result.status === "ok") hideSetup(false);
@@ -40,6 +45,7 @@
         failed = true;
       });
     }
+    retry = refresh;
     const visible = () => { if (document.visibilityState === "visible") refresh(); };
     // Avoid showing a previous title while permissions are being rechecked.
     const off = onWrite(() => { calendar = null; refresh(); });
@@ -55,6 +61,10 @@
   });
 </script>
 
+{#if overview?.day}
+  <DayOverview day={overview.day} {now} {calendar} {failed} {retry} waiting={overview.waiting}
+    overdue={overview.today.overdue} {dismissed} dismiss={() => hideSetup(true)} />
+{:else}
 <section class="rounded-2xl border bg-surface px-4 py-3" class:priority={today} aria-labelledby="schedule-title">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <h2 id="schedule-title" class="text-title font-semibold">{today ? "Coming up" : "Calendar"}</h2>
@@ -100,6 +110,7 @@
     </ul>
   {/if}
 </section>
+{/if}
 
 <style>
   /* On a single-column Today, follow the queue and active task. */

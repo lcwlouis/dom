@@ -12,6 +12,7 @@
   import InfoGlyph from "$lib/components/kit/InfoGlyph.svelte";
   import HourlyBars from "$lib/components/HourlyBars.svelte";
   import LocalClock from "$lib/components/LocalClock.svelte";
+  import CalendarSection from "$lib/components/work/CalendarSection.svelte";
   import ForYou from "$lib/components/home/ForYou.svelte";
   import Goals from "$lib/components/home/Goals.svelte";
   import PresencePanel from "$lib/components/home/PresencePanel.svelte";
@@ -41,7 +42,7 @@
   let calendarChecked = -Infinity;
   const calendarRequest = new AbortController();
   const items = $derived(data && !data.setup
-    ? withCalendar(data.surfacing ?? [], calendar, data.now.iso)
+    ? data.day ? (data.surfacing ?? []).filter(item => item.id !== "coming") : withCalendar(data.surfacing ?? [], calendar, data.now.iso)
     : []);
   const reminderSurfaced = $derived(items.some((item) => item.id === "coming" && item.rows.some((row) => row.kind === "reminder")));
 
@@ -59,7 +60,7 @@
     try {
       data = await getJSON<HomeData>("/api/home", undefined, { keep: true });
       failed = "";
-      if (!data.setup && !calendarRequest.signal.aborted) void loadCalendar();
+      if (!data.setup && !data.day && !calendarRequest.signal.aborted) void loadCalendar();
     } catch (error) {
       failed = error instanceof Error ? error.message : "Unknown error";
     }
@@ -143,6 +144,9 @@
     </StatusNote>
   {/if}
 
+  {#if home.day && !shell.expired}
+    <CalendarSection local={[]} now={Date.parse(home.now.iso)} overview={home} />
+  {/if}
   <div class="grid gap-4 lg:grid-cols-[1.45fr_1fr]">
     <Card.Root class="orbit-grid" aria-labelledby="presence-title">
       <Card.Content class="flex items-center gap-4 sm:gap-8">
@@ -226,6 +230,7 @@
       </Card.Content>
     </Card.Root>
 
+    {#if !home.day}
     <Card.Root aria-labelledby="waiting-title">
       <Card.Header>
         <Card.Title id="waiting-title" class="text-lg">Waiting for you</Card.Title>
@@ -266,6 +271,7 @@
       </Card.Content>
     </Card.Root>
 
+    {/if}
     <Card.Root aria-labelledby="today-title">
       <Card.Header>
         <Card.Title id="today-title" class="text-lg">Today at a glance</Card.Title>
@@ -296,7 +302,7 @@
           </div>
         </dl>
         <HourlyBars counts={home.today.hourly} label="Usual activity by hour" />
-        {#if !reminderSurfaced}
+        {#if !home.day && !reminderSurfaced}
         <div class="mt-4 flex items-center gap-3 border-t pt-3 text-sm">
           <Bell class="size-4 shrink-0 text-signal" aria-hidden="true" />
           <span class="min-w-0 flex-1 truncate">

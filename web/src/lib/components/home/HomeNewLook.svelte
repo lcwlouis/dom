@@ -149,16 +149,22 @@
 
 {/if}
 
+  {#if readPanels}
+    <div style:display={!data ? "none" : undefined}>
+      <CalendarSection {local} now={data ? Date.parse(data.now.iso) : 0} overview={data} />
+    </div>
+  {/if}
   <div class="grid gap-4 lg:grid-cols-2" style:display={!data ? "none" : undefined}>
     {#if data}
     {@const home = data}
-    {#if overdue}
+    {#if !home.day && overdue}
       <a class="flex items-center justify-between rounded-xl bg-look-attention-tint px-4 py-3 font-medium text-look-attention-ink max-lg:order-first lg:col-span-2" href="/app/work/reminders">
         {overdue} overdue <span>Review reminders →</span>
       </a>
     {/if}
     <!-- Each desktop column sizes its own cards. A long agenda must never stretch the empty queue. -->
     <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
+      {#if !home.day}
       {#if !home.waiting.count && !home.waiting.items.length && !home.waiting.automatic_sends}
         <a href={home.waiting.href} aria-labelledby="waiting-title" class="flex items-center gap-2 rounded-xl border bg-surface px-4 py-3 text-sm hover:bg-tint max-lg:order-first">
           <Inbox class="size-4 shrink-0 text-signal" aria-hidden="true" />
@@ -208,7 +214,8 @@
         </Card.Root>
       {/if}
 
-      {#if home.desktop.task}
+      {/if}
+      {#if home.desktop.task && !(home.day && home.desktop.task.status === "waiting_owner")}
         <a href="/app/work" class="rounded-2xl border bg-surface p-4 hover:bg-tint max-lg:order-first">
           <h2 class="font-semibold">Active task · {lifecycleLabel(home.desktop.task.status)}</h2>
           <p class="mt-1 line-clamp-2">{home.desktop.task.brief}</p>
@@ -279,7 +286,7 @@
             </div>
           </dl>
           <HourlyBars counts={home.today.hourly} label="Usual activity by hour" />
-          {#if !reminderSurfaced && overdue === 0}
+          {#if !home.day && !reminderSurfaced && overdue === 0}
           <div class="mt-4 flex items-center gap-3 border-t pt-3 text-sm">
             <Bell class="size-4 shrink-0 text-signal" aria-hidden="true" />
             <span class="min-w-0 flex-1 truncate">
@@ -302,9 +309,6 @@
     {/if}
 
     <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
-      {#if readPanels}
-        <CalendarSection {local} now={data ? Date.parse(data.now.iso) : 0} />
-      {/if}
       {#if data}
       {@const home = data}
       <Card.Root role="region" aria-labelledby="vibe-title">

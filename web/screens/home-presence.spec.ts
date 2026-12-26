@@ -47,7 +47,9 @@ async function homeFixture(page: Page, items: () => PresenceItem[], calendar: Up
       ? { ...item, tiles: [{ ...item.tiles[0], src: photo.src }, ...item.tiles.slice(1)] }
       : item);
     await route.fulfill({ json: {
-      ...data, surfacing, memory_failed: warnings, daily_cap_reached: warnings, provider_budget: warnings ? "Try again after midnight." : null,
+      // These fixtures exercise the original six-pane payload, including pre-day calendar merging.
+      // The owner overview and its five-pane rotation are covered in personal-day.spec.ts.
+      ...data, day: undefined, surfacing, memory_failed: warnings, daily_cap_reached: warnings, provider_budget: warnings ? "Try again after midnight." : null,
       today: { ...data.today, next_reminder: { when: "21:45", text: "Take the laundry out" } },
     } });
   });
