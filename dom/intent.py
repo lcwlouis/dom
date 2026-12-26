@@ -270,7 +270,8 @@ def _shared_tracker(words: str) -> bool:
 _OTHER_ACTION = re.compile(
     r"\b(?:also|then|plus|another|separate|second|both|two|each group|per group|one for|brief|skill|artifact|spec|"
     r"desktop|make|build|create|set up|draft|send|message|ask|tell|write|email|book|remind|ping|schedule|calendar|"
-    r"save to|put on|find|share|post|invite|print|order|buy|add to|notify|deliver|upload|export)\b", re.I,
+    r"save to|put on|find|share|post|invite|print|order|buy|add to|notify|deliver|upload|export|"
+    r"check|look up|search|read|research|compare|review|download)\b", re.I,
 )
 
 
@@ -286,18 +287,30 @@ def single_plan(words: str) -> bool:
     ))
 
 
+# Favour the normal tool set when the description is more than a list of columns and a total.
+_COLUMN = re.compile(
+    r"(?:\w+|(?:(?:a|an|the) )?(?:(?:\w+ )?(?:name|number|date|time|price|readings?|amount|item|"
+    r"payer|buyer|member|quantity|cost|category|description)|(?:running )?(?:\w+ )?total|sum (?:the )?\w+))"
+    r"(?: in \w+)?(?: per (?:row|entry))?", re.I,
+)
+
+
 def single_shared_tracker(words: str) -> bool:
-    """A single named deliverable. Leave compound requests on the normal per-plugin limit."""
+    """Only one named tracker with optional simple fields. Leave other work on the normal per-plugin limit."""
     if not _shared_tracker(words) or len(re.findall(r"\b(?:tracker|logbook|ledger)\b", words, re.I)) != 1:
         return False
-    # Lists of columns may contain "and". A joined title, another sentence or a second instruction may
-    # require another tool, even if it is not another tracker.
     request = words.strip().rstrip(".?!")
-    title = re.split(r":|\bwith\b|,\s*each row\b", request, maxsplit=1, flags=re.I)[0]
     lead = re.match(_DIRECT + r"(?:make|create|build|set up)\b", request, re.I)
-    return bool(lead and not re.search(r"[.?!;\n&+]|\b(?:and|or)\b|,", title, re.I)
-                and not re.search(r"[.?!;\n&+]", request) and not _OTHER_ACTION.search(request[lead.end():])
-                and not re.search(r"\b(?:list|summary|log|report|app|dashboard|page|bot|counter|document)\b", request, re.I))
+    if not lead or _OTHER_ACTION.search(request[lead.end():]) or re.search(r"[.?!;\n&+]", request):
+        return False
+    title, *details = re.split(r":|\bwith\b|,\s*(?=each row\b)", request, maxsplit=1, flags=re.I)
+    if re.search(r"\b(?:and|or)\b|,", title, re.I):
+        return False
+    if not details:
+        return True
+    fields = re.sub(r"^(?:each row has|record|save|track|include) ", "", details[0].strip(), flags=re.I)
+    parts = re.split(r"\s*,\s*(?:(?:and|with) )?|\s+and\s+", fields, flags=re.I)
+    return all(_COLUMN.fullmatch(part) for part in parts)
 
 
 def work_note(unread: Sequence[UnreadText], offered: Collection[str], *, active: bool) -> str:

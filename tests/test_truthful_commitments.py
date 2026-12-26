@@ -117,6 +117,32 @@ async def test_an_entire_quoted_draft_belongs_to_its_author(make_app, draft):
     assert revised == f"{draft}\n\n{NO_FOLLOW_UP} {REMINDER_OFFER}\nAny changes?"
 
 
+@pytest.mark.parametrize("preface, tail", [
+    ("", ""), ("Try this for your manager.\n\n", "\n\nHappy to make it shorter."),
+])
+async def test_a_signed_email_can_say_what_its_writer_will_do(make_app, preface, tail):
+    ctx = await request_turn(make_app(), 1, text="How should I word a sick day email to my manager?")
+    draft = (preface + "Subject: Sick today\n\nHi [name], I'm unwell. I'll keep an eye on urgent messages. "
+             "Will update you tomorrow.\n\nThanks, Rowan" + tail)
+    actions = Actions(private=True, bubbles=[Bubble(text=draft)])
+    assert later_issue(actions, TurnLedger(), ctx) is None
+    assert await verify(actions, TurnLedger(), (), ctx, True) == actions
+
+
+@pytest.mark.parametrize("words, text", [
+    ("Can you draft an email to my manager?", "I'll keep you posted.\nSubject: Out\nHi Jo, I'm out.\nThanks, R"),
+    ("Can you draft an email to my manager?", "Subject: Out\nHi Jo, I'm out.\nThanks, R\nI'll keep you posted."),
+    ("Can you draft an email to my manager?", "Subject: Out\nHi Jo, I'm out. I'll keep you posted."),
+    ("Did you do it?", "Subject: Out\nHi Jo, I'm out. I'll keep you posted.\nThanks, R"),
+])
+async def test_signed_email_does_not_hide_doms_own_promises(make_app, words, text):
+    ctx = await request_turn(make_app(), 1, text=words)
+    actions = Actions(private=True, bubbles=[Bubble(text=text)])
+    assert later_issue(actions, TurnLedger(), ctx)
+    verified = await verify(actions, TurnLedger(), (), ctx, True)
+    assert "I'll keep you posted" not in " ".join(bubble.text for bubble in verified.bubbles)
+
+
 async def test_an_active_reminder_backs_only_what_it_says_or_when_it_fires(make_app):
     # The later check alone: the older claim check still wants a reminder call in the same turn for "i'll remind you".
     ctx = replace(owner_ctx(make_app(), "did you set it?"), active_reminders=(

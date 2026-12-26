@@ -64,6 +64,19 @@ async def test_an_explicit_private_reply_or_personal_draft_does_not_depend_on_a_
     assert any(row.role == "assistant" for row in window) is not owner_only
 
 
+async def test_a_signed_email_drafted_in_a_group_keeps_the_writers_voice_private(make_app):
+    draft = ("Subject: Sick today\n\nHi [name], I'm unwell. I'll keep an eye on urgent messages. "
+             "Will update you tomorrow.\n\nThanks, Rowan")
+    app = make_app(contents=(Actions.model_validate({"bubbles": [{"text": draft}]}).model_dump_json(),))
+    app.config = app.config.model_copy(update={"ephemeral_replies": True})
+    await online(app, GROUP)
+    await deliver(app, tg(GROUP, OWNER, "Dom, how should I word a sick-day email to my manager?"))
+    [sent] = app.bot.of("send", GROUP)
+    assert sent[2] == draft
+    assert sent[3].get("ephemeral_message_parameters") == EphemeralMessageParameters(receiver_user_id=OWNER)
+    assert not any(row.role == "assistant" for row in await app.store.get_recent_chat_window(GROUP))
+
+
 async def test_private_reply_request_is_never_an_invitation_to_post_when_the_option_is_off(make_app):
     app = make_app(contents=('{"bubbles":["Only for you."]}',))
     await online(app, GROUP)

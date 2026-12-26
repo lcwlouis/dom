@@ -14,7 +14,7 @@ from functools import partial
 from statistics import median
 from typing import Literal
 
-from dom import contextual, discretion, projects, turn_log
+from dom import contextual, discretion, projects, restraint, turn_log
 from dom.actions import (
     MOVE_REMINDER_REQUEST, REQUESTED_ACTIONS, Actions, Bubble, Later, RequestedAction, completion_sentences,
     later_commitments, promised_action, requested_actions,
@@ -1602,10 +1602,39 @@ def later_claim(sentence: str, ledger: TurnLedger, ctx) -> str | None:
     return None
 
 
+def _letter_body(parts: list[str], ctx) -> range:
+    """A requested email has a subject, greeting and sign-off. Keep any commentary on either side separate."""
+    if (not ctx.reply_turn or ctx.sender_id != ctx.owner_id or not ctx.owner_texts
+            or not restraint.personal_draft(ctx.owner_texts[-1])):
+        return range(0)
+    for index, subject in enumerate(parts[:-1]):
+        if not re.match(r"subject:\s*\S", subject, re.I):
+            continue
+        if not re.match(r"(?:hi|hello|dear) [\w\[\] '’-]{1,50},", parts[index + 1], re.I):
+            break
+        for end in range(index + 2, len(parts)):
+            if re.fullmatch(r"(?:thanks|thank you|(?:kind |best )?regards|best),[\w\[\] '’-]*", parts[end], re.I):
+                return range(index + 1, end)
+        break
+    return range(0)
+
+
+def _later_problems(parts: list[str], ledger: TurnLedger, ctx):
+    """Only the email writer can offer to keep their addressee updated. Dom still needs receipts for his own promises."""
+    body = _letter_body(parts, ctx)
+    for index, sentence in enumerate(parts):
+        reason = later_claim(sentence, ledger, ctx)
+        if reason and not (index in body and reason in {"later watch", "later report"}):
+            yield index, reason
+
+
 def later_issue(actions: Actions, ledger: TurnLedger, ctx) -> str | None:
     """The first sentence of a draft that takes on something for later with nothing behind it, to be put back."""
-    return next((sentence[:160] for bubble in actions.bubbles for sentence in _sentences(bubble.text)
-                 if later_claim(sentence, ledger, ctx)), None)
+    for bubble in actions.bubbles:
+        parts = _sentences(bubble.text)
+        for index, _ in _later_problems(parts, ledger, ctx):
+            return parts[index][:160]
+    return None
 
 
 _LATER_REASONS = frozenset({"later ping", "later report", "later watch", "later relay", "later answer"})
@@ -2867,11 +2896,9 @@ async def verify(
         bad.setdefault(at, "unset reminder")
     reminded = ledger.match("remind", "create", "update", "cancel")
     for b, parts in enumerate(sentences):
-        for s, part in enumerate(parts):
+        for s, reason in _later_problems(parts, ledger, ctx):
             # A generic "nothing did that" reason gives way to what is true about the promise.
-            if bad.get((b, s)) not in (None, "promise", *(() if reminded else ("reminder",))):
-                continue
-            if reason := later_claim(part, ledger, ctx):
+            if bad.get((b, s)) in (None, "promise", *(() if reminded else ("reminder",))):
                 bad[b, s] = reason
     if not bad:
         return actions

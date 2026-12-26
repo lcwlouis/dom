@@ -287,7 +287,11 @@ async def test_correction_of_a_filed_question_cannot_send_or_ask_twice(make_app,
         assert right in texts
 
 
-async def test_correcting_a_filed_question_preserves_other_requested_work(make_app):
+@pytest.mark.parametrize("claim", [
+    "I've added dinner to your calendar. Asked Sora too.",
+    "I've added dinner to your calendar. The question for Sora is waiting for your OK.",
+])
+async def test_correcting_a_filed_question_preserves_other_requested_work(make_app, claim):
     from dom.actions import REQUESTED_ACTIONS
     from dom.turn_ledger import FiledQuestion
     from test_agent import said
@@ -308,7 +312,7 @@ async def test_correcting_a_filed_question_preserves_other_requested_work(make_a
              for name, handler in [("message_chat", file), ("calendar", add), ("goals", add)]]
     args = {"chat": "Sora", "text": "Dinner?", "reply_by": "2026-01-01 18:00"}
     script = Script(reply(tool_calls=[call("message_chat", args)]),
-                    reply(said("I've added dinner to your calendar. Asked Sora too.")),
+                    reply(said(claim)),
                     reply(tool_calls=[call("calendar", {"action": "add"}, "event"),
                                       call("message_chat", {**args, "text": "Dinner at seven?"}, "repeat")]),
                     reply(said("Dinner is on your calendar. The question needs your OK.")))

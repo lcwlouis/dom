@@ -106,6 +106,10 @@ _PERSONAL_DRAFT = re.compile(
 )
 
 
+def personal_draft(words: str) -> bool:
+    return bool(_PERSONAL_DRAFT.search(" ".join(words.split())))
+
+
 def owner_only(message: StoredMessage, *, enabled: bool) -> bool:
     """On an owner's group turn, narrow the answer before the model writes it. A request for a private answer
     stays private even if delivery is off. With owner-only replies enabled, include personal correspondence too."""
@@ -116,7 +120,7 @@ def owner_only(message: StoredMessage, *, enabled: bool) -> bool:
         not re.search(r"\b(?:never|not|don['’]?t|no)(?: (?:please|just|ever))? $", words[:match.start()], re.I)
         for match in _PRIVATE_ANSWER.finditer(words)
     )
-    return explicit or (enabled and bool(_PERSONAL_DRAFT.search(words)))
+    return explicit or (enabled and personal_draft(words))
 
 
 def stop_words(text: str, username: str = "") -> bool:

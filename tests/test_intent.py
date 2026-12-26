@@ -433,6 +433,12 @@ def test_an_owner_work_hint_depends_on_a_direct_request_and_available_tools(text
     ("Create a tracker for the group and use your desktop to find flights to Osaka", False),
     ("Build a shared expense tracker and a packing list for the group", False),
     ("Build a shared expense tracker and a mileage log for the group", False),
+    ("Make a shared expense tracker for the group: payer, amount, and look up flights to Osaka", False),
+    ("Make a shared expense tracker for the group with payer and amount and a packing checklist", False),
+    ("Create a shared ledger with date, member and total and a guide to using it", False),
+    ("Make a shared ledger with payer, item and amount in dollars and a total", True),
+    ("Make a shared ledger with date, member, cost and a dashboard", False),
+    ("Build a tracker for the group with item, amount and a chart", False),
     ("Make a tracker for my hikes", False),
     ("Create a shared ledger as a spreadsheet", False),
 ])
@@ -448,6 +454,8 @@ def test_only_a_single_shared_tracker_closes_the_build_tools(words, single):
     ("Plan the whole trip with me. Remind me to pack.", False),
     ("Plan the whole trip with me: create an itinerary and a packing list", False),
     ("Plan the whole trip with me: check my calendar", False),
+    ("Plan the whole trip with me: read my cruise emails and look up transfers", False),
+    ("Plan the entire holiday with me: check the files from the hotel", False),
     ("I wonder if you can plan the entire weekend with me", False),
 ])
 def test_only_planning_by_itself_limits_the_turn(words, single):

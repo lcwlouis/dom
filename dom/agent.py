@@ -1091,15 +1091,18 @@ async def run_turn(
         return True
 
     def put_back(actions: Actions, reply: dict) -> bool:
+        if any("question" in e.facts for e in ledger.filed_messages()):
+            # Any correction, including one about a different action, must leave a filed question alone.
+            remaining = {name for action in unbacked() for name in action.tools}
+            if required_tool and required_tool_missing():
+                remaining.add(required_tool[0])
+            toolset.retain(remaining - {"message_chat"})
+            toolset.refresh()
         if put_back_required_tool(actions, reply):
             return True
         if issue := question_issue(actions):
-            # The question is already filed. Finish any other outstanding request without filing it twice.
-            remaining = {name for action in unbacked() for name in action.tools if name in offered} - {"message_chat"}
-            if not remaining or repair_state.put_back_used:
+            if not offered or repair_state.put_back_used:
                 return False  # settle corrects the delivery claim without tools
-            toolset.retain(remaining)
-            toolset.refresh()
             messages.extend(completion_put_back(issue, reply, tools_available=True))
             return True
         if put_back_action(actions, reply):
@@ -1286,7 +1289,14 @@ async def run_turn(
             if task_calls or "desktop_task_control" in batch_names or (offered.get("jobs") is JOBS_TOOL and ctx.job_selection.ref):
                 toolset.refresh()
             # After tool results the model tends to answer in prose, so say the format again here.
-            format_note = "Tool outcomes in order: " + " / ".join(statuses) + ". " + TOOLS_DONE
+            if (toolset.single_tracker and len(calls) == 1 and batch_names == {"page_capabilities"}
+                    and "draft_plugin" in offered and ctx.page_preflight.matches(ctx, monotonic()) and rounds_left):
+                format_note = (
+                    "Page check complete. If you have enough information, make exactly one draft_plugin call and stop. "
+                    "Wait for its result before saying anything else. If you need clarification, ask in the final JSON."
+                )
+            else:
+                format_note = "Tool outcomes in order: " + " / ".join(statuses) + ". " + TOOLS_DONE
             if ctx.tainted:
                 format_note += f" {OUTSIDE_RULE}"
             if any(call["function"]["name"] == "remind" for call in calls) and "remind" in offered:

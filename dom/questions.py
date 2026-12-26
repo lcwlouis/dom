@@ -67,7 +67,7 @@ def spec(reply_by: object, times: object, tz: tzinfo, now: datetime) -> tuple[da
 # question itself, a choice between alternatives or an earlier request must not switch the tool.
 _BY = re.compile(
     r"(?:(?:please|pls|can you|could you|would you) )*ask (?P<who>[\w@'’-]+(?: [\w'’-]+){0,2}?)"
-    r"(?P<link> (?:if|whether) |: )(?P<body>[^.;?!\n]{1,320}?)[,.?! ]+"
+    r"(?P<link> (?:if|whether) |: )(?P<body>[^,.;?!\n]{1,320}?)[,.?! ]+"
     r"(?:i (?:need|want) (?:to know|an answer|a reply|a response)|let me know) (?:by|before) "
     r"(?:(?P<day>today|tomorrow) (?:at )?)?(?:noon|(?P<hour>\d{1,2})(?::(?P<minute>\d\d))?(?: ?(?P<half>[ap]m))?)"
     r"(?: (?P<after>today|tomorrow|tonight))?[.?!]?", re.I,
@@ -88,7 +88,8 @@ def reply_deadline(words: tuple[str, ...], tz: tzinfo, now: datetime) -> tuple[s
     if not match or _OPEN_OR_MORE.search(match["body"]) or (match["day"] and match["after"]):
         return None
     if match["link"] == ": " and not re.match(
-        r"(?:can|could|do|does|did|is|are|will|would|have|has|should|shall|may|dinner|lunch|breakfast|coffee)\b",
+        r"(?:can|could|do|does|did|is|are|will|would|have|has|should|shall|may)\b|"
+        r"(?:dinner|lunch|breakfast|coffee) (?:on|at)\b",
         match["body"], re.I,
     ):
         return None
@@ -110,7 +111,8 @@ def reply_deadline(words: tuple[str, ...], tz: tzinfo, now: datetime) -> tuple[s
         closes, _ = spec(closing, None, tz, now)
     except ValueError:
         return None
-    return match["who"], closes
+    # At the exact minimum even one second spent drafting would make the required call impossible.
+    return (match["who"], closes) if closes - now > SOONEST else None
 
 
 def when(closes: datetime, tz: tzinfo) -> str:
