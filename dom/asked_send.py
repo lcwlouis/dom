@@ -72,7 +72,8 @@ _TOPIC = re.compile(
     r"(?:the|this|that|about|re|regarding|if|whether|what|when|where|why|how|to|know|too|as|please|we|"
     r"i(?:['’]?(?:m|ll|ve|d))?)\b", re.I,
 )
-_HONORIFIC = re.compile(r"\b(mr|mrs|ms|mx|dr|prof|st)\.", re.I)  # their full stop ends no sentence
+_TOPIC_BREAK = re.compile(rf" (?={_TOPIC.pattern})", re.I)
+_HONORIFIC = re.compile(r"\b(mr|mrs|ms|mx|dr|prof|st|[a-z])\.", re.I)  # or an initial: the full stop ends no sentence
 # In a later message, any of these may take back an earlier address: the owner is asked again.
 _CORRECTION = re.compile(
     r"\b(?:sorry|meant|i mean|instead|actually|rather|correction|wrong|wait|hold (?:on|off)|stop|cancel|never ?mind|"
@@ -193,13 +194,23 @@ def _matches(query: str, book: dict[int, list[str]]) -> set[int]:
     return {chat for chat, names in book.items() if any(part in name for name in names)}
 
 
+def _named_prefix(address: str) -> str:
+    """What comes before the first topic word, a leading "the" aside. "" when no topic follows."""
+    bits = _TOPIC_BREAK.split(_ARTICLE.sub("", address), maxsplit=1)
+    return bits[0] if len(bits) > 1 else ""
+
+
 def _before_topic(address: str, book: dict[int, list[str]]) -> set[int]:
-    """The chats of the longest whole name that opens `address` with a topic after it: "Sam Lee the plan"."""
+    """The chats `address` names ahead of a topic: the longest whole name ("Sam Lee the plan"), else what all of the
+    words before the topic mean ("hikers about Friday")."""
+    forms = (address, _ARTICLE.sub("", address))
     named = [
-        name for names in book.values() for name in names
-        if address.startswith(f"{name} ") and _TOPIC.match(address, len(name) + 1)
+        name for names in book.values() for name in names for form in forms
+        if form.startswith(f"{name} ") and _TOPIC.match(form, len(name) + 1)
     ]
-    return _exact(max(named, key=len), book) if named else set()
+    if named:
+        return _exact(max(named, key=len), book)
+    return _matches(prefix, book) if (prefix := _named_prefix(address)) else set()
 
 
 def _addressees(rest: str, book: dict[int, list[str]]) -> set[int] | None:
@@ -225,7 +236,10 @@ def _addressees(rest: str, book: dict[int, list[str]]) -> set[int] | None:
     for part in parts:
         if len(found := _matches(part, book) or _before_topic(part, book)) == 1:
             allowed |= found
-    if not allowed and all(_DESCRIPTION.match(part) for part in parts):
+    # "the Sam Park about Friday" names someone unknown, so it is not merely a description.
+    if not allowed and all(
+        _DESCRIPTION.match(part) and _DESCRIPTION.match(_named_prefix(part) or part) for part in parts
+    ):
         return None
     return allowed
 

@@ -293,3 +293,24 @@ async def test_a_long_unknown_name_in_a_second_request_does_not_send_to_a_namesa
     app = await contacts(make_app)
     words = "Message Flat 4B: the lift is working. Also tell Juniper Park the same."
     await refused(app, await opened(app, words), FRIEND)
+
+
+@pytest.mark.parametrize("lead", [
+    "Message the Weekend Hikers about Friday",
+    "Let the Weekend Hikers know",
+    "Message hikers about Friday",
+    "Let hikers know",
+])
+async def test_topic_after_group_name_allows_only_that_group(make_app, lead):
+    app = await contacts(make_app)
+    tools = await opened(app, lead + ": the rota is ready for Friday.")
+    await refused(app, tools, FRIEND)
+    result = await execute_tool_call(draft("hikers"), tools.offered, tools.ctx)
+    assert not result.startswith("error:"), result
+    assert (await only_item(app))["target_chat_id"] == OTHER
+
+
+@pytest.mark.parametrize("address", ["J. Tan", "Juniper Park about the rota", "the Juniper Park about Friday"])
+async def test_initial_or_topic_does_not_justify_another_name(make_app, address):
+    app = await contacts(make_app)
+    await refused(app, await opened(app, f"Message {address}: the rota is ready for Friday."), FRIEND)
