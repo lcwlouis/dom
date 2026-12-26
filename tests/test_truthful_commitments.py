@@ -250,6 +250,14 @@ async def test_only_a_signed_question_brings_an_answer_back(make_app, entry):
 @pytest.mark.parametrize("result", [*HELD_ASKS, QUEUED_ASK])
 @pytest.mark.parametrize("line, truthful", [
     ("Asked Sora, waiting on your tap to send it.", False),
+    ("Asked, but it's waiting on your OK first.", False),
+    ("I've just asked.", False),
+    ("Asking Sora now, with the 15:30 deadline on it.", False),
+    ("I'm asking her now.", False),
+    ("I haven't asked.", True),
+    ("You asked, so the card is ready.", True),
+    ("I can ask once you approve.", True),
+    ("You asked for it by 3.", True),
     ("I've asked Sora if dinner works.", False),
     ("i just asked her.", False),
     ("You asked Sora about dinner.", True),

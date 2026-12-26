@@ -252,7 +252,7 @@ async def test_a_shared_tracker_does_not_also_ask_for_a_brief_or_a_skill(make_ap
     assert seen == requested
 
 
-@pytest.mark.parametrize("status", ["held", "queued", "unrepaired", "correct"])
+@pytest.mark.parametrize("status", ["held", "queued", "unrepaired", "correct", "unnamed"])
 async def test_correction_of_a_filed_question_cannot_send_or_ask_twice(make_app, status):
     from dom.turn_ledger import FiledQuestion, UNDO_PREVIEW
     from test_agent import said
@@ -267,7 +267,8 @@ async def test_correction_of_a_filed_question_cannot_send_or_ask_twice(make_app,
 
     tool = Tool("message_chat", "fixture", {"type": "object", "properties": {}}, ask, {"owner_dm"})
     args = {"chat": "Sora", "text": "Can you make dinner?", "reply_by": "2026-01-01 18:00"}
-    false = "Asked Sora, waiting on your OK on the card to send it."
+    false = ("Asked, but it's waiting on your OK first." if status == "unnamed"
+             else "Asked Sora, waiting on your OK on the card to send it.")
     right = "Your question is queued." if status == "queued" else "Your question needs your OK on the card."
     retry = call("message_chat", {**args, "text": "Dinner tonight?"}, "changed")
     script = Script(reply(tool_calls=[call("message_chat", args)]),

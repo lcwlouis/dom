@@ -827,8 +827,8 @@ _SENT = re.compile(
 )
 # "Asked Sora if dinner works" asserts delivery. The "if" introduces the question, not a condition on sending.
 _ASKED_OTHER = re.compile(
-    r"(?:^\W*(?:(?:ok(?:ay)?|yep|sure|done)\b\W*)*|\bi(?:'ve| have)?\s+)(?:(?:just|already|also|now)\s+)?"
-    r"asked\s+@?([\w-]+)\b", re.I,
+    r"(?:^\W*(?:(?:ok(?:ay)?|yep|sure|done)\b\W*)*|\bi(?:'ve| have|'m| am)?\s+)(?:(?:just|already|also|now)\s+)?"
+    r"(?:asked\b(?:\s+@?([\w-]+)\b|(?=\s*(?:[,;:.!\u2014-]|$)))|asking\s+@?([\w-]+)\s+now\b)", re.I,
 )
 # A reply deadline guarantees a report even if the friend never answers. It cannot guarantee their answer.
 _ANSWER_BY = re.compile(
@@ -1697,10 +1697,15 @@ def _chat_claim(clean: str, ledger: TurnLedger) -> bool | None:
     messages = [item for item in ledger.entries if item.tool == "message_chat"]
     if not messages:
         return None
-    if ledger.question_filed() and _claimed(_ANSWER_BY, clean) and not _ANSWER_CONDITION.search(clean):
+    question = ledger.question_filed()
+    if question and _claimed(_ANSWER_BY, clean) and not _ANSWER_CONDITION.search(clean):
         return False
     for match in _said(_ASKED_OTHER, clean):
-        who = match[1].casefold()
+        if not match[1] and not question:
+            continue  # Only a filed question gives a bare "Asked." or "Asking her now" this meaning.
+        if not (recipient := match[1] or match[2]):
+            return False
+        who = recipient.casefold()
         if who in {"him", "her", "them"} or any(
             who in str(item.facts.get("to", "")).casefold().lstrip("@").split() for item in messages
         ):
