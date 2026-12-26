@@ -848,7 +848,8 @@ _CARD_SENT = re.compile(
     _SENDER + r"(?:sent|posted|delivered)\s+(?:you|u|ya)\s+(?:an?|the|your)\s+(?:approval\s+)?card\b", re.I,
 )
 _SENT = re.compile(
-    _SENDER + r"(?:sent|messaged|texted|pinged|relayed|forwarded|posted|told|passed\s+(?:it|that|this|the\s+message)\s+(?:on|along))\b"
+    _SENDER + r"(?:sent|messaged|texted|pinged|relayed|forwarded|posted|told|passed\s+(?:it|that|this|the\s+message)\s+(?:on|along)"
+    r"|(?:acknowledged|answered|replied|responded)\s+(?:(?:it|that|them)\s+)?(?:there|in (?:the |that )?(?:group|chat)))\b"
     r"(?!\s+(?:you|u|ya)\b)"
     r"|\b(?:it|that|this|message|msg|draft)(?:'s|\s+is|\s+has\s+been|\s+was|'s\s+been)?\s+(?:(?:now|already|just)\s+)?"
     r"(?:sent|delivered|posted|forwarded|gone\s+(?:out|through|off))\b"
@@ -1943,9 +1944,10 @@ def _verdict(
     if ctx.scope == "owner_dm" and not question:
         # "Message the team: pickup at eleven" needs a draft, not just "Noted, eleven".
         # Ask for a correction only. This check never requires a send or supplies a recipient.
-        if (CHAT_ACK.match(clean) and not ledger.entries and any(a.kind == "send" for a in requested)
+        if (not ledger.entries and any(a.kind == "send" for a in requested)
                 and ctx.answers_owner_request() and len(ctx.owner_texts or ()) == 1
-                and not ctx.contextual and not ctx.date_only and intent.addressed_message(owner_text)):
+                and not ctx.contextual and not ctx.date_only and intent.addressed_message(owner_text)
+                and (CHAT_ACK.match(clean) or _claims_held(_SENT, clean))):
             return False, "missing chat draft"
         # Even when intent classification missed the request, a refused edit is no basis for "done".
         # A later successful retry or a pending card still owns its normal, more specific checks.
@@ -2986,10 +2988,12 @@ async def verify(
     # "Updated the draft. Sunday is indoors now." The rest of that bubble can still imply a save.
     # Keep independent answers in other bubbles, alongside the missing confirmation.
     draft_failure = "artifact" in bad.values() and not ledger.match("artifact", "create", "revise")
-    if draft_failure:
-        for (b, _), reason in bad.items():
-            if reason == "artifact":
-                dropped[b].update(range(len(sentences[b])))
+    for (b, s), reason in bad.items():
+        # An invented reply in another chat can leave a false account of that chat in the same bubble.
+        if (draft_failure and reason == "artifact") or (
+            reason == "missing chat draft" and _claims_held(_SENT, sentences[b][s].replace("’", "'"))
+        ):
+            dropped[b].update(range(len(sentences[b])))
     left = " ".join(_without(bubble.text, sentences[b], dropped[b]) for b, bubble in enumerate(actions.bubbles))
     cut_words = " ".join(sentences[c][t] for c, t in bad)
     parts = [list(each) for each in sentences]

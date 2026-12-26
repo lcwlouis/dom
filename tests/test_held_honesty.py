@@ -77,6 +77,7 @@ async def test_multiple_messages_and_corrected_recipients_can_still_be_filed(mak
     ("ask the hikers if 3 pm works", "Sent the hikers a note asking if 3pm works, just tap OK on the card."),
     ("let the hikers know", "sent it to the hikers for your OK first"),
     ("send a message to the hikers", "sent it to the hikers."),
+    ("Message the hikers: running late", "Acknowledged it there."),
 ])
 async def test_ordinary_approval_card_is_filed_once_and_reported_to_owner(make_app, client, ask, claim):
     app, script = await owner_app(make_app, client, reply(tool_calls=[call("message_chat", SEND)]), reply(said(claim)))
@@ -120,6 +121,9 @@ async def test_refused_chat_message_does_not_claim_success_or_a_card(make_app, c
 
 @pytest.mark.parametrize("words, answer", [
     ("Message the hikers: pickup at 11am", "Got it, which hikers?"),
+    ("Message the hikers: pickup at 11am", "I haven't replied there."),
+    ("Message the hikers: pickup at 11am", "I can acknowledge it there after your OK."),
+    ("Message from Juniper: lunch at 11am", "I acknowledged it here."),
     ("Message Sora about lunch", "Noted, but I still need the time."),
     ("Message from Sora: lunch at 11am", "Noted, lunch at 11am"),
     ("Message in 111", "Got it"),
@@ -132,6 +136,18 @@ async def test_a_question_or_an_unrelated_ack_is_not_a_reason_to_send(make_app, 
     ctx = await request_turn(make_app(), 1, text=words)
     actions = Actions(bubbles=[Bubble(text=answer)])
     assert await verify(actions, TurnLedger(), requested_actions(words), ctx, True) == actions
+
+
+@pytest.mark.parametrize("claim", [
+    "It's just an FYI in Flat 4B, nothing to forward anywhere. Acknowledged it there.",
+    "I replied there.",
+    "I've acknowledged it in the group.",
+])
+async def test_an_answer_in_another_chat_needs_a_receipt(make_app, claim):
+    words = "Message Flat 4B: parcel pickup is at 11am."
+    ctx = await request_turn(make_app(), 1, text=words)
+    answer = await verify(Actions(bubbles=[Bubble(text=claim)]), TurnLedger(), requested_actions(words), ctx, True)
+    assert answer.bubbles[0].text == "i haven't sent that message."
 
 
 async def test_a_second_empty_acknowledgement_tells_the_owner_nothing_went_out(make_app):

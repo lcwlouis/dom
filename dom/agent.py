@@ -818,11 +818,15 @@ async def run_turn(
             )
         elif draft_issue(Actions(bubbles=[Bubble(text=sentence)]), ledger, requested, ctx, keep_word,
                          reason_only="missing chat draft"):
-            follow = ("If the owner asked to message one clear recipient now, use message_chat with just what they "
-                      "asked to pass on. Check the result. " if tools_available and "message_chat" in offered else "")
+            follow = ""
+            if tools_available and "message_chat" in offered:
+                toolset.retain({"message_chat"})
+                toolset.refresh()
+                follow = ("The owner named the recipient before the colon. If one approved chat matches, "
+                          "use message_chat once with only the outgoing text after the colon. Check the result. ")
             correction = (
-                f"No chat message was filed. An acknowledgement doesn't do it. {follow}"
-                f"If unclear, ask. Otherwise state the actual status. {FINAL_FORMAT}"
+                f"No chat message was filed. {follow}"
+                f"If the recipient is unclear, ask which chat. Otherwise state the actual status. {FINAL_FORMAT}"
             )
         elif question_issue(Actions(bubbles=[Bubble(text=sentence)])):
             states = ". ".join(feedback(e) for e in ledger.filed_messages() if "question" in e.facts)

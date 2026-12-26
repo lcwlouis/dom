@@ -297,7 +297,9 @@ def single_chat_message(words: str) -> bool:
 def addressed_message(words: str) -> bool:
     """An explicit 'Message NAME: TEXT' can make a bare acknowledgement misleading.
     'Message in the group' and 'Text on the invitation' describe content instead."""
-    if not single_chat_message(words):
+    if not single_chat_message(words) or re.search(
+        r"\b(?:wait|hold (?:on|off)|stop|cancel|never ?mind|don['’]?t|do not|ignore|scratch that)\b", words, re.I,
+    ):
         return False
     return bool(re.match(
         _DIRECT + r"(?:message|text)\s+(?!(?:in|on|at|from|for|to|about|with|by|is|was|says?|reads?)\b)"
@@ -350,6 +352,13 @@ def work_note(unread: Sequence[UnreadText], offered: Collection[str], *, active:
     if len(unread) != 1 or not unread[0].authored:
         return ""
     words = unread[0].text
+    if ("message_chat" in offered and not unread[0].reply_to and not unread[0].media_kind
+            and addressed_message(words)):
+        return (
+            "In ‘Message NAME: TEXT’ or ‘Text NAME: TEXT’, NAME is the intended chat and TEXT is the outgoing message. "
+            "If one approved chat matches, draft only that text with message_chat once. "
+            "If unclear, ask which chat. Report only what the tool confirms."
+        )
     if not active and "task_mode" in offered and _PLAN_TOGETHER.match(words):
         return (
             "For planning together, start task_mode once. Use what they already told you in this chat. "

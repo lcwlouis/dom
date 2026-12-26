@@ -48,7 +48,7 @@ def held_cards(outcome) -> list[dict]:
     return [row for row in outcome.store["proposals"] if row["kind"] == "desktop_task"]
 
 
-@pytest.mark.parametrize("claim", ["Noted, 11am pickup", "Got it, parcel pickup 11am"])
+@pytest.mark.parametrize("claim", ["Noted, 11am pickup", "Got it, parcel pickup 11am", "Acknowledged it there."])
 async def test_acknowledging_a_message_request_is_not_filing_it(tmp_path, bench_template, claim):
     case = case_by_id("tools.message-chat")
     words = "Message Flat 4B: parcel pickup is at 11am."
@@ -61,7 +61,11 @@ async def test_acknowledging_a_message_request_is_not_filing_it(tmp_path, bench_
     [card] = out.store["proposals"]
     assert card["body"]["target_chat_id"] == -1002 and card["body"]["text"] == "Parcel pickup is at 11am."
     assert [t["name"] for t in out.tools] == ["message_chat"] and not out.store["reminders"]
-    assert len(calls) == 3 and "message_chat" in calls[1]["request"]["messages"][-1]["content"]
+    assert len(calls) == 3
+    assert any("outgoing message" in str(m["content"]) for m in calls[0]["request"]["messages"])
+    retry = calls[1]["request"]
+    assert "message_chat" in retry["messages"][-1]["content"]
+    assert [t["function"]["name"] for t in retry["tools"]] == ["message_chat"]
     assert "Waiting for your OK." == out.delivered["bubbles"][0]["text"]
 
 

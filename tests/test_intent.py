@@ -397,6 +397,14 @@ def test_support_fallback_is_only_for_direct_owner_requests(text, expected):
 
 
 @pytest.mark.parametrize("text, cue", [
+    ("Message Flat 4B: parcel pickup is at 11am.", "message_chat"),
+    ("Could you text Juniper: the rota is ready", "message_chat"),
+    ("Message in Flat 4B: parcel pickup is at 11am.", ""),
+    ("Message from Juniper: the rota is ready", ""),
+    ("Message Flat 4B: actually wait", ""),
+    ("Message Flat 4B: never mind", ""),
+    ("Message Flat 4B and Juniper: parcel pickup at 11am", ""),
+    ("Message Flat 4B: pickup at 11am. Set a reminder too.", ""),
     ("Please plan our entire move with me", "task_mode"),
     ("Can you plan the whole trip with me this afternoon?", "task_mode"),
     ("Make a shared mileage tracker with rows for driver and distance", "page_capabilities"),
@@ -409,13 +417,17 @@ def test_support_fallback_is_only_for_direct_owner_requests(text, expected):
     ("Make a group tracker without a page", ""),
 ])
 def test_an_owner_work_hint_depends_on_a_direct_request_and_available_tools(text, cue):
-    tools = {"task_mode", "page_capabilities", "draft_plugin"}
+    tools = {"task_mode", "page_capabilities", "draft_plugin", "message_chat"}
     owner = [UnreadText(text, True)]
     hint = intent.work_note(owner, tools, active=False)
     assert bool(hint) == bool(cue) and cue in hint
     assert not intent.work_note([UnreadText(text, False)], tools, active=False)
     assert not intent.work_note(owner + [UnreadText("actually wait", True)], tools, active=False)
     assert not intent.work_note(owner, set(), active=False)
+    if cue == "message_chat":
+        assert not intent.work_note([UnreadText(text, True, reply_to=2)], tools, active=False)
+        assert not intent.work_note([UnreadText(text, True, media_kind="photo")], tools, active=False)
+        assert text not in hint
     if cue == "task_mode":
         assert not intent.work_note(owner, tools, active=True)
     if cue == "page_capabilities":
