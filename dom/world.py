@@ -58,12 +58,16 @@ WEATHER_ASKED = timedelta(minutes=30)  # unless someone else there has asked aft
 _WEATHER_TALK = re.compile(
     r"\b(?:weather|forecast|rain(?:s|y|ing|ed)?|drizzl\w*|pouring|showers|sunny|cloudy|overcast|humid(?:ity)?|haz[ey]|"
     r"sweltering|storm(?:s|y)?|thunder(?:storm)?s?|umbrella|(?:it'?s|so|damn|very|too|super) hot(?! take)|"
-    r"hot (?:today|outside|out|and)|\d+ degrees)\b|°C",
+    r"hot (?:today|outside|out|and)|\d+ degrees|sticky (?:out|today|outside)|(?:so|damn|very) sticky|chilly|snow(?:s|y|ing)?|"
+    r"(?:cold|warm) (?:out|outside|today|and (?:wet|dry|sticky))|feels (?:hot|warm|cold|sticky))\b|°C",
     re.IGNORECASE,
 )
-# What someone else may say when asking after it. Broader, since a false match here only leaves the line in.
+# What someone else says when asking after it, which brings the figures back: a question, not a passing remark.
 _WEATHER_ASK = re.compile(
-    _WEATHER_TALK.pattern + r"|\b(?:hot|cold|warm|cool|wet|dry|temperature|degrees|jacket|sunscreen|outside)\b",
+    r"\b(?:weather|forecast|temperature)\b|\bhow (?:hot|cold|warm)\b|\b(?:will|gonna|going to) (?:it )?rain\b|"
+    r"\b(?:is|will) it\b[^.?!]{0,20}\b(?:hot|cold|warm|cool|wet|dry|rain\w*|storm\w*)|"
+    r"\bneed (?:a |an )?(?:jacket|umbrella|sunscreen)\b|"
+    r"\b(?:rain\w*|degrees|(?:hot|cold|warm) (?:out|outside|today|tonight|tomorrow))\b[^.?!]*\?",
     re.IGNORECASE,
 )
 _STORM_TALK = re.compile(r"\b(?:storm(?:s|y)?|thunder(?:storm)?s?)\b", re.IGNORECASE)
@@ -209,12 +213,12 @@ def feel(place: str, data: dict) -> str:
     elif code in _SNOW_CODES:
         air = "snowy"
     else:
-        air = "sticky" if humidity >= HUMID_PERCENT else "dry" if humidity <= DRY_PERCENT else ""
+        air = "sticky" if humidity >= HUMID_PERCENT and heat in ("hot", "warm") else "dry" if humidity <= DRY_PERCENT else ""
     words = f"{heat} and {air}" if air else heat
     rain = today.get("precipitation_probability_max", [None])[0]
     if int(today["weather_code"][0]) >= 95:
         words += ", thunderstorms possible"
-    elif air != "wet" and rain is not None and float(rain) >= RAIN_LIKELY:
+    elif air != "wet" and int(today["weather_code"][0]) not in _SNOW_CODES and rain is not None and float(rain) >= RAIN_LIKELY:
         words += ", rain likely today"
     return f"Outside in {place} it feels {words}."
 

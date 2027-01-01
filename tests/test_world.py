@@ -158,7 +158,7 @@ async def test_every_chat_gets_the_line_after_the_clock_and_the_day_of_the_week(
     assert note.startswith("It is Thursday 2026-01-01 12:00 (UTC)")  # the local date, time and weekday are already there
     assert "Outside in Singapore it feels hot and sticky" in note and "31°C" not in note
     assert prompt.index("</chat_window>") < prompt.index("Outside in Singapore")  # after the window, outside the cache
-    assert "Weather in" not in json.dumps(turn_requests(app)[0]["messages"][0])  # and not in the system prompt
+    assert "Outside in" not in json.dumps(turn_requests(app)[0]["messages"][0])  # and not in the system prompt
     await http.aclose()
 
 
@@ -520,3 +520,23 @@ async def test_figures_only_when_asked(tmp_path):
     assert "31°C (feels like 38°C)" in block and FEELS not in block
     block = await weather_block(tmp_path, ("user", "lunch?", timedelta(minutes=1)), today_code=2)
     assert FEELS in block and "°C" not in block
+
+
+@pytest.mark.parametrize("said", ["so sticky out today", "chilly out", "warm and wet again", "feels cold outside"])
+async def test_echoing_the_feel_starts_the_quiet_day(tmp_path, said):
+    assert await weather_block(tmp_path, ("assistant", said, HOUR), today_code=2) == ""
+
+
+@pytest.mark.parametrize("text", ["waiting outside", "want a cold brew?", "hot take: tabs win", "dry humour lol", "so hot today"])
+async def test_ordinary_chat_brings_no_figures(tmp_path, text):
+    block = await weather_block(tmp_path, ("user", text, timedelta(minutes=1)), today_code=2)
+    assert FEELS in block and "°C" not in block
+
+
+@pytest.mark.parametrize(("body", "words"), [
+    (sky_body(3, humidity=90), "cold"),
+    (sky_body(16, humidity=80), "mild"),
+    (sky_body(-3, code=73, today=73, rain=90), "cold and snowy"),
+])
+def test_cold_places_get_sensible_words(body, words):
+    assert feel("Oslo", body) == f"Outside in Oslo it feels {words}."
