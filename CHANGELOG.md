@@ -4,6 +4,11 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.21.1] - 2027-01-01
+
+- **Less weather talk.** Once Dom has brought up the weather in a chat, he isn't shown it there again for a day, unless
+  someone asks or a thunderstorm is possible.
+
 ## [0.21.0] - 2026-12-26
 
 - **Your day in one place.** Switch between today and tomorrow to see your calendar, reminders and goals together.
