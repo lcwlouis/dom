@@ -15,6 +15,7 @@ after the chat window, so it can never touch the cached prefix.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import re
@@ -45,6 +46,21 @@ HOLIDAY_STALE = timedelta(days=7)  # holidays rarely move, so old data serves a 
 HOLIDAY_AHEAD = timedelta(days=14)
 HOLIDAY_NAME_MAX = 80
 HUMID_PERCENT = 75
+WEATHER_QUIET = timedelta(days=1)  # once Dom has brought the weather up in a chat, his turn notes there leave it out
+WEATHER_ASKED = timedelta(minutes=30)  # unless someone else there has asked after it this recently
+# What Dom says when he brings the weather up. A miss only leaves the line in, and a false match only leaves it out.
+_WEATHER_TALK = re.compile(
+    r"\b(?:weather|forecast|rain(?:s|y|ing|ed)?|drizzl\w*|pouring|showers|sunny|cloudy|overcast|humid(?:ity)?|haz[ey]|"
+    r"sweltering|storm(?:s|y)?|thunder(?:storm)?s?|umbrella|(?:it'?s|so|damn|very|too|super) hot(?! take)|"
+    r"hot (?:today|outside|out|and)|\d+ degrees)\b|°C",
+    re.IGNORECASE,
+)
+# What someone else may say when asking after it. Broader, since a false match here only leaves the line in.
+_WEATHER_ASK = re.compile(
+    _WEATHER_TALK.pattern + r"|\b(?:hot|cold|warm|cool|wet|dry|temperature|degrees|jacket|sunscreen|outside)\b",
+    re.IGNORECASE,
+)
+_STORM_TALK = re.compile(r"\b(?:storm(?:s|y)?|thunder(?:storm)?s?)\b", re.IGNORECASE)
 
 # WMO weather interpretation codes, as Open-Meteo reports them, in plain words.
 CONDITIONS = {
@@ -313,10 +329,30 @@ class World:
         """The "world now" lines of the turn note: the weather, then Dom's life sheet. Reads files, never the network.
         `people` (`Store.known_people`) is everyone Dom knows now, to keep their names out of a chat's interests."""
         return "\n".join(filter(None, [
-            self.line(), self.holiday_line(), self.news_block(home, scope),
+            self._turn_line(window), self.holiday_line(), self.news_block(home, scope),
             sheet_block(home, scope, chat_id, window, now, self._now()),
             interests_block(home, scope, window, self._now(), people),
         ]))
+
+    def _turn_line(self, window: Sequence) -> str:
+        """The weather line for one chat's turn note. Left out for a day once Dom has brought the weather up there, so
+        he does not keep returning to it. It stays when someone there has just asked after it, typed or spoken, or a
+        storm is possible and he has not said so."""
+        line = self.line()
+        if not line:
+            return ""
+        since = self._now() - WEATHER_ASKED
+        if any(
+            message.role == "user" and datetime.fromisoformat(message.created_at) >= since
+            and _WEATHER_ASK.search(_heard(message))
+            for message in window
+        ):
+            return line
+        said = _said(window, self._now(), WEATHER_QUIET)
+        if not any(_WEATHER_TALK.search(text) for text in said):
+            return line
+        untold_storm = "thunderstorms" in line and not any(_STORM_TALK.search(text) for text in said)
+        return line if untold_storm else ""
 
     def news_block(self, home: Home, scope: Scope) -> str:
         """One or two of last night's headlines for every chat (they are public, and the job never sees a chat), or "".
@@ -423,13 +459,22 @@ def interests_block(home: Home, scope: Scope, window: Sequence, clock: datetime,
     return interests_line(interests.lately(sheet, _said(window, clock), keep), scope)
 
 
-def _said(window: Sequence, clock: datetime) -> list[str]:
-    """What Dom himself said in this chat in the last VARIETY_DAYS."""
-    since = clock - timedelta(days=VARIETY_DAYS)
+def _said(window: Sequence, clock: datetime, within: timedelta = timedelta(days=VARIETY_DAYS)) -> list[str]:
+    """What Dom himself said in this chat lately (the last VARIETY_DAYS unless `within` says otherwise)."""
+    since = clock - within
     return [
         message.text for message in window
         if message.role == "assistant" and message.text and datetime.fromisoformat(message.created_at) >= since
     ]
+
+
+def _heard(message) -> str:
+    """A message's words, with what was said in a voice note."""
+    try:
+        media = json.loads(message.media_json) if message.media_json else {}
+    except ValueError:
+        media = {}
+    return f"{message.text or ''} {media.get('transcript') or ''}"
 
 
 def _variety(choices: list[str], slots: list[notes.Line], window: Sequence, clock: datetime) -> str:
