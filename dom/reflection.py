@@ -375,7 +375,7 @@ async def _day(app: App, home: Home, start: datetime, now: datetime, reading: st
         f"Chats with activity: {chats}. Messages you read: {read}.",
         "The owner wrote in one of them." if owner_spoke else "The owner did not write in them.",
     ]
-    lines += filter(None, [app.world.holiday_line(), app.world.line(), app.world.news_block(home, "group"), reading])
+    lines += filter(None, [app.world.holiday_line(), app.world.feeling(), app.world.news_block(home, "group"), reading])
     return "\n".join(lines)
 
 

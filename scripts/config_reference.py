@@ -208,9 +208,7 @@ def render() -> str:
         "See [Memory](../concepts/memory.md). Changes apply at the next start.",
         "## World now",
         table(fields(WorldConfig, "world.")),
-        "Latitude and longitude go together, and need a place. A place alone is fine: the news uses it, and the weather line stays off until both coordinates are set. With a place and its coordinates, every turn note carries one short line after the chat window, such as "
-        "`Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25-33°C, 70% chance of rain.` "
-        "It comes from [Open-Meteo](https://open-meteo.com/) (no key), fetched in the background about every 45 minutes "
+        "Latitude and longitude go together, and need a place. A place alone is fine: the news uses it, and the weather line stays off until both coordinates are set. With a place and its coordinates, the turn note carries one short line after the chat window on how it feels out, such as `Outside in Singapore it feels hot and sticky, rain likely today.` When someone in the chat has just asked after the weather it carries the figures instead: `Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25-33°C, 70% chance of rain.` The morning brief and the dashboard always have the figures. It comes from [Open-Meteo](https://open-meteo.com/) (no key), fetched in the background about every 45 minutes "
         "and cached, so no reply waits on it. Only the coordinates leave the host (see [Privacy](../concepts/privacy.md)). When the "
         "weather can't be fetched, or the cached line is over three hours old, the line is left out. Once Dom has brought up the weather in a chat, that chat's turn notes leave the line out for a day, unless someone there has just asked after it or a thunderstorm is possible and he has not said so. The turn note also "
         "always gives the local date, the day of the week and the time in `timezone`. Changes apply at the next start.",
