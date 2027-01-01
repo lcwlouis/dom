@@ -212,7 +212,7 @@ def render() -> str:
         "`Weather in Singapore now: 31°C (feels like 38°C), partly cloudy, humid. Today 25-33°C, 70% chance of rain.` "
         "It comes from [Open-Meteo](https://open-meteo.com/) (no key), fetched in the background about every 45 minutes "
         "and cached, so no reply waits on it. Only the coordinates leave the host (see [Privacy](../concepts/privacy.md)). When the "
-        "weather can't be fetched, or the cached line is over three hours old, the line is left out. Once Dom has brought up the weather in a chat, that chat's turn notes leave the line out for a day, unless a message he has not answered is about the weather or a thunderstorm is possible and he has not said so. The turn note also "
+        "weather can't be fetched, or the cached line is over three hours old, the line is left out. Once Dom has brought up the weather in a chat, that chat's turn notes leave the line out for a day, unless someone there has just asked after it or a thunderstorm is possible and he has not said so. The turn note also "
         "always gives the local date, the day of the week and the time in `timezone`. Changes apply at the next start.",
         "With a `country`, another line gives today's public holiday and the next one within 14 days, such as "
         "`Today is a public holiday in SG: Christmas Day. Next public holiday in SG: New Year's Day, Friday 2027-01-01 (in 7 days).` "

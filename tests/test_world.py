@@ -405,7 +405,7 @@ def test_the_apps_world_reads_dates_in_the_owners_timezone(make_app):
 
 
 def message(role, text, at):
-    return SimpleNamespace(role=role, text=text, created_at=at.isoformat())
+    return SimpleNamespace(role=role, text=text, media_json=None, created_at=at.isoformat())
 
 
 async def weather_block(tmp_path, *messages, today_code=95):
@@ -440,7 +440,7 @@ async def test_the_weather_comes_back_a_day_later(tmp_path):
 
 async def test_asking_about_the_weather_brings_it_back(tmp_path):
     block = await weather_block(
-        tmp_path, ("assistant", "looks like rain", 2 * HOUR), ("user", "will it rain tonight?", HOUR),
+        tmp_path, ("assistant", "looks like rain", 2 * HOUR), ("user", "will it rain tonight?", timedelta(minutes=5)),
         ("user", "need to know", timedelta(minutes=1)), today_code=2,
     )
     assert "Weather in" in block
@@ -457,3 +457,36 @@ async def test_an_answered_question_does_not_keep_the_weather_in(tmp_path):
 async def test_a_storm_warning_he_has_not_mentioned_still_comes_through(tmp_path):
     assert "thunderstorms possible" in await weather_block(tmp_path, ("assistant", "so hot today", HOUR))
     assert "Weather in" not in await weather_block(tmp_path, ("assistant", "thunderstorm later, bring a brolly", HOUR))
+
+
+@pytest.mark.parametrize("asked", [
+    "how hot is it?", "what's the temperature?", "is it cold out?", "is it gonna be hot tomorrow?", "need a jacket?",
+])
+async def test_common_weather_questions_bring_the_line_back(tmp_path, asked):
+    block = await weather_block(
+        tmp_path, ("assistant", "looks like rain", 2 * HOUR), ("user", asked, timedelta(minutes=1)), today_code=2,
+    )
+    assert "Weather in" in block
+
+
+async def test_a_reply_already_sent_does_not_hide_the_question(tmp_path):
+    block = await weather_block(  # the deeper look after a quick answer
+        tmp_path, ("user", "will it rain?", timedelta(minutes=2)),
+        ("assistant", "rain maybe, let me check", timedelta(minutes=1)), today_code=2,
+    )
+    assert "Weather in" in block
+
+
+@pytest.mark.parametrize("said", ["it's hot", "pouring out there", "33 degrees wah"])
+async def test_doms_own_ways_of_saying_it_count(tmp_path, said):
+    assert "Weather in" not in await weather_block(tmp_path, ("assistant", said, HOUR), today_code=2)
+
+
+async def test_a_spoken_question_counts(tmp_path):
+    world, clock, http = world_with(Sky())
+    await world.refresh()
+    said = message("assistant", "thunderstorm later", clock.at - HOUR)
+    voice = message("user", "", clock.at)
+    voice.media_json = json.dumps({"kind": "voice", "transcript": "eh will it rain later"})
+    assert "Weather in" in world.block(Home(tmp_path), "owner_dm", 1, [said, voice], clock.at)
+    await http.aclose()

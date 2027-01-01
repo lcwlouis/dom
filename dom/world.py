@@ -15,6 +15,7 @@ after the chat window, so it can never touch the cached prefix.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import re
@@ -46,10 +47,17 @@ HOLIDAY_AHEAD = timedelta(days=14)
 HOLIDAY_NAME_MAX = 80
 HUMID_PERCENT = 75
 WEATHER_QUIET = timedelta(days=1)  # once Dom has brought the weather up in a chat, his turn notes there leave it out
-# Words that mean a message is about the weather. A miss only leaves the line in, and a false match only leaves it out.
+WEATHER_ASKED = timedelta(minutes=30)  # unless someone else there has asked after it this recently
+# What Dom says when he brings the weather up. A miss only leaves the line in, and a false match only leaves it out.
 _WEATHER_TALK = re.compile(
-    r"\b(?:weather|forecast|rain(?:s|y|ing|ed)?|drizzl\w*|showers|sunny|cloudy|overcast|humid(?:ity)?|haz[ey]|"
-    r"sweltering|storm(?:s|y)?|thunder(?:storm)?s?|umbrella|(?:so|damn|very|too) hot(?! take)|hot (?:today|outside|out))\b|°C",
+    r"\b(?:weather|forecast|rain(?:s|y|ing|ed)?|drizzl\w*|pouring|showers|sunny|cloudy|overcast|humid(?:ity)?|haz[ey]|"
+    r"sweltering|storm(?:s|y)?|thunder(?:storm)?s?|umbrella|(?:it'?s|so|damn|very|too|super) hot(?! take)|"
+    r"hot (?:today|outside|out|and)|\d+ degrees)\b|°C",
+    re.IGNORECASE,
+)
+# What someone else may say when asking after it. Broader, since a false match here only leaves the line in.
+_WEATHER_ASK = re.compile(
+    _WEATHER_TALK.pattern + r"|\b(?:hot|cold|warm|cool|wet|dry|temperature|degrees|jacket|sunscreen|outside)\b",
     re.IGNORECASE,
 )
 _STORM_TALK = re.compile(r"\b(?:storm(?:s|y)?|thunder(?:storm)?s?)\b", re.IGNORECASE)
@@ -328,17 +336,17 @@ class World:
 
     def _turn_line(self, window: Sequence) -> str:
         """The weather line for one chat's turn note. Left out for a day once Dom has brought the weather up there, so
-        he does not keep returning to it. It stays when a message he has not answered yet is about the weather, or a
+        he does not keep returning to it. It stays when someone there has just asked after it, typed or spoken, or a
         storm is possible and he has not said so."""
         line = self.line()
         if not line:
             return ""
-        unanswered = []
-        for message in reversed(window):
-            if message.role == "assistant":
-                break
-            unanswered.append(message.text or "")
-        if any(_WEATHER_TALK.search(text) for text in unanswered):
+        since = self._now() - WEATHER_ASKED
+        if any(
+            message.role == "user" and datetime.fromisoformat(message.created_at) >= since
+            and _WEATHER_ASK.search(_heard(message))
+            for message in window
+        ):
             return line
         said = _said(window, self._now(), WEATHER_QUIET)
         if not any(_WEATHER_TALK.search(text) for text in said):
@@ -458,6 +466,15 @@ def _said(window: Sequence, clock: datetime, within: timedelta = timedelta(days=
         message.text for message in window
         if message.role == "assistant" and message.text and datetime.fromisoformat(message.created_at) >= since
     ]
+
+
+def _heard(message) -> str:
+    """A message's words, with what was said in a voice note."""
+    try:
+        media = json.loads(message.media_json) if message.media_json else {}
+    except ValueError:
+        media = {}
+    return f"{message.text or ''} {media.get('transcript') or ''}"
 
 
 def _variety(choices: list[str], slots: list[notes.Line], window: Sequence, clock: datetime) -> str:
