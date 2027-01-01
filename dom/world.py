@@ -46,18 +46,28 @@ HOLIDAY_STALE = timedelta(days=7)  # holidays rarely move, so old data serves a 
 HOLIDAY_AHEAD = timedelta(days=14)
 HOLIDAY_NAME_MAX = 80
 HUMID_PERCENT = 75
+DRY_PERCENT = 40
+RAIN_LIKELY = 60  # the day's chance of rain, in percent, that is worth a word
+# The "feels like" temperature in plain words: the first band whose floor it reaches, else "cold".
+_FEELS = ((30, "hot"), (24, "warm"), (15, "mild"), (8, "chilly"))
+_RAIN_CODES = frozenset({51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99})
+_SNOW_CODES = frozenset({71, 73, 75, 77, 85, 86})
 WEATHER_QUIET = timedelta(days=1)  # once Dom has brought the weather up in a chat, his turn notes there leave it out
 WEATHER_ASKED = timedelta(minutes=30)  # unless someone else there has asked after it this recently
 # What Dom says when he brings the weather up. A miss only leaves the line in, and a false match only leaves it out.
 _WEATHER_TALK = re.compile(
     r"\b(?:weather|forecast|rain(?:s|y|ing|ed)?|drizzl\w*|pouring|showers|sunny|cloudy|overcast|humid(?:ity)?|haz[ey]|"
     r"sweltering|storm(?:s|y)?|thunder(?:storm)?s?|umbrella|(?:it'?s|so|damn|very|too|super) hot(?! take)|"
-    r"hot (?:today|outside|out|and)|\d+ degrees)\b|°C",
+    r"hot (?:today|outside|out|and)|\d+ degrees|sticky (?:out|today|outside)|(?:so|damn|very) sticky|chilly|snow(?:s|y|ing)?|"
+    r"(?:cold|warm) (?:out|outside|today|and (?:wet|dry|sticky))|feels (?:hot|warm|cold|sticky))\b|°C",
     re.IGNORECASE,
 )
-# What someone else may say when asking after it. Broader, since a false match here only leaves the line in.
+# What someone else says when asking after it, which brings the figures back: a question, not a passing remark.
 _WEATHER_ASK = re.compile(
-    _WEATHER_TALK.pattern + r"|\b(?:hot|cold|warm|cool|wet|dry|temperature|degrees|jacket|sunscreen|outside)\b",
+    r"\b(?:weather|forecast|temperature)\b|\bhow (?:hot|cold|warm)\b|\b(?:will|gonna|going to) (?:it )?rain\b|"
+    r"\b(?:is|will) it\b[^.?!]{0,20}\b(?:hot|cold|warm|cool|wet|dry|rain\w*|storm\w*)|"
+    r"\bneed (?:a |an )?(?:jacket|umbrella|sunscreen)\b|"
+    r"\b(?:rain\w*|degrees|(?:hot|cold|warm) (?:out|outside|today|tonight|tomorrow))\b[^.?!]*\?",
     re.IGNORECASE,
 )
 _STORM_TALK = re.compile(r"\b(?:storm(?:s|y)?|thunder(?:storm)?s?)\b", re.IGNORECASE)
@@ -192,6 +202,27 @@ def describe(place: str, data: dict) -> str:
     return f"{line} {outlook}{', thunderstorms possible' if stormy else ''}."
 
 
+def feel(place: str, data: dict) -> str:
+    """The same forecast as how it feels out, with no figures: what Dom's turn note carries unless someone asks. Raises
+    KeyError, TypeError or ValueError for a body that is not shaped as asked."""
+    now, today = data["current"], data["daily"]
+    feels, humidity, code = float(now["apparent_temperature"]), float(now["relative_humidity_2m"]), int(now["weather_code"])
+    heat = next((word for floor, word in _FEELS if round(feels) >= floor), "cold")
+    if code in _RAIN_CODES:
+        air = "wet"
+    elif code in _SNOW_CODES:
+        air = "snowy"
+    else:
+        air = "sticky" if humidity >= HUMID_PERCENT and heat in ("hot", "warm") else "dry" if humidity <= DRY_PERCENT else ""
+    words = f"{heat} and {air}" if air else heat
+    rain = today.get("precipitation_probability_max", [None])[0]
+    if int(today["weather_code"][0]) >= 95:
+        words += ", thunderstorms possible"
+    elif air != "wet" and int(today["weather_code"][0]) not in _SNOW_CODES and rain is not None and float(rain) >= RAIN_LIKELY:
+        words += ", rain likely today"
+    return f"Outside in {place} it feels {words}."
+
+
 def parse_holidays(body: object) -> list[tuple[date, str]]:
     """The nationwide holidays in a Nager.Date year list, as (date, English name). Raises KeyError, TypeError or
     ValueError for a body that is not shaped as asked. The names are text from the web on its way into a prompt, so they
@@ -228,7 +259,7 @@ class World:
         tz: Callable[[], tzinfo] = lambda: timezone.utc,
     ) -> None:
         self._config, self._http, self._now, self._tz = config, http, now, tz
-        self._line = ""
+        self._line = self._feel = ""  # the forecast in figures, and as how it feels
         self._for: tuple[str, float | None, float | None] | None = None  # the place the cached line is about
         self._fetched_at: datetime | None = None
         self._retry_at: datetime | None = None
@@ -241,11 +272,16 @@ class World:
 
     def line(self) -> str:
         """The weather line for the turn note, or "" when no place is set or nothing fresh is cached. Never waits."""
+        return self._line if self._fresh() else ""
+
+    def feeling(self) -> str:
+        """How it feels out, in words, or "" under the same conditions as `line`."""
+        return self._feel if self._fresh() else ""
+
+    def _fresh(self) -> bool:
         config = self._config()
-        if (not config.configured or self._for != _key(config) or self._fetched_at is None
-                or self._now() - self._fetched_at > STALE):
-            return ""
-        return self._line
+        return (config.configured and self._for == _key(config) and self._fetched_at is not None
+                and self._now() - self._fetched_at <= STALE)
 
     def holiday_line(self) -> str:
         """Today's public holiday and the next within 14 days, or "" with no country, no holiday or no usable data.
@@ -312,13 +348,14 @@ class World:
                     },
                 )
                 response.raise_for_status()
-                line = describe(" ".join(config.place.split()), response.json())
+                place, body = " ".join(config.place.split()), response.json()
+                line, felt = describe(place, body), feel(place, body)
             except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
                 # The request URL holds the coordinates: log the kind of failure only.
                 log.info("weather unavailable (%s)", type(exc).__name__)
                 self._retry_at = now + RETRY
                 return
-            self._line, self._for, self._fetched_at, self._retry_at = line, _key(config), now, None
+            self._line, self._feel, self._for, self._fetched_at, self._retry_at = line, felt, _key(config), now, None
         finally:
             self._fetching = False
 
@@ -335,11 +372,10 @@ class World:
         ]))
 
     def _turn_line(self, window: Sequence) -> str:
-        """The weather line for one chat's turn note. Left out for a day once Dom has brought the weather up there, so
-        he does not keep returning to it. It stays when someone there has just asked after it, typed or spoken, or a
-        storm is possible and he has not said so."""
-        line = self.line()
-        if not line:
+        """The weather for one chat's turn note: how it feels, or the figures when someone there has just asked after
+        it, typed or spoken. Otherwise left out for a day once Dom has brought the weather up there, so he does not keep
+        returning to it, unless a storm is possible and he has not said so."""
+        if not self._fresh():
             return ""
         since = self._now() - WEATHER_ASKED
         if any(
@@ -347,12 +383,12 @@ class World:
             and _WEATHER_ASK.search(_heard(message))
             for message in window
         ):
-            return line
+            return self._line
         said = _said(window, self._now(), WEATHER_QUIET)
         if not any(_WEATHER_TALK.search(text) for text in said):
-            return line
-        untold_storm = "thunderstorms" in line and not any(_STORM_TALK.search(text) for text in said)
-        return line if untold_storm else ""
+            return self._feel
+        untold_storm = "thunderstorms" in self._feel and not any(_STORM_TALK.search(text) for text in said)
+        return self._feel if untold_storm else ""
 
     def news_block(self, home: Home, scope: Scope) -> str:
         """One or two of last night's headlines for every chat (they are public, and the job never sees a chat), or "".

@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from dom.config import WorldConfig
 from dom.home import Home
-from dom.world import FORECAST_URL, REFRESH, RETRY, STALE, World
+from dom.world import FORECAST_URL, REFRESH, RETRY, STALE, World, feel
 from test_usage import deliver, online
 from tghelpers import GROUP, Clock, tg, turn_requests
 
@@ -156,9 +156,9 @@ async def test_every_chat_gets_the_line_after_the_clock_and_the_day_of_the_week(
     prompt = turn_requests(app)[0]["messages"][1]["content"]
     note = prompt[prompt.index("It is "):]
     assert note.startswith("It is Thursday 2026-01-01 12:00 (UTC)")  # the local date, time and weekday are already there
-    assert "Weather in Singapore now: 31°C" in note
-    assert prompt.index("</chat_window>") < prompt.index("Weather in Singapore")  # after the window, outside the cache
-    assert "Weather in" not in json.dumps(turn_requests(app)[0]["messages"][0])  # and not in the system prompt
+    assert "Outside in Singapore it feels hot and sticky" in note and "31°C" not in note
+    assert prompt.index("</chat_window>") < prompt.index("Outside in Singapore")  # after the window, outside the cache
+    assert "Outside in" not in json.dumps(turn_requests(app)[0]["messages"][0])  # and not in the system prompt
     await http.aclose()
 
 
@@ -419,6 +419,7 @@ async def weather_block(tmp_path, *messages, today_code=95):
 
 
 HOUR = timedelta(hours=1)
+FEELS = "Outside in Singapore it feels"
 
 
 @pytest.mark.parametrize("said", [
@@ -426,16 +427,16 @@ HOUR = timedelta(hours=1)
 ])
 async def test_the_weather_drops_out_once_dom_has_brought_it_up(tmp_path, said):
     block = await weather_block(tmp_path, ("assistant", said, 2 * HOUR), ("user", "anyway, lunch?", HOUR), today_code=2)
-    assert "Weather in" not in block
+    assert block == ""
 
 
 @pytest.mark.parametrize("said", ["took the train in", "brainstorm with me", "that's a hot take"])
 async def test_ordinary_words_do_not_count_as_talking_about_the_weather(tmp_path, said):
-    assert "Weather in" in await weather_block(tmp_path, ("assistant", said, HOUR), today_code=2)
+    assert FEELS in await weather_block(tmp_path, ("assistant", said, HOUR), today_code=2)
 
 
 async def test_the_weather_comes_back_a_day_later(tmp_path):
-    assert "Weather in" in await weather_block(tmp_path, ("assistant", "looks like rain", 25 * HOUR), today_code=2)
+    assert FEELS in await weather_block(tmp_path, ("assistant", "looks like rain", 25 * HOUR), today_code=2)
 
 
 async def test_asking_about_the_weather_brings_it_back(tmp_path):
@@ -451,12 +452,12 @@ async def test_an_answered_question_does_not_keep_the_weather_in(tmp_path):
         tmp_path, ("user", "will it rain?", 3 * HOUR), ("assistant", "yes, rain after six", 2 * HOUR),
         ("user", "ok", HOUR), today_code=2,
     )
-    assert "Weather in" not in block
+    assert block == ""
 
 
 async def test_a_storm_warning_he_has_not_mentioned_still_comes_through(tmp_path):
-    assert "thunderstorms possible" in await weather_block(tmp_path, ("assistant", "so hot today", HOUR))
-    assert "Weather in" not in await weather_block(tmp_path, ("assistant", "thunderstorm later, bring a brolly", HOUR))
+    assert FEELS in await weather_block(tmp_path, ("assistant", "so hot today", HOUR))
+    assert "" == await weather_block(tmp_path, ("assistant", "thunderstorm later, bring a brolly", HOUR))
 
 
 @pytest.mark.parametrize("asked", [
@@ -479,7 +480,7 @@ async def test_a_reply_already_sent_does_not_hide_the_question(tmp_path):
 
 @pytest.mark.parametrize("said", ["it's hot", "pouring out there", "33 degrees wah"])
 async def test_doms_own_ways_of_saying_it_count(tmp_path, said):
-    assert "Weather in" not in await weather_block(tmp_path, ("assistant", said, HOUR), today_code=2)
+    assert "" == await weather_block(tmp_path, ("assistant", said, HOUR), today_code=2)
 
 
 async def test_a_spoken_question_counts(tmp_path):
@@ -490,3 +491,52 @@ async def test_a_spoken_question_counts(tmp_path):
     voice.media_json = json.dumps({"kind": "voice", "transcript": "eh will it rain later"})
     assert "Weather in" in world.block(Home(tmp_path), "owner_dm", 1, [said, voice], clock.at)
     await http.aclose()
+
+
+def sky_body(feels, humidity=60, code=1, today=1, rain=10):
+    return {
+        "current": {"temperature_2m": feels, "apparent_temperature": feels, "relative_humidity_2m": humidity,
+                    "weather_code": code},
+        "daily": {"weather_code": [today], "temperature_2m_min": [feels], "temperature_2m_max": [feels],
+                  "precipitation_probability_max": [rain]},
+    }
+
+
+@pytest.mark.parametrize(("body", "words"), [
+    (sky_body(38, humidity=82), "hot and sticky"),
+    (sky_body(31, code=63), "hot and wet"),
+    (sky_body(26, rain=70), "warm, rain likely today"),
+    (sky_body(18), "mild"),
+    (sky_body(10, humidity=30), "chilly and dry"),
+    (sky_body(-3, code=73), "cold and snowy"),
+    (sky_body(30, today=95, rain=90), "hot, thunderstorms possible"),
+])
+def test_the_feel_is_words_with_no_figures(body, words):
+    assert feel("Singapore", body) == f"Outside in Singapore it feels {words}."
+
+
+async def test_figures_only_when_asked(tmp_path):
+    block = await weather_block(tmp_path, ("user", "how hot is it?", timedelta(minutes=1)), today_code=2)
+    assert "31°C (feels like 38°C)" in block and FEELS not in block
+    block = await weather_block(tmp_path, ("user", "lunch?", timedelta(minutes=1)), today_code=2)
+    assert FEELS in block and "°C" not in block
+
+
+@pytest.mark.parametrize("said", ["so sticky out today", "chilly out", "warm and wet again", "feels cold outside"])
+async def test_echoing_the_feel_starts_the_quiet_day(tmp_path, said):
+    assert await weather_block(tmp_path, ("assistant", said, HOUR), today_code=2) == ""
+
+
+@pytest.mark.parametrize("text", ["waiting outside", "want a cold brew?", "hot take: tabs win", "dry humour lol", "so hot today"])
+async def test_ordinary_chat_brings_no_figures(tmp_path, text):
+    block = await weather_block(tmp_path, ("user", text, timedelta(minutes=1)), today_code=2)
+    assert FEELS in block and "°C" not in block
+
+
+@pytest.mark.parametrize(("body", "words"), [
+    (sky_body(3, humidity=90), "cold"),
+    (sky_body(16, humidity=80), "mild"),
+    (sky_body(-3, code=73, today=73, rain=90), "cold and snowy"),
+])
+def test_cold_places_get_sensible_words(body, words):
+    assert feel("Oslo", body) == f"Outside in Oslo it feels {words}."
