@@ -45,6 +45,14 @@ HOLIDAY_STALE = timedelta(days=7)  # holidays rarely move, so old data serves a 
 HOLIDAY_AHEAD = timedelta(days=14)
 HOLIDAY_NAME_MAX = 80
 HUMID_PERCENT = 75
+WEATHER_QUIET = timedelta(days=1)  # once Dom has brought the weather up in a chat, his turn notes there leave it out
+# Words that mean a message is about the weather. A miss only leaves the line in, and a false match only leaves it out.
+_WEATHER_TALK = re.compile(
+    r"\b(?:weather|forecast|rain(?:s|y|ing|ed)?|drizzl\w*|showers|sunny|cloudy|overcast|humid(?:ity)?|haz[ey]|"
+    r"sweltering|storm(?:s|y)?|thunder(?:storm)?s?|umbrella|(?:so|damn|very|too) hot(?! take)|hot (?:today|outside|out))\b|°C",
+    re.IGNORECASE,
+)
+_STORM_TALK = re.compile(r"\b(?:storm(?:s|y)?|thunder(?:storm)?s?)\b", re.IGNORECASE)
 
 # WMO weather interpretation codes, as Open-Meteo reports them, in plain words.
 CONDITIONS = {
@@ -313,10 +321,30 @@ class World:
         """The "world now" lines of the turn note: the weather, then Dom's life sheet. Reads files, never the network.
         `people` (`Store.known_people`) is everyone Dom knows now, to keep their names out of a chat's interests."""
         return "\n".join(filter(None, [
-            self.line(), self.holiday_line(), self.news_block(home, scope),
+            self._turn_line(window), self.holiday_line(), self.news_block(home, scope),
             sheet_block(home, scope, chat_id, window, now, self._now()),
             interests_block(home, scope, window, self._now(), people),
         ]))
+
+    def _turn_line(self, window: Sequence) -> str:
+        """The weather line for one chat's turn note. Left out for a day once Dom has brought the weather up there, so
+        he does not keep returning to it. It stays when a message he has not answered yet is about the weather, or a
+        storm is possible and he has not said so."""
+        line = self.line()
+        if not line:
+            return ""
+        unanswered = []
+        for message in reversed(window):
+            if message.role == "assistant":
+                break
+            unanswered.append(message.text or "")
+        if any(_WEATHER_TALK.search(text) for text in unanswered):
+            return line
+        said = _said(window, self._now(), WEATHER_QUIET)
+        if not any(_WEATHER_TALK.search(text) for text in said):
+            return line
+        untold_storm = "thunderstorms" in line and not any(_STORM_TALK.search(text) for text in said)
+        return line if untold_storm else ""
 
     def news_block(self, home: Home, scope: Scope) -> str:
         """One or two of last night's headlines for every chat (they are public, and the job never sees a chat), or "".
@@ -423,9 +451,9 @@ def interests_block(home: Home, scope: Scope, window: Sequence, clock: datetime,
     return interests_line(interests.lately(sheet, _said(window, clock), keep), scope)
 
 
-def _said(window: Sequence, clock: datetime) -> list[str]:
-    """What Dom himself said in this chat in the last VARIETY_DAYS."""
-    since = clock - timedelta(days=VARIETY_DAYS)
+def _said(window: Sequence, clock: datetime, within: timedelta = timedelta(days=VARIETY_DAYS)) -> list[str]:
+    """What Dom himself said in this chat lately (the last VARIETY_DAYS unless `within` says otherwise)."""
+    since = clock - within
     return [
         message.text for message in window
         if message.role == "assistant" and message.text and datetime.fromisoformat(message.created_at) >= since
