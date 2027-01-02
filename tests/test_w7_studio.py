@@ -712,13 +712,17 @@ async def test_a_broken_cloud_clip_is_made_again_by_the_cloud_from_the_portrait(
         app.bot.calls.append(("video_note", chat_id))
         return await app.bot.send_message(chat_id, "fixture video note", **kwargs)
 
+    async def opus(pcm):  # ffmpeg's work, and CI has none: with no voice made there is none to use again
+        return b"a voice"
+
+    monkeypatch.setattr("dom.studio.cloud._opus", opus)
     app.cloud_studio.generate_video = generate_video
     app.bot.send_video_note = send_video_note
     see(app, ("text", "image"))
     await online(app, OWNER)
     await deliver(app, tg(chat_id=OWNER, sender=OWNER))
     assert len(stills) == 2 and stills[0] and stills[1] is None
-    assert voices[0] == voices[1] and len([c for c in cloud_server[1] if c[0] == "/api/v1/audio/speech"]) == 1
+    assert voices == [b"a voice", b"a voice"] and len([c for c in cloud_server[1] if c[0] == "/api/v1/audio/speech"]) == 1
     assert len(app.bot.of("video_note")) == 1
 
 
