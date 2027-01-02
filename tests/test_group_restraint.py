@@ -5,7 +5,7 @@ import json
 from datetime import timedelta
 
 import pytest
-from aiogram.types import MessageOriginHiddenUser
+from aiogram.types import MessageOriginHiddenUser, Voice
 
 from dom import restraint, turn_log
 from dom.actions import Actions, Bubble
@@ -615,14 +615,22 @@ def line(msg_id, who, text, reply_to=None):
 def between(*rows, unread=1):
     """`between_others` of the last row, with where Dom stands worked out as the dispatcher does."""
     at = restraint.standing(rows, rows[-1], unread=unread, now=NOW, username="dombot")
-    return restraint.between_others(rows[-1], rows, at)
+    return restraint.between_others(rows[-1], rows, at, unread=unread)
 
 
 WALK = line(10, OTHER, "anyone up for the walk")
+ANSWER = line(11, FRIEND, "me, at nine", 10)
 
 
-def test_a_reply_to_someone_else_is_between_them():
-    assert between(WALK, line(11, FRIEND, "me, at nine", 10)) is True
+def voiced(row, transcript):
+    """`row` as a voice note: no text of its own, and what was said written to its description."""
+    media = json.dumps({"kind": "voice", "description": transcript})
+    return row.model_copy(update={"text": "", "media_json": media})
+
+
+@pytest.mark.parametrize("newest", [ANSWER, voiced(ANSWER, "me, at nine")], ids=["typed", "voice note"])
+def test_a_reply_to_someone_else_is_between_them(newest):
+    assert between(WALK, newest) is True
 
 
 @pytest.mark.parametrize(("rows", "unread"), [
@@ -643,6 +651,13 @@ def test_a_reply_to_someone_else_is_between_them():
         id="an ask nobody has looked at",
     ),
     pytest.param([WALK, line(11, FRIEND, "me, at nine")], 1, id="no reply at all"),
+    pytest.param([WALK, voiced(ANSWER, "even dom would come")], 1, id="says his name in a voice note"),
+    pytest.param(
+        [WALK, line(11, OTHER, "does anyone know the gate code"), line(12, FRIEND, "me, at nine", 10)], 2,
+        id="more than one message unread",
+    ),
+    pytest.param([WALK, ANSWER.model_copy(update={"is_bot": True})], 1, id="from a bot"),
+    pytest.param([WALK.model_copy(update={"is_bot": True}), ANSWER], 1, id="to a bot"),
 ])
 def test_what_is_not_between_others(rows, unread):
     assert between(*rows, unread=unread) is False
@@ -750,3 +765,52 @@ async def test_a_group_turn_with_no_arrival_verdict_follows_the_rule_too(setup_d
     assert bool(out(app)) == bool(calls)
     assert group_rule(events) == [{"mode": mode, "quiet": True}]
     assert (await app.store.get_unread(GROUP))[0] == 0
+
+
+async def test_the_row_in_the_window_is_judged_over_the_one_read_before_it(setup_dispatch):
+    """The newest message is read before its voice note is transcribed; the window read afterwards has the transcript."""
+    app, _, _ = await online_with(setup_dispatch, jev=FakeJev())
+    early = voiced(ANSWER, None)
+    assert await app.dispatch._between_others(GROUP, "group", early, [WALK, early], 1) is True
+    assert await app.dispatch._between_others(GROUP, "group", early, [WALK, voiced(ANSWER, "dom, map it")], 1) is False
+
+
+async def test_a_voice_note_naming_him_is_judged_once_it_is_transcribed(setup_dispatch, monkeypatch):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "on")
+    release = asyncio.Event()
+
+    class Describer:
+        async def describe(self, media, *, request):
+            await release.wait()
+            return "only if dom maps the route"
+
+    app.media_describer = Describer()
+    await handle_message(app, now_tg(
+        app, msg_id=20, sender=FRIEND, text=None, voice=Voice(file_id="f", file_unique_id="u", duration=2),
+        reply_to=tg(msg_id=10, sender=OTHER, text="anyone up for the walk"),
+    ))
+    for _ in range(50):  # the arrival has read the message and is waiting for the transcript
+        await asyncio.sleep(0)
+    assert not jev.calls
+    release.set()
+    await drain_dispatch(app.dispatch)
+    assert len(asked(jev, "action")) == 1 and out(app) == ["yes"]
+    assert group_rule(events) == [{"mode": "on", "quiet": False}]
+
+
+@pytest.mark.parametrize("arrives", [True, False], ids=["on arrival", "in a turn with no arrival verdict"])
+async def test_a_rule_that_fails_leaves_the_model_asked(setup_dispatch, monkeypatch, arrives):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "on")
+
+    def broken(*args, **kwargs):
+        raise ValueError("a bad row")
+
+    monkeypatch.setattr(restraint, "between_others", broken)
+    if arrives:
+        await answer_other(app)
+    else:
+        await app.store.record_new_message(line(20, FRIEND, "me, at nine", 10))
+        await app.dispatch._decide(GROUP)
+        await drain_dispatch(app.dispatch)
+    assert len(asked(jev, "action")) == 1 and out(app) == ["yes"]
+    assert not group_rule(events)

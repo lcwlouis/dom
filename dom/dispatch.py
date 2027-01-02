@@ -3026,13 +3026,9 @@ class Dispatcher:
                 return TopicResult(False, until)
         elif (not catch_up and (not followup or scope == "group") and not resumed and not final_bot_turn
                 and not attempt.late_note and self.jev is not None):
-            # An escalation retry answers the owner's own request again, which restraint and this rule leave alone.
-            between = None
-            if not use_arrival and attempt.escalation_retry is None:
-                between = await self._between_others(chat_id, scope, newest, window, count)
             if use_arrival:
                 triage = arrival.verdict
-            elif self._stays_out(between):
+            elif self._stays_out(await self._between_others(chat_id, scope, newest, window, count)):
                 triage = restraint.as_verdict(None, "ignore")
             else:
                 try:
@@ -4182,8 +4178,14 @@ class Dispatcher:
         stay out of without asking a model. None where the rule doesn't look."""
         if self.app.config.dispatch.group_rule == "off" or scope != "group":
             return None
-        _, at = await self._restraint(chat_id, newest, window, unread, None)
-        return restraint.between_others(newest, window, at)
+        try:
+            # The window's row over the one read before it: a voice note's transcript may have landed in between.
+            newest = next((row for row in window if row.msg_id == newest.msg_id), newest)
+            _, at = await self._restraint(chat_id, newest, window, unread, None)
+            return restraint.between_others(newest, window, at, unread=unread)
+        except Exception:
+            log.exception("could not tell whether chat %s has a reply between two others", chat_id)
+            return None  # the model is asked, as it would be without the rule
 
     def _stays_out(self, between: bool | None) -> bool:
         """Records what the rule found, and says whether to act on it: `on` does, `watch` only records."""
