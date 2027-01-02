@@ -454,3 +454,81 @@ async def test_stt_endpoint_transcribes_and_validates(studio):
             files={"file": ("clip.m4a", b"m4a-bytes", "audio/mp4")},
         )
         assert res_auto.status_code == 200 and res_auto.json() == {"text": "heard (auto)"}
+
+
+def note(marker):
+    """A video note whose still tells the fake worker how to fail."""
+    still = b"\x89PNG\r\n\x1a\n" + marker.encode()
+    return {"text": "hello", "still": base64.b64encode(still).decode()}
+
+
+async def problems(http):
+    return (await http.get("/v1/health")).json()["problems"]
+
+
+async def test_health_holds_a_kinds_last_failure_until_it_next_works(studio, caplog):
+    caplog.set_level("INFO", logger="studio")
+    async with client(studio) as http:
+        assert await problems(http) == {}
+        response = await http.post("/v1/video_note", json=note("no-face"))
+        assert (response.status_code, response.json()) == (503, {"error": "worker-failed"})
+        assert await problems(http) == {"video": "no-face-in-clip"}
+        assert "outcome=worker-failed reason=no-face-in-clip" in caplog.text
+        # Refused during the restart backoff: nothing new failed, so the reason stays.
+        assert (await http.post("/v1/video_note", json={"text": "hello"})).status_code == 503
+        assert await problems(http) == {"video": "no-face-in-clip"}
+        assert (await http.post("/v1/voice", json={"text": "hello"})).status_code == 200
+        assert await problems(http) == {"video": "no-face-in-clip"}
+        studio.workers["video"].retry_at = 0
+        assert (await http.post("/v1/video_note", json={"text": "hello"})).status_code == 200
+        assert await problems(http) == {}
+
+
+@pytest.mark.parametrize("payload", [note("bad-code"), {"text": "crash"}])
+async def test_only_fixed_codes_reach_health(studio, payload):
+    async with client(studio) as http:
+        assert (await http.post("/v1/video_note", json=payload)).status_code == 503
+        # A crash in the voice worker is the voice kind's failure, whichever job asked for it.
+        kind = "voice" if payload["text"] == "crash" else "video"
+        assert await problems(http) == {kind: "worker-failed"}
+
+
+async def test_a_worker_that_fails_its_own_check_reports_it(config):
+    video = config.workers.video
+    broken = video.model_copy(update={"command": [*video.command[:-1], "broken-start"]})
+    studio = Studio(config.model_copy(update={
+        "workers": config.workers.model_copy(update={"video": broken})}), Memory())
+    try:
+        await studio.warm()
+        async with client(studio) as http:
+            assert await problems(http) == {"video": "face-check-failed"}
+            assert (await http.post("/v1/video_note", json={"text": "hello"})).status_code == 503
+            assert await problems(http) == {"video": "face-check-failed"}
+    finally:
+        await studio.close()
+
+
+async def test_a_failed_encode_is_a_problem_of_that_kind(studio):
+    Path(studio.config.ffmpeg).write_text("#!/bin/sh\nexit 1\n")
+    async with client(studio) as http:
+        assert (await http.post("/v1/voice", json={"text": "hello"})).status_code == 503
+        assert await problems(http) == {"voice": "worker-failed"}
+
+
+async def test_low_memory_a_busy_lane_and_eviction_are_not_problems(studio, monkeypatch):
+    await studio.warm()
+    monkeypatch.setitem(DEADLINES, "voice", 0.5)
+    async with client(studio) as http:
+        assert (await http.post("/v1/voice", json={"text": "slow"})).status_code == 504
+        studio.sample.available = 40 * GIB
+        assert (await http.post("/v1/video_note", json={"text": "hello", "special": True})).status_code == 503
+        assert not studio.workers["video"].loaded
+        assert await problems(http) == {}
+
+
+# A weaker stand-in once took a flower print for a face, so a video note was a close-up of fabric. No worker may have one.
+def test_no_worker_falls_back_to_another_face_detector():
+    for source in (Path(__file__).parents[1] / "workers").glob("*.py"):
+        text = source.read_text()
+        for other in ("CPUFaceHandler", "CascadeClassifier", "haarcascade", "readNetFrom"):
+            assert other not in text, f"{source.name} names {other}"

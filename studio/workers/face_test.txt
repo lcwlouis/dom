@@ -1,0 +1,3 @@
+face_test.jpg is the picture face.py checks its detector on: the head from Johannes Vermeer's "Girl with a Pearl
+Earring" (about 1665, public domain; the scan on Wikimedia Commons), pasted small onto a flowered pattern drawn with
+Pillow. The face is small in a busy print, as in the still a weaker detector once got wrong.

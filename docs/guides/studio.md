@@ -213,10 +213,18 @@ shortened to keep the whole prompt within 300 characters), which rules out a
 mirror selfie with the phone over the face. The local studio's FlashHead worker
 then crops each still to the face with head and shoulders around it (2.5 times
 the face's width) before animating, so the mouth and eyes fill enough of the
-frame to move while the scene still shows behind Dom. A still with no face, or
-with several (the crop could land on someone else), is animated whole. Special
-notes use their own worker and are not cropped. `prepare-workers.sh` fetches the
-face detector's files, pinned and checked, so a render never downloads them.
+frame to move while the scene still shows behind Dom. A still with no face uses
+the outfit's portrait instead. A still with several faces (the crop could land
+on someone else) is animated whole; small faces far in the background do not
+count. Special notes use their own worker and are not cropped.
+
+The face detector (YuNet) ships with the worker and has no stand-in. The worker
+checks it on a test picture as it starts, and does not start if the check fails.
+It also looks for a face in a few frames after the first 1.3 seconds, and again
+over the finished clip: when the picture had a face and most of those frames have
+none, the note fails and no clip is sent. The studio's health reply names the
+last failure of each kind under `problems` (`face-check-failed`,
+`no-face-in-clip` or `worker-failed`) until that kind next works.
 
 **What it costs.** The still is made inside the video note's reservation, so one
 note can never be refused for lack of a photo allowance, and a refused note makes
