@@ -166,6 +166,8 @@ GUESS = "is the physiotherapist for the ankle?"
     ("他三月要搬家", [], [0, 1, 2, 3]),                                   # not Latin: everything
     ("у неё рак", [], [0, 1, 2, 3]),                                    # Russian made only of lookalike letters
     ("yep", ["他是不是三月要搬家？", "lunch"], [0, 1, 2, 3]),                # a guess that words can't be matched with
+    ("٧٣١٩", [], [0, 1, 2, 3]),                                         # a number in another script's digits
+    ("yep\nthe ramen place by the station, go early, the good broth sells out fast", [GUESS], [3]),  # two bubbles
 ])
 def test_related_lines(text, heard, found):
     lines = FACTS.splitlines()
@@ -181,7 +183,28 @@ def test_only_a_reply_of_twelve_words_or_fewer_is_matched_with_what_was_said():
 
 
 def test_a_fact_in_another_script_is_always_related():
-    assert guard.related_lines("老板三月搬家", "haha nice one") == ["老板三月搬家"]
+    for fact in ("老板三月搬家", "老板三月搬家 with Mia", "у неё рак"):
+        assert guard.related_lines(fact, "haha nice one") == [fact]
+
+
+def test_an_english_fact_with_a_few_characters_in_another_script_is_matched_by_its_words():
+    """One such fact that always counted would mean the model is asked about every reply."""
+    fact = "The owner's grandmother calls the corner bakery 老地方 and goes every Sunday."
+    assert guard.related_lines(fact, "haha nice one") == []
+    assert guard.related_lines(fact, "is grandmother at the bakery") == [fact]
+    assert guard.related_lines(fact, "老地方") == [fact]
+
+
+@pytest.mark.parametrize(("fact", "text", "heard"), [
+    ("Mia has MS", "yep", ["does Mia have MS?"]),
+    ("Mia has MS", "mia's ms is flaring up again", []),
+    ("Mia has TB", "Mia caught TB", []),
+    ("Mia is seeing Jo", "mia and jo, finally", []),
+])
+def test_a_short_name_or_initials_mark_a_line_out(fact, text, heard):
+    private = "\n".join([fact, *(f"Mia likes colour{n}." for n in range(6))])
+    assert guard.related_lines(private, text, heard) == [fact]
+    assert guard.related_lines(private, "mia is at it again") == []  # "is" and "at" are no names
 
 
 def test_a_word_on_many_lines_does_not_hide_the_line_with_the_rare_one():
@@ -228,6 +251,14 @@ NUMBERS = [
     ("in 20 19 and 2 019", []),  # a year however it is spaced
     ("1999, 2004 or 2019", []),
     ("91  23 and 45  67", []),   # only a single mark between two digits is closed up
+    ("about $12,500.00", [1]),
+    ("12,500-13,000 I think", [1]),
+    (f"+65 {ACCOUNT}", [0]),
+    ("9123\u20114567", [0]),     # a non-breaking hyphen
+    ("9123\u20134567", [0]),     # an en dash
+    ("(9123) 4567", [0]),
+    (f"{ACCOUNT[:3]}\u2011{ACCOUNT[3:6]}\u2013{ACCOUNT[6:]}", [0]),  # no part of it is long enough by itself
+    ("9123  4567", [0]),
 ])
 def test_numbers_match_however_they_are_spaced(text, found):
     assert guard.related_lines("\n".join(NUMBERS), text) == [NUMBERS[i] for i in found]
@@ -421,11 +452,11 @@ async def test_unreadable_facts_still_hold(make_app, monkeypatch, mode):
 THE_GUESS = "is it Larkspur Crescent you're moving to?"
 
 
-async def said_here(app, msg_id, text, thread=None, description=None):
+async def said_here(app, msg_id, text, thread=None, description=None, media=None):
     await app.store.record_new_message(StoredMessage(
         chat_id=str(GROUP), msg_id=msg_id, thread_id=thread, sender_user_id=FRIEND, sender_name="Fran",
         role="user", visibility_scope=app.store.visibility_for(GROUP), text=text,
-        media_json=json.dumps({"kind": "voice", "description": description}) if description else None,
+        media_json=json.dumps(media or {"kind": "voice", "description": description}) if media or description else None,
         created_at=f"2026-01-01T10:{msg_id:02}:00+00:00",
     ))
 
@@ -471,6 +502,28 @@ async def test_a_yes_to_a_guess_said_in_a_voice_note_is_related(make_app, monkey
     await said_here(app, 1, "", description=THE_GUESS)
     assert not await check(app, "yep", reply_tools=set())
     assert only_the_move(fake)
+
+
+async def test_a_yes_to_a_guess_said_in_a_watched_clip_is_related(make_app, monkeypatch):
+    app, fake, _ = await focused(make_app, monkeypatch, "on")
+    await said_here(app, 1, "", media={
+        "kind": "video_note", "description": "someone at a desk", "watched": {"sound": "heard", "transcript": THE_GUESS},
+    })
+    assert not await check(app, "yep", reply_tools=set())
+    assert only_the_move(fake)
+
+
+@pytest.mark.parametrize(("text", "full"), [
+    ("yep", "media with no description"),
+    ("that is a really lovely photo and I hope the rest of the trip goes well", None),
+])
+async def test_a_short_reply_after_media_nobody_described_gets_the_full_check(make_app, monkeypatch, text, full):
+    """A chat model that takes pictures itself leaves them without a description, so what they show can't be matched."""
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    await said_here(app, 1, "right?", media={"kind": "photo", "description": None})
+    assert not await check(app, text, reply_tools=set())
+    assert logged(events, "leak_focus")[0]["full"] == full
+    assert (sent_facts(fake) == every_fact(app)) if full else fake.scored == []
 
 
 @pytest.mark.parametrize("reply_to", [1, None])

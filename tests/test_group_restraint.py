@@ -615,7 +615,7 @@ def line(msg_id, who, text, reply_to=None):
 def between(*rows, unread=1):
     """`between_others` of the last row, with where Dom stands worked out as the dispatcher does."""
     at = restraint.standing(rows, rows[-1], unread=unread, now=NOW, username="dombot")
-    return restraint.between_others(rows[-1], rows, at, unread=unread)
+    return restraint.between_others(rows[-1], rows, at, unread=unread, username="dombot")
 
 
 WALK = line(10, OTHER, "anyone up for the walk")
@@ -655,6 +655,13 @@ def test_a_reply_to_someone_else_is_between_them(newest):
     pytest.param(
         [WALK, line(11, OTHER, "does anyone know the gate code"), line(12, FRIEND, "me, at nine", 10)], 2,
         id="more than one message unread",
+    ),
+    pytest.param([WALK, voiced(ANSWER, None)], 1, id="a voice note nobody could transcribe"),
+    pytest.param([voiced(WALK, None), ANSWER], 1, id="to a voice note nobody could transcribe"),
+    pytest.param([voiced(WALK, "dom, anyone up for the walk"), ANSWER], 1, id="to a voice note that names him"),
+    pytest.param(
+        [line(10, OTHER, "@dombot when does it open"), line(11, "dom", "at nine", 10),
+         line(12, FRIEND, "and when does it close", 10)], 1, id="joins someone's question to him",
     ),
     pytest.param([WALK, ANSWER.model_copy(update={"is_bot": True})], 1, id="from a bot"),
     pytest.param([WALK.model_copy(update={"is_bot": True}), ANSWER], 1, id="to a bot"),
@@ -771,8 +778,39 @@ async def test_the_row_in_the_window_is_judged_over_the_one_read_before_it(setup
     """The newest message is read before its voice note is transcribed; the window read afterwards has the transcript."""
     app, _, _ = await online_with(setup_dispatch, jev=FakeJev())
     early = voiced(ANSWER, None)
-    assert await app.dispatch._between_others(GROUP, "group", early, [WALK, early], 1) is True
+    assert await app.dispatch._between_others(GROUP, "group", early, [WALK, early], 1) is False  # nobody heard it
+    assert await app.dispatch._between_others(GROUP, "group", early, [WALK, voiced(ANSWER, "me, at nine")], 1) is True
     assert await app.dispatch._between_others(GROUP, "group", early, [WALK, voiced(ANSWER, "dom, map it")], 1) is False
+
+
+async def test_a_voice_note_that_cannot_be_transcribed_is_still_asked_about(setup_dispatch, monkeypatch):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "on")
+
+    class Deaf:
+        async def describe(self, media, *, request):
+            return None
+
+    app.media_describer = Deaf()
+    await handle_message(app, now_tg(
+        app, msg_id=20, sender=FRIEND, text=None, voice=Voice(file_id="f", file_unique_id="u", duration=2),
+        reply_to=tg(msg_id=10, sender=OTHER, text="anyone up for the walk"),
+    ))
+    await drain_dispatch(app.dispatch)
+    assert len(asked(jev, "action")) == 1 and group_rule(events)[-1] == {"mode": "on", "quiet": False}
+
+
+@pytest.mark.parametrize("arrives", [True, False], ids=["on arrival", "in a turn with no arrival verdict"])
+async def test_an_earlier_unread_question_is_not_dropped_with_the_reply_after_it(setup_dispatch, monkeypatch, arrives):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "on")
+    await app.store.record_new_message(line(19, OTHER, "does anyone know the gate code"))
+    if arrives:
+        await answer_other(app)
+    else:
+        await app.store.record_new_message(line(20, FRIEND, "me, at nine", 10))
+        await app.dispatch._decide(GROUP)
+        await drain_dispatch(app.dispatch)
+    assert group_rule(events)[-1] == {"mode": "on", "quiet": False}
+    assert len(asked(jev, "action")) == 1 and out(app) == ["yes"]
 
 
 async def test_a_voice_note_naming_him_is_judged_once_it_is_transcribed(setup_dispatch, monkeypatch):

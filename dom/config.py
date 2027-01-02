@@ -465,11 +465,12 @@ class DispatchConfig(BaseModel):
     group_rule: Literal["off", "watch", "on"] = Field(
         "watch",
         description=(
-            "Whether Dom stays out of a person's group message that replies to another person and is not for him: it does "
-            "not tag him, reply to him or name him (aloud in a voice note counts), he is not in the middle of an exchange "
-            "with its sender, and no other message there is unread. Worked out on this computer, without a model. `watch` "
-            "(the default) changes nothing and records in the turn's trace what `on` would have done. `on`: Jev is not asked whether to speak and Dom says nothing; where a ping to you is "
-            "possible it is still asked whether someone wants you."
+            "Whether Dom stays out of a person's group message that replies to another person and is not for him: neither "
+            "message tags him, replies to him or calls him by name (aloud in a voice note counts, and one nobody could "
+            "transcribe might), he is not in the middle of an exchange with its sender, and no other message there is "
+            "unread. Worked out on this computer, without a model. `watch` (the default) changes nothing and records in "
+            "the turn's trace what `on` would have done. `on`: Jev is not asked whether to speak and Dom says nothing; "
+            "where a ping to you is possible it is still asked whether someone wants you."
         ),
     )
     bot_depth_limit: int = Field(

@@ -4182,7 +4182,7 @@ class Dispatcher:
             # The window's row over the one read before it: a voice note's transcript may have landed in between.
             newest = next((row for row in window if row.msg_id == newest.msg_id), newest)
             _, at = await self._restraint(chat_id, newest, window, unread, None)
-            return restraint.between_others(newest, window, at, unread=unread)
+            return restraint.between_others(newest, window, at, unread=unread, username=self.app.bot_username or "")
         except Exception:
             log.exception("could not tell whether chat %s has a reply between two others", chat_id)
             return None  # the model is asked, as it would be without the rule

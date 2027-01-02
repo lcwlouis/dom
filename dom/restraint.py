@@ -228,19 +228,30 @@ def standing(
     )
 
 
-def between_others(newest: StoredMessage, rows: Sequence[StoredMessage], at: Standing, *, unread: int) -> bool:
+def _may_say_his_name(message: StoredMessage) -> bool:
+    """Whether a message's media may name him: what a voice note says is in its description and not in the text, and one
+    with no description was heard by nobody."""
+    media = json.loads(message.media_json or "{}")
+    description = media.get("description")
+    return bool(media) and (not description or _NAME.search(description) is not None)
+
+
+def between_others(
+    newest: StoredMessage, rows: Sequence[StoredMessage], at: Standing, *, unread: int, username: str,
+) -> bool:
     """Whether the newest message is one person's reply to another with nothing in it for Dom, which needs no model to
     stay out of. Only when it is the one unread message: staying out reads a whole burst, and an earlier one may need an
-    answer. A reply to a message no longer in the window is not known to be one, so the model is asked. His name said in
-    a voice note, which is written to its description and not to the text, counts as named."""
+    answer. The model is asked whenever this can't be told (the message it replies to is no longer in the window, or
+    either one's media has no description), and when the one it replies to was itself for Dom: joining someone's question
+    to him is asking him too."""
     if unread != 1 or not _person(newest) or newest.reply_to_msg_id is None:
         return False
-    if at.direct or at.named or at.partner or at.invited:
-        return False
-    if _NAME.search(str(json.loads(newest.media_json or "{}").get("description") or "")):
+    if at.direct or at.named or at.partner or at.invited or _may_say_his_name(newest):
         return False
     return any(
-        m.msg_id == newest.reply_to_msg_id and _person(m) and m.sender_user_id != newest.sender_user_id for m in rows
+        m.msg_id == newest.reply_to_msg_id and _person(m) and m.sender_user_id != newest.sender_user_id
+        and not calls_him(m, rows, username) and not _may_say_his_name(m)
+        for m in rows
     )
 
 
