@@ -195,6 +195,16 @@ async def drain_dispatch(dispatch):
             await asyncio.sleep(0)
 
 
+async def reaches(event, dispatch):
+    """Wait, however long a slow machine takes, until the dispatcher's own work sets `event`. Fails at once when that work
+    ends without setting it."""
+    reached = asyncio.ensure_future(event.wait())
+    while not event.is_set() and (working := [task for task in dispatch._tasks if not task.done()]):
+        await asyncio.wait({reached, *working}, return_when=asyncio.FIRST_COMPLETED)
+    reached.cancel()
+    assert event.is_set(), "the dispatcher finished without getting there"
+
+
 def ref(app, kind: str, key: int) -> str:
     """The public id of a row (kind: p proposals, d desktop tasks, s self tasks, r reminders, g goals, n noticings, k
     secret requests): what a button, a link or an API answer names it by."""
@@ -228,7 +238,17 @@ def update_happened(app) -> None:
             "UPDATE id_cutover SET max_id = (SELECT COALESCE(MAX(id), 0) FROM " + table + ") WHERE tbl = ?", (table,))
 
 
+async def go_offline(dispatch, chat_id, habits=""):
+    """Dom goes offline in `chat_id`, and the memory pass that the session's end asks for has run before this returns. Left
+    running, it races the test's next message: on a slow machine it reads that message too, and takes the scripted reply
+    meant for the turn. Returns the end of the offline window."""
+    until = await dispatch.presence.go_offline(chat_id, parse_habits(habits))
+    if (running := dispatch._memory_running.get(chat_id)) is not None:
+        await running
+    return until
+
+
 async def away(app, chat_id=GROUP):
     """Dom is offline in `chat_id` with a window still running (10 hours), so a message there waits instead of being
     answered at once. With no window stored, a group is answered straight away."""
-    await app.dispatch.presence.go_offline(chat_id, parse_habits("offline_minutes: 600-600"))
+    await go_offline(app.dispatch, chat_id, "offline_minutes: 600-600")

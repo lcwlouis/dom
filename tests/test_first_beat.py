@@ -205,8 +205,8 @@ async def test_an_offline_dom_never_stays_quiet_on_a_react_verdict_in_the_owner_
 ])
 async def test_an_offline_owner_dm_keeps_its_whole_wait_and_an_online_one_still_ends_it_early(chat, online, before, after):
     app, _ = await chat(online=online, jev=Jev(done="yes"))
-    wait, early = asyncio.Event(), []
-    decide = app.dispatch._decide
+    wait, judged, early = asyncio.Event(), asyncio.Event(), []
+    decide, judge = app.dispatch._decide, app.dispatch._triage_arrival
 
     async def hold(seconds):  # the debounce, which only the test lets go
         await wait.wait()
@@ -215,9 +215,15 @@ async def test_an_offline_owner_dm_keeps_its_whole_wait_and_an_online_one_still_
         early.append(kw.get("early", False))
         await decide(chat_id, **kw)
 
-    app.dispatch.sleep, app.dispatch._decide = hold, watch
+    async def judging(arrival):
+        try:
+            await judge(arrival)
+        finally:
+            judged.set()
+
+    app.dispatch.sleep, app.dispatch._decide, app.dispatch._triage_arrival = hold, watch, judging
     await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="how do i set up a cron job", msg_id=7))
-    await asyncio.sleep(0.1)  # Jev has answered "done" by now
+    await judged.wait()  # Jev has answered "done", and what that starts has started
     assert early == before
     wait.set()
     await drain_dispatch(app.dispatch)

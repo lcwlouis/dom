@@ -9,7 +9,7 @@ import httpx
 import pytest
 from aiogram.types import MessageOriginHiddenUser
 
-from dom import asked_send, intent, turn_log
+from dom import asked_send, intent, jev as jev_module, turn_log
 from dom.agent import execute_tool_call
 from dom.jev import JevClient
 from dom.presence import parse_habits
@@ -24,7 +24,7 @@ from test_owner_controls import buttons
 from test_owner_events import events
 from test_untrusted_sends import FakeSearch, Script, tool_messages
 from test_usage import chat, deliver
-from tghelpers import FRIEND, GROUP, OWNER, tg
+from tghelpers import FRIEND, GROUP, OWNER, tg, timing_out
 
 ASK = "look up lunch places and send it to Hi"
 SHARE = "lunch: Corner Cafe is open"
@@ -48,7 +48,7 @@ class Jev:
             if self.fail == "http":
                 return httpx.Response(503, json={})
             if self.fail == "slow":
-                await asyncio.sleep(5)
+                await asyncio.sleep(1800)  # then a yes, far too late
             if self.fail == "malformed":
                 return httpx.Response(200, json={"answers": {"asked_send": {"type": "choice"}}})
             answers["asked_send"] = {"type": "choice", "probabilities": {"yes": self.asked, "no": 1 - self.asked}}
@@ -229,14 +229,24 @@ async def test_a_name_the_owner_mentions_without_asking_to_send_to_it(make_app, 
     await assert_held(app)
 
 
-@pytest.mark.parametrize("jev", [
-    Jev(fail="http"), Jev(fail="slow"), Jev(fail="malformed"), Jev(asked=0.69),
+@pytest.mark.parametrize(("jev", "why"), [
+    (Jev(fail="http"), "the decisions model was unavailable"),
+    (Jev(fail="slow"), "the decisions model took too long"),
+    (Jev(fail="malformed"), "the decisions model did not find that the owner asked for it"),
+    (Jev(asked=0.69), "the decisions model did not find that the owner asked for it"),
 ], ids=["outage", "timeout", "malformed", "unsure"])
-async def test_no_clear_yes_from_jev_keeps_the_card(make_app, http, monkeypatch, jev):
-    if jev.fail == "slow":  # the others answer at once; a short wait could run out before they are even asked
-        monkeypatch.setattr(intent, "INTENT_WAIT", 0.5)
+async def test_no_clear_yes_from_jev_keeps_the_card(make_app, http, monkeypatch, jev, why):
+    # The wait also covers the checks before the request, so a short one can run out on a slow machine before Jev is asked.
+    # Here it runs out only when Jev has been asked and does not answer. The chain's own limits are longer, so they can't
+    # stand in for it: without INTENT_WAIT the late yes would count.
+    monkeypatch.setattr(intent, "INTENT_WAIT", 600)
+    monkeypatch.setattr(jev_module, "ENDPOINT_TIMEOUT", 7200)
+    monkeypatch.setattr(jev_module, "DECIDE_DEADLINE", 7200)
     app, _ = await chats(make_app, http, jev)
-    assert await draft(app) == HELD_RESULT
+    logged, original = [], turn_log.event
+    monkeypatch.setattr(turn_log, "event", lambda kind, **facts: (logged.append((kind, facts)), original(kind, **facts)))
+    assert await timing_out(draft(app), lambda: jev.fail == "slow" and jev.states) == HELD_RESULT
+    assert [facts["why"] for kind, facts in logged if kind == "asked_send"] == [why]
     assert len(jev.states) == 1
     await assert_held(app)
 
