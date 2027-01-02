@@ -167,6 +167,9 @@ So with no per-kind gaps nothing changes, and with `voice_gap_minutes = 0` and
 may do → Media limits edits all of them (the per-kind gaps sit under "Gaps for
 one kind"; empty uses the general gap).
 
+When a gap or a spent limit holds media back, Dom is told which and, for a gap, roughly when it ends, so asked for a
+round video he can say he just sent one. An away studio or a private reply is never given as the reason.
+
 ## Event days
 
 Dom may raise the day's media limits for a special day such as a trip, a concert or a birthday. Dom declares it with the owner-DM tool

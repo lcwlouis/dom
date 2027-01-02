@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from math import floor
+from math import ceil, floor
 from typing import TYPE_CHECKING, Literal
 
 from dom.config import StudioConfig, StudioFallback, StudioLimits, StudioTier
@@ -58,6 +58,10 @@ STUDIO_NOTE = f"{STUDIO_LEADS['sometimes']} {STUDIO_RULES}"  # today's wording, 
 UNAVAILABLE_NOTE = (
     "You can't send voice notes, video notes or photos right now. Never write one out as text or promise one; "
     "if asked, say not right now, in your own words."
+)
+# Why not, when it is known, so that Dom gives the real reason instead of saying he only does text.
+UNAVAILABLE_WHY = (
+    "Why: {why} If asked, give that reason in your own words; never say you can't make them or only do text."
 )
 ACTION_NOTES = {
     "voice": '"voice": spoken text (up to 600 characters)',
@@ -250,6 +254,34 @@ def gap_ends(
         if last is not None and (end := last + timedelta(minutes=gap_minutes(tier, kind, scale))) > now:
             ends[kind] = end
     return ends
+
+
+def _about(wait: timedelta) -> str:
+    """A wait in plain words, rounded up, so Dom never names a moment that is still too early."""
+    minutes = ceil(wait.total_seconds() / 60)
+    if minutes <= 90:
+        return f"{max(5, ceil(minutes / 5) * 5)} minutes"
+    hours = ceil(minutes / 60)
+    return f"{hours} hours" if hours < 48 else f"{ceil(hours / 24)} days"
+
+
+def unavailable_note(where: Standing | None, kinds: Collection[Kind], now: datetime, *, sending: bool = False) -> str:
+    """UNAVAILABLE_NOTE, with the reason when it is this chat's own: one on its way, the gap since the last one, or a
+    spent limit. `kinds` are those that are switched on and could be made now; `where` is None when something else holds
+    media back (a private reply, an away studio), which the note never explains."""
+    if where is None or not kinds:
+        return UNAVAILABLE_NOTE
+    left = [kind for kind in kinds if where.left.get(kind, 0) > 0]
+    if sending:
+        why = "one is already on its way here."
+    elif left and all(kind in where.gaps for kind in left):
+        wait = min(where.gaps[kind] for kind in left) - now
+        why = f"you sent one here not long ago. You can send another in about {_about(wait)}."
+    elif not left:
+        why = "you have sent as many as you can for now."
+    else:
+        return UNAVAILABLE_NOTE
+    return f"{UNAVAILABLE_NOTE} {UNAVAILABLE_WHY.format(why=why)}"
 
 
 def boosted(limit: int, boost: float) -> int:

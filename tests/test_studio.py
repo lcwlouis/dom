@@ -3,7 +3,7 @@ import json
 import logging
 import re
 
-from dom.studio.policy import UNAVAILABLE_NOTE
+from dom.studio.policy import UNAVAILABLE_NOTE, Standing, unavailable_note
 import socket
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -190,6 +190,41 @@ async def test_a_spent_media_limit_says_not_now_and_fake_media_bubbles_are_dropp
     second = turn_requests(app)[1]["messages"][1]["content"]
     assert 'Optional action' not in second and UNAVAILABLE_NOTE in second
     assert [call[2] for call in app.bot.of("send")][-2:] == ["one pic coming up", "landed?"]
+
+
+async def test_the_gap_after_one_is_given_as_the_reason_there_is_none_now(make_app, studio_server):
+    # Seen live: asked for a tele bubble inside the gap, Dom said he only does text bubbles.
+    app = make_app(contents=(json.dumps({"bubbles": ["hey"], "voice": "A quiet hello"}), '{"bubbles":["not yet"]}'))
+    await connect(app, studio_server)
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2, text="send a tele bubble"))
+    second = turn_requests(app)[1]["messages"][1]["content"]
+    assert "Why: you sent one here not long ago. You can send another in about" in second
+    assert "never say you can't make them or only do text" in second
+    assert 'A tele bubble (also telebubble or video bubble) is Telegram\'s round video message' in str(
+        turn_requests(app)[1]["messages"][0]["content"])
+
+
+def test_the_reason_there_is_no_media_is_this_chats_own_or_left_out():
+    now = datetime(2027, 1, 1, 12, tzinfo=timezone.utc)
+    kinds = {"voice", "video_note"}
+
+    def where(voices, videos, **gaps):
+        return Standing({"voice": voices, "video_note": videos}, 5, {k: now + timedelta(minutes=m) for k, m in gaps.items()}, {})
+
+    def note(standing, offered=kinds, **extra):
+        text = unavailable_note(standing, offered, now, **extra)
+        assert text.startswith(UNAVAILABLE_NOTE)
+        return text.removeprefix(UNAVAILABLE_NOTE)
+
+    assert "in about 15 minutes." in note(where(3, 3, voice=11, video_note=40))  # the first one free, rounded up
+    assert "in about 3 hours." in note(where(3, 3, voice=179, video_note=179))
+    assert "in about 40 minutes." in note(where(0, 3, voice=5, video_note=40))  # a spent kind's gap says nothing
+    assert "in about 5 minutes." in note(where(3, 3, voice=0.1, video_note=40))
+    assert "as many as you can for now" in note(where(0, 0, voice=5))
+    assert "already on its way" in note(where(3, 3), sending=True)
+    assert note(where(3, 3)) == note(None) == note(where(0, 0), frozenset()) == ""
 
 
 async def test_failed_video_uses_voice_when_available(make_app, studio_server):

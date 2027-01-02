@@ -245,6 +245,7 @@ reason = "the studio's part of the turn note, only with a studio configured; the
 ids = [
   "prompt:dom/studio/policy.py::STUDIO_NOTE",
   "prompt:dom/studio/policy.py::UNAVAILABLE_NOTE",
+  "prompt:dom/studio/policy.py::unavailable_note",
   "prompt:dom/studio/policy.py::turn_note",
 ]
 

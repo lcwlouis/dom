@@ -15,7 +15,7 @@ from dom import turn_log
 from dom.models import Scope, StoredMessage
 from dom.studio.cloud import keyed_kinds
 from dom.studio.moments import NudgeGate, good_moment
-from dom.studio.policy import NUDGE_NAMES, UNAVAILABLE_NOTE, Kind, enabled, nudge_line, outfits, turn_note
+from dom.studio.policy import NUDGE_NAMES, Kind, enabled, nudge_line, outfits, turn_note, unavailable_note
 from dom.traits import Preset
 
 if TYPE_CHECKING:
@@ -91,4 +91,8 @@ async def media_offer(
             turn_log.step("Media nudge")
             turn_log.event("media_nudge", moment=moment, kinds=sorted(nudgeable))
     said = turn_note(remaining, outfits(config.studio, preset), event_note, config.studio.spontaneity, nudge)
-    return MediaOffer(offered, f"{note}\n{said or UNAVAILABLE_NOTE}", nudge)
+    if not said:
+        makeable = local_kinds | keyed
+        where = await app.studio_quota.standing(config.studio, scope, chat_id, now()) if media_allowed and makeable else None
+        said = unavailable_note(where, makeable, now(), sending=app.studio_quota.sending(chat_id))
+    return MediaOffer(offered, f"{note}\n{said}", nudge)
