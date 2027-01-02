@@ -62,7 +62,7 @@ class MindMixin:
     ) -> list[dict[str, Any]]:
         """The chat's newest messages from people and Dom since `since` (and up to `until`), oldest first, for what was
         asked to be kept back (dom.discretion). A group and the supergroup it became are one conversation under two ids,
-        so both are read from either, unless `alone`."""
+        so both are read from either, unless `alone`. `limit` is for each: a busy supergroup never hides what was asked before."""
         def select() -> list[dict[str, Any]]:
             chats = [str(chat_id)] + ([] if alone else [row[0] for row in self._conn.execute(
                 "SELECT old_chat_id FROM chat_migrations WHERE new_chat_id = ?1 "
@@ -75,7 +75,7 @@ class MindMixin:
                 "ORDER BY id DESC LIMIT ?",
                 (chat, _iso(since), until and _iso(until), until and _iso(until), limit),
             )]
-            return sorted(rows, key=lambda row: row["id"])[-limit:]
+            return sorted(rows, key=lambda row: row["id"])
 
         return await self._run(select)
 

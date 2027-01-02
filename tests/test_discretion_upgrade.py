@@ -183,3 +183,17 @@ async def test_another_groups_request_holds_nothing_here(make_app):
     await said(app, ASKED_BEFORE, chat=GROUP - 5)
     await upgrade(app)
     assert "cousin" in await app.dispatch.mind.block_for(OWNER, "owner_dm", app.dispatch.now())
+
+
+async def test_a_busy_supergroup_does_not_push_an_old_request_out(make_app):
+    app = await make(make_app, ["Sora is bringing a cousin."])
+    ask, follow_up = await noted(app), await noted(app, "follow_up")
+    await said(app, ASKED_BEFORE, chat=GROUP, start=2)
+    await upgrade(app)
+    await said(app, *["who is bringing snacks"] * 600, chat=NEW)  # as many as either read takes of one chat
+    now = app.dispatch.now()
+    assert "cousin" not in await app.dispatch.mind.block_for(OWNER, "owner_dm", now)
+    assert await app.dispatch.follow_ups._gone(await app.store.mind_item(follow_up)) == KEPT_BACK
+    assert await pings.compose(app.dispatch, [{"mind_id": ask, "source_chat_id": NEW, "reason": ""}]) is None
+    old, _ = await app.store.get_recent_chat_messages(str(GROUP), 10)
+    assert "cousin" not in " ".join(message.text or "" for message in await without_asides(app.store, GROUP, old, now))
