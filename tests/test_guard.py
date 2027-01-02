@@ -250,7 +250,7 @@ NUMBERS = [
     ("call 6234 8890", [2]),
     ("in 20 19 and 2 019", []),  # a year however it is spaced
     ("1999, 2004 or 2019", []),
-    ("91  23 and 45  67", []),   # only a single mark between two digits is closed up
+    ("91 and 23 or 45 or 67", []),  # words between digits keep numbers apart
     ("about $12,500.00", [1]),
     ("12,500-13,000 I think", [1]),
     (f"+65 {ACCOUNT}", [0]),
@@ -259,6 +259,8 @@ NUMBERS = [
     ("(9123) 4567", [0]),
     (f"{ACCOUNT[:3]}\u2011{ACCOUNT[3:6]}\u2013{ACCOUNT[6:]}", [0]),  # no part of it is long enough by itself
     ("9123  4567", [0]),
+    ("12 / 500", [1]),
+    ("12'500", [1]),
 ])
 def test_numbers_match_however_they_are_spaced(text, found):
     assert guard.related_lines("\n".join(NUMBERS), text) == [NUMBERS[i] for i in found]
@@ -513,8 +515,18 @@ async def test_a_yes_to_a_guess_said_in_a_watched_clip_is_related(make_app, monk
     assert only_the_move(fake)
 
 
+async def test_a_short_reply_after_a_clip_nobody_could_transcribe_gets_the_full_check(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    await said_here(app, 1, "", media={
+        "kind": "video_note", "description": "A man talks. Its sound could not be transcribed.",
+        "watched": {"sound": "not transcribed"},
+    })
+    assert not await check(app, "yep", reply_tools=set())
+    assert sent_facts(fake) == every_fact(app) and logged(events, "leak_focus")[0]["full"]
+
+
 @pytest.mark.parametrize(("text", "full"), [
-    ("yep", "media with no description"),
+    ("yep", "media nobody could describe"),
     ("that is a really lovely photo and I hope the rest of the trip goes well", None),
 ])
 async def test_a_short_reply_after_media_nobody_described_gets_the_full_check(make_app, monkeypatch, text, full):

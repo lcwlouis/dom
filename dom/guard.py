@@ -16,7 +16,7 @@ from xml.sax.saxutils import escape
 
 from aiogram.types import LinkPreviewOptions
 
-from dom import notes
+from dom import notes, restraint
 from dom.active_context.words import common_words
 from dom.config import Config
 from dom.home import Home, PrivateAccessError
@@ -49,7 +49,7 @@ STEM_CHARS = 7  # words are cut to this, so "physiotherapist" and "physiotherapy
 RARE_LINES = 3  # a word on this many lines or fewer (or on 1% of them) marks a line out
 _STEMS = re.compile(r"[a-z0-9]{2,}")
 _SHORT_NAMES = re.compile(r"\b[A-Z][A-Za-z]\b")  # the only two-letter words that count: "Jo", "MS", not "is"
-_SPLIT_DIGITS = re.compile(r"(?<=\d)[ ,.\-\u2010-\u2013](?=\d)")  # a mark a number is often written with: "12,500"
+_SPLIT_DIGITS = re.compile(r"(?<=\d)[^\w\n]{1,3}(?=\d)")  # what a number is written with: "12,500", "482 - 913"
 # The tools a reply may have used and still be checked against the related lines only (`leak_focus`): neither reads
 # anything this chat may not. Any other, known or not, means the full check.
 FOCUS_TOOLS = frozenset({"web_search", "search"})
@@ -269,8 +269,8 @@ def _stems(text: str) -> set[str]:
 
 
 def _long_numbers(text: str) -> set[str]:
-    """The numbers of four or more digits in `text` that don't read as a year, as written and with a single space,
-    comma, dot or hyphen between two digits closed up."""
+    """The numbers of four or more digits in `text` that don't read as a year, as written and with up to three
+    spaces or marks between two digits closed up."""
     return {
         number for reading in _readings(text) for each in (reading, _SPLIT_DIGITS.sub("", reading))
         for number in _NUMBERS.findall(each) if not _YEAR.fullmatch(number)
@@ -297,9 +297,9 @@ def related_lines(private: str, text: str, heard: Sequence[str] = ()) -> list[st
     short = _short_lines(text)
     if any(map(_other_script, (text, *(heard if short else ())))):
         return lines
-    # Worked out apart and then joined, so two numbers never run into one where the texts meet.
-    parts, others = [[(_stems(each), _long_numbers(each)) for each in run] for run in (short, heard)]
-    matched = [(_stems(text), _long_numbers(text))] + [(a | b, m | n) for a, m in parts for b, n in others]
+    others = [_stems(each) for each in heard] if short else []
+    matched = [_stems(text), *(mine | theirs for mine in map(_stems, short) for theirs in others)]
+    digits = {number for each in (text, *(heard if short else ())) for number in _long_numbers(each)}
     stems = [_stems(line) for line in lines]
     seen = Counter(word for each in stems for word in each)
     limit = max(RARE_LINES, len(lines) // 100)
@@ -310,10 +310,8 @@ def related_lines(private: str, text: str, heard: Sequence[str] = ()) -> list[st
         needed = min(2, len(own))  # none for a line with no longer word, which is therefore always related
         own |= {name for name in map(str.casefold, _SHORT_NAMES.findall(_bare(line))) if seen[name] <= limit}
         figures = _long_numbers(line)
-        if _too_foreign(line) or any(
-            len(said & own) >= needed or any(a in b or b in a for a in digits for b in figures)
-            for said, digits in matched
-        ):
+        if (_too_foreign(line) or any(len(said & own) >= needed for said in matched)
+                or any(a in b or b in a for a in digits for b in figures)):
             found.append(line)
     return found
 
@@ -450,12 +448,13 @@ async def _in_window(app: App, chat_id: int, thread_id: int | None) -> list[int]
 
 def _heard_text(message: StoredMessage) -> str | None:
     """What a message said: its text, and what its media shows or says (a voice note's or clip's transcript). None when
-    that isn't written down: the chat model took the media itself, or describing it failed."""
+    that isn't written down: the chat model took the media itself, or describing or transcribing it failed."""
     media = json.loads(message.media_json or "{}")
-    description = media.get("description")
-    if media and not description:
+    if restraint.unread_media(media):
         return None
-    return " ".join(filter(None, (message.text, description, (media.get("watched") or {}).get("transcript"))))
+    return " ".join(filter(None, (
+        message.text, media.get("description"), (media.get("watched") or {}).get("transcript"),
+    )))
 
 
 class LeakFocus(NamedTuple):
@@ -497,7 +496,7 @@ async def leak_focus(
     others = [m for m in (*recent, *rows[-8:]) if m.role == "user"] + [m for m in named if m is not None]
     said = list(dict.fromkeys(map(_heard_text, others)))
     if None in said and _short_lines(text):
-        return LeakFocus(total, [], "media with no description")
+        return LeakFocus(total, [], "media nobody could describe")
     heard = list(filter(None, said))
     return LeakFocus(total, await asyncio.to_thread(related_lines, private, text, heard), None)
 

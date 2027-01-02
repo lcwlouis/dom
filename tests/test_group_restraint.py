@@ -628,6 +628,12 @@ def voiced(row, transcript):
     return row.model_copy(update={"text": "", "media_json": media})
 
 
+CLIP = ANSWER.model_copy(update={"text": "", "media_json": json.dumps({
+    "kind": "video_note", "description": "A man talks. Its sound could not be transcribed.",
+    "watched": {"sound": "not transcribed"},
+})})
+
+
 @pytest.mark.parametrize("newest", [ANSWER, voiced(ANSWER, "me, at nine")], ids=["typed", "voice note"])
 def test_a_reply_to_someone_else_is_between_them(newest):
     assert between(WALK, newest) is True
@@ -658,6 +664,7 @@ def test_a_reply_to_someone_else_is_between_them(newest):
     ),
     pytest.param([WALK, voiced(ANSWER, None)], 1, id="a voice note nobody could transcribe"),
     pytest.param([voiced(WALK, None), ANSWER], 1, id="to a voice note nobody could transcribe"),
+    pytest.param([WALK, CLIP], 1, id="a clip whose speech could not be transcribed"),
     pytest.param([voiced(WALK, "dom, anyone up for the walk"), ANSWER], 1, id="to a voice note that names him"),
     pytest.param(
         [line(10, OTHER, "@dombot when does it open"), line(11, "dom", "at nine", 10),

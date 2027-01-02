@@ -658,13 +658,13 @@ about. Those are found on this computer, without a model, from what the two shar
   common. One is enough for a fact with only one. Words are compared by their first seven letters, with lookalike
   letters, invisible characters and markdown marks inside a word undone. Two-letter words count only when the fact
   writes them with a capital ("Jo", "MS").
-- Or a number of four or more digits that isn't a year, however it is spaced or punctuated, and also when one is part of
-  the other (12500 and $12,500.00, or a phone number with its country code).
+- Or a number of four or more digits that isn't a year, with up to three spaces or marks between its digits, and also
+  when one is part of the other (12500 and $12,500.00, or a phone number with its country code).
 - A fact with no word to compare (every word shorter than three letters) always counts.
 - Each line of a reply with 12 words or fewer is also matched with what others said, one message at a time, so a "yes"
   to a correct guess counts: their messages among the last 8 in the chat and the last 8 in the topic or side thread it
   answers in, and any message the reply quotes, including what a voice note or picture says. If one of those has media
-  that was never described, the full check runs.
+  that was never described or transcribed, the full check runs.
 - A reply, or one of those messages, in another script rules nothing out, and a fact with more than a fifth of its
   letters in one always counts. With fewer, such as an English fact that gives a name in Chinese characters, it is
   matched by its other words.
