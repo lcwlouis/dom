@@ -154,8 +154,8 @@ async def clearly_wrong(app: App, chat_id: int, scene: str, frame: bytes) -> boo
 
 
 async def broken(app: App, chat_id: int, video: bytes, likeness: bytes | None = None) -> bool:
-    """Whether a finished video note is clearly broken, from up to two of its frames, next to the picture it was filmed from
-    when there is one. An unreadable clip, an unclear answer or a failed check all mean no."""
+    """Whether a finished video note is clearly broken, from up to two of its frames, next to the
+    picture it was filmed from when there is one. An unreadable clip, an unclear answer or a failed check all mean no."""
     try:
         frames = await middle_and_end(video)
         if not frames:
