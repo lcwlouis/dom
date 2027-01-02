@@ -88,3 +88,9 @@ def test_contributing_explains_cutting_a_release_from_a_tag():
     assert 'git archive "$tag"' in pi
     assert 'git fetch --depth=1 --no-tags' in pi and ':(exclude)web/screens/baseline' in pi
     assert 'test -f dom/web/static/app/index.html' in pi
+
+
+def test_the_studio_guide_says_the_finished_video_note_is_looked_at_too():
+    guide = " ".join((ROOT / "docs/guides/studio.md").read_text().split())
+    assert "the video itself is then not looked at" not in guide
+    assert "look at the video note again once it is finished" in guide

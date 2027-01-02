@@ -696,6 +696,32 @@ async def test_a_redone_local_note_that_is_still_broken_is_not_sent(make_app, st
     assert not app.bot.of("video_note") and app.bot.of("voice")
 
 
+async def test_a_broken_cloud_note_is_not_sent_when_its_redo_makes_nothing(make_app, cloud_server, frames, broken_clips):
+    app, made = await cloud_video_app(make_app, cloud_server, '{"clearly_wrong": true}', '{"broken": true}')
+    first = app.cloud_studio.generate_video
+
+    async def only_once(*args, **kwargs):
+        return None if made else await first(*args, **kwargs)  # the spend cap or the provider stops the redo
+
+    app.cloud_studio.generate_video = only_once
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert made == ["video_note"] and not app.bot.of("video_note")
+
+
+async def test_the_question_about_a_clip_does_not_count_frames_it_may_not_have(make_app, studio_server, monkeypatch):
+    from dom.studio import look
+
+    async def one(video):
+        return [b"\xff\xd8\xffmiddle"]  # the frame near the end could not be read
+
+    monkeypatch.setattr(look, "middle_and_end", one)
+    app = make_app(contents=('{"broken": false}', '{"broken": false}'))
+    see(app, ("text", "image"))
+    assert not await look.broken(app, OWNER, b"clip")
+    assert not await look.broken(app, OWNER, b"clip", b"still")
+    assert "two" not in json.dumps(app.script.requests)
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 async def test_frames_come_from_the_middle_and_near_the_end_of_a_real_clip(tmp_path):
     from dom.studio import look

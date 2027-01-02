@@ -1,12 +1,14 @@
 """Dom looks at a generated photo (or a video note) before sending it.
 
+For a picture or a first frame, one short call on the chat route, which must take images: does the picture match the
+scene he asked for, and if not, what to change. The caller regenerates once with the adjusted scene, then asks which of
+the two is better and sends that one.
+
 A finished video note is looked at too: a still that was checked can still be animated into mush. That question is only
 whether the clip is clearly broken, and the caller makes it again at most once.
 
-For a picture or a first frame, one short call on the chat route, which must take images: does the picture match the scene he asked for, and if
-not, what to change. The caller regenerates once with the adjusted scene, then asks which of the two is better and
-sends that one. It never loops, runs in the media delivery task (not the text reply path), uses the media request
-context so it is counted and capped like any media call, and any failure just means the original is sent.
+Nothing loops. It all runs in the media delivery task (not the text reply path), uses the media request context so it is
+counted and capped like any media call, and any failure just means the original is sent.
 """
 
 from __future__ import annotations
@@ -48,9 +50,10 @@ BROKEN_PROMPT = (
     "shows plainly the wrong person. The setting, light, framing, clothes and expression do not matter. "
     'Answer with ONLY a JSON object: {{"broken": true or false}}'
 )
-TWO_FRAMES = "These two frames are from the middle and near the end of it."
+# No count of frames: one of them may not have been readable.
+FRAMES = "The pictures are frames from the middle or near the end of it."
 LIKENESS_THEN_FRAMES = (
-    "The first picture is who it should show; the other two are frames from the middle and near the end of it."
+    "The first picture is who it should show; the rest are frames from the middle or near the end of it."
 )
 COMPARE_PROMPT = (
     "You are choosing between two pictures. The scene that was asked for:\n{scene}\n\n"
@@ -151,13 +154,13 @@ async def clearly_wrong(app: App, chat_id: int, scene: str, frame: bytes) -> boo
 
 
 async def broken(app: App, chat_id: int, video: bytes, likeness: bytes | None = None) -> bool:
-    """Whether a finished video note is clearly broken, from two of its frames, next to the picture it was filmed from
+    """Whether a finished video note is clearly broken, from up to two of its frames, next to the picture it was filmed from
     when there is one. An unreadable clip, an unclear answer or a failed check all mean no."""
     try:
         frames = await middle_and_end(video)
         if not frames:
             return False
-        prompt = BROKEN_PROMPT.format(pictures=LIKENESS_THEN_FRAMES if likeness else TWO_FRAMES)
+        prompt = BROKEN_PROMPT.format(pictures=LIKENESS_THEN_FRAMES if likeness else FRAMES)
         verdict = await _ask(app, chat_id, prompt, [likeness, *frames] if likeness else frames)
     except Exception as exc:
         log.info("could not look at a finished video note in chat %s (%s)", chat_id, type(exc).__name__)

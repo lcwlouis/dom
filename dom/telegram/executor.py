@@ -892,7 +892,7 @@ async def _look_before_send(
     and costs real money to repeat, so it is redone, with the same inputs, only when its frame is clearly wrong. The
     regeneration shares the item's media reservation, so it cannot pass the limits, and any cloud call it makes is
     recorded and capped like the first. Anything that goes wrong sends the original. None only for a video note that was
-    redone and is still clearly broken: it is not sent."""
+    found wanting and is clearly broken, with no better take: it is not sent."""
     if kind == "voice" or not await look.can_look(app, scope):
         return data
     try:
@@ -911,6 +911,10 @@ async def _look_before_send(
         with provenance.redoing():
             again = await produce(fix)
         if again is None:
+            # The first try was already found wanting, so with no second one it is sent only if it isn't broken.
+            if kind != "photo" and await look.broken(app, chat_id, data):
+                turn_log.event("look", kind=kind, scene=scene, result="held back: broken, and no redo")
+                return None
             return data
         second = again if kind == "photo" else await look.first_frame(again)
         better = second is not None and await look.second_is_better(app, chat_id, scene, shown, second)
@@ -1154,8 +1158,8 @@ async def _deliver_studio(
                         kind in {"video_note", "special"} and not reuse_video_voice and app.config.studio.video_scenes
                         and not (local_ready and not client.takes_still)  # an older local studio animates the portrait
                     ):
-                        # A fresh still of Dom in a scene that fits the moment, looked at before it is animated (cheaper
-                        # than looking at the video). If it can't be made, the note animates the outfit's portrait.
+                        # A fresh still of Dom in a scene that fits the moment, looked at before it is animated, so a wrong
+                        # scene costs only a picture. If it can't be made, the note animates the outfit's portrait.
                         scene_text = scene or f"Dom filmed in a selfie video, somewhere that suits what he says: {text}"
                         try:
                             with provenance.part(provenance.STILL):

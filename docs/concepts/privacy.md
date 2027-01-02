@@ -283,8 +283,9 @@ with that still and two frames of the clip, from the middle and near the end,
 asking only whether the clip is clearly broken (garbled, no person, the wrong
 person). A broken one is made once more from the outfit's portrait, and if that
 is broken too it isn't sent: Dom's words go as a voice note where they would after
-a failed video. A note with no still that was redone is checked the same way, and
-held back if it is still broken.
+a failed video. A note with no still whose first frame called for a redo is
+checked the same way, and isn't sent if the take that would go out is broken,
+the first one included when the redo made nothing.
 
 The daily spend cap pauses friends' and groups' chats and their background work. Background work done for the owner's DM
 (the look before a send, aged-media descriptions, the memory pass, reflection) is not paused by the daily cap, but it

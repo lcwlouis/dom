@@ -201,10 +201,16 @@ the still is made from what Dom says. The image model makes the still with the
 outfit's portrait as the identity reference (the local studio's image worker, else
 a cloud image backup that takes a reference), Dom looks at it before it is
 animated when `look_owner_dm`, `look_friend_dm` or `look_group` is on for that
-chat (cheaper than looking at the video, so the video itself is then not looked
-at), and it is animated in place of the portrait. If the still can't be made, or
+chat, and it is animated in place of the portrait. If the still can't be made, or
 the studio is older than 0.8.4 and cannot take one, the note uses the portrait
 as before.
+
+The same setting has Dom look at the video note again once it is finished: one
+call on the chat model with that still and frames from the middle and near the end
+of the clip (this needs ffmpeg), asking only whether it is clearly broken
+(garbled, no person, the wrong person). A broken one is made once more from the
+outfit's portrait. If that is broken too it isn't sent, and his words go as a
+voice note where they would after a failed video.
 
 A round video note is a talking head, so the still has to give the animator a
 face to move. Every still's prompt, a retake after the look included, ends with
@@ -236,9 +242,11 @@ under that limit. A local
 still costs nothing. A cloud image backup records its cost as `studio_image`
 usage and obeys the spend cap, so a cloud-only video note costs the image plus
 the avatar video (and the voice): if the video then fails, the still's cost is
-already spent. The still is kept beside the video in the home's `media/` folder
-as `<message id>-still.png` (kept and cleaned up with the video, counted with it
-against `keep_cap_mb`) and shown in the library.
+already spent. Each look is one call on the chat model, and a cloud redo of a
+broken clip is one more video at the same price. The still is kept beside the
+video in the home's `media/` folder as `<message id>-still.png` (kept and cleaned
+up with the video, counted with it against `keep_cap_mb`) and shown in the
+library.
 
 **Provenance.** Each kept item records where it came from: the local studio or a cloud backup (provider host and
 model id), the outfit and preset, generation time, duration, whether the look before sending redid it (and which try
