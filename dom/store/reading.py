@@ -396,17 +396,22 @@ class ReadingMixin:
         )])
 
     async def chat_said(
-        self, chat_id: int | str, *, thread_id: int | None, since: tuple[int, str], limit: int,
+        self, chat_id: int | str, *, thread_id: int | None, since: tuple[int, str], limit: int, mine: bool = False,
     ) -> list[StoredMessage]:
         """The newest `limit` messages from people and from Dom in one chat and side thread (or the main chat) that may
         still be quoted back, oldest first (dom.companion): the same ones left out as `dom_said`, and outside the
-        owner's DM his private scopes."""
+        owner's DM his private scopes. `mine`: only Dom's and the owner's own words, never what he forwarded
+        (dom.guard)."""
         hide = "" if self._is_owner_chat(str(chat_id)) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        owner = self.owner_id if mine else None
+        if mine:
+            hide += " AND (role = 'assistant' OR (sender_user_id = ? AND authored = 1))"
         return await self._run(lambda: [_row_to_message(row) for row in reversed(self._conn.execute(
             f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND thread_id IS ? "
             "AND role IN ('user', 'assistant') AND id >= ? AND created_at > ? "
             "AND is_deleted = 0 AND is_command = 0 AND excluded_from_memory = 0 AND pac_seen = 0 "
-            f"AND text != ''{hide} ORDER BY id DESC LIMIT ?", (str(chat_id), thread_id, *since, limit),
+            f"AND text != ''{hide} ORDER BY id DESC LIMIT ?",
+            (str(chat_id), thread_id, *since, *((owner,) if mine else ()), limit),
         ).fetchall())])
 
     async def forgotten_at(self, chat_id: int | str) -> str | None:

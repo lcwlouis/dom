@@ -511,8 +511,9 @@ class Pages:
                 try:
                     with model_request("guard", session.chat_id, allowed):
                         await check_model_allowed()
+                        # Text a plugin page made: no older lines of the chat make anything public for it.
                         score = await guard.chat_leak_score(app, app.jev, session.chat_id,
-                                                            "\n".join(texts)[:LEAK_TEXT])
+                                                            "\n".join(texts)[:LEAK_TEXT], earlier=False)
                 except ModelCallSkipped:
                     score = None
                 except Exception as error:  # an unanswered check holds it, as a missing score does

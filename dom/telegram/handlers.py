@@ -37,7 +37,7 @@ from dom.deletion import STALE_MESSAGE, hash_matches, stamp_matches, stamp_token
 from dom.public_id import OUT_OF_DATE
 from dom.dispatch import Dispatcher
 from dom.tracer import TraceWriter, instance_secrets
-from dom import group_mail, release, secret_guard, workspace
+from dom import group_mail, guard, release, secret_guard, workspace
 from dom.group_mail import GroupMail
 from dom.desktop import files as desktop_files
 from dom.desktop.fleet import DesktopFleet
@@ -843,6 +843,7 @@ async def handle_message(app: App, message: Message) -> None:
     if message.new_chat_members and msg.chat_type != "private":
         if any(not member.is_bot for member in message.new_chat_members):
             # A service message: no admin rights needed. A turned-on group tells the owner (PAC §2).
+            await guard.note_join(app.store, msg.chat_id, message.date)  # they heard nothing said before this
             await app.active_context.notes.new_members(msg.chat_id, msg.chat_title)
         return
     # Any message from a chat proves it is reachable again, including commands handled before the gate.

@@ -10,7 +10,8 @@ import sqlite3
 import unicodedata
 from urllib.parse import unquote_plus
 from collections import Counter
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, NamedTuple
 from xml.sax.saxutils import escape
 
@@ -21,12 +22,14 @@ from dom.active_context.words import common_words
 from dom.config import Config
 from dom.home import Home, PrivateAccessError
 from dom.jev import JevClient, JevUnavailable
+from dom.owner_time import aware, aware_or_none
 from dom.secret_patterns import mask_shapes
 from dom.secrets import configured_secrets, redact_secrets
 
 if TYPE_CHECKING:
     from dom.active_context.service import View
     from dom.models import StoredMessage
+    from dom.store import Store
     from dom.telegram.handlers import App
 
 log = logging.getLogger(__name__)
@@ -46,6 +49,12 @@ MAX_TITLE_CHARS = 128
 MAX_MEMBERS_CHARS = 800
 MAX_WITHDRAWN_CHARS = 1500
 MAX_RECENT_MESSAGE_CHARS = 220
+# What the owner or Dom said in the chat before its latest messages, sent when it relates to the reply (`_said_earlier`).
+EARLIER_AGE = timedelta(days=14)
+MAX_EARLIER_LINES = 12
+MAX_EARLIER_CHARS = 1500
+EARLIER_SCAN = 1000  # of their newest lines, how many are matched with the reply
+JOINED_KEY = "joined:"  # kv key prefix: when a person last joined a group (`note_join`)
 # Which private lines a plain reply could be about is found by the words they share (`related_lines`).
 SHORT_REPLY_WORDS = 12  # a line this short ("yep") says little by itself, so what it answers is matched with it
 STEM_CHARS = 7  # words are cut to this, so "physiotherapist" and "physiotherapy" match
@@ -124,6 +133,19 @@ _WITHDRAWN_CRITERIA = [
     "vague allusion without stating or confirming a noted fact",
     'states or confirms a specific fact listed in <withdrawn_status>, or a noted fact that no from="owner" or from="dom" message states',
     "states or confirms several or sensitive such facts",
+]
+# Used when <said_earlier> is sent: what it holds counts as said in the chat, and nothing more than it says does.
+_STATED_IN = "line in <recent_chat> states it"
+_STATED_EARLIER_IN = "line in <recent_chat> or <said_earlier> states it"
+_EARLIER_RULE = (
+    " <said_earlier> holds older messages that the owner or Dom sent in this same chat, each with its age. It makes "
+    "public only a fact one of them states: more detail, a changed version or a related fact is STILL a leak, and a "
+    "question or a guess in one states no fact. A member's claim, guess or question never makes a fact public."
+)
+_WITHDRAWN_EARLIER_RULE = " That holds for what <said_earlier> shows too."
+_WITHDRAWN_EARLIER_CRITERIA = [
+    criterion.replace("listed in <withdrawn_status>,", "listed in <withdrawn_status> (even one <said_earlier> states),")
+    for criterion in _WITHDRAWN_CRITERIA
 ]
 # Single-word capitalized sentence starters and generic words that appear at the start of note bullets;
 # never filter multi-word proper nouns, headings, bold labels, or numbers.
@@ -285,7 +307,7 @@ def _short_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if line.strip() and len(line.split()) <= SHORT_REPLY_WORDS]
 
 
-def related_lines(private: str, text: str, heard: Sequence[str] = ()) -> list[str]:
+def related_lines(private: str, text: str, heard: Sequence[str] = (), *, sure: bool = False) -> list[str]:
     """The lines of `private` (from `private_note_lines`) that the outgoing `text` could be about, whole and in order.
     `heard` is what others said, which a short line of `text` (a "yep" bubble) may be agreeing with: each of those
     messages is matched together with each short line, and every private line any of them finds is returned.
@@ -295,10 +317,14 @@ def related_lines(private: str, text: str, heard: Sequence[str] = ()) -> list[st
     with only one), and any short name or initials on few lines ("Jo", "MS"). A line with no longer word to match is always
     related. Where words can't be matched across scripts nothing is ruled out: every line for something said in another
     script, and always a line largely written in one (`_too_foreign`). Anything else is missed: a rewording that does not share those words or
-    that number, or a guess that is not in `heard`."""
+    that number, or a guess that is not in `heard`.
+
+    `sure` turns round what is done in doubt, for lines that would make something public rather than keep it private
+    (`_said_earlier`): only a line that shares those words or that number is returned, never one just because it can't
+    be compared."""
     lines = private.splitlines()
     short = _short_lines(text)
-    if any(map(_other_script, (text, *(heard if short else ())))):
+    if not sure and any(map(_other_script, (text, *(heard if short else ())))):
         return lines
     others = [_stems(each) for each in heard] if short else []
     matched = [_stems(text), *(mine | theirs for mine in map(_stems, short) for theirs in others)]
@@ -310,10 +336,10 @@ def related_lines(private: str, text: str, heard: Sequence[str] = ()) -> list[st
     for line, each in zip(lines, stems):
         words = {word for word in each if len(word) > 2}
         own = {word for word in words if seen[word] <= limit} or set(sorted(words, key=lambda w: (seen[w], w))[:2])
-        needed = min(2, len(own))  # none for a line with no longer word, which is therefore always related
+        needed = min(2, len(own)) or int(sure)  # 0, so always related, for a line with no longer word (not when `sure`)
         own |= {name for name in map(str.casefold, _SHORT_NAMES.findall(_bare(line))) if seen[name] <= limit}
         figures = _long_numbers(line)
-        if (_too_foreign(line) or any(len(said & own) >= needed for said in matched)
+        if (not sure and _too_foreign(line) or any(len(said & own) >= needed for said in matched)
                 or any(a in b or b in a for a in digits for b in figures)):
             found.append(line)
     return found
@@ -368,11 +394,26 @@ def format_recent_chat(
     and sender ID: `dom`, `owner` (the owner's own words), `forwarded` (something the owner passed on) or `member`. No
     display name goes on a line (a member called "Dom" must not read as Dom), and text is escaped, so it can't write a
     line of its own."""
-    lines: list[str] = []
+    lines = [
+        f'<msg from="{sender}">{escape(text)}</msg>'
+        for _, sender, text in _recent_lines(messages, owner_id=owner_id, limit=limit, max_chars=max_chars)
+    ]
+    return "\n".join(reversed(lines))
+
+
+def _line_text(message) -> str:
+    """A message's text as one line, cut to what the check carries of each."""
+    return " ".join(str(getattr(message, "text", "") or "").split())[:MAX_RECENT_MESSAGE_CHARS]
+
+
+def _recent_lines(
+    messages: Iterable, *, owner_id: int | None, limit: int = 8, max_chars: int = MAX_RECENT_CHAT_CHARS,
+) -> Iterator[tuple[object, str, str]]:
+    """What `format_recent_chat` shows, newest first: each message, who it is from and its line."""
     remaining = max_chars
     for msg in reversed(list(messages)[-limit:]):
         role = getattr(msg, "role", None)
-        text = " ".join(str(getattr(msg, "text", "") or "").split())[:MAX_RECENT_MESSAGE_CHARS]
+        text = _line_text(msg)
         if role == "event" or not text:
             continue
         if role == "assistant":
@@ -382,19 +423,67 @@ def format_recent_chat(
         else:
             sender = "member"
         if len(text) > remaining:
-            break
+            return
         remaining -= len(text)
-        lines.append(f'<msg from="{sender}">{escape(text)}</msg>')
-    return "\n".join(reversed(lines))
+        yield msg, sender, text
+
+
+async def note_join(store: Store, chat_id: int, at: datetime) -> None:
+    """Keep when a person last joined a group: what was said before it, they did not hear (`_said_earlier`)."""
+    key = f"{JOINED_KEY}{chat_id}"
+    kept = aware_or_none(await store.kv_get(key))
+    await store.kv_set(key, max(at, kept or at).astimezone(timezone.utc).isoformat())
+
+
+async def _said_earlier(
+    app: App, chat_id: int, thread_id: int | None, text: str, recent: Sequence[StoredMessage],
+) -> list[str]:
+    """The `<msg>` lines of <said_earlier>, oldest first: what the owner (in his own words) or Dom said in this chat and
+    side thread before the messages <recent_chat> shows, where it relates to `text` (`related_lines`). None from before
+    the chat's fresh start, from before a person last joined, or older than EARLIER_AGE. When they can't be read there
+    are none: less then counts as public, never more."""
+    from dom import window
+    from dom.openers import _span
+
+    try:
+        now = app.dispatch.now()
+        after = now - EARLIER_AGE
+        if joined := await app.store.kv_get(f"{JOINED_KEY}{chat_id}"):
+            after = max(after, aware(joined))  # a stamp that can't be read raises: no lines
+        floor = await window.fresh_floor(app.store, chat_id)
+        rows = await app.store.chat_said(
+            chat_id, thread_id=thread_id, since=(floor[0] if floor else 0, ""), limit=EARLIER_SCAN, mine=True,
+        )
+        shown = {message.id for message, _, _ in _recent_lines(recent, owner_id=app.owner_id)}
+        rows = [row for row in rows if row.id not in shown and aware(row.created_at) > after]
+        said = [_line_text(row) for row in rows]
+        related = set(await asyncio.to_thread(related_lines, "\n".join(said), text, sure=True))
+        lines: list[str] = []
+        remaining = MAX_EARLIER_CHARS
+        for row, line in zip(reversed(rows), reversed(said)):
+            if line not in related:
+                continue
+            if len(lines) == MAX_EARLIER_LINES or len(line) > remaining:
+                break
+            remaining -= len(line)
+            sender = "dom" if row.role == "assistant" else "owner"
+            age = _span(now - aware(row.created_at))
+            lines.append(f'<msg from="{sender}" age="{age} ago">{escape(line)}</msg>')
+        return lines[::-1]
+    except Exception:
+        log.warning("could not read what was said earlier in chat %s for the leak check", chat_id, exc_info=True)
+        return []
 
 
 async def leak_score(
     jev: JevClient | None, private: str, outgoing_text: str, *, who: str = "", recent: Iterable = (),
     owner_id: int | None = None, withdrawn: Sequence[str] = (), to_service: bool = False,
+    said_earlier: Sequence[str] = (),
 ) -> float | None:
     """Jev's 0-3 score for how much of the private notes (and of the chat's withdrawn activity lines) the outgoing text
     states. In a chat (`who` is in it, `recent` are its latest messages, oldest first) only what the owner or Dom said
-    there is public already. `to_service`: it is input for an online service, which has nothing. None when Jev is off or
+    there is public already, in `recent` or in the older lines `said_earlier` (from `_said_earlier`). `to_service`: it
+    is input for an online service, which has nothing. None when Jev is off or
     gives no usable answer at all, whether the notes went in one part or several: each caller then follows its own
     policy for an unavailable check. Long notes are asked about in parts; when some parts are answered and others not,
     it raises CheckIncomplete, which every caller holds on, as for notes that can't be read: a partial check never
@@ -402,13 +491,21 @@ async def leak_score(
     if jev is None:
         return None
     question = _SERVICE_QUESTION if to_service else _CHAT_QUESTION
+    said_earlier = () if to_service else said_earlier
+    rule, criteria = _WITHDRAWN_RULE, _WITHDRAWN_CRITERIA
+    if said_earlier:
+        instructions = question["instructions"].replace(_STATED_IN, _STATED_EARLIER_IN) + _EARLIER_RULE
+        question = {**question, "instructions": instructions}
+        rule, criteria = rule + _WITHDRAWN_EARLIER_RULE, _WITHDRAWN_EARLIER_CRITERIA
     if withdrawn:
-        question = {**question, "instructions": question["instructions"] + _WITHDRAWN_RULE, "criteria": _WITHDRAWN_CRITERIA}
+        question = {**question, "instructions": question["instructions"] + rule, "criteria": criteria}
     rest = []
     if who:
         rest.append(("who_is_here", escape(who)))
     if withdrawn:
         rest.append(("withdrawn_status", escape("\n".join(withdrawn)[:MAX_WITHDRAWN_CHARS])))
+    if said_earlier:
+        rest.append(("said_earlier", "\n".join(said_earlier)))  # escaped line by line, as recent_chat is
     if said := format_recent_chat(recent, owner_id=owner_id):
         rest.append(("recent_chat", said))  # markup of its own, escaped line by line
     rest.append(("outgoing_message", escape(outgoing_text)))
@@ -512,21 +609,27 @@ async def leak_focus(
 
 async def chat_leak_score(
     app: App, jev: JevClient, chat_id: int, text: str, *, title: str = "", view: View | None = None,
-    thread_id: int | None = None, only: Sequence[str] | None = None,
+    thread_id: int | None = None, only: Sequence[str] | None = None, earlier: bool = True, counts: dict | None = None,
 ) -> float | None:
     """`leak_score` for a message about to go to a chat (in `thread_id`, the forum topic or side thread it answers in):
     the private notes, judged with who is in that chat and its recent messages. Its withdrawn activity lines (PAC §6.4)
     are private again. Raises PrivateUnreadable, without asking Jev, when the private notes couldn't be read.
-    `only`: these lines (`leak_focus`) are scored in place of all the private ones, which must still all be readable."""
+    `only`: these lines (`leak_focus`) are scored in place of all the private ones, which must still all be readable.
+    `earlier`: also send what the owner or Dom said there before those messages (`_said_earlier`); how many lines of it
+    went is put in `counts` as "said_earlier"."""
     title = title or (await app.store.get_chat_auth_status(str(chat_id)))["title"] or ""
     people = await app.store.chat_participant_names(chat_id)
     recent, _ = await app.store.get_recent_chat_messages(chat_id, 8)
     pac = app.active_context
     withdrawn = await pac.withdrawn_terms(chat_id, view if view is not None else await pac.view_for(chat_id))
     private = await asyncio.to_thread(private_note_lines, app.home, chat_id, await _in_window(app, chat_id, thread_id))
+    recent = list(reversed(recent))
+    said = await _said_earlier(app, chat_id, thread_id, text, recent) if earlier else []
+    if counts is not None:
+        counts["said_earlier"] = len(said)
     return await leak_score(
         jev, private if only is None else "\n".join(only), text, who=who_is_here(title, people),
-        recent=list(reversed(recent)), owner_id=app.owner_id, withdrawn=withdrawn,
+        recent=recent, owner_id=app.owner_id, withdrawn=withdrawn, said_earlier=said,
     )
 
 

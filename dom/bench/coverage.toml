@@ -71,6 +71,8 @@ ids = [
   "kind:triage",
   "kind:guard",
   "prompt:dom/guard.py::_WITHDRAWN_RULE",
+  "prompt:dom/guard.py::_EARLIER_RULE",
+  "prompt:dom/guard.py::_WITHDRAWN_EARLIER_RULE",
   "prompt:dom/intent.py::_NOT_A_REQUEST",
 ]
 

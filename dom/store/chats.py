@@ -133,6 +133,7 @@ CHAT_KEYS_ELSEWHERE: dict[str, str] = {
     "kv pending_era:<chat>": _HISTORY + ": it sets aside that chat's own old-bot rows",
     "kv era_suspect:<chat>": _HISTORY + ": it judges that chat's own message numbers",
     f"kv {UPGRADE_LEFT}<chat>": "read and cleared by _migrate_chat",
+    "kv joined:<chat>": _HISTORY + ": it bounds which of that chat's own lines count as said there",
     f"kv {QUIET_KEY}<chat>": "moved by _move_chat_rows: a pause on openers holds for the group it became",
 }
 _LEFT_GRACE_SECONDS = 600  # a group marked left this recently, then upgraded, was only being upgraded

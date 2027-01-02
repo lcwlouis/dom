@@ -135,7 +135,7 @@ async def test_the_turn_checks_a_threaded_reply_against_its_threads_window(make_
     app = await seeded(make_app)
     seen = []
 
-    async def chat_leak_score(app, jev, chat_id, text, *, title="", view=None, thread_id=None):
+    async def chat_leak_score(app, jev, chat_id, text, *, title="", view=None, thread_id=None, counts=None):
         seen.append(thread_id)
         return 0.0
 
