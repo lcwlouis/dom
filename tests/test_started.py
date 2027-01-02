@@ -5,6 +5,7 @@ import json
 from datetime import timedelta
 
 import pytest
+from aiogram.types import MessageOriginHiddenUser
 
 from dom.jev import JevUnavailable
 from dom.models import StoredMessage
@@ -15,8 +16,8 @@ from test_follow_ups import ASKED, Jev as FollowJev, _true, at, items, noted, sa
 from test_goals import opener_record
 from test_openers import Jev, always_try, group_permissions, ready_chat, substance
 from test_web_auth import POST_HEADERS
-from dom.telegram import handlers
-from tghelpers import FINAL, FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
+from dom.telegram import handlers, owner
+from tghelpers import FINAL, FRIEND, GROUP, NOW, OWNER, drain_dispatch, tg, turn_requests
 
 FLAT = json.dumps({"bubbles": [{"text": "hey"}, {"text": "did the flat by the river call back?"}]})
 GIG = json.dumps({"bubbles": [{"text": "what time is the gig tonight?"}]})
@@ -828,10 +829,10 @@ def paused_key(chat):
     return f"opener:quiet:{chat}"
 
 
-async def said(app, chat, msg_id, text, *, role="user", name="Robin", minutes_ago=10, **more):
+async def said(app, chat, msg_id, text, *, role="user", name="Robin", sender=FRIEND, minutes_ago=10, **more):
     await app.store.record_new_message(StoredMessage(
         chat_id=str(chat), msg_id=msg_id, role=role, is_bot=role == "assistant",
-        sender_user_id=None if role == "assistant" else FRIEND, sender_name="" if role == "assistant" else name,
+        sender_user_id=None if role == "assistant" else sender, sender_name="" if role == "assistant" else name,
         visibility_scope=app.store.visibility_for(chat), text=text,
         created_at=(app.dispatch.now() - timedelta(minutes=minutes_ago)).isoformat(), **more,
     ))
@@ -848,10 +849,80 @@ async def hushable(make_app, monkeypatch, jev, *, contents=(FINAL,)):
 async def test_a_reply_to_someone_else_is_not_read_as_meant_for_dom(make_app, monkeypatch):
     jev = hush()
     app = await hushable(make_app, monkeypatch, jev)
-    await said(app, GROUP, 110, "i could talk about this all night", name="Sam")
+    await said(app, GROUP, 110, "i could talk about this all night", name="Sam", sender=FRIEND + 1)
     await told(app, GROUP, FRIEND, "oh shut up", 111, reply_to=tg(GROUP, FRIEND, msg_id=110))
     assert not quiet_calls(jev) and not asked_calls(jev)
     assert await app.store.kv_get(paused_key(GROUP)) is None
+
+
+async def test_a_forwarded_message_neither_quiets_him_nor_drops_a_topic(make_app, monkeypatch):
+    jev = hush(asked_off={"type": "choice", "choice": "1", "confidence": 0.9})
+    app = await hushable(make_app, monkeypatch, jev)
+    origin = MessageOriginHiddenUser(date=NOW, sender_user_name="Someone Else")
+    await told(app, GROUP, FRIEND, "stop texting us already", 110, forward_origin=origin)
+    assert not quiet_calls(jev) and not asked_calls(jev)
+    assert await app.store.kv_get(paused_key(GROUP)) is None and rows(app)[0]["verdict"] is None
+
+
+@pytest.mark.parametrize("chat", [GROUP, OWNER], ids=["group", "dm"])
+async def test_a_reply_to_their_own_line_can_still_be_meant_for_him(make_app, monkeypatch, chat):
+    app = await hushable(make_app, monkeypatch, hush())
+    sender = FRIEND if chat == GROUP else OWNER
+    if chat == OWNER:
+        await ready_chat(app, OWNER)
+        await turned_down(app, OWNER, RAIN, 102, verdict=None)
+    await said(app, chat, 110, "another one of these", sender=sender)
+    await told(app, chat, sender, "dom stop texting me", 111, reply_to=tg(chat, sender, msg_id=110))
+    assert await app.store.kv_get(paused_key(chat))
+
+
+async def test_in_the_owners_dm_a_reply_is_meant_for_him_whoever_wrote_what_it_answers(make_app, monkeypatch):
+    app = make_app(contents=(FINAL,))
+    await ready_chat(app, OWNER)
+    app.dispatch.jev = hush()
+    await turned_down(app, OWNER, RAIN, 102, verdict=None)
+    await said(app, OWNER, 110, "a line kept under another name", name="Sam")
+    await told(app, OWNER, OWNER, "dom stop texting me", 111, reply_to=tg(OWNER, OWNER, msg_id=110))
+    assert await app.store.kv_get(paused_key(OWNER))
+
+
+async def test_a_group_reply_to_a_message_he_never_kept_cannot_quiet_him(make_app, monkeypatch):
+    jev = hush()
+    app = await hushable(make_app, monkeypatch, jev)
+    await told(app, GROUP, FRIEND, "shut up", 110, reply_to=tg(GROUP, FRIEND, msg_id=9999))
+    assert not quiet_calls(jev) and asked_calls(jev)  # a topic can still be dropped
+    assert await app.store.kv_get(paused_key(GROUP)) is None
+
+
+async def test_a_forum_topics_first_notice_is_not_a_reply(make_app, monkeypatch):
+    app = await hushable(make_app, monkeypatch, hush())
+    await said(app, GROUP, 50, "Weekend plans", name="Sam", sender=FRIEND + 1)  # the notice, kept under whoever opened the topic
+    await told(app, GROUP, FRIEND, "dom stop texting us", 110, reply_to=tg(GROUP, FRIEND, msg_id=50),
+               message_thread_id=50, is_topic_message=True)
+    assert await app.store.kv_get(paused_key(GROUP))
+
+
+async def test_a_private_row_is_not_sent_as_what_was_replied_to(make_app, monkeypatch):
+    jev = hush(choice="no")
+    app = await hushable(make_app, monkeypatch, jev)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(GROUP), msg_id=110, role="user", sender_user_id=FRIEND, sender_name="Robin",
+        visibility_scope="owner_private", text="PRIVATEWORDS", created_at=app.dispatch.now().isoformat(),
+    ))
+    await told(app, GROUP, FRIEND, "shut up dom", 111, reply_to=tg(GROUP, FRIEND, msg_id=110))
+    [state] = quiet_calls(jev)
+    assert "PRIVATEWORDS" not in state
+
+
+async def test_nothing_from_before_a_fresh_start_is_read(make_app, monkeypatch):
+    jev = hush(choice="no")
+    app = await hushable(make_app, monkeypatch, jev)
+    await said(app, GROUP, 110, "OLDWORDS", name="Sam", minutes_ago=30)
+    await owner.fresh_start(app, GROUP, "The owner")
+    await said(app, GROUP, 112, "new words", name="Alex", minutes_ago=0)
+    await told(app, GROUP, FRIEND, "shut up dom", 113, reply_to=tg(GROUP, FRIEND, msg_id=110))
+    [state] = quiet_calls(jev)
+    assert "new words" in state and "OLDWORDS" not in state
 
 
 async def test_jev_reads_what_it_answers_and_the_lines_before(make_app, monkeypatch):

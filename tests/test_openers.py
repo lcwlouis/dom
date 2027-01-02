@@ -786,3 +786,23 @@ async def test_counting_a_group_uses_the_time_index(make_app):
     [query] = [sql for sql in seen if "FROM messages" in sql]
     plan = " ".join(row[3] for row in app.store._conn.execute(f"EXPLAIN QUERY PLAN {query}"))
     assert "idx_messages_chat_created" in plan
+
+
+async def test_jev_also_reads_his_own_lines_a_groups_prompt_leaves_out(make_app):
+    from dom.actions import Actions
+
+    app = make_app()
+    app.dispatch.jev = jev = Jev(substance=substance("new", 0.9))
+
+    async def allowed():
+        return True
+
+    trimmed = StoredMessage(
+        chat_id=str(GROUP), msg_id=1, role="assistant", is_bot=True, text="the market opens at nine",
+        visibility_scope=app.store.visibility_for(GROUP), created_at=app.dispatch.now().isoformat(), prompt_hidden=True,
+    )
+    await app.dispatch.openers._not_worth_it(
+        GROUP, "group", None, [trimmed], Actions(bubbles=[{"text": "market at nine!"}]), allowed, [], True,
+    )
+    [(state, _)] = jev.calls
+    assert "the market opens at nine" in state

@@ -152,10 +152,11 @@ Jev is sure of one of those. Goal check-ins and the cards for Dom's ideas are no
 `scripts/turn_report.py` counts the openers dropped, by reason.
 
 **Told to be quiet, he stops.** For a week after Dom starts something in a chat, a message there that clearly tells him
-to shut up or stop texting pauses openers in that chat for 3 days; said again, the 3 days start over. A remark made as a
-reply to someone else doesn't count, and nor does banter that carries on with him. The pause covers openers only: he
-still answers, and reminders, goal check-ins, follow-ups and idea cards go as before. **Today → Between chats** lists it
-under **Asked to be quiet** with **Let him text first again**. This needs Jev.
+to shut up or stop texting pauses openers in that chat for 3 days; said again, the 3 days start over. A forwarded
+message doesn't count, nor does banter that carries on with him, nor in a group a remark made as a reply to someone else
+or to a message Dom never saw. The pause covers openers only: he still answers, and reminders, goal check-ins,
+follow-ups and idea cards go as before. **Today → Between chats** lists it under **Asked to be quiet** with **Let him
+text first again**. This needs Jev.
 
 ## Tell Dom what you thought of a message he started
 

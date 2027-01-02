@@ -31,6 +31,7 @@ from dom.secrets import redact_secrets
 from dom.store.started import QUIET_KEY
 from dom.telegram import executor
 from dom.usage import ModelCallSkipped, check_model_allowed, model_request
+from dom.window import fresh_floor
 
 if TYPE_CHECKING:
     from dom.models import IncomingMessage
@@ -265,11 +266,11 @@ class Started:
 
     async def heard(self, msg: IncomingMessage) -> None:
         """A message in a chat where Dom started something lately: when it asks him to drop that topic, it is a Not this
-        for this chat, and when it tells him to be quiet, his openers there pause. One said as a reply to someone else is
-        theirs, not his. It runs beside the turn and never raises."""
+        for this chat, and when it tells him to be quiet, his openers there pause. In a group, one said as a reply to
+        someone else is theirs, not his, and one forwarded is nobody's there. It runs beside the turn and never raises."""
         dispatch, store = self.app.dispatch, self.app.store
         jev, chat_id = dispatch.jev, msg.chat_id
-        if jev is None or msg.is_bot:
+        if jev is None or msg.is_bot or msg.forwarded:  # a forward isn't its sender's words
             return
         try:
             since = self.now() - HEARD_FOR
@@ -281,8 +282,16 @@ class Started:
             words = await store.message_text(chat_id, msg.msg_id)
             if not words:
                 return
-            replied, before = await store.heard_around(chat_id, msg.msg_id, msg.reply_to, msg.thread_id)
-            if replied is not None and replied["role"] != "assistant":
+            # In a forum every plain message "replies" to its topic's first notice, which is no reply.
+            reply_to = msg.reply_to if msg.reply_to != msg.thread_id else None
+            floor = await fresh_floor(store, chat_id)
+            replied, before = await store.heard_around(
+                chat_id, msg.msg_id, reply_to, msg.thread_id, floor[0] if floor else 0,
+            )
+            group = msg.chat_type != "private"
+            # In a DM everything is meant for him, and a reply to one's own line can be too.
+            theirs = replied is not None and replied["role"] != "assistant" and replied["sender_user_id"] != msg.sender_id
+            if group and theirs:
                 return
             listed = [f"<topic n={quoteattr(str(n))}>{escape(topic(row))}</topic>" for n, row in enumerate(open_, 1)]
             state = redact_secrets("\n".join([
@@ -291,7 +300,13 @@ class Started:
                 "<before>", *(_line("msg", row) for row in before), "</before>",
                 f"<newest from={quoteattr(msg.sender_name)}>{escape(_short(words, 600))}</newest>",
             ]), self.app.config)
-            questions = {**({"asked_off": asked_off(len(open_))} if open_ else {}), "quiet": QUIET}
+            # He keeps all he says, so a group reply to a message he never kept (another bot's, say) answers someone
+            # else. A wrong yes costs days, so that one isn't asked about.
+            unknown = group and reply_to is not None and replied is None
+            questions = {**({"asked_off": asked_off(len(open_))} if open_ else {}),
+                         **({} if unknown else {"quiet": QUIET})}
+            if not questions:
+                return
             with model_request("guard", chat_id, lambda: dispatch.model_allowed(chat_id)):
                 await check_model_allowed()
                 answers = await jev.decide(state, questions)

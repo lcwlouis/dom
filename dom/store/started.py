@@ -141,21 +141,23 @@ class StartedMixin:
         ) is not None
 
     async def heard_around(
-        self, chat_id: int, msg_id: int, reply_to: int | None, thread_id: int | None,
+        self, chat_id: int, msg_id: int, reply_to: int | None, thread_id: int | None, floor: int,
     ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         """The message one answers (None when it isn't a reply, or to one never kept) and the two before it in its
-        thread, oldest first. Words deleted or forgotten since are not read."""
+        thread, oldest first. Words deleted, forgotten, private to the owner elsewhere or from before a fresh start
+        (`floor`, its row id) are not read; who wrote the replied-to one still is."""
         def select() -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-            who = "role, sender_name, sender_handle"
-            replied = None if reply_to is None else self._conn.execute(
-                f"SELECT {who}, CASE WHEN is_deleted = 0 AND excluded_from_memory = 0 THEN text ELSE '' END AS text "
-                "FROM messages WHERE chat_id = ? AND msg_id = ?", (str(chat_id), reply_to),
-            ).fetchone()
+            who = "role, sender_user_id, sender_name, sender_handle"
             hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+            readable = f"is_deleted = 0 AND excluded_from_memory = 0 AND id >= ?{hide}"
+            replied = None if reply_to is None else self._conn.execute(
+                f"SELECT {who}, CASE WHEN {readable} THEN text ELSE '' END AS text "
+                "FROM messages WHERE chat_id = ? AND msg_id = ?", (floor, str(chat_id), reply_to),
+            ).fetchone()
             before = self._conn.execute(
                 f"SELECT {who}, text FROM messages WHERE chat_id = ? AND msg_id < ? AND thread_id IS ? "
-                f"AND role IN ('user', 'assistant') AND is_deleted = 0 AND excluded_from_memory = 0 AND is_command = 0{hide} "
-                "ORDER BY msg_id DESC LIMIT 2", (str(chat_id), msg_id, thread_id),
+                f"AND role IN ('user', 'assistant') AND is_command = 0 AND {readable} "
+                "ORDER BY msg_id DESC LIMIT 2", (str(chat_id), msg_id, thread_id, floor),
             ).fetchall()
             return (None if replied is None else dict(replied)), [dict(row) for row in reversed(before)]
 

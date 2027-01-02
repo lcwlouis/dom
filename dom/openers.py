@@ -603,7 +603,8 @@ class Openers:
             return None
         failed = f"Opener dropped: {UNCHECKED}" if "about" in questions else NOT_CHECKED if group else None
         now = self.app.dispatch.now()
-        earlier = [row for row in window if row.role in ("user", "assistant") and not row.prompt_hidden]
+        # His own older lines a group's prompt leaves out (`prompt_hidden`) count here: repeating one isn't new.
+        earlier = [row for row in window if row.role in ("user", "assistant")]
         state = redact_secrets("\n".join([
             f"<now>{day_label(now.astimezone(owner_zone(self.app.config)), clock=True)}</now>",
             "<earlier>",
