@@ -229,8 +229,12 @@ checks it on a test picture as it starts, and does not start if the check fails.
 It also looks for a face in a few frames after the first 1.3 seconds, and again
 over the finished clip: when the picture had a face and most of those frames have
 none, the note fails and no clip is sent. The studio's health reply names the
-last failure of each kind under `problems` (`face-check-failed`,
-`no-face-in-clip` or `worker-failed`) until that kind next works.
+last failure of each kind under `problems`: `face-check-failed`,
+`no-face-in-clip`, `no-face-in-any-clip` (a second in a row) or `worker-failed`.
+It stays until that kind next works. A failed render is also forgotten after a
+day, but a worker that can't start stays listed until it starts. The nightly
+self-test only notes one bad clip, and counts the rest as broken. The studio's
+log gives the kind of error and the line it came from (`where=`), never its text.
 
 **What it costs.** The still is made inside the video note's reservation, so one
 note can never be refused for lack of a photo allowance, and a refused note makes

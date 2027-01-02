@@ -5,6 +5,8 @@ import os
 import sys
 import traceback
 
+WORKERS = os.path.dirname(os.path.abspath(__file__))
+
 
 def output_channel():
     output = os.fdopen(os.dup(sys.stdout.fileno()), "w", buffering=1)
@@ -15,9 +17,11 @@ def output_channel():
 
 
 def where(error):
-    """The kind of error and the line it came from, never its text, which could hold what someone said."""
+    """The kind of error and the worker's line it came from, never its text, which could hold what someone said."""
     frames = traceback.extract_tb(error.__traceback__)
-    place = f"{os.path.basename(frames[-1].filename)}:{frames[-1].lineno}" if frames else "unknown:0"
+    # The worker's own line says which step failed; the deepest one is often the same line of a library for all of them.
+    ours = [frame for frame in frames if os.path.dirname(os.path.abspath(frame.filename)) == WORKERS] or frames
+    place = f"{os.path.basename(ours[-1].filename)}:{ours[-1].lineno}" if ours else "unknown:0"
     return f"{type(error).__name__} at {place}"
 
 

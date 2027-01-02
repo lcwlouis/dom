@@ -13,6 +13,7 @@ import time
 
 # The only reasons a failure may give, as /v1/health reports them: never a worker's own text.
 CODES = ("face-check-failed", "no-face-in-clip", "worker-failed")
+EVERY_CLIP = "no-face-in-any-clip"  # a second in a row: no longer one bad clip, and the bot treats it as broken
 # Where a worker failed, for the studio's own log: an error's class, a file's name and a line.
 WHERE = re.compile(r"\w{1,60} at [\w.<>-]{1,60}:\d{1,6}", re.ASCII)
 PROBLEM_SECONDS = 24 * 3600
@@ -71,6 +72,10 @@ class Worker:
         return self.process is not None and self.process.returncode is None
 
     def report(self, code, lasting=False):
+        if self.problem and self.forget_at is None and not lasting:
+            return  # a worker that can't start is the thing to fix, whatever else fails meanwhile
+        if code == "no-face-in-clip" and self.current_problem in (code, EVERY_CLIP):
+            code = EVERY_CLIP
         self.problem = code
         self.forget_at = None if lasting else time.monotonic() + PROBLEM_SECONDS
 
@@ -109,6 +114,8 @@ class Worker:
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             )
             await self.expect("ready")
+            if self.forget_at is None:
+                self.problem = None  # it could not start before, and now it has
         except asyncio.CancelledError:
             await self.stop()
             raise

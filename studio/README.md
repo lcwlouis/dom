@@ -72,6 +72,7 @@ portrait. `GET /v1/health` reports `"video_still": true` when the studio takes o
 
 The video worker crops to the face with the YuNet detector in `workers/` (see the
 [studio guide](../docs/guides/studio.md#a-scene-for-every-video-note)). `GET /v1/health` also reports `"problems"`, an
-object from worker kind to a fixed reason code (`face-check-failed`, `no-face-in-clip`, `worker-failed`) for the last
-failure of each kind that has not worked since; it is empty when all is well. Low memory, a busy queue and an unloaded
+object from worker kind to a fixed reason code (`face-check-failed`, `no-face-in-clip`, `no-face-in-any-clip` for a
+second in a row, `worker-failed`) for the last failure of each kind that has not worked since; it is empty when all is
+well. A failed render is forgotten after a day; a worker that can't start stays until it starts. Low memory, a busy queue and an unloaded
 model are not problems.

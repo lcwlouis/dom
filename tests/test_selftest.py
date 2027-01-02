@@ -219,6 +219,8 @@ async def test_the_studio_check_names_what_the_studio_says_is_failing(tmp_path, 
     # One bad clip the studio stopped itself is no outage: Dom isn't told to stop offering video notes over it.
     caught = await check("studio", studio_rig(tmp_path, {"problems": {"video": "no-face-in-clip"}}))
     assert caught.status == "warn" and caught.detail == "video notes: no face in clip"
+    again = await check("studio", studio_rig(tmp_path, {"problems": {"video": "no-face-in-any-clip"}}))
+    assert again.status == "fail"
     blind = await check("studio", studio_rig(tmp_path, {"problems": {}, "available_memory_bytes": None}))
     assert blind.status == "fail" and "free memory" in blind.detail
 

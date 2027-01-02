@@ -509,20 +509,48 @@ async def test_one_bad_render_is_forgotten_after_a_day_but_a_worker_that_cannot_
         assert await problems(http) == {"image": "face-check-failed"}
 
 
+async def test_a_second_bad_clip_in_a_row_is_more_than_one_bad_clip(studio):
+    async with client(studio) as http:
+        for expected in ("no-face-in-clip", "no-face-in-any-clip", "no-face-in-any-clip"):
+            studio.workers["video"].retry_at = 0
+            await http.post("/v1/video_note", json=note("no-face"))
+            assert await problems(http) == {"video": expected}
+
+
+async def test_a_worker_that_cannot_start_stays_reported_until_it_starts(studio):
+    worker = studio.workers["video"]
+    worker.report("face-check-failed", lasting=True)
+    worker.report("worker-failed")  # an encode failed meanwhile: not the thing to fix
+    assert worker.current_problem == "face-check-failed"
+    await worker.start()
+    assert worker.current_problem is None
+
+
+def worker_script(folder, body):
+    """A small worker beside its own copy of the protocol, as the real ones are."""
+    (folder / "protocol.py").write_text((Path(__file__).parents[1] / "workers" / "protocol.py").read_text())
+    script = folder / "worker.py"
+    script.write_text(f"from protocol import output_channel, serve\noutput = output_channel()\n{body}\n")
+    return script
+
+
 @pytest.mark.parametrize("body, place", [
     ("import a_library_that_moved", r"ModuleNotFoundError at worker\.py:\d+"),
     ("serve(output, lambda request: [].index(request['text']))", r"ValueError at worker\.py:\d+"),
 ])
 def test_a_worker_says_where_it_failed_and_never_what_was_said(tmp_path, body, place):
-    workers = Path(__file__).parents[1] / "workers"
-    script = tmp_path / "worker.py"
-    script.write_text(f"import sys\nsys.path.append({str(workers)!r})\n"
-                      f"from protocol import output_channel, serve\noutput = output_channel()\n{body}\n")
+    script = worker_script(tmp_path, body)
     ran = subprocess.run([sys.executable, str(script)], input='{"text": "a secret"}\n', capture_output=True, text=True)
     last = json.loads(ran.stdout.splitlines()[-1])
     assert ran.returncode and last["event"] == "error" and set(last) == {"event", "where"}
     assert re.fullmatch(place, last["where"]) and WHERE.fullmatch(last["where"])
     assert "a secret" not in ran.stdout
+
+
+def test_a_failure_inside_a_library_names_the_workers_own_line(tmp_path):
+    script = worker_script(tmp_path, "import subprocess; subprocess.run(['false'], check=True)")
+    ran = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
+    assert json.loads(ran.stdout)["where"] == "CalledProcessError at worker.py:3"
 
 
 async def test_a_worker_that_fails_its_own_check_reports_it(config, caplog):
