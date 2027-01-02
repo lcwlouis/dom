@@ -515,6 +515,15 @@ async def test_a_failed_encode_is_a_problem_of_that_kind(studio):
         assert await problems(http) == {"voice": "worker-failed"}
 
 
+# Anyone whose voice note is transcribed can send a broken file, so it must not read as the studio breaking.
+async def test_an_undecodable_upload_is_not_a_problem(studio):
+    Path(studio.config.ffmpeg).write_text("#!/bin/sh\nexit 1\n")
+    async with client(studio) as http:
+        response = await http.post("/v1/audio/transcriptions", files={"file": ("voice.ogg", b"junk", "audio/ogg")})
+        assert (response.status_code, response.json()) == (503, {"error": "worker-failed"})
+        assert await problems(http) == {}
+
+
 async def test_low_memory_a_busy_lane_and_eviction_are_not_problems(studio, monkeypatch):
     await studio.warm()
     monkeypatch.setitem(DEADLINES, "voice", 0.5)

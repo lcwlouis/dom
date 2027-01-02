@@ -129,8 +129,12 @@ class Studio:
             raw_audio = path / "input.bin"
             await asyncio.to_thread(raw_audio.write_bytes, payload["audio"])
             wav = path / "audio.wav"
-            await encode([*ffmpeg, "-i", str(raw_audio), "-t", "600", "-ar", "16000", "-ac", "1",
-                          "-c:a", "pcm_s16le", str(wav)], self.encoders)
+            try:
+                await encode([*ffmpeg, "-i", str(raw_audio), "-t", "600", "-ar", "16000", "-ac", "1",
+                              "-c:a", "pcm_s16le", str(wav)], self.encoders)
+            except MediaError:
+                # The caller's file could not be decoded. Nothing in the studio failed, so no problem is recorded.
+                raise WorkerError("upload could not be decoded") from None
             output = path / "transcript.txt"
             await worker.run({"audio": str(wav), "output": str(output), "language": payload.get("language") or ""})
             return await asyncio.to_thread(read_transcript, output)
