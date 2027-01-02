@@ -233,7 +233,8 @@ async def test_a_name_the_owner_mentions_without_asking_to_send_to_it(make_app, 
     Jev(fail="http"), Jev(fail="slow"), Jev(fail="malformed"), Jev(asked=0.69),
 ], ids=["outage", "timeout", "malformed", "unsure"])
 async def test_no_clear_yes_from_jev_keeps_the_card(make_app, http, monkeypatch, jev):
-    monkeypatch.setattr(intent, "INTENT_WAIT", 0.05)
+    if jev.fail == "slow":  # the others answer at once; a short wait could run out before they are even asked
+        monkeypatch.setattr(intent, "INTENT_WAIT", 0.5)
     app, _ = await chats(make_app, http, jev)
     assert await draft(app) == HELD_RESULT
     assert len(jev.states) == 1
