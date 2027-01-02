@@ -254,6 +254,25 @@ class ReadingMixin:
         ).fetchone()
         return (row["msg_id"], row["created_at"]) if row is not None else None
 
+    async def group_activity(
+        self, chat_id: int, since: datetime, day_ago: datetime, offset_minutes: int, hours: list[int],
+    ) -> tuple[int, int, int]:
+        """What people (not bots, commands or deleted rows) wrote in a chat: messages since `since`, those since
+        `day_ago`, and those since `since` written in one of the three `hours` of a clock `offset_minutes` from UTC. Today's
+        offset is used for every day, so a clock change moves the older ones by an hour."""
+        def select() -> tuple[int, int, int]:
+            row = self._conn.execute(
+                "SELECT COUNT(*), TOTAL(created_at >= ?), "
+                "TOTAL(CAST(strftime('%H', created_at, ?) AS INTEGER) IN (?, ?, ?)) "
+                "FROM messages WHERE chat_id = ? AND created_at >= ? AND role = 'user' AND is_bot = 0 "
+                "AND is_deleted = 0 AND is_command = 0",
+                (day_ago.astimezone(timezone.utc).isoformat(), f"{offset_minutes:+d} minutes", *hours, str(chat_id),
+                 since.astimezone(timezone.utc).isoformat()),
+            ).fetchone()
+            return int(row[0]), int(row[1]), int(row[2])
+
+        return await self._run(select)
+
     async def recent_replies(self, limit: int = 3) -> list[dict[str, Any]]:
         """Dom's latest sent reply in each approved chat, newest first, for the dashboard's Home. A reply whose status
         was withdrawn shows as the window shows it (PAC §6.5)."""

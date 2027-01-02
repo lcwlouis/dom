@@ -17,7 +17,7 @@ from dom.web import api_between
 from dom.store.store import MIGRATIONS, MIGRATIONS_DIR, migrate_database
 from dom.telegram.handlers import handle_message
 from test_cross_chat import approve_chat, call_tool, process_ready
-from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
+from tghelpers import away, FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
 
 HANDLE = "@captain"
 
@@ -49,6 +49,7 @@ async def setup(app, mode="on"):
     await app.store.resolve_person(OWNER, HANDLE, "Captain")
     await approve_chat(app, GROUP, "The Group")
     await approve_chat(app, FRIEND)
+    await away(app)
 
 
 def items(app):
@@ -474,6 +475,7 @@ async def test_three_asks_in_a_minute_arrive_as_one_message_in_doms_words(make_a
     await setup(app)
     for offset, (chat, sender) in enumerate(((GROUP, FRIEND), (GROUP - 1, FRIEND + 1), (GROUP - 2, FRIEND + 2))):
         await approve_chat(app, chat, f"Room {offset}")
+        await away(app, chat)
         message = tg(chat_id=chat, sender=sender, msg_id=5, text=f"{HANDLE} are you coming tonight?", chat_type="supergroup",
                      entities=[MessageEntity(type="mention", offset=0, length=len(HANDLE))])
         await handle_message(app, message.model_copy(update={"date": app.dispatch.now()}))
@@ -665,6 +667,7 @@ class AnswerJev:
 async def pinged(app, chat=GROUP, sender=FRIEND, msg_id=5):
     """Someone in a group asks for the owner and the ping reaches him (as its fixed line: no voice is scripted)."""
     await approve_chat(app, chat, "The Group" if chat == GROUP else "Book Club")
+    await away(app, chat)
     await mention(app, msg_id, chat=chat, sender=sender)
     await flush(app)
     rows = [row for row in await app.store.cross_chat_items() if row["kind"] == "alert" and row["source_chat_id"] == chat]

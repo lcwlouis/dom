@@ -39,7 +39,7 @@ from test_owner_events import events
 from test_reminders import add as add_reminder
 from test_traits import put
 from test_usage import deliver, online
-from tghelpers import FRIEND, GROUP, NOW, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, ref, tg, turn_requests
+from tghelpers import away, FRIEND, GROUP, NOW, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, ref, tg, turn_requests
 
 
 def _retry_after(seconds: int = 2) -> TelegramRetryAfter:
@@ -299,10 +299,11 @@ async def test_forum_topic_reply_uses_stored_thread_id_after_restart_and_catchup
     topic_msg = tg(GROUP, FRIEND, text="topic question", msg_id=10).model_copy(
         update={"message_thread_id": 77, "is_topic_message": True},
     )
+    await away(app)
     await handlers.handle_message(app, topic_msg)
     assert app.bot.of("send", GROUP) == []
 
-    clock = Clock(app.dispatch.now() + timedelta(hours=2))
+    clock = Clock(app.dispatch.now() + timedelta(hours=11))
     presence = Presence(app.store, app.dispatch.presence.tz, FixedRandom(), clock)
     app.dispatch = Dispatcher(app, presence, None, no_sleep, clock)
     await app.dispatch.tick()

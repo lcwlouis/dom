@@ -43,6 +43,11 @@ class TurnEffort:
     think_more: bool = False  # a quick answer at light, then a deep second look (§3.6)
     phase: Literal[1, 2] = 1  # 2 for that second look (dom.think_more)
 
+    @property
+    def marked_deep(self) -> bool:
+        """Jev chose deep, whether or not a group then capped this turn at light."""
+        return self.level == "deep" or self.floor == "group_cap"
+
     def floor_at_light(self, reason: Floor) -> None:
         if self.level == "off":
             self.level, self.floor = "light", reason

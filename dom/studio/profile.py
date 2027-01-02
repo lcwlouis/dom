@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile, InputProfilePhotoStatic
 
-from dom.studio.client import LOST_AFTER
+from dom.studio.client import LOST_AFTER, describe_problems
 from dom.studio.policy import SWITCH_KINDS, SWITCH_LABELS, local, outfits, switch_servable, unserved
 from dom.studio.refusals import tell_owner_if_refusing
 from dom.traits import vibe
@@ -165,6 +165,8 @@ async def status_text(app: App) -> str:
     if not any(getattr(studio, switch) for switch in SWITCH_NAMES) and not local(studio) and not studio.fallbacks:
         return "Media generation is off."
     lines = await asyncio.to_thread(availability, app.config, local_switches(app))
+    if app.studio is not None and (problems := app.studio.problems):
+        lines.append("Last failed: " + ", ".join(f"{what} ({why})" for what, why in describe_problems(problems)))
     count, rows = await app.store.studio_usage(app.owner_id, app.dispatch.now())
     since = app.dispatch.now() - timedelta(days=1)
     owner = sum(stamp > since for _, stamp in rows)

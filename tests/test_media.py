@@ -17,7 +17,7 @@ from dom.presence import parse_habits
 from dom.store.store import format_chat_window_xml
 from dom.telegram.convert import to_incoming
 from dom.telegram.handlers import handle_message
-from tghelpers import GROUP, OWNER, drain_dispatch, tg
+from tghelpers import away, GROUP, OWNER, drain_dispatch, tg
 
 
 class FakeMediaClient:
@@ -60,6 +60,8 @@ def media_app(make_app):
         await app.store.set_chat_auth_status(GROUP, "approved")
         if online:
             await app.dispatch.presence.go_online(GROUP, parse_habits(""))
+        else:
+            await away(app)
         bot, client = FakeDownload(wait), FakeMediaClient(error, content)
         app.media_describer = MediaDescriber(client, bot)
         return app, bot, client

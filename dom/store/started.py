@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from dom.memory.engine import FORGOTTEN
-from dom.store.store import _iso, _now
+from dom.store.store import _PRIVATE_SCOPES_SQL, _iso, _now
 
 # A row's own words, read where they live: nothing for a message deleted, hidden or forgotten since. A sticker or a GIF
 # says nothing about a topic.
@@ -28,6 +28,8 @@ _ASKED = (
     f"(SELECT m.text FROM kv JOIN messages m ON m.id = CAST(kv.value AS INTEGER) WHERE kv.key = '{ASKED}' || s.id "
     "AND m.is_deleted = 0 AND m.excluded_from_memory = 0)"
 )
+# Openers paused in a chat: "<until> <row id of the message that asked>" (dom.started).
+QUIET_KEY = "opener:quiet:"
 _SELECT = f"SELECT s.*, {_SAID} AS text, {_GIST} AS gist, {_ASKED} AS asked FROM started_messages s"
 
 
@@ -132,6 +134,57 @@ class StartedMixin:
 
         return await self._run(select)
 
+    async def started_since(self, chat_id: int, since: datetime) -> bool:
+        """Whether Dom started anything here since a time, turned down or not."""
+        return await self._one(
+            "SELECT 1 FROM started_messages WHERE chat_id = ? AND sent_at >= ? LIMIT 1", (chat_id, _iso(since)),
+        ) is not None
+
+    async def heard_around(
+        self, chat_id: int, msg_id: int, reply_to: int | None, thread_id: int | None, floor: int,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """The message one answers (None when it isn't a reply, or to one never kept) and the two before it in its
+        thread, oldest first. Words deleted, forgotten, private to the owner elsewhere or from before a fresh start
+        (`floor`, its row id) are not read; who wrote the replied-to one still is."""
+        def select() -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+            who = "role, sender_user_id, sender_name, sender_handle"
+            hide = "" if self._is_owner_chat(chat_id) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+            readable = f"is_deleted = 0 AND excluded_from_memory = 0 AND id >= ?{hide}"
+            replied = None if reply_to is None else self._conn.execute(
+                f"SELECT {who}, CASE WHEN {readable} THEN text ELSE '' END AS text "
+                "FROM messages WHERE chat_id = ? AND msg_id = ?", (floor, str(chat_id), reply_to),
+            ).fetchone()
+            before = self._conn.execute(
+                f"SELECT {who}, text FROM messages WHERE chat_id = ? AND msg_id < ? AND thread_id IS ? "
+                f"AND role IN ('user', 'assistant') AND is_command = 0 AND {readable} "
+                "ORDER BY msg_id DESC LIMIT 2", (str(chat_id), msg_id, thread_id, floor),
+            ).fetchall()
+            return (None if replied is None else dict(replied)), [dict(row) for row in reversed(before)]
+
+        return await self._run(select)
+
+    async def pause_openers(self, chat_id: int, until: datetime, msg_id: int) -> None:
+        """No openers here until then; said again, the later time replaces it. The words that asked are read where they
+        live, by their row."""
+        def upsert() -> None:
+            with self._tx() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ? || ' ' || "
+                    "COALESCE((SELECT id FROM messages WHERE chat_id = ? AND msg_id = ?), 0), ?)",
+                    (f"{QUIET_KEY}{chat_id}", _iso(until), str(chat_id), msg_id, _now()),
+                )
+
+        await self._run(upsert)
+
+    async def opener_pauses(self) -> list[dict[str, Any]]:
+        """Every pause written, over or not, with the words that asked for it while they are still there to read."""
+        return await self._all(
+            f"SELECT CAST(substr(k.key, {len(QUIET_KEY) + 1}) AS INTEGER) AS chat_id, "
+            "substr(k.value, 1, instr(k.value, ' ') - 1) AS until, m.text AS asked FROM kv k LEFT JOIN messages m "
+            "ON m.id = CAST(substr(k.value, instr(k.value, ' ') + 1) AS INTEGER) AND m.is_deleted = 0 "
+            f"AND m.excluded_from_memory = 0 WHERE k.key GLOB '{QUIET_KEY}*' ORDER BY k.key",
+        )
+
     async def started_log(self, limit: int) -> list[dict[str, Any]]:
         """For the dashboard, newest first: every one the owner rated, however old, and the newest `limit` he didn't."""
         return await self._all(
@@ -159,6 +212,7 @@ class StartedMixin:
     def forget_started(conn: sqlite3.Connection, chats: list[int]) -> None:
         """In a chat's own forgetting: what Dom started there goes with it."""
         conn.execute(f"DELETE FROM started_messages WHERE chat_id IN ({','.join('?' * len(chats))})", chats)
+        conn.executemany("DELETE FROM kv WHERE key = ?", [(f"{QUIET_KEY}{chat}",) for chat in chats])
         _drop_asked(conn)
 
 

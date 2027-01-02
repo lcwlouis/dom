@@ -213,7 +213,7 @@ ids = [
   "prompt:dom/agent.py::picture_request",
   "prompt:dom/agent.py::watched_request",
   "prompt:dom/agent.py::run_turn.put_back_malformed#1",
-  "prompt:dom/agent.py::run_turn.put_back_untaken_nudge#1",
+  "prompt:dom/agent.py::nudged_media_request",
   "prompt:dom/style.py::REPEAT_REQUEST",
 ]
 
@@ -234,10 +234,11 @@ ids = [
 ]
 
 [[exempt]]
-reason = "a studio look variant (two pictures, a video note's first frame); the same call as studio/look.py CHECK_PROMPT"
+reason = "a studio look variant (two pictures, a video note's frames); the same call as studio/look.py CHECK_PROMPT"
 ids = [
   "prompt:dom/studio/look.py::COMPARE_PROMPT",
   "prompt:dom/studio/look.py::CLOUD_VIDEO_PROMPT",
+  "prompt:dom/studio/look.py::BROKEN_PROMPT",
 ]
 
 [[exempt]]

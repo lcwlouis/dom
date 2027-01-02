@@ -320,3 +320,18 @@ def test_a_reaction_cut_from_an_honest_answer_is_an_edit():
     assert (found.label, found.reason) == ("edited", "revision clarification")
     assert attribute(calls, steps, sent("still running. which footer?", react="👍")).label == "unattributed"
     assert attribute(calls, ["final"], sent("still running. which footer?")).label == "unattributed"
+
+
+def test_a_media_nudge_adds_only_the_media_to_the_first_answer():
+    calls = [chat(answer("the bus is safer", react="👍"), step_index=0),
+             chat(answer("sending it now", voice="kettle just clicked off"), step_index=1)]
+    found = attribute(calls, ["Media nudge put back", "final"],
+                      sent("the bus is safer", react="👍", voice="kettle just clicked off"))
+    assert (found.label, found.bubbles_from, found.fields_from) == ("repair", 0, 1)
+
+
+def test_a_dropped_media_nudge_leaves_the_first_answer():
+    calls = [chat(answer("the bus is safer"), step_index=0),
+             chat(answer("ok", voice="the bus is safer"), step_index=1)]
+    found = attribute(calls, ["Media nudge put back", "Media nudge dropped", "final"], sent("the bus is safer"))
+    assert (found.label, found.bubbles_from) == ("first", 0)

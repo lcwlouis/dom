@@ -340,6 +340,63 @@ def promised_action(text: str) -> str | None:
     return None
 
 
+# What the reader is told to do: a clause that opens by telling them.
+_TOLD_TO = re.compile(
+    r"^\W*(?:(?:pls|please|just|and|then|first|next|ok|okay|so|now|you\s+(?:can|need\s+to|have\s+to|should|just))\b[\s,]*)*"
+    # as a noun it reports something done: "reply sent to mia", "restart done"
+    r"(?!(?:reply|restart|copy|install|scan)(?:'s|\s+(?:is|was|sent|done|saved|finished|completed?|queued|drafted|logged))\b)"
+    r"(?:run|type|paste|send|open|tap|press|click|copy|enter|reply|restart|install|scan|forward|share|pick|choose|log\s+in|"
+    r"sign\s+in|go\s+to)\b(?!\s+(?:it\s+|that\s+)?(?:to\s+)?(?:you|u|ya)\b)",
+    re.IGNORECASE,
+)
+# Plainly asked of the reader. After a promise a bare verb is Dom's next step ("i'll fix it, restart it, and ...").
+_ASKED_OF_READER = re.compile(
+    r"^(?!.*\b(?:for|to)\s+(?:you|u|ya)\b)"
+    r"(?:\W*(?:(?:and|then|ok|okay|so|now|first|next)\b[\s,]*)*(?:pls|please|just|you)\b|.*\bme\b|.*\bplease\W*$)",
+    re.IGNORECASE,
+)
+# A condition on an instruction ("if it asks, tap allow"), unless it speaks of Dom.
+_CONDITION_ON_IT = re.compile(
+    r"^(?!.*\b(?:i|i'\w+|im|ill|we)\b)\W*(?:(?:and|then|but|ok|okay|so)\b[\s,]*)*(?:if|when|once|after|before|until)\b",
+    re.IGNORECASE,
+)
+
+
+def without_promise(sentence: str) -> str:
+    """Only what `sentence` tells the reader to do, with any condition on it ("run <command> there and send me the code
+    and i'll run it" loses the last clause), or "" when it tells them nothing. Everything else goes, whatever it says:
+    it may be a promise no pattern knows, or a claim. The caller still checks what is left."""
+    masked = re.sub(r"`[^`\n]*`", lambda code: "_" * len(code[0]), sentence.replace("\u2019", "'"))  # never split code
+    breaks = list(_CLAUSE_BREAK.finditer(masked))
+    starts, ends = [0, *(b.end() for b in breaks)], [*(b.start() for b in breaks), len(sentence)]
+    clauses = [masked[start:end] for start, end in zip(starts, ends)]
+    promises = [any(p.search(c) for p in (_FIRST_PERSON_CLAUSE, _ACTION_PROMISE, _LATER_LEAD)) for c in clauses]
+    kept, promised = set(), False
+    for index, clause in enumerate(clauses):
+        if promises[index]:
+            promised = True
+        elif _TOLD_TO.match(clause) and (not promised or _ASKED_OF_READER.match(clause)):
+            kept.add(index)
+            promised = False
+    if not kept:
+        return ""
+    last = len(clauses) - 1
+    kept |= {
+        index for index, clause in enumerate(clauses)
+        if not promises[index] and _CONDITION_ON_IT.match(clause)
+        and (index + 1 in kept or (index == last and index - 1 in kept))
+    }
+    runs: list[list[int]] = []  # [first, last] clause of each stretch kept, so each stays as written
+    for index in sorted(kept):
+        if runs and runs[-1][1] == index - 1:
+            runs[-1][1] = index
+        else:
+            runs.append([index, index])
+    words = ", ".join(sentence[starts[first]:ends[end]].strip() for first, end in runs).rstrip(" .!,;:")
+    stop = sentence.rstrip()[-1]
+    return words + (stop if stop in ".!" else "")
+
+
 # A commitment about later: after this reply Dom will reach the owner, bring news back, watch or chase something, or
 # tell someone else. `promised_action` leaves these out, since a deferral is not something due now, but nothing runs
 # after a reply, so each needs a real mechanism behind it (turn_ledger.later_claim). What is read is a first person

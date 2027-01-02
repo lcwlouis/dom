@@ -5,13 +5,29 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import sys
 import time
 
 
+# The only reasons a failure may give, as /v1/health reports them: never a worker's own text.
+CODES = ("face-check-failed", "no-face-in-clip", "worker-failed")
+EVERY_CLIP = "no-face-in-any-clip"  # a second in a row: no longer one bad clip, and the bot treats it as broken
+# Where a worker failed, for the studio's own log: an error's class, a file's name and a line.
+WHERE = re.compile(r"\w{1,60} at [\w.<>-]{1,60}:\d{1,6}", re.ASCII)
+PROBLEM_SECONDS = 24 * 3600
+
+
 class WorkerError(Exception):
-    pass
+    def __init__(self, message, code="worker-failed", where=None):
+        super().__init__(message)
+        self.code = code
+        self.where = where
+
+
+class MediaError(WorkerError):
+    """A failure outside the workers, in encoding or reading what one made."""
 
 
 async def spawn(*command, **options):
@@ -48,10 +64,25 @@ class Worker:
         self.last_used = 0.0
         self.retry_at = 0.0
         self.failures = 0
+        self.problem = None  # the last failure's code, until the next success
+        self.forget_at = None  # when a failed render stops counting; a worker that can't start counts until it does
 
     @property
     def loaded(self):
         return self.process is not None and self.process.returncode is None
+
+    def report(self, code, lasting=False):
+        if self.problem and self.forget_at is None and not lasting:
+            return  # a worker that can't start is the thing to fix, whatever else fails meanwhile
+        if code == "no-face-in-clip" and self.current_problem in (code, EVERY_CLIP):
+            code = EVERY_CLIP
+        self.problem = code
+        self.forget_at = None if lasting else time.monotonic() + PROBLEM_SECONDS
+
+    @property
+    def current_problem(self):
+        """One bad render of something rarely asked for must not read as broken for weeks."""
+        return None if self.forget_at is not None and time.monotonic() >= self.forget_at else self.problem
 
     async def stop(self):
         if self.process is not None:
@@ -59,19 +90,23 @@ class Worker:
             self.process = None
 
     async def expect(self, event):
+        code = where = None
         try:
             row = json.loads(await self.process.stdout.readline())
-            if isinstance(row, dict) and row.get("event") == event:
-                return
+            if isinstance(row, dict):
+                if row.get("event") == event:
+                    return
+                code, where = row.get("code"), row.get("where")
         except (ValueError, UnicodeError):
             pass
-        raise WorkerError("unexpected worker response")
+        raise WorkerError("unexpected worker response", code if code in CODES else "worker-failed",
+                          where if isinstance(where, str) and WHERE.fullmatch(where) else None)
 
     async def start(self):
         if self.loaded:
             return
         if time.monotonic() < self.retry_at:
-            raise WorkerError("worker in restart backoff")
+            raise WorkerError("worker in restart backoff", self.problem or "worker-failed")
         await self.stop()
         try:
             self.process = await spawn(
@@ -79,14 +114,17 @@ class Worker:
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             )
             await self.expect("ready")
+            if self.forget_at is None:
+                self.problem = None  # it could not start before, and now it has
         except asyncio.CancelledError:
             await self.stop()
             raise
-        except (OSError, WorkerError):
-            await self.failed()
-            raise WorkerError("worker startup failed") from None
+        except (OSError, WorkerError) as error:
+            await self.failed(getattr(error, "code", "worker-failed"), lasting=True)
+            raise WorkerError("worker startup failed", self.problem, getattr(error, "where", None)) from None
 
-    async def failed(self):
+    async def failed(self, code, lasting=False):
+        self.report(code, lasting)
         await self.stop()
         self.failures = min(self.failures + 1, 6)
         self.retry_at = time.monotonic() + min(60, 2**self.failures)
@@ -100,10 +138,11 @@ class Worker:
         except asyncio.CancelledError:
             await self.stop()
             raise
-        except (OSError, WorkerError):
-            await self.failed()
-            raise WorkerError("worker generation failed") from None
+        except (OSError, WorkerError) as error:
+            await self.failed(getattr(error, "code", "worker-failed"))
+            raise WorkerError("worker generation failed", self.problem, getattr(error, "where", None)) from None
         self.failures = 0
+        self.problem = None
         self.last_used = time.monotonic()
 
 
@@ -112,7 +151,7 @@ async def encode(command, groups):
     groups.add(process.pid)
     try:
         if await process.wait():
-            raise WorkerError("media encoder failed")
+            raise MediaError("media encoder failed")
     finally:
         await terminate(process)
         groups.discard(process.pid)

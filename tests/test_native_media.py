@@ -5,6 +5,7 @@ import asyncio
 import base64
 import io
 import json
+import shutil
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -662,6 +663,78 @@ async def test_a_clearly_wrong_cloud_video_note_is_redone_once(make_app, cloud_s
     assert len(app.script.requests) == 3 and len(app.bot.of("video_note")) == 1  # turn, check, compare
     _, usage = await app.store.studio_usage(OWNER, app.dispatch.now())
     assert [kind for kind, _ in usage] == ["video_note"]  # still one item against the media limits
+
+
+@pytest.fixture
+def broken_clips(monkeypatch):
+    from dom.studio import look
+
+    async def both(video):
+        return [b"\xff\xd8\xffmiddle", b"\xff\xd8\xffend"]
+
+    monkeypatch.setattr(look, "middle_and_end", both)
+
+
+async def test_a_redone_cloud_note_that_is_still_broken_is_not_sent(make_app, cloud_server, frames, broken_clips):
+    app, made = await cloud_video_app(
+        make_app, cloud_server, '{"clearly_wrong": true}', '{"better": "B"}', '{"broken": true}',
+    )
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert made == ["video_note", "video_note"] and not app.bot.of("video_note")
+
+
+async def test_a_redone_local_note_that_is_still_broken_is_not_sent(make_app, studio_server, frames, broken_clips):
+    app = make_app(contents=(
+        json.dumps({"bubbles": ["hey"], "video_note": {"text": "waving hello"}}),
+        '{"match": false, "fix": "waving hello, facing the camera"}', '{"better": "B"}', '{"broken": true}',
+    ))
+    await connect(app, studio_server)
+    see(app, ("text", "image"))
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert len([1 for path, _ in studio_server[2] if path == "/v1/video_note"]) == 2
+    assert not app.bot.of("video_note") and app.bot.of("voice")
+
+
+async def test_a_broken_cloud_note_is_not_sent_when_its_redo_makes_nothing(make_app, cloud_server, frames, broken_clips):
+    app, made = await cloud_video_app(make_app, cloud_server, '{"clearly_wrong": true}', '{"broken": true}')
+    first = app.cloud_studio.generate_video
+
+    async def only_once(*args, **kwargs):
+        return None if made else await first(*args, **kwargs)  # the spend cap or the provider stops the redo
+
+    app.cloud_studio.generate_video = only_once
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert made == ["video_note"] and not app.bot.of("video_note")
+
+
+async def test_the_question_about_a_clip_does_not_count_frames_it_may_not_have(make_app, studio_server, monkeypatch):
+    from dom.studio import look
+
+    async def one(video):
+        return [b"\xff\xd8\xffmiddle"]  # the frame near the end could not be read
+
+    monkeypatch.setattr(look, "middle_and_end", one)
+    app = make_app(contents=('{"broken": false}', '{"broken": false}'))
+    see(app, ("text", "image"))
+    assert not await look.broken(app, OWNER, b"clip")
+    assert not await look.broken(app, OWNER, b"clip", b"still")
+    assert "two" not in json.dumps(app.script.requests)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+async def test_frames_come_from_the_middle_and_near_the_end_of_a_real_clip(tmp_path):
+    from dom.studio import look
+
+    clip = tmp_path / "clip.mp4"
+    process = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=10:duration=2", "-pix_fmt", "yuv420p",
+        str(clip),
+    )
+    assert await process.wait() == 0
+    middle, end = await look.middle_and_end(clip.read_bytes())
+    assert middle.startswith(b"\xff\xd8\xff") and end.startswith(b"\xff\xd8\xff") and middle != end
+    assert await look.middle_and_end(b"not a video") == []
 
 
 async def test_a_cloud_video_note_is_not_checked_where_the_setting_is_off(make_app, cloud_server, frames):

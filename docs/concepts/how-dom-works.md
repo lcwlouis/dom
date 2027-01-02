@@ -18,7 +18,8 @@ has the details; this one shows how the parts fit.
    ([One point](../guides/groups-and-friends.md#one-point-then-he-leaves-it-to-you)). When someone
    speaks to him directly, his share of the talk and your "keep quiet here" don't hold him back, so he nearly always
    answers. In your DM an offline Dom answers after the short wait before his turn, not when his offline stretch
-   ends. When the answer will take a while, `[dispatch] first_beat` lets him show he is there first: a reaction on
+   ends, and in a group whose offline stretch has already ended a new message brings him back at once. When the answer
+   will take a while, `[dispatch] first_beat` lets him show he is there first: a reaction on
    your message with the emoji that fits it, never twice within 90 seconds and never on a quick answer. Only DMs get
    one: a group's reply is checked for leaks first, so nothing public goes out before it. The reaction is dropped if the
    chat is no longer approved, Dom has gone to sleep, a newer message came, or Telegram has not taken it within a
@@ -57,7 +58,8 @@ has the details; this one shows how the parts fit.
 - **Starting a conversation.** Openers, reminders, assistant mode and scheduled jobs send messages at a time rather
   than in answer to one ([Reminders and assistant mode](../guides/reminders-and-assistant.md)). Openers and
   follow-ups outside your DM share one daily budget. Follow-ups keep out of the quiet hours you set; openers keep
-  their own gaps after a chat's last message and wait while Dom is asleep.
+  their own gaps after a chat's last message, wait while Dom is asleep, and in a group wait for an hour the group
+  usually talks unless there is a plan to mention ([When Dom texts first](../guides/between-chats.md#when-dom-texts-first)).
 - **Plugins and builds.** Dom can build small projects and plugins for you in a sandbox. You review and approve each
   plugin version before it runs ([Plugins](../plugins/README.md), [Builds](../guides/desktop.md#builds-on-doms-projects)).
 

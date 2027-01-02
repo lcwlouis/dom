@@ -3,7 +3,7 @@ import json
 import logging
 import re
 
-from dom.studio.policy import UNAVAILABLE_NOTE
+from dom.studio.policy import UNAVAILABLE_NOTE, Standing, held_back
 import socket
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -192,6 +192,67 @@ async def test_a_spent_media_limit_says_not_now_and_fake_media_bubbles_are_dropp
     assert [call[2] for call in app.bot.of("send")][-2:] == ["one pic coming up", "landed?"]
 
 
+async def test_the_gap_after_one_is_given_as_the_reason_there_is_none_now(make_app, studio_server):
+    # Seen live: asked for a tele bubble inside the gap, Dom said he only does text bubbles.
+    app = make_app(contents=(json.dumps({"bubbles": ["hey"], "voice": "A quiet hello"}), '{"bubbles":["not yet"]}'))
+    await connect(app, studio_server)
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2, text="send a tele bubble"))
+    second = turn_requests(app)[1]["messages"][1]["content"]
+    assert "voice notes, round videos, photos: you sent something here already, free again in about" in second
+    assert "never say you can't make them or only do text" in second
+    assert 'A tele bubble (also telebubble or video bubble) is Telegram\'s round video message' in str(
+        turn_requests(app)[1]["messages"][0]["content"])
+
+
+@pytest.mark.parametrize("specials", [0, 2])
+async def test_a_spent_kind_is_explained_while_another_is_still_on_offer(make_app, studio_server, specials):
+    app = make_app(contents=(json.dumps({"bubbles": ["hey"], "video_note": {"text": "hi"}}), '{"bubbles":["not yet"]}'))
+    await connect(app, studio_server)
+    limits = app.config.studio.limits
+    tier = limits.owner_dm.model_copy(update={"gap_minutes": 0, "video_daily": 1, "special_daily": specials})
+    app.config = app.config.model_copy(update={"studio": app.config.studio.model_copy(
+        update={"limits": limits.model_copy(update={"owner_dm": tier})})})
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2, text="send a tele bubble"))
+    second = turn_requests(app)[1]["messages"][1]["content"]
+    assert 'Optional action "voice"' in second and UNAVAILABLE_NOTE not in second
+    if specials:  # a special is a round video he can still send when asked
+        assert '"special": true' in second and "Not right now, and why" not in second
+        return
+    assert "round videos: you have sent as many here as you can for now." in second
+    assert "voice notes:" not in second and "voice notes," not in second.split("Not right now")[1]
+
+
+def test_a_kind_is_held_back_only_for_this_chats_own_reasons():
+    now = datetime(2027, 1, 1, 12, tzinfo=timezone.utc)
+
+    def why(voices, videos, *, daily=5, used=(1, 1), normal=(3, 3), kinds=("voice", "video_note"), sending=False, **gaps):
+        both = ("voice", "video_note")
+        return held_back(Standing(
+            dict(zip(both, (voices, videos))), daily, {k: now + timedelta(minutes=m) for k, m in gaps.items()},
+            dict(zip(both, normal)), dict(zip(both, used)),
+        ), kinds, now, sending=sending)
+
+    each = why(3, 3, voice=11, video_note=170)
+    assert "voice notes: you sent something here already, free again in about 15 minutes" in each  # rounded up
+    assert "round videos: you sent something here already, free again in about 3 hours" in each
+    mixed = why(3, 0, voice=25, video_note=25)  # the video limit is spent: its gap ending changes nothing
+    assert "voice notes: you sent something" in mixed and "round videos: you have sent as many here" in mixed
+    assert "already on its way" in why(3, 3, sending=True)
+    assert why(0, 0, daily=0, used=(0, 0)) == ""  # the global total: other chats' sends
+    assert why(3, 3, daily=0, voice=5, video_note=5) == ""  # the wait would end on the global total
+    assert why(0, 0, used=(0, 0)) == ""  # a limit of none, nothing ever sent
+    assert why(3, 3, normal=(0, 0), voice=5, video_note=5) == ""  # only an event day's extras are left
+    assert why(3, 3) == ""
+    special = held_back(Standing(
+        {"video_note": 0, "special": 1}, 5, {"special": now + timedelta(minutes=25)}, {"special": 1}, {"video_note": 1},
+    ), ("video_note", "special"), now)
+    assert "round videos: you sent something here already, free again in about 25 minutes" in special
+
+
 async def test_failed_video_uses_voice_when_available(make_app, studio_server):
     app = make_app(contents=('{"video_note":{"text":"A quiet hello"}}',))
     await connect(app, studio_server)
@@ -375,6 +436,32 @@ async def test_a_refused_profile_photo_is_retried_after_an_hour(make_app, studio
     await app.store.kv_set("studio:profile_at", (stamp - timedelta(hours=1)).isoformat())
     await sync_profile(app)
     assert len(calls) == 2
+
+
+def _health_says(answer):
+    def respond(request):
+        return httpx.Response(200, json=answer)
+    return StudioClient(
+        StudioConfig(enabled=True, base_url="http://studio.test"), TOKEN,
+        httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+
+
+@pytest.mark.parametrize(("answer", "problems"), [
+    ({"problems": {}}, {}),
+    ({"problems": {"video": "face-check-failed", "voice": "worker-failed"}},
+     {"video": "face-check-failed", "voice": "worker-failed"}),
+    # only short fixed codes are kept: never the studio's own text
+    ({"problems": {"video": "Traceback: /home/x", "image": 3, "Bad Kind": "worker-failed", "voice": "x" * 41,
+                   "special": "no-face-in-clip"}}, {"special": "no-face-in-clip"}),
+    ({"problems": ["video"]}, None),
+    ({}, None),  # an older studio: unknown, not broken
+])
+async def test_health_problems_are_read_as_short_codes(answer, problems):
+    client = _health_says(answer)
+    assert client.problems is None  # not asked yet
+    await client.refresh()
+    assert client.problems == problems
 
 
 async def test_studio_command_is_owner_only(make_app, studio_server):
@@ -987,3 +1074,12 @@ async def test_an_away_studio_is_probed_in_the_background_when_a_turn_finds_medi
     await drain_dispatch(app.dispatch)
     assert studio_server[2] == [("/v1/health", None), ("/v1/health", None)]
     assert app.studio.ready and app.studio.away_since is None  # the studio answered, so the next turn offers media
+
+
+async def test_the_studio_command_names_a_problem_the_studio_reports(make_app, studio_server):
+    app = make_app()
+    await connect(app, studio_server)
+    app.studio._health = {**app.studio._health, "problems": {"video": "face-check-failed"}}
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/studio"))
+    await drain_dispatch(app.dispatch)
+    assert "Last failed: video notes (face check failed)" in app.bot.of("send", OWNER)[0][2]

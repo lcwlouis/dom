@@ -886,12 +886,13 @@ async def _studio_indicator(bot, chat_id: int, thread_id: int | None, action: st
 async def _look_before_send(
     app: App, scope: str, chat_id: int, kind: str, scene: str, data: bytes,
     produce: Callable[[str], Awaitable[bytes | None]], local_ready: bool,
-) -> bytes:
+) -> bytes | None:
     """Check a generated photo (or a video note's first frame) against its scene and, if it doesn't match,
     regenerate once with the adjusted scene and keep the better of the two. A cloud video note can't take a new scene
     and costs real money to repeat, so it is redone, with the same inputs, only when its frame is clearly wrong. The
     regeneration shares the item's media reservation, so it cannot pass the limits, and any cloud call it makes is
-    recorded and capped like the first. Anything that goes wrong sends the original."""
+    recorded and capped like the first. Anything that goes wrong sends the original. None only for a video note that was
+    found wanting and is clearly broken, with no better take: it is not sent."""
     if kind == "voice" or not await look.can_look(app, scope):
         return data
     try:
@@ -910,17 +911,53 @@ async def _look_before_send(
         with provenance.redoing():
             again = await produce(fix)
         if again is None:
+            # The first try was already found wanting, so with no second one it is sent only if it isn't broken.
+            if kind != "photo" and await look.broken(app, chat_id, data):
+                turn_log.event("look", kind=kind, scene=scene, result="held back: broken, and no redo")
+                return None
             return data
         second = again if kind == "photo" else await look.first_frame(again)
-        if second is not None and await look.second_is_better(app, chat_id, scene, shown, second):
+        better = second is not None and await look.second_is_better(app, chat_id, scene, shown, second)
+        chosen = again if better else data
+        # The first try was already found wanting: a clip that is then clearly broken is not sent.
+        if kind != "photo" and await look.broken(app, chat_id, chosen):
+            turn_log.event("look", kind=kind, scene=scene, result="held back: broken after the redo")
+            return None
+        if better:
             provenance.kept_redo()
-            turn_log.event("look", kind=kind, scene=scene, result="kept the redo")
-            return again
-        turn_log.event("look", kind=kind, scene=scene, result="kept the first")
-        return data
+        turn_log.event("look", kind=kind, scene=scene, result="kept the redo" if better else "kept the first")
+        return chosen
     except Exception as exc:
         log.warning("look before send failed in chat %s (%s)", chat_id, type(exc).__name__)
         return data
+
+
+async def _look_at_clip(
+    app: App, scope: str, chat_id: int, kind: str, clip: bytes, still: bytes,
+    remake: Callable[[], Awaitable[bytes | None]],
+) -> bytes | None:
+    """Check a finished video note that was filmed from a still. A clearly broken one is made once more without the
+    still, which may be the cause; None when that fails or is broken too, so nothing broken is sent. A look that fails
+    or can't tell sends the clip."""
+    try:
+        if not await look.can_look(app, scope) or not await look.broken(app, chat_id, clip, still):
+            return clip
+    except Exception as exc:
+        log.warning("look before send failed in chat %s (%s)", chat_id, type(exc).__name__)
+        return clip
+    turn_log.step("looked: regenerating")
+    turn_log.event("look", kind=kind, result="the clip is broken: making it again from the portrait")
+    try:
+        with provenance.redoing():
+            again = await remake()
+        if again is not None and not await look.broken(app, chat_id, again, still):
+            provenance.kept_redo()
+            turn_log.event("look", kind=kind, result="kept the redo")
+            return again
+    except Exception as exc:
+        log.warning("could not make a broken video note again (%s)", type(exc).__name__)
+    turn_log.event("look", kind=kind, result="held back: no clip that isn't broken")
+    return None
 
 
 async def deliver_studio(
@@ -1110,6 +1147,7 @@ async def _deliver_studio(
                 return made
 
             began = monotonic()
+            held_broken = False
             # The reused voice of a video that failed is the voice that video had (the studio steps behind it).
             with provenance.tracing(
                 [{**step, "part": provenance.ITEM} for step in video_voice_steps] if reuse_video_voice else None,
@@ -1120,8 +1158,8 @@ async def _deliver_studio(
                         kind in {"video_note", "special"} and not reuse_video_voice and app.config.studio.video_scenes
                         and not (local_ready and not client.takes_still)  # an older local studio animates the portrait
                     ):
-                        # A fresh still of Dom in a scene that fits the moment, looked at before it is animated (cheaper
-                        # than looking at the video). If it can't be made, the note animates the outfit's portrait.
+                        # A fresh still of Dom in a scene that fits the moment, looked at before it is animated, so a wrong
+                        # scene costs only a picture. If it can't be made, the note animates the outfit's portrait.
                         scene_text = scene or f"Dom filmed in a selfie video, somewhere that suits what he says: {text}"
                         try:
                             with provenance.part(provenance.STILL):
@@ -1166,14 +1204,37 @@ async def _deliver_studio(
                                 )
                             return made
 
-                        if still is None:  # a note filmed from a still was checked as that still, before animating
+                        async def remake() -> bytes | None:
+                            """The same note from the outfit's portrait: the local studio, then a cloud backup."""
+                            nonlocal still
+                            still = None
+                            again = start(text)
+                            made = await again if again is not None else None
+                            if made is not None:
+                                note_local()
+                            elif cloud_ready:
+                                async def same_voice() -> bytes | None:
+                                    return video_voice if video_voice is not None else await make_video_voice()
+
+                                made = await cloud.generate_video(
+                                    app.config, kind, actions.outfit, chat_id, cloud_allowed, same_voice,
+                                )
+                            return made
+
+                        # A note filmed from a still had that still checked; the clip itself can still come out broken.
+                        if still is None:
                             data = await _look_before_send(app, scope, chat_id, kind, text, data, produce, local_ready)
+                        else:
+                            data = await _look_at_clip(app, scope, chat_id, kind, data, still, remake)
+                        held_broken = data is None
                 finally:
                     indicator.cancel()
                     await asyncio.gather(indicator, return_exceptions=True)
                 took = monotonic() - began
                 if data is None:
                     reason = "the spend cap stopped the provider call" if cloud_refused else "generation failed"
+                    if held_broken:
+                        reason = "it came out broken (garbled, or not showing Dom) and no good take could be made"
                     await failed("generation", f"The requested {kind.replace('_', ' ')} was not made because {reason}.")
                     return False
                 if not await allowed(kind):
@@ -1189,7 +1250,7 @@ async def _deliver_studio(
                 media = {"kind": message_kind, key: text}
                 if kind == "special":
                     media["special"] = True
-                if kind in {"video_note", "special"} and scene:
+                if kind in {"video_note", "special"} and scene and still is not None:
                     media["filmed_in"] = scene  # (a photo's own `scene` is what the library shows as its text)
                 if still is not None:
                     media["still"] = True  # the picture it was filmed from also counts toward the studio-wide total

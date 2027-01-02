@@ -21,7 +21,8 @@ from dom.web.shared import Strict, StrictTypes, owner_app
 router = APIRouter()
 PREFIX = "/api/between-chats"
 GUARDED_GETS = {PREFIX, f"{PREFIX}/older"}  # gists and names from other chats: same-site browsers only, like the chat list
-JSON_POSTS = {f"{PREFIX}/unsend", f"{PREFIX}/rule/remove", f"{PREFIX}/pass-on", f"{PREFIX}/started"}
+JSON_POSTS = {f"{PREFIX}/unsend", f"{PREFIX}/rule/remove", f"{PREFIX}/pass-on", f"{PREFIX}/started",
+              f"{PREFIX}/quiet/lift"}
 ID = Field(gt=0, lt=2**63)
 PAGE = 100  # rows per page of the log
 
@@ -37,6 +38,10 @@ class RemoveRule(Strict):
 class PassOn(StrictTypes):
     chat_id: int = Field(gt=-(2**63), lt=2**63)
     on: bool
+
+
+class LiftQuiet(StrictTypes):
+    chat_id: int = Field(gt=-(2**63), lt=2**63)
 
 
 class RateStarted(Strict):
@@ -241,6 +246,17 @@ async def _started(app) -> list[dict]:
     ]
 
 
+async def _quiet(app) -> list[dict]:
+    """The chats that told Dom to be quiet, while that pauses his openers."""
+    tz = ZoneInfo(app.config.timezone)
+    titles = {int(chat["chat_id"]): owner.display_title(chat, app.owner_id) for chat in await app.store.list_approved_chats()}
+    return [
+        {"chat_id": row["chat_id"], "chat": titles[row["chat_id"]], "until": _local(row["until"], tz),
+         "asked": " ".join((row["asked"] or "").split())[:200]}
+        for row in await app.started.pauses() if row["chat_id"] in titles
+    ]
+
+
 async def _view(app) -> dict:
     tz = ZoneInfo(app.config.timezone)
     rules = []
@@ -259,6 +275,7 @@ async def _view(app) -> dict:
         "rules": rules,
         "chats": await _chats(app),
         "started": await _started(app),
+        "quiet": await _quiet(app),
         **await _rows(app, None),
     }
 
@@ -308,4 +325,14 @@ async def rate_started(request: Request) -> dict:
     app = owner_app(request)
     update = await _input(request, RateStarted)
     ok, message = await app.started.rate(update.id, update.verdict)
+    return {"ok": ok, "message": message, **await _view(app)}
+
+
+@router.post(PREFIX + "/quiet/lift")
+async def lift_quiet(request: Request) -> dict:
+    """Let Dom text a chat first again before its pause is over."""
+    app = owner_app(request)
+    update = await _input(request, LiftQuiet)
+    ok = await app.started.lift(update.chat_id)
+    message = "He may text first there again." if ok else "That pause is already over."
     return {"ok": ok, "message": message, **await _view(app)}

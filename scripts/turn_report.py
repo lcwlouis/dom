@@ -40,6 +40,14 @@ EXTRA_CALLS = {
 # The step names Dom writes into a turn's trace when a turn sends nothing on purpose, and how this report calls them.
 QUIET_STEPS = {
     "Opener dropped: nothing real": "opener dropped by Jev: nothing real to say",
+    "Opener dropped: old talk again": "opener dropped by Jev: old talk again",
+    "Opener dropped: about the quiet": "opener dropped by Jev: remarked on the quiet",
+    "Opener dropped: not a plan, at a quiet time": "opener dropped: not a plan, at a quiet time",
+    "Opener dropped: not clearly worth it": "opener dropped by Jev: not clearly worth a group's time",
+    "Opener dropped: could not check it": "opener dropped: Jev could not check it",
+    "Opener dropped: asked to be quiet": "opener dropped: told to be quiet while writing it",
+    "Opener dropped: a topic you turned down": "opener dropped: a topic you turned down",
+    "Opener dropped: could not check it against topics you turned down": "opener dropped: turned-down topics unchecked",
 }
 # The step names Dom writes when the last check cuts something from an answer, and how this report calls them.
 CUT_STEPS = {

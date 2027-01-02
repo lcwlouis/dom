@@ -2,11 +2,15 @@ import asyncio
 import base64
 from contextlib import suppress
 from ipaddress import ip_network
+import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
+import subprocess
 import sys
+import time
 
 import httpx
 import pytest
@@ -14,7 +18,7 @@ import pytest
 from studio_service.config import Config, GIB, MIB, read_token
 from studio_service.http import VERSION, create_app
 from studio_service.memory import DarwinMemory, Reading, VMStatistics64, available_bytes
-from studio_service.process import WorkerError
+from studio_service.process import WHERE, WorkerError
 from studio_service.service import DEADLINES, LowMemory, Studio
 from studio_service.sources import Sources
 
@@ -454,3 +458,147 @@ async def test_stt_endpoint_transcribes_and_validates(studio):
             files={"file": ("clip.m4a", b"m4a-bytes", "audio/mp4")},
         )
         assert res_auto.status_code == 200 and res_auto.json() == {"text": "heard (auto)"}
+
+
+def note(marker):
+    """A video note whose still tells the fake worker how to fail."""
+    still = b"\x89PNG\r\n\x1a\n" + marker.encode()
+    return {"text": "hello", "still": base64.b64encode(still).decode()}
+
+
+async def problems(http):
+    return (await http.get("/v1/health")).json()["problems"]
+
+
+async def test_health_holds_a_kinds_last_failure_until_it_next_works(studio, caplog):
+    caplog.set_level("INFO", logger="studio")
+    async with client(studio) as http:
+        assert await problems(http) == {}
+        response = await http.post("/v1/video_note", json=note("no-face"))
+        assert (response.status_code, response.json()) == (503, {"error": "worker-failed"})
+        assert await problems(http) == {"video": "no-face-in-clip"}
+        assert "outcome=worker-failed reason=no-face-in-clip where=Failure at flash_worker.py:12" in caplog.text
+        # Refused during the restart backoff: nothing new failed, so the reason stays.
+        assert (await http.post("/v1/video_note", json={"text": "hello"})).status_code == 503
+        assert await problems(http) == {"video": "no-face-in-clip"}
+        assert (await http.post("/v1/voice", json={"text": "hello"})).status_code == 200
+        assert await problems(http) == {"video": "no-face-in-clip"}
+        studio.workers["video"].retry_at = 0
+        assert (await http.post("/v1/video_note", json={"text": "hello"})).status_code == 200
+        assert await problems(http) == {}
+
+
+@pytest.mark.parametrize("payload", [note("bad-code"), {"text": "crash"}])
+async def test_only_fixed_codes_reach_health(studio, payload, caplog):
+    caplog.set_level("INFO", logger="studio")
+    async with client(studio) as http:
+        assert (await http.post("/v1/video_note", json=payload)).status_code == 503
+        # A crash in the voice worker is the voice kind's failure, whichever job asked for it.
+        kind = "voice" if payload["text"] == "crash" else "video"
+        assert await problems(http) == {kind: "worker-failed"}
+        assert "where=None" in caplog.text and "the words spoken" not in caplog.text
+
+
+async def test_one_bad_render_is_forgotten_after_a_day_but_a_worker_that_cannot_start_is_not(studio, monkeypatch):
+    async with client(studio) as http:
+        await http.post("/v1/video_note", json=note("no-face"))
+        later = time.monotonic() + 24 * 3600 + 1
+        studio.workers["image"].report("face-check-failed", lasting=True)
+        assert set(await problems(http)) == {"video", "image"}
+        monkeypatch.setattr("studio_service.process.time.monotonic", lambda: later)
+        assert await problems(http) == {"image": "face-check-failed"}
+
+
+async def test_a_second_bad_clip_in_a_row_is_more_than_one_bad_clip(studio):
+    async with client(studio) as http:
+        for expected in ("no-face-in-clip", "no-face-in-any-clip", "no-face-in-any-clip"):
+            studio.workers["video"].retry_at = 0
+            await http.post("/v1/video_note", json=note("no-face"))
+            assert await problems(http) == {"video": expected}
+
+
+async def test_a_worker_that_cannot_start_stays_reported_until_it_starts(studio):
+    worker = studio.workers["video"]
+    worker.report("face-check-failed", lasting=True)
+    worker.report("worker-failed")  # an encode failed meanwhile: not the thing to fix
+    assert worker.current_problem == "face-check-failed"
+    await worker.start()
+    assert worker.current_problem is None
+
+
+def worker_script(folder, body):
+    """A small worker beside its own copy of the protocol, as the real ones are."""
+    (folder / "protocol.py").write_text((Path(__file__).parents[1] / "workers" / "protocol.py").read_text())
+    script = folder / "worker.py"
+    script.write_text(f"from protocol import output_channel, serve\noutput = output_channel()\n{body}\n")
+    return script
+
+
+@pytest.mark.parametrize("body, place", [
+    ("import a_library_that_moved", r"ModuleNotFoundError at worker\.py:\d+"),
+    ("serve(output, lambda request: [].index(request['text']))", r"ValueError at worker\.py:\d+"),
+])
+def test_a_worker_says_where_it_failed_and_never_what_was_said(tmp_path, body, place):
+    script = worker_script(tmp_path, body)
+    ran = subprocess.run([sys.executable, str(script)], input='{"text": "a secret"}\n', capture_output=True, text=True)
+    last = json.loads(ran.stdout.splitlines()[-1])
+    assert ran.returncode and last["event"] == "error" and set(last) == {"event", "where"}
+    assert re.fullmatch(place, last["where"]) and WHERE.fullmatch(last["where"])
+    assert "a secret" not in ran.stdout
+
+
+def test_a_failure_inside_a_library_names_the_workers_own_line(tmp_path):
+    script = worker_script(tmp_path, "import subprocess; subprocess.run(['false'], check=True)")
+    ran = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
+    assert json.loads(ran.stdout)["where"] == "CalledProcessError at worker.py:3"
+
+
+async def test_a_worker_that_fails_its_own_check_reports_it(config, caplog):
+    video = config.workers.video
+    broken = video.model_copy(update={"command": [*video.command[:-1], "broken-start"]})
+    studio = Studio(config.model_copy(update={
+        "workers": config.workers.model_copy(update={"video": broken})}), Memory())
+    try:
+        await studio.warm()
+        assert "warm=video outcome=WorkerError where=Failure at flash_worker.py:12" in caplog.text
+        async with client(studio) as http:
+            assert await problems(http) == {"video": "face-check-failed"}
+            assert (await http.post("/v1/video_note", json={"text": "hello"})).status_code == 503
+            assert await problems(http) == {"video": "face-check-failed"}
+    finally:
+        await studio.close()
+
+
+async def test_a_failed_encode_is_a_problem_of_that_kind(studio):
+    Path(studio.config.ffmpeg).write_text("#!/bin/sh\nexit 1\n")
+    async with client(studio) as http:
+        assert (await http.post("/v1/voice", json={"text": "hello"})).status_code == 503
+        assert await problems(http) == {"voice": "worker-failed"}
+
+
+# Anyone whose voice note is transcribed can send a broken file, so it must not read as the studio breaking.
+async def test_an_undecodable_upload_is_not_a_problem(studio):
+    Path(studio.config.ffmpeg).write_text("#!/bin/sh\nexit 1\n")
+    async with client(studio) as http:
+        response = await http.post("/v1/audio/transcriptions", files={"file": ("voice.ogg", b"junk", "audio/ogg")})
+        assert (response.status_code, response.json()) == (503, {"error": "worker-failed"})
+        assert await problems(http) == {}
+
+
+async def test_low_memory_a_busy_lane_and_eviction_are_not_problems(studio, monkeypatch):
+    await studio.warm()
+    monkeypatch.setitem(DEADLINES, "voice", 0.5)
+    async with client(studio) as http:
+        assert (await http.post("/v1/voice", json={"text": "slow"})).status_code == 504
+        studio.sample.available = 40 * GIB
+        assert (await http.post("/v1/video_note", json={"text": "hello", "special": True})).status_code == 503
+        assert not studio.workers["video"].loaded
+        assert await problems(http) == {}
+
+
+# A weaker stand-in once took a flower print for a face, so a video note was a close-up of fabric. No worker may have one.
+def test_no_worker_falls_back_to_another_face_detector():
+    for source in (Path(__file__).parents[1] / "workers").glob("*.py"):
+        text = source.read_text()
+        for other in ("CPUFaceHandler", "CascadeClassifier", "haarcascade", "readNetFrom"):
+            assert other not in text, f"{source.name} names {other}"

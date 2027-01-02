@@ -402,6 +402,17 @@ def when_phrases(text: str) -> list[str]:
     return list(dict.fromkeys(_when_mentions(text)))
 
 
+def nudged_media_request(fields: Sequence[str]) -> str:
+    """What the model is told when a good moment for media got none. Only a media field is read from its answer."""
+    names = " or ".join(f"a {MEDIA_NAMES[field]}" for field in fields)
+    shapes = " or ".join(MEDIA_FIELD_SHAPES[field] for field in fields)
+    return (
+        f"This was a good moment for {names}, and your answer has none (a sticker is not one). Your words go out as "
+        f"they are, so return only what to add, as a JSON object with {shapes}. In it, say something your text doesn't. "
+        'If it would feel off, return {"no_response": true}.'
+    )
+
+
 def style_request(notes: list[str], first: Actions | None = None) -> str:
     """What the model is told when its reply runs long or reuses a worn bit. A bit is never named: naming it primes it.
     The rewording keeps what the first answer said: tools are withheld, so a promise it added would be dropped, and the
@@ -421,7 +432,8 @@ def action_promise_request(sentence: str) -> str:
     return (
         f'Your reply says you are about to do something ("{sentence}") but no tool was called, and nothing runs after '
         "your answer. If one of your tools does it, call it now and then answer; if it is not something you can do "
-        f"now, answer again with the promise reworded or taken out. {FINAL_FORMAT}"
+        "now, answer again with the promise reworded or taken out. Keep any instruction or command you gave them. "
+        f"{FINAL_FORMAT}"
     )
 
 
@@ -456,7 +468,7 @@ def later_request(sentence: str, *, tools_available: bool, waiting: str = "") ->
         )
     return correction + (
         "Otherwise take the promise out, say plainly what you can't do and offer what you can, such as a reminder. "
-        f"{FINAL_FORMAT}"
+        f"Keep any instruction or command you gave them. {FINAL_FORMAT}"
     )
 
 
@@ -1061,28 +1073,50 @@ async def run_turn(
                 return required_first.model_copy(update={"bubbles": bubbles}), None
         return required_first, None
 
-    def put_back_untaken_nudge(actions: Actions, reply: dict | None) -> bool:
+    async def put_back_untaken_nudge(actions: Actions, reply: dict | None) -> Actions:
         """At a good moment the note named (`media_nudge`), an answer with no voice note, photo or video note (a sticker
-        is not one) is put back once to send it: the nudge alone left the choice to the model, which kept taking text."""
+        is not one) is put back once to send it: the nudge alone left the choice to the model, which kept taking text.
+        Only the media is taken from the second answer. The first answer stands as it was: a second pass that rewrote
+        it swapped considered answers for short fragments that echoed the request."""
         if (not media_nudge or repair_state.media_nudge_withdrawn or repair_state.put_back_used or tools_called
                 or actions.no_response or actions.private or not media_offered
                 or actions.voice or actions.image or actions.video_note):
-            return False
+            return actions
         fields = [field for field in ("voice", "image", "video_note") if field in media_offered]
         if not fields:
-            return False
+            return actions
         repair_state.put_back_used = True
         trace.append("media nudge")
         turn_log.step("Media nudge put back")
         log.info("chat %s: a good moment for media and none sent; put back once", ctx.chat_id)
-        names = " or ".join(f"a {MEDIA_NAMES[field]}" for field in fields)
-        shapes = " or ".join(MEDIA_FIELD_SHAPES[field] for field in fields)
-        messages.append({"role": "assistant", "content": (reply or {}).get("content") or ""})
-        messages.append({"role": "user", "content": (
-            f"This was a good moment for {names}, and your answer has none (a sticker is not one). Send it now: add "
-            f"{shapes} to this answer and keep any text short. {FINAL_FORMAT}"
-        )})
-        return True
+        request = nudged_media_request(fields)
+        nudge = [*messages, {"role": "assistant", "content": (reply or {}).get("content") or ""},
+                 {"role": "user", "content": request}]
+        try:
+            fixed = _final(await complete(nudge, WithheldTools(toolset.schemas), repair=True))
+        except (ModelCallSkipped, ChatBudgetExhausted):
+            fixed = None  # the first answer is whole and already paid for
+        except Exception as exc:
+            log.warning("media nudge failed in chat %s (%s)", ctx.chat_id, type(exc).__name__)
+            fixed = None
+        field = next((f for f in fields if fixed is not None and getattr(fixed, f)), None)
+        if field is None:
+            return actions
+        added = getattr(fixed, field)
+        words = added.text if field == "video_note" else added
+        written = " ".join(bubble.text for bubble in actions.bubbles)
+        # A voice note that fails is sent as its text, so neither an echo of the request nor the text said twice goes on.
+        # A repeat drops the note, never the text: media is sent after the text and can be lost, the text can't.
+        if tone.phrases(words) & tone.phrases(request) or (field != "image" and tone.says_again(words, written)):
+            turn_log.step("Media nudge dropped")
+            return actions
+        update = {field: added, "outfit": fixed.outfit}
+        if field == "image":
+            update["image_place"] = fixed.image_place
+        result = actions.model_copy(update=update)
+        if fixed.inferred_media == field:
+            result._inferred = field  # written as text there too: if it fails, the words are still never sent as text
+        return result
 
     def put_back_action(actions: Actions, reply: dict | None) -> bool:
         """Give the model one chance to correct an unsupported completion or an unkept action promise."""
@@ -1125,7 +1159,7 @@ async def run_turn(
             if sentence:
                 messages.extend(completion_put_back(sentence, reply, tools_available=bool(offered)))
                 return True
-        return put_back_untaken_nudge(actions, reply)
+        return False
 
     def local_observation(reply: dict, metadata: dict) -> Actions | None:
         """Without a prose judge, allow only a direct owner reply after one local diagnostic read."""
@@ -1372,7 +1406,7 @@ async def run_turn(
                     continue
                 if required_first is not None and (actions.no_response or actions.says_nothing()):
                     actions, reply = first_answer("an empty answer")
-                return await settle(actions, reply)
+                return await settle(await put_back_untaken_nudge(actions, reply), reply)
         trace.append("malformed")
         if escalation is not None:
             escalation.failed()

@@ -88,9 +88,14 @@ jobs:
       - run: uv sync --locked
       - run: uv run python scripts/check_public.py
       - run: uv run python scripts/check_docs_links.py
+      # With the OpenCV the flash worker's lock installs, so a lock bump tests its own version against the real face
+      # detector. With CI set, those tests fail rather than skip when OpenCV is missing.
       - name: Test the studio host
         working-directory: studio
-        run: uv run --locked pytest -q
+        run: |
+          opencv=$(sed -n 's/^opencv-python-headless==\([^ ]*\).*/\1/p' locks/flash.txt)
+          test -n "$opencv"
+          uv run --locked --with "opencv-python-headless==$opencv" --with numpy --with pillow python -m pytest -q
       # What scripts/already_tested.py reads after the merge: github.sha is the trial merge this run checked out.
       - name: "Tested pull request #${{ github.event.pull_request.number }} as merge ${{ github.sha }}"
         if: github.event_name == 'pull_request'

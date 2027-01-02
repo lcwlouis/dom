@@ -389,3 +389,12 @@ def test_first_text_separates_chat_calls_from_reactions_media_and_away_waits(tmp
     assert "No successful chat call recorded" not in busy
     assert "First useful with a first-beat reaction (n=1): median 0.4 s" in busy
     assert all(item not in text for item in CANARIES)
+
+
+def test_every_reason_an_opener_is_dropped_for_is_counted():
+    from dom import openers, started
+
+    topics = (f"Opener dropped: {why}" for why in (started.TURNED_DOWN, started.UNCHECKED))
+    for step in (*openers.DROPS.values(), openers.NOT_A_PLAN, openers.NOT_WORTH, openers.NOT_CHECKED, openers.ASKED_QUIET,
+                 *topics):
+        assert step in turn_report.QUIET_STEPS

@@ -278,6 +278,15 @@ repeat, is redone once with the same inputs, and only when its frame is
 clearly wrong (the wrong person, a broken frame, a wildly wrong setting). The
 calls, redo included, are counted under media usage and respect the spend caps.
 
+A video note filmed from a still is also looked at once it is finished: one call
+with that still and two frames of the clip, from the middle and near the end,
+asking only whether the clip is clearly broken (garbled, no person, the wrong
+person). A broken one is made once more from the outfit's portrait, and if that
+is broken too it isn't sent: Dom's words go as a voice note where they would after
+a failed video. A note with no still whose first frame called for a redo is
+checked the same way, and isn't sent if the take that would go out is broken,
+the first one included when the redo made nothing.
+
 The daily spend cap pauses friends' and groups' chats and their background work. Background work done for the owner's DM
 (the look before a send, aged-media descriptions, the memory pass, reflection) is not paused by the daily cap, but it
 obeys the monthly cap and the area limits. The owner's own turns in the DM, tools included, stay exempt from both caps
@@ -601,7 +610,8 @@ reply](#checking-a-plain-reply-against-fewer-facts)):
   score counts. When some parts are answered and others aren't, the check is treated like notes that can't be read,
   on every path, ordinary replies and plugin calls too: a partial check never passes. When no part is answered, it is
   the same as no answer to a one-part check (below). So is a single line over 6,000
-  characters, and over 12 parts (about 600 facts), which is more than one check asks about. When the private notes or facts can't all be read, nothing is sent to Jev:
+  characters, and over 20 parts (about 1,000 facts), which is more than one check asks about. From 80% of that, `dom
+  doctor`, the nightly self-test and the log warn, with a percentage only. When the private notes or facts can't all be read, nothing is sent to Jev:
   the message, plugin call or own-work topic is held rather than checked against part of them, and the owner's notice
   says the private notes couldn't all be read;
 - who is in the chat: its title (up to 128 characters) and the names and handles its people have written under, and
@@ -841,6 +851,12 @@ beyond the models listed above.
   until a run passes again, nothing is offered or sent, what was waiting is
   settled as not sent (as it is when you switch follow-ups back to shadow or
   off), and what he notices meanwhile is logged as in shadow.
+- **Openers.** Before a message Dom starts by himself goes, Jev reads it with
+  the last 20 messages of that same chat (the ones its prompt holds, and in a
+  group Dom's own older ones the prompt leaves out), whether Dom or someone
+  else wrote each and how long ago, the time, and how long the chat has been
+  quiet. To tell whether a group usually talks at this hour, code
+  counts its messages from people; nothing is sent anywhere for that.
 - **Good and Not this.** For each message Dom starts on his own, `state.db`
   (table `started_messages`) keeps the chat, the time and your rating, and
   points at the message; its words are not copied, so deleting, unsending or
@@ -853,9 +869,15 @@ beyond the models listed above.
   When a friend has Dom forget what it rested on, the rating and its words go.
   For a week after Dom starts something in a chat, each new message a person
   writes there goes to Jev with up to four of those openings, to tell whether
-  he is asked to drop one. If so, `state.db` notes which message asked, and
-  you see its words beside the rating until that message is deleted. They go
-  to the chat model and to Jev with the topic, as above.
+  he is asked to drop one, or to be quiet altogether. With it go the sender's
+  name, the message it replies to and the two before it, with who wrote them,
+  leaving out the words of anything private to you elsewhere or from before a
+  fresh start. A forwarded message is not sent, nor in a group is a reply to
+  another person. If he is asked to drop a topic,
+  `state.db` notes which message asked, and you see its words beside the rating
+  until that message is deleted. They go to the chat model and to Jev with the
+  topic, as above. If he is told to be quiet, `state.db` notes until when
+  openers pause there and which message said so, shown to you the same way.
 - **Passing news on.** With `[between_chats] pass_on` in shadow (the default),
   the memory pass that already reads a group may name at most two things said
   there that someone in another approved chat would want to hear, each with

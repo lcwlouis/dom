@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from .config import GIB
-from .process import Worker, WorkerError, encode
+from .process import MediaError, Worker, WorkerError, encode
 
 DEADLINES = {"voice": 60, "image": 120, "video": 180, "special": 420, "stt": 60}
 INCREASE = {"voice": 3, "image": 2, "video": 3, "special": 25, "stt": 2}
@@ -107,8 +107,10 @@ class Studio:
                     async with asyncio.timeout(DEADLINES[kind]):
                         await self.admit(kind, {kind})
                         await self.guarded(self.workers[kind].start())
-                except (LowMemory, WorkerError, TimeoutError):
-                    continue
+                except (LowMemory, WorkerError, TimeoutError) as error:
+                    logging.getLogger("studio").warning(
+                        "warm=%s outcome=%s where=%s", kind, type(error).__name__, getattr(error, "where", None),
+                    )
 
     async def render(self, kind, payload, path):
         required = {kind}
@@ -129,8 +131,12 @@ class Studio:
             raw_audio = path / "input.bin"
             await asyncio.to_thread(raw_audio.write_bytes, payload["audio"])
             wav = path / "audio.wav"
-            await encode([*ffmpeg, "-i", str(raw_audio), "-t", "600", "-ar", "16000", "-ac", "1",
-                          "-c:a", "pcm_s16le", str(wav)], self.encoders)
+            try:
+                await encode([*ffmpeg, "-i", str(raw_audio), "-t", "600", "-ar", "16000", "-ac", "1",
+                              "-c:a", "pcm_s16le", str(wav)], self.encoders)
+            except MediaError:
+                # The caller's file could not be decoded. Nothing in the studio failed, so no problem is recorded.
+                raise WorkerError("upload could not be decoded") from None
             output = path / "transcript.txt"
             await worker.run({"audio": str(wav), "output": str(output), "language": payload.get("language") or ""})
             return await asyncio.to_thread(read_transcript, output)
@@ -154,12 +160,13 @@ class Studio:
                 clipped = path / "clipped.wav"
                 await encode([*ffmpeg, "-i", str(audio), "-t", "60", str(clipped)], self.encoders)
                 raw_video = path / "render.mp4"
-                portrait = outfit.portrait
+                pictures = {"portrait": str(outfit.portrait)}
                 if payload.get("still"):  # a fresh still for this note: animate it in place of the outfit's portrait
-                    portrait = path / "still.png"
-                    await asyncio.to_thread(portrait.write_bytes, payload["still"])
-                await worker.run({"portrait": str(portrait), "audio": str(clipped),
-                                  "seed": seed, "output": str(raw_video)})
+                    still = path / "still.png"
+                    await asyncio.to_thread(still.write_bytes, payload["still"])
+                    # The portrait goes along as the fallback, for a still that turns out to have no face.
+                    pictures = {"portrait": str(still), "fallback": str(outfit.portrait)}
+                await worker.run({**pictures, "audio": str(clipped), "seed": seed, "output": str(raw_video)})
                 output = path / "note.mp4"
                 await encode([
                     *ffmpeg, "-i", str(raw_video), "-i", str(clipped), "-map", "0:v:0",
@@ -171,7 +178,7 @@ class Studio:
 
     async def job(self, kind, payload):
         start = time.monotonic()
-        outcome = "cancelled"
+        outcome, reason, where = "cancelled", None, None
         try:
             async with asyncio.timeout(DEADLINES[kind]):
                 try:
@@ -192,14 +199,17 @@ class Studio:
         except TimeoutError:
             outcome = "timeout"
             return 504, outcome
-        except (WorkerError, OSError):
+        except (WorkerError, OSError) as error:
             outcome = "worker-failed"
+            reason, where = getattr(error, "code", outcome), getattr(error, "where", None)
+            if isinstance(error, (MediaError, OSError)):  # a worker records its own failures; these happened outside one
+                self.workers[kind].report(reason)
             return 503, outcome
         finally:
             logging.getLogger("studio").info(
-                "job=%s seconds=%.2f available_bytes=%s footprint_bytes=%s outcome=%s",
+                "job=%s seconds=%.2f available_bytes=%s footprint_bytes=%s outcome=%s reason=%s where=%s",
                 kind, time.monotonic() - start, self.reading.available if self.reading else None,
-                self.reading.footprint if self.reading else None, outcome,
+                self.reading.footprint if self.reading else None, outcome, reason, where,
             )
 
     async def close(self):
@@ -210,7 +220,7 @@ def read_output(path):
     with path.open("rb") as stream:
         data = stream.read(MAX_OUTPUT + 1)
     if not 0 < len(data) <= MAX_OUTPUT:
-        raise WorkerError("invalid output length")
+        raise MediaError("invalid output length")
     return data
 
 
@@ -218,5 +228,5 @@ def read_transcript(path):
     with path.open("rb") as stream:
         data = stream.read(MAX_TRANSCRIPT + 1)
     if len(data) > MAX_TRANSCRIPT:
-        raise WorkerError("transcript too long")
+        raise MediaError("transcript too long")
     return data.decode("utf-8", errors="replace").strip()

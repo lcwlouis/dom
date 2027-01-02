@@ -8,9 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from dom import guard
+from dom import doctor, guard
 from dom.memory import db, engine, known
 from dom.noticings import r13_facts
+from test_cross_chat import approve_chat
 from test_memory_writer import layered, put
 from tghelpers import FRIEND, GROUP, OWNER, tg
 
@@ -52,6 +53,19 @@ async def test_the_leak_reference_is_the_private_facts_once_memory_moved(make_ap
     with pytest.raises(ValueError):
         guard.check_local_private_text(app.config, app.home, [f"A page that says: {SECRET}."])
     guard.check_local_private_text(app.config, app.home, [f"A page that says: {FROZEN}."])
+
+
+async def test_doctor_measures_the_leak_check_on_the_chat_with_the_most_private_facts(make_app, monkeypatch):
+    app = await seeded(make_app)
+    app.config = app.config.model_copy(update={"leak_check": True})
+    monkeypatch.setattr(guard, "MAX_PRIVATE_PART_CHARS", 100)  # one fact a part
+    monkeypatch.setattr(guard, "MAX_PRIVATE_PARTS", 2)
+    group_only = doctor._leak_check(app.config, app.home.root)  # the group may read its own fact: one is private there
+    assert group_only.status == "ok" and "50%" in group_only.detail
+    await approve_chat(app, FRIEND)
+    most = doctor._leak_check(app.config, app.home.root)  # both are private in a friend's DM
+    assert most.status == "warn" and "100%" in most.detail
+    assert "lymphoma" not in most.detail and "book club" not in most.detail
 
 
 async def test_the_leak_reference_for_a_chat_leaves_out_what_that_chat_may_read(make_app):
