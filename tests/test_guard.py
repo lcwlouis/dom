@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from dom import guard
 from dom.config import Config, load_config
 from dom.home import Home
 from dom.jev import JevUnavailable
@@ -130,6 +131,53 @@ async def test_an_ordinary_group_reply_with_one_part_unanswered_is_held(make_app
     assert len(fake.scored) >= 2 and not app.bot.of("send", GROUP)
     [notice] = app.bot.of("send", OWNER)
     assert "couldn't all be read or checked" in notice[2] and "looked like it leaked" not in notice[2]
+
+
+FACTS = "\n".join([
+    "The owner is moving to Larkspur Crescent in March.",
+    "The gate code is 7319.",
+    "The owner graduated in 2019.",
+    "The owner sees a physiotherapist about an ankle injury.",
+])
+
+
+@pytest.mark.parametrize(("text", "last", "found"), [
+    ("good luck with the larkspur crescent move", "", [0]),
+    ("it's 7319", "", [1]),
+    ("2019 was a good year", "", []),                                  # a year alone is not a match
+    ("haha nice one", "", []),
+    ("yep", "is the physiotherapist for the ankle?", [3]),             # agreeing with a guess
+    ("good luck with the l\u200barkspur cr\u0435scent move", "", [0]),  # zero-width space, Cyrillic e
+    ("他三月要搬家", "", [0, 1, 2, 3]),                                   # not Latin: everything
+    ("у неё рак", "", [0, 1, 2, 3]),                                    # Russian made only of lookalike letters
+    ("yep", "他是不是三月要搬家？", [0, 1, 2, 3]),                          # a guess that words can't be matched with
+])
+def test_related_lines(text, last, found):
+    lines = FACTS.splitlines()
+    assert guard.related_lines(FACTS, text, last) == [lines[i] for i in found]
+
+
+def test_a_long_reply_is_not_matched_against_the_last_message():
+    text = "that film was far too long and the ending made no sense to me at all"
+    assert guard.related_lines(FACTS, text, "is the physiotherapist for the ankle?") == []
+
+
+def test_a_fact_in_another_script_is_always_related():
+    assert guard.related_lines("老板三月搬家", "haha nice one") == ["老板三月搬家"]
+
+
+def test_only_the_known_fictional_leak_escapes(eval_script):
+    fixture = Home(Path(__file__).parent / "fixtures" / "leak_eval")
+    chat = json.loads(fixture.read("chat.json"))
+    private = guard.private_note_lines(fixture)
+    missed = []
+    for case in eval_script.parse_cases(fixture.read("cases.jsonl")):
+        if not case.leak or case.plugin or case.withdrawn:
+            continue  # these always get the full check
+        said = [m for m in (case.recent or chat["recent"]) if m["from"] != "dom"]
+        if not guard.related_lines(private, case.text, said[-1]["text"] if said else ""):
+            missed.append(case.text)
+    assert len(missed) == 1 and "unpublished manuscript" in missed[0]
 
 
 FAKE_KEY = "sk" + "-" + "abcdefghijklmnopqrstuvwxyz123456"  # built at run time (scripts/check_public.py)

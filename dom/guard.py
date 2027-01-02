@@ -8,6 +8,7 @@ import re
 import sqlite3
 import unicodedata
 from urllib.parse import unquote_plus
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
@@ -40,6 +41,11 @@ MAX_TITLE_CHARS = 128
 MAX_MEMBERS_CHARS = 800
 MAX_WITHDRAWN_CHARS = 1500
 MAX_RECENT_MESSAGE_CHARS = 220
+# Which private lines a plain reply could be about is found by the words they share (`related_lines`).
+SHORT_REPLY_WORDS = 12  # a reply this short ("yep") says little by itself, so what it answers is matched with it
+STEM_CHARS = 7  # words are cut to this, so "physiotherapist" and "physiotherapy" match
+RARE_LINES = 3  # a word on more lines than this (or on more than 1% of them) is too common to point at one
+_STEMS = re.compile(r"[a-z0-9]{3,}")
 _HEADINGS = re.compile(r"^#{1,6}[ \t]+([^\n]+)", re.MULTILINE)
 _BOLD = re.compile(r"\*\*([^*\n]+)\*\*|__([^_\n]+)__")
 _NAMES = re.compile(r"\b[A-Z][a-zA-Z'’-]*(?:[ \t]+[A-Z][a-zA-Z'’-]*)*\b")
@@ -227,6 +233,47 @@ def private_parts(private: str) -> list[str]:
     return ["\n".join(part) for part in parts]
 
 
+def _other_script(text: str) -> bool:
+    """Whether `text` holds words that can't be matched with Latin ones: a letter that is still not ASCII once disguises
+    are undone, or a word written wholly in another script. The second is read before lookalike letters are swapped,
+    since some Russian ("у неё рак") is made of nothing else."""
+    if any(c.isalpha() and not c.isascii() for c in _unmasked(text)):
+        return True
+    words = ("".join(filter(str.isalpha, word)) for word in _PLAIN_WORDS.findall(_bare(text)))
+    return any(word and not any(map(str.isascii, word)) for word in words)
+
+
+def _stems(text: str) -> set[str]:
+    return {word[:STEM_CHARS] for word in _STEMS.findall(_unmasked(text))}
+
+
+def _long_numbers(text: str) -> set[str]:
+    """The numbers of four or more digits in `text` that don't read as a year."""
+    return {number for number in _NUMBERS.findall(_unmasked(text)) if not _YEAR.fullmatch(number)}
+
+
+def related_lines(private: str, text: str, last: str = "") -> list[str]:
+    """The lines of `private` (from `private_note_lines`) that the outgoing `text` could be about, whole and in order.
+    `last` is the newest message from someone else, matched too when `text` is short, so that agreeing with their guess
+    is found. A line is related when it shares two rare words with what is matched, or a number (`_long_numbers`).
+    Where words can't be matched across scripts nothing is ruled out: every line for something said in another script,
+    and always a line written in one. A rewording that shares no rare word with its line is missed."""
+    lines = private.splitlines()
+    said = [text, last] if len(text.split()) <= SHORT_REPLY_WORDS else [text]
+    if any(map(_other_script, said)):
+        return lines
+    matched = " ".join(said)
+    words, numbers = _stems(matched), _long_numbers(matched)
+    stems = [_stems(line) for line in lines]
+    seen = Counter(word for each in stems for word in each)
+    limit = max(RARE_LINES, len(lines) // 100)
+    rare = {word for word in words if seen[word] <= limit}
+    return [
+        line for line, each in zip(lines, stems)
+        if _other_script(line) or len(rare & each) >= 2 or not numbers.isdisjoint(_long_numbers(line))
+    ]
+
+
 UNREADABLE = "the private notes couldn't all be read or checked, so it couldn't be checked"
 
 
@@ -385,11 +432,16 @@ _LOOKALIKES = str.maketrans({
 _INNER_MARKS = re.compile(r"(?<=[^\W_])[*_~`]+(?=[^\W_])")  # markdown emphasis or code marks inside a word: "sp**are**"
 
 
-def _unmasked(text: str) -> str:
-    """`text` with what could disguise a copy undone: compatibility forms (NFKC: full-width, styled letters), invisible
-    format characters (zero-width spaces and joiners), accents, and lookalike letters; case-folded."""
+def _bare(text: str) -> str:
+    """`text` without compatibility forms (NFKC: full-width, styled letters), invisible format characters (zero-width
+    spaces and joiners) and accents."""
     bare = "".join(c for c in unicodedata.normalize("NFKD", text) if unicodedata.category(c) not in ("Cf", "Mn"))
-    return unicodedata.normalize("NFKC", bare).casefold().translate(_LOOKALIKES)
+    return unicodedata.normalize("NFKC", bare)
+
+
+def _unmasked(text: str) -> str:
+    """`text` with what could disguise a copy undone: `_bare`, and lookalike letters; case-folded."""
+    return _bare(text).casefold().translate(_LOOKALIKES)
 
 
 def _runs(words: list[str], size: int = BACKUP_RUN) -> set[tuple[str, ...]]:
