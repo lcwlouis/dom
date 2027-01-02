@@ -588,7 +588,7 @@ class FollowUps:
             return f"the owner's rule #{rule['id']}"
         if target != chat_id and not await store.may_pass_on(chat_id):
             return "the group's switch: nothing said there is passed on"
-        if target != chat_id and (await discretion.for_chat(store, chat_id, self.now())).leaks(item["gist"]):
+        if target != chat_id and await discretion.kept_back(store, (message_chat(item), chat_id), self.now(), item["gist"]):
             return discretion.KEPT_BACK  # asked to be kept back since it was noted
         return None
 

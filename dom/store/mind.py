@@ -58,17 +58,26 @@ class MindMixin:
         )
 
     async def said_recently(
-        self, chat_id: int, since: datetime, limit: int = 60, *, until: datetime | None = None,
+        self, chat_id: int, since: datetime, limit: int = 60, *, until: datetime | None = None, alone: bool = False,
     ) -> list[dict[str, Any]]:
         """The chat's newest messages from people and Dom since `since` (and up to `until`), oldest first, for what was
-        asked to be kept back (dom.discretion)."""
-        return await self._run(lambda: [dict(row) for row in reversed(self._conn.execute(
-            "SELECT id, role, is_bot, sender_user_id, sender_name, text, media_json, forwarded, created_at "
-            "FROM messages WHERE chat_id = ? AND role IN ('user', 'assistant') AND is_deleted = 0 AND is_command = 0 "
-            "AND julianday(created_at) >= julianday(?) AND (? IS NULL OR julianday(created_at) <= julianday(?)) "
-            "ORDER BY id DESC LIMIT ?",
-            (str(chat_id), _iso(since), until and _iso(until), until and _iso(until), limit),
-        ).fetchall())])
+        asked to be kept back (dom.discretion). A group and the supergroup it became are one conversation under two ids,
+        so both are read from either, unless `alone`. `limit` is for each: a busy supergroup never hides what was asked before."""
+        def select() -> list[dict[str, Any]]:
+            chats = [str(chat_id)] + ([] if alone else [row[0] for row in self._conn.execute(
+                "SELECT old_chat_id FROM chat_migrations WHERE new_chat_id = ?1 "
+                "UNION SELECT new_chat_id FROM chat_migrations WHERE old_chat_id = ?1", (str(chat_id),),
+            )])
+            rows = [dict(row) for chat in chats for row in self._conn.execute(  # each on its own, so it stops at its newest
+                "SELECT id, role, is_bot, sender_user_id, sender_name, text, media_json, forwarded, created_at "
+                "FROM messages WHERE chat_id = ? AND role IN ('user', 'assistant') AND is_deleted = 0 AND is_command = 0 "
+                "AND julianday(created_at) >= julianday(?) AND (? IS NULL OR julianday(created_at) <= julianday(?)) "
+                "ORDER BY id DESC LIMIT ?",
+                (chat, _iso(since), until and _iso(until), until and _iso(until), limit),
+            )]
+            return sorted(rows, key=lambda row: row["id"])
+
+        return await self._run(select)
 
     async def owner_heard_from(self, chat_id: int, since: datetime) -> tuple[bool, bool]:
         """Whether a ping or note about this chat since `since` reached the owner, and whether one is at least queued."""

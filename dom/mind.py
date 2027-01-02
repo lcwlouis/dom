@@ -237,9 +237,10 @@ class Mind:
         if item["kind"] == "happening":
             if item["source_scope"] == "friend_dm" and await self.store.question_pending(item["source_chat_id"], now):
                 return None
-            return item if await discretion.screened(self.store, item["source_chat_id"], item["gist"], now) else None
+            kept = await discretion.screened(self.store, message_chat(item), item["gist"], now)
+            return item if kept and not await discretion.since_upgrade(self.store, (message_chat(item), item["source_chat_id"]), now) else None
         if item["kind"] == "ask" and item["gist"] != CODE_ASK:
-            if (await discretion.for_chat(self.store, item["source_chat_id"], now)).leaks(item["gist"]):
+            if await discretion.kept_back(self.store, (message_chat(item), item["source_chat_id"]), now, item["gist"]):
                 return {**item, "gist": CODE_ASK}
         return item
 

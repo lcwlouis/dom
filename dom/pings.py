@@ -87,7 +87,7 @@ async def compose(dispatch: Dispatcher, rows: list[dict]) -> str | None:
         item = await app.store.mind_item(row["mind_id"]) if row.get("mind_id") is not None else None
         if item is None or item["source_msg_id"] is None:
             return None
-        if (await discretion.for_chat(app.store, message_chat(item), dispatch.now())).any:
+        if await discretion.kept_back(app.store, (message_chat(item), item["source_chat_id"]), dispatch.now()):
             return None  # something there is held back: the fixed line names who and where, never what
         labels = await app.store.person_labels(item["said_by"]) if item["said_by"] is not None else []
         where = "a DM with you" if item["source_scope"] == "friend_dm" else f'the group "{item["source_title"]}"'
