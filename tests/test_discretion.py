@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from time import thread_time
 
 import httpx
 import pytest
@@ -20,6 +21,7 @@ from dom.memory_checkup import MEMORY_CHECKUP_TOOL
 from dom.memory import service as memory_service
 from dom.memory_pass import MemoryPass
 from dom.models import StoredMessage
+from dom.notes import topic_words
 from dom.tools import TurnCtx, enabled_tools
 from dom.turn_ledger import TurnLedger, verify
 from test_cross_chat import approve_chat, call_tool
@@ -732,3 +734,38 @@ async def test_someone_elses_release_lets_nothing_go(make_app, flags):
 
     assert "interview" not in " ".join(await read_as_leaving(app))
     assert (await discretion.for_chat(app.store, FRIEND, app.dispatch.now())).leaks("a museum interview")
+
+
+# ---- how long a message takes to read ------------------------------------------------------------------------------
+
+# What one message may be full of. Read on the event loop, so nobody's message may hold everyone else up.
+RUNS = (
+    "a", "ab ", " ", "\t", "\n", " \n", ",", ", ", "',", ": ", ".", ". ", "- ", " \u2014 ", "'", "\u2019", "1", "1,000 ", "9k ", "_", "@a", "[", "é",
+    "日", "ok, ", "please ", "can you please ", "you can tell ", "fine to say ", "keep ", "keep it ", "don't ", "don't tell him, ",
+    "\u2014 i ", "between ", "forget ", "forget that ", "want a ", "about the ", "until a ", "what i ", "hide a ", "stay a ", "not ", "s", "sh", "take it ",
+    "can't ", "delete a ", "delete a list ", "delete the ", "in the group ",
+)
+
+
+def slow_run(read) -> str | None:
+    """The first run of which four times as much takes `read` far more than four times as long. Compared with itself and
+    never with a clock, so a slow machine changes nothing: 4 is in step with the length, 16 goes with its square."""
+    def took(run: str, size: int) -> float:
+        text = (run * size)[:size]
+        start = thread_time()
+        read(text)
+        return thread_time() - start
+
+    def grows(run: str) -> bool:
+        if took(run, 2400) < 0.001:
+            return False  # too quick to compare, and too quick to matter
+        return min(took(run, 2400) for _ in range(3)) > 9 * min(took(run, 600) for _ in range(3))
+
+    return next((run for run in RUNS if grows(run) and grows(run)), None)
+
+
+@pytest.mark.parametrize("read", [
+    discretion.clauses, discretion.holds, discretion._not_theirs, topic_words, lambda text: discretion.read([(FRIEND, "Kit", text)]),
+], ids=["clauses", "holds", "not theirs", "topic words", "read"])
+def test_a_long_message_takes_time_in_step_with_its_length(read):
+    assert slow_run(read) is None
