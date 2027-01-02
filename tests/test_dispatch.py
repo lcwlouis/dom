@@ -20,7 +20,7 @@ from dom.presence import Presence, parse_habits, read_habits
 from dom.telegram.handlers import handle_message, to_incoming
 from dom.usage import ModelCallSkipped
 from test_agent import call as tool_call, said
-from tghelpers import FRIEND, GROUP, NOW, OWNER, Clock, FixedRandom, drain_dispatch, go_offline, no_sleep, tg, turn_requests
+from tghelpers import FRIEND, GROUP, NOW, OWNER, Clock, FixedRandom, drain_dispatch, go_offline, no_sleep, reaches, tg, turn_requests
 
 
 class FakeJev:
@@ -877,6 +877,8 @@ async def test_incoming_during_typing_pause_replaces_unsent_reply(setup_dispatch
     await dispatch.presence.go_online(OWNER, parse_habits(""))
     app.script.contents[:] = ['{"bubbles":[{"text":"obsolete"}]}', '{"bubbles":[{"text":"updated"}]}']
     typing, stopped = asyncio.Event(), asyncio.Event()
+    # The pause is what the reply's own time leaves of the typing: with real time, a slow machine leaves none.
+    monkeypatch.setattr("dom.dispatch.monotonic", lambda: 0.0)
 
     async def sleep(_):
         if not typing.is_set():
@@ -888,9 +890,9 @@ async def test_incoming_during_typing_pause_replaces_unsent_reply(setup_dispatch
 
     monkeypatch.setattr(app, "sleep", sleep)
     await handle_message(app, tg(chat_id=OWNER, sender=OWNER))
-    await asyncio.wait_for(typing.wait(), timeout=2)
+    await reaches(typing, dispatch)
     await handle_message(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2))
-    await asyncio.wait_for(drain_dispatch(dispatch), timeout=2)
+    await drain_dispatch(dispatch)
 
     assert stopped.is_set()
     assert [c[2] for c in app.bot.of("send", OWNER)] == ["updated"]
@@ -2230,15 +2232,24 @@ async def test_13_intent_timeout_cancels_jev_and_logs_regex_source(setup_dispatc
                     raise
             return await super().decide(state, questions)
 
-    app, _, _ = await online_with(
+    app, dispatch, _ = await online_with(
         setup_dispatch, said("noted"), said("Today or tomorrow?"), chat_id=OWNER, jev=HangingIntentJev(),
     )
-    complete = app.client.complete
+    complete, turn_intent, asking = app.client.complete, dispatch._turn_intent, []
+
+    def starts_asking(*args, **kwargs):
+        pending = turn_intent(*args, **kwargs)
+        asking.extend([pending._task] if pending._task is not None else [])
+        return pending
 
     async def answers_once_jev_is_asked(*args, **kwargs):  # the wait runs from the turn's start, so it could end first
-        await asked.wait()
+        was_asked = asyncio.ensure_future(asked.wait())
+        if asking:  # an intent check that ends without asking Jev lets the reply go on, so the test fails below
+            await asyncio.wait({was_asked, *asking}, return_when=asyncio.FIRST_COMPLETED)
+        was_asked.cancel()
         return await complete(*args, **kwargs)
 
+    monkeypatch.setattr(dispatch, "_turn_intent", starts_asking)
     monkeypatch.setattr(app.client, "complete", answers_once_jev_is_asked)
     await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
 

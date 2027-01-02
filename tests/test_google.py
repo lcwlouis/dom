@@ -30,7 +30,7 @@ from dom.telegram.handlers import handle_callback
 from dom.tools import TurnCtx, enabled_tools
 from dom.web.app import create_app
 from dom.web.auth import Auth
-from tghelpers import FRIEND, GROUP, OWNER, tg
+from tghelpers import FRIEND, GROUP, OWNER, tg, timing_out
 
 CLIENT_ID, CLIENT_SECRET = "client-id-123.apps.example", "GOCSPX-clientsecretcanary"
 ACCESS1, ACCESS2, REFRESH = "ya29.accesscanary1", "ya29.accesscanary2", "1//refreshcanary"
@@ -1521,26 +1521,23 @@ async def test_r4_an_invalid_callback_changes_nothing(setup):
 
 async def test_r5_a_refresh_in_flight_counts_against_the_foreground_deadline_once(setup):
     app, fake, client = await ready(setup, "calendar_read")
-    gate = asyncio.Event()
+    refreshing, gate = [], asyncio.Event()
 
     async def slow_refresh(request):
         if str(request.url) == TOKEN_URL and "grant_type=refresh_token" in request.content.decode():
+            refreshing.append(request)
             await gate.wait()
         return fake(request)
 
     app.google._client = httpx.AsyncClient(transport=httpx.MockTransport(slow_refresh))
     now = app.google.wall()
     app.google.wall = lambda: now + 7200
-    loop = asyncio.get_running_loop()
-    before = loop.time()
-    with app.google.budget(0.05):
+    with app.google.budget(600):  # it runs out once the refresh is under way, however late a slow machine gets there
         with pytest.raises(GoogleSlow):
-            await app.google.call("GET", f"{CALENDAR_API}/calendars/primary/events")
-    assert loop.time() - before < 0.15  # not the 0.2 s or more it took when the refresh was waited for unbounded
+            await timing_out(app.google.call("GET", f"{CALENDAR_API}/calendars/primary/events"), lambda: refreshing)
     gate.set()  # the refresh went on in the background and its result is kept
-    async with asyncio.timeout(2):
-        while (await app.secrets.get("google", "oauth"))["access_token"] != ACCESS2:
-            await asyncio.sleep(0.01)
+    await asyncio.gather(*app.google._refreshing.values())
+    assert len(refreshing) == 1 and (await app.secrets.get("google", "oauth"))["access_token"] == ACCESS2
 
 
 # ---- v0.8.6 W1: Dom's own calendars ---------------------------------------------------------------------------------

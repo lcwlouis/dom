@@ -55,15 +55,18 @@ def ears(make_app, monkeypatch):
     return setup
 
 
-async def settle(app, ears=None):
-    """Every task but those waiting for words."""
-    for _ in range(400):
-        await asyncio.sleep(0.002)
-        if not (app.dispatch._active or app.dispatch._debounce_pending(OWNER) or app.locks[OWNER].locked()):
-            waiting = len(ears.waiting) if ears else 0
-            if len([task for task in app.dispatch._tasks if not task.done()]) <= 2 * waiting:
-                return
-    raise AssertionError("still busy")
+async def settle(app, ears=None, chat=OWNER):
+    """Every task but those waiting for words, however slow the machine. The minute is there only to name a hang."""
+    try:
+        async with asyncio.timeout(60):
+            while True:
+                await asyncio.sleep(0.002)
+                if not (app.dispatch._active or app.dispatch._debounce_pending(chat) or app.locks[chat].locked()):
+                    waiting = len(ears.waiting) if ears else 0
+                    if len([task for task in app.dispatch._tasks if not task.done()]) <= 2 * waiting:
+                        return
+    except TimeoutError:
+        raise AssertionError("still busy") from None
 
 
 async def speaks(app, msg_id=1, chat=OWNER):
@@ -244,7 +247,7 @@ async def test_only_the_owners_dm_keeps_a_ledger(ears):
     await app.store.set_chat_auth_status(FRIEND, "approved")
     await online(app, FRIEND)
     await speaks(app, chat=FRIEND)
-    await asyncio.sleep(0.2)
+    await settle(app, heard, FRIEND)
     heard.hear()
     await drain_dispatch(app.dispatch)
     assert await ledger(app) == {} and "voice note in message" not in json.dumps(app.script.requests)

@@ -195,6 +195,16 @@ async def drain_dispatch(dispatch):
             await asyncio.sleep(0)
 
 
+async def reaches(event, dispatch):
+    """Wait, however long a slow machine takes, until the dispatcher's own work sets `event`. Fails at once when that work
+    ends without setting it."""
+    reached = asyncio.ensure_future(event.wait())
+    while not event.is_set() and (working := [task for task in dispatch._tasks if not task.done()]):
+        await asyncio.wait({reached, *working}, return_when=asyncio.FIRST_COMPLETED)
+    reached.cancel()
+    assert event.is_set(), "the dispatcher finished without getting there"
+
+
 def ref(app, kind: str, key: int) -> str:
     """The public id of a row (kind: p proposals, d desktop tasks, s self tasks, r reminders, g goals, n noticings, k
     secret requests): what a button, a link or an API answer names it by."""

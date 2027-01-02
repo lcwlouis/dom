@@ -133,10 +133,12 @@ async def cards(app):
 
 
 async def settled(app, chat=GROUP, count=1):
+    """The chat has been told, and the guest desktop is free again: its job outlasts both the row's status and the message."""
     async with asyncio.timeout(2):
         while len(app.bot.of("send", chat)) < count:
             await asyncio.sleep(0.001)
-    await asyncio.sleep(0.01)
+    if (lane := app.desktop_worker.lanes.get(GUEST)) is not None and lane.worker._job is not None:
+        await asyncio.wait({lane.worker._job})
     return [call[2] for call in app.bot.of("send", chat)]
 
 
