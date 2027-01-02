@@ -14,6 +14,7 @@ from dom.active_context import control
 from dom.memory import engine
 from dom.models import StoredMessage
 from dom.plugins import uploads
+from dom.store.started import QUIET_KEY
 from dom.store.store import (
     _CHAT_AUTH_COLUMNS,
     _CHAT_AUTH_STATUSES,
@@ -132,6 +133,7 @@ CHAT_KEYS_ELSEWHERE: dict[str, str] = {
     "kv pending_era:<chat>": _HISTORY + ": it sets aside that chat's own old-bot rows",
     "kv era_suspect:<chat>": _HISTORY + ": it judges that chat's own message numbers",
     f"kv {UPGRADE_LEFT}<chat>": "read and cleared by _migrate_chat",
+    f"kv {QUIET_KEY}<chat>": "moved by _move_chat_rows: a pause on openers holds for the group it became",
 }
 _LEFT_GRACE_SECONDS = 600  # a group marked left this recently, then upgraded, was only being upgraded
 
@@ -307,6 +309,7 @@ class ChatsMixin:
             "UPDATE memory_inbox SET payload_json = json_set(payload_json, '$.chat_id', ?) "
             "WHERE json_valid(payload_json) AND json_extract(payload_json, '$.chat_id') = ?", (new_id, old_id),
         )
+        conn.execute("UPDATE OR IGNORE kv SET key = ? WHERE key = ?", (QUIET_KEY + new_id, QUIET_KEY + old_id))
         ChatsMixin._move_group_page(conn, old_id, new_id)
 
     def _status_before_upgrade(self, conn: sqlite3.Connection, old_id: str, status: str, now: str) -> str:

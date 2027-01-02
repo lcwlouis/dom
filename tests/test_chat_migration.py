@@ -271,6 +271,7 @@ def test_chat_ids_inside_json_and_kv_keys_are_listed_by_hand():
         "kv pending_era:<chat>",
         "kv era_suspect:<chat>",
         f"kv {UPGRADE_LEFT}<chat>",
+        "kv opener:quiet:<chat>",
     }
 
 

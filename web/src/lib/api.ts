@@ -940,6 +940,8 @@ export type StartedMessage = {
   /** What someone in the chat wrote to make him drop it; empty when you pressed the button. */
   asked: string;
 };
+/** A chat that told Dom to be quiet: he starts no conversation there until `until`, unless you lift it. */
+export type OpenerPause = { chat_id: number; chat: string; until: string; asked: string };
 export type BetweenChatsData = BetweenPage & {
   pings: "off" | "shadow" | "on";
   follow_ups: ShadowMode;
@@ -948,6 +950,7 @@ export type BetweenChatsData = BetweenPage & {
   rules: BetweenRule[];
   chats: BetweenChat[];
   started: StartedMessage[];
+  quiet: OpenerPause[];
 };
 export type JobRunState =
   | "generating"

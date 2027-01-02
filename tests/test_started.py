@@ -5,6 +5,7 @@ import json
 from datetime import timedelta
 
 import pytest
+from aiogram.types import MessageOriginHiddenUser
 
 from dom.jev import JevUnavailable
 from dom.models import StoredMessage
@@ -13,10 +14,10 @@ from dom.store.store import forget_old_bot_cards
 from test_cross_chat_undo import tap
 from test_follow_ups import ASKED, Jev as FollowJev, _true, at, items, noted, say, setup, tick_at, use
 from test_goals import opener_record
-from test_openers import Jev, always_try, ready_chat, substance
+from test_openers import Jev, always_try, group_permissions, ready_chat, substance
 from test_web_auth import POST_HEADERS
-from dom.telegram import handlers
-from tghelpers import FINAL, FRIEND, GROUP, OWNER, drain_dispatch, tg, turn_requests
+from dom.telegram import handlers, owner
+from tghelpers import FINAL, FRIEND, GROUP, NOW, OWNER, drain_dispatch, tg, turn_requests
 
 FLAT = json.dumps({"bubbles": [{"text": "hey"}, {"text": "did the flat by the river call back?"}]})
 GIG = json.dumps({"bubbles": [{"text": "what time is the gig tonight?"}]})
@@ -590,11 +591,14 @@ async def test_what_a_photo_shows_is_a_topic_too(make_app, answer):
     async def allowed():
         return True
 
-    why = await app.dispatch.openers._not_worth_it(OWNER, [], photo, allowed, ["[photo] A rainy street"])
+    def judged(topics):
+        return app.dispatch.openers._not_worth_it(OWNER, "owner_dm", None, [], photo, allowed, topics, True)
+
+    why = await judged(["[photo] A rainy street"])
     assert (why is None) is (answer == "no")
     [(state, asked)] = jev.calls
     assert "<shows>A rainy street</shows>" in state and set(asked) == {"about"}
-    assert await app.dispatch.openers._not_worth_it(OWNER, [], photo, allowed, []) is None and len(jev.calls) == 1
+    assert await judged([]) is None and len(jev.calls) == 1
 
 
 async def test_a_tap_counts_though_telegram_never_takes_the_new_buttons(make_app, monkeypatch):
@@ -808,3 +812,210 @@ def test_one_topic_started_on_twice_still_counts_as_one_yes(chances, picked):
     best = max(chances, key=chances.get)
     answer = {"type": "choice", "choice": best, "confidence": chances[best] - 0.05, "probabilities": chances}
     assert which_asked_off(answer, 3) == picked
+
+
+# ---- told to be quiet, in words ----------------------------------------------------------------------------------
+
+
+def hush(confidence=0.9, choice="yes", **more):
+    return Jev(quiet={"type": "choice", "choice": choice, "confidence": confidence}, **more)
+
+
+def quiet_calls(jev):
+    return [state for state, questions in jev.calls if "quiet" in questions]
+
+
+def paused_key(chat):
+    return f"opener:quiet:{chat}"
+
+
+async def said(app, chat, msg_id, text, *, role="user", name="Robin", sender=FRIEND, minutes_ago=10, **more):
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(chat), msg_id=msg_id, role=role, is_bot=role == "assistant",
+        sender_user_id=None if role == "assistant" else sender, sender_name="" if role == "assistant" else name,
+        visibility_scope=app.store.visibility_for(chat), text=text,
+        created_at=(app.dispatch.now() - timedelta(minutes=minutes_ago)).isoformat(), **more,
+    ))
+
+
+async def hushable(make_app, monkeypatch, jev, *, contents=(FINAL,)):
+    app = make_app(contents=contents)
+    await ready_chat(app, GROUP)
+    app.dispatch.jev = jev
+    await turned_down(app, GROUP, RAIN, 101, verdict=None)
+    return app
+
+
+async def test_a_reply_to_someone_else_is_not_read_as_meant_for_dom(make_app, monkeypatch):
+    jev = hush()
+    app = await hushable(make_app, monkeypatch, jev)
+    await said(app, GROUP, 110, "i could talk about this all night", name="Sam", sender=FRIEND + 1)
+    await told(app, GROUP, FRIEND, "oh shut up", 111, reply_to=tg(GROUP, FRIEND, msg_id=110))
+    assert not quiet_calls(jev) and not asked_calls(jev)
+    assert await app.store.kv_get(paused_key(GROUP)) is None
+
+
+async def test_a_forwarded_message_neither_quiets_him_nor_drops_a_topic(make_app, monkeypatch):
+    jev = hush(asked_off={"type": "choice", "choice": "1", "confidence": 0.9})
+    app = await hushable(make_app, monkeypatch, jev)
+    origin = MessageOriginHiddenUser(date=NOW, sender_user_name="Someone Else")
+    await told(app, GROUP, FRIEND, "stop texting us already", 110, forward_origin=origin)
+    assert not quiet_calls(jev) and not asked_calls(jev)
+    assert await app.store.kv_get(paused_key(GROUP)) is None and rows(app)[0]["verdict"] is None
+
+
+@pytest.mark.parametrize("chat", [GROUP, OWNER], ids=["group", "dm"])
+async def test_a_reply_to_their_own_line_can_still_be_meant_for_him(make_app, monkeypatch, chat):
+    app = await hushable(make_app, monkeypatch, hush())
+    sender = FRIEND if chat == GROUP else OWNER
+    if chat == OWNER:
+        await ready_chat(app, OWNER)
+        await turned_down(app, OWNER, RAIN, 102, verdict=None)
+    await said(app, chat, 110, "another one of these", sender=sender)
+    await told(app, chat, sender, "dom stop texting me", 111, reply_to=tg(chat, sender, msg_id=110))
+    assert await app.store.kv_get(paused_key(chat))
+
+
+async def test_in_the_owners_dm_a_reply_is_meant_for_him_whoever_wrote_what_it_answers(make_app, monkeypatch):
+    app = make_app(contents=(FINAL,))
+    await ready_chat(app, OWNER)
+    app.dispatch.jev = hush()
+    await turned_down(app, OWNER, RAIN, 102, verdict=None)
+    await said(app, OWNER, 110, "a line kept under another name", name="Sam")
+    await told(app, OWNER, OWNER, "dom stop texting me", 111, reply_to=tg(OWNER, OWNER, msg_id=110))
+    assert await app.store.kv_get(paused_key(OWNER))
+
+
+async def test_a_group_reply_to_a_message_he_never_kept_cannot_quiet_him(make_app, monkeypatch):
+    jev = hush()
+    app = await hushable(make_app, monkeypatch, jev)
+    await told(app, GROUP, FRIEND, "shut up", 110, reply_to=tg(GROUP, FRIEND, msg_id=9999))
+    assert not quiet_calls(jev) and asked_calls(jev)  # a topic can still be dropped
+    assert await app.store.kv_get(paused_key(GROUP)) is None
+
+
+async def test_a_forum_topics_first_notice_is_not_a_reply(make_app, monkeypatch):
+    app = await hushable(make_app, monkeypatch, hush())
+    await said(app, GROUP, 50, "Weekend plans", name="Sam", sender=FRIEND + 1)  # the notice, kept under whoever opened the topic
+    await told(app, GROUP, FRIEND, "dom stop texting us", 110, reply_to=tg(GROUP, FRIEND, msg_id=50),
+               message_thread_id=50, is_topic_message=True)
+    assert await app.store.kv_get(paused_key(GROUP))
+
+
+async def test_a_private_row_is_not_sent_as_what_was_replied_to(make_app, monkeypatch):
+    jev = hush(choice="no")
+    app = await hushable(make_app, monkeypatch, jev)
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(GROUP), msg_id=110, role="user", sender_user_id=FRIEND, sender_name="Robin",
+        visibility_scope="owner_private", text="PRIVATEWORDS", created_at=app.dispatch.now().isoformat(),
+    ))
+    await told(app, GROUP, FRIEND, "shut up dom", 111, reply_to=tg(GROUP, FRIEND, msg_id=110))
+    [state] = quiet_calls(jev)
+    assert "PRIVATEWORDS" not in state
+
+
+async def test_nothing_from_before_a_fresh_start_is_read(make_app, monkeypatch):
+    jev = hush(choice="no")
+    app = await hushable(make_app, monkeypatch, jev)
+    await said(app, GROUP, 110, "OLDWORDS", name="Sam", minutes_ago=30)
+    await owner.fresh_start(app, GROUP, "The owner")
+    await said(app, GROUP, 112, "new words", name="Alex", minutes_ago=0)
+    await told(app, GROUP, FRIEND, "shut up dom", 113, reply_to=tg(GROUP, FRIEND, msg_id=110))
+    [state] = quiet_calls(jev)
+    assert "new words" in state and "OLDWORDS" not in state
+
+
+async def test_jev_reads_what_it_answers_and_the_lines_before(make_app, monkeypatch):
+    jev = hush(choice="no")
+    app = await hushable(make_app, monkeypatch, jev)
+    await said(app, GROUP, 110, "who has the tickets", name="Sam", minutes_ago=5)
+    await said(app, GROUP, 111, "not me", name="Alex", minutes_ago=4)
+    await told(app, GROUP, FRIEND, "shut up dom", 112, reply_to=tg(GROUP, FRIEND, msg_id=101))
+    [(state, questions)] = [call for call in jev.calls if "quiet" in call[1]]
+    assert set(questions) == {"asked_off", "quiet"}  # one call
+    assert f'<replying_to from="Dom">{RAIN}</replying_to>' in state
+    assert '<msg from="Sam">who has the tickets</msg>' in state and '<msg from="Alex">not me</msg>' in state
+    assert "shut up dom</newest>" in state
+
+
+async def test_told_to_be_quiet_he_starts_nothing_there_for_three_days(make_app, monkeypatch):
+    app = await hushable(make_app, monkeypatch, hush(substance={"type": "choice", "choice": "new", "confidence": 0.9}))
+    group_permissions(app, monkeypatch)
+    openers, now = always_try(app, groups=True)
+    await told(app, GROUP, FRIEND, "dom stop texting us", 110)
+    until = await app.store.kv_get(paused_key(GROUP))
+    assert until.split()[0] == (now() + timedelta(days=3)).isoformat()
+    requests = len(app.script.requests)
+
+    now.advance(days=2, hours=23)
+    await ready_chat(app, GROUP, msg_id=7000)
+    await openers.maybe(now())
+    assert len(app.script.requests) == requests  # nothing composed
+
+    await told(app, GROUP, FRIEND, "seriously, quiet", 7001)  # said again: three days from now, not six
+    assert (await app.store.kv_get(paused_key(GROUP))).split()[0] == (now() + timedelta(days=3)).isoformat()
+    now.advance(days=3, minutes=1)
+    app.bot._next_id = 9000
+    await ready_chat(app, GROUP, msg_id=8000)
+    app.script.requests.clear()
+    await openers.maybe(now())
+    assert len(turn_requests(app)) == 1
+
+
+@pytest.mark.parametrize("jev", [hush(0.79), hush(choice="no"), Jev()], ids=["unsure", "no", "no answer"])
+async def test_only_a_sure_yes_makes_him_quiet(make_app, monkeypatch, jev):
+    app = await hushable(make_app, monkeypatch, jev)
+    await told(app, GROUP, FRIEND, "haha shut up you", 110)
+    assert await app.store.kv_get(paused_key(GROUP)) is None
+
+
+async def test_he_can_be_told_to_be_quiet_after_every_topic_was_turned_down(make_app, monkeypatch):
+    app = make_app(contents=(FINAL,))
+    await ready_chat(app, GROUP)
+    app.dispatch.jev = jev = hush()
+    await turned_down(app, GROUP, RAIN, 101)
+    await told(app, GROUP, FRIEND, "just stop texting us", 110)
+    assert not asked_calls(jev) and await app.store.kv_get(paused_key(GROUP))
+
+
+async def test_quiet_does_not_stop_a_goal_check_in(make_app):
+    app = make_app(contents=(FLAT,))
+    goal = await app.goals.create("Learn pottery", category="interests", check_in_rhythm="daily")
+    now = app.dispatch.now
+    now.advance(days=2)
+    await app.started.pause(OWNER, 5)
+    openers, now = always_try(app)
+    await openers.maybe(now())
+    assert (await app.goals.get(goal["id"]))["last_checkin_at"] is not None
+
+
+async def test_told_while_he_writes_the_opener_is_dropped(make_app, monkeypatch):
+    app = make_app(contents=(FLAT,))
+    openers, now = always_try(app)
+    while_writing(app, monkeypatch, lambda: app.started.pause(OWNER, 5))
+    await openers.maybe(now())
+    assert app.bot.of("send", OWNER) == []
+    assert "Opener dropped: asked to be quiet" in (await opener_steps_of(app))[0]
+
+
+async def test_the_dashboard_shows_the_pause_and_lifts_it(make_app, monkeypatch, browser):
+    app = await hushable(make_app, monkeypatch, hush())
+    await told(app, GROUP, FRIEND, "dom stop texting us", 110)
+    async with browser(app) as web:
+        [pause] = (await web.get("/api/between-chats")).json()["quiet"]
+        assert pause["chat_id"] == GROUP and pause["asked"] == "dom stop texting us" and pause["until"]
+        lifted = await web.post("/api/between-chats/quiet/lift", json={"chat_id": GROUP}, headers=POST_HEADERS)
+        assert lifted.json()["ok"] and lifted.json()["quiet"] == []
+    assert await app.store.kv_get(paused_key(GROUP)) is None
+
+
+async def test_a_pause_follows_its_group_and_goes_with_a_forgotten_chat(make_app):
+    app = make_app()
+    await ready_chat(app, GROUP)
+    await app.started.pause(GROUP, 100)
+    supergroup = GROUP - 5
+    await app.store.migrate_chat(GROUP, supergroup)
+    assert await app.started.paused(supergroup)
+    await app.store.set_chat_auth_status(supergroup, "left")
+    assert await app.store.forget_chat(supergroup)
+    assert await app.store.kv_get(paused_key(supergroup)) is None

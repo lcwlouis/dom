@@ -800,6 +800,12 @@ beyond the models listed above.
   until a run passes again, nothing is offered or sent, what was waiting is
   settled as not sent (as it is when you switch follow-ups back to shadow or
   off), and what he notices meanwhile is logged as in shadow.
+- **Openers.** Before a message Dom starts by himself goes, Jev reads it with
+  the last 20 messages of that same chat (the ones its prompt holds, and in a
+  group Dom's own older ones the prompt leaves out), whether Dom or someone
+  else wrote each and how long ago, the time, and how long the chat has been
+  quiet. To tell whether a group usually talks at this hour, code
+  counts its messages from people; nothing is sent anywhere for that.
 - **Good and Not this.** For each message Dom starts on his own, `state.db`
   (table `started_messages`) keeps the chat, the time and your rating, and
   points at the message; its words are not copied, so deleting, unsending or
@@ -812,9 +818,15 @@ beyond the models listed above.
   When a friend has Dom forget what it rested on, the rating and its words go.
   For a week after Dom starts something in a chat, each new message a person
   writes there goes to Jev with up to four of those openings, to tell whether
-  he is asked to drop one. If so, `state.db` notes which message asked, and
-  you see its words beside the rating until that message is deleted. They go
-  to the chat model and to Jev with the topic, as above.
+  he is asked to drop one, or to be quiet altogether. With it go the sender's
+  name, the message it replies to and the two before it, with who wrote them,
+  leaving out the words of anything private to you elsewhere or from before a
+  fresh start. A forwarded message is not sent, nor in a group is a reply to
+  another person. If he is asked to drop a topic,
+  `state.db` notes which message asked, and you see its words beside the rating
+  until that message is deleted. They go to the chat model and to Jev with the
+  topic, as above. If he is told to be quiet, `state.db` notes until when
+  openers pause there and which message said so, shown to you the same way.
 - **Passing news on.** With `[between_chats] pass_on` in shadow (the default),
   the memory pass that already reads a group may name at most two things said
   there that someone in another approved chat would want to hear, each with
