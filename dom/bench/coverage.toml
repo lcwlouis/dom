@@ -256,6 +256,10 @@ reason = "soul chat's follow-up after an edit that cannot be filed; the same cal
 ids = ["prompt:dom/web/shared.py::soul_chat#2"]
 
 [[exempt]]
+reason = "only in the DM of a friend the owner has asked a question with answer buttons; no bench world has one waiting, and what goes back is decided in code (tests/test_withheld.py)"
+ids = ["prompt:dom/questions.py::WAITING_NOTE"]
+
+[[exempt]]
 reason = "side threads: only in a Telegram topic of a chat; the bench cast has no topics"
 ids = [
   "prompt:dom/side_threads.py::SUMMARY_INSTRUCTION",

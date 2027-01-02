@@ -943,9 +943,9 @@ _OVERRIDES = {"wake": "/wake", "sleep": "/sleep"}
 TOAST_MAX_WAIT = 3.0  # a callback query answer is worthless once Telegram has made the tap time out
 
 
-async def _toast(app: App, query: CallbackQuery, text: str | None = None) -> None:
+async def _toast(app: App, query: CallbackQuery, text: str | None = None, *, quiet: bool = False) -> None:
     """Best-effort: the state change and the button edit that follow matter more than the acknowledgement, so no
-    failure here (expired callback, flood wait, network) is allowed to abort the handler."""
+    failure here (expired callback, flood wait, network) is allowed to abort the handler. `quiet`: nor logged."""
     try:
         try:
             await app.bot.answer_callback_query(query.id, text=text)
@@ -955,7 +955,8 @@ async def _toast(app: App, query: CallbackQuery, text: str | None = None) -> Non
             await app.sleep(exc.retry_after)
             await app.bot.answer_callback_query(query.id, text=text)
     except Exception as error:  # a turn can outlast the callback's validity
-        log.warning("could not answer callback %s (%s)", query.id, type(error).__name__)
+        if not quiet:
+            log.warning("could not answer callback %s (%s)", query.id, type(error).__name__)
 
 
 SETTLED = {"Expired": "Expired", "Approved": "✅ Approved", "Rejected": "❌ Rejected", "Cancelled": "Cancelled", "already handled": "Already handled"}
@@ -1485,8 +1486,8 @@ def _owner_dm_tap(query: CallbackQuery, owner_id: int) -> bool:
 
 async def handle_callback(app: App, query: CallbackQuery) -> None:
     action, _, raw_chat_id = (query.data or "").partition(":")
-    if action == "noop":  # a button that only shows how something was settled
-        await _toast(app, query)
+    if action == "noop":  # a button that only shows how something was settled; a friend has one under a question too
+        await _toast(app, query, quiet=True)
         return
     if action == "card" and raw_chat_id == "close":
         if app.owner_id is None or query.from_user.is_bot or query.from_user.id != app.owner_id:
@@ -1505,7 +1506,8 @@ async def handle_callback(app: App, query: CallbackQuery) -> None:
         await _handle_leave(app, query, action, raw_chat_id)
         return
     if action == questions.CALLBACK:  # the one button a friend may press: the store checks it is their question
-        await _toast(app, query, await app.dispatch.cross_chat.questions.tap(query, raw_chat_id))
+        toast = await app.dispatch.cross_chat.questions.tap(query, raw_chat_id)
+        await _toast(app, query, toast, quiet=True)  # a line would show the owner that they tapped
         return
     owner_id = app.owner_id
     if owner_id is None or query.from_user.id != owner_id:

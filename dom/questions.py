@@ -9,7 +9,7 @@ No model call reads or writes an answer."""
 
 from __future__ import annotations
 
-import logging
+import contextlib
 import re
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
@@ -21,8 +21,6 @@ if TYPE_CHECKING:
 
     from dom.cross_chat import CrossChat
     from dom.models import IncomingMessage, StoredMessage
-
-log = logging.getLogger(__name__)
 
 CALLBACK = "q"  # callback data: q:<question id>:<choice index, or PRIVATE>
 PRIVATE = "x"
@@ -39,6 +37,15 @@ _STOP = re.compile(
 )
 # What may follow the answer a longer reply opens with: punctuation, or a turn of the sentence.
 _THEN = re.compile(r"(?:\s*[,.;:!\u2013\u2014]|\s+-\s|\s+(?:but|and|though|although)\b)")
+# The friend's turn's note until the deadline. The owner can read it in a trace, so it is one text whether they have
+# chosen "Don't pass anything on" or done nothing, and names no button that only one of the two would have.
+WAITING_NOTE = (
+    "<waiting_question>\nA question from your owner with answer buttons was sent here. Only a button tap, or their reply "
+    "to it with exactly one of its answers, goes back, and code handles that. Don't ask it again or claim it was "
+    "delivered. Nothing else they say goes to the owner: don't tell him anything, and don't promise to. If they seem to "
+    "be answering in their own words, say once that only the buttons send anything. If they say wait, or not to share, "
+    "just say okay.\n</waiting_question>"
+)
 
 
 def spec(reply_by: object, times: object, tz: tzinfo, now: datetime) -> tuple[datetime, list[str]]:
@@ -260,12 +267,12 @@ class Questions:
     async def redraw(self) -> None:
         """Bring the buttons on sent questions up to what each has become."""
         for question in await self.store.stale_question_buttons():
-            try:
+            # A tap on a button left behind is refused anyway, and the worker must go on. Nothing is logged: a
+            # line here could show the owner that the friend had tapped.
+            with contextlib.suppress(Exception):
                 await self.app.bot.edit_message_reply_markup(
                     chat_id=question["chat_id"], message_id=question["message_id"], reply_markup=_buttons(question),
                 )
-            except Exception:  # a tap on a button left behind is refused anyway, and the worker must go on
-                log.info("could not redraw the buttons of question %s", question["id"])
             await self.store.question_buttons_drawn(question["id"], question["buttons_due"])
 
     async def expire(self) -> bool:
@@ -326,23 +333,10 @@ class Questions:
         now = self.cross_chat.now()
         if not await self.store.question_pending(chat_id, now):
             return ""
-        active = [q for q in await self.store.live_questions(chat_id)
-                  if q["state"] == "open" and datetime.fromisoformat(q["closes_at"]) > now]
-        if not active:
-            return (
-                "<waiting_question>\nTreat earlier questions as closed. Don't ask again, suggest a tap, or infer "
-                "an answer. Keep what they write here private. Don't tell the owner or promise to.\n</waiting_question>"
-            )
-        offered = [q["choices"][q["offered"]] for q in active if q["offered"] is not None]
-        button = (
-            f"A button to send only “{offered[0]}” is now under the question. If that is what they mean, say once that "
-            "tapping it sends just that and nothing else they wrote.\n"
-        ) if offered else ""
+        if any(q["state"] in ("open", "withheld") and datetime.fromisoformat(q["closes_at"]) > now
+               for q in await self.store.live_questions(chat_id)):
+            return WAITING_NOTE
         return (
-            "<waiting_question>\nThe message here with answer buttons is a question from your owner to them. "
-            "Only a button tap, or their reply to that message with exactly one of its answers, goes back, and code "
-            "handles that. Don't ask again or claim it was delivered. Nothing else they say goes to the owner: "
-            "don't tell him anything, and don't promise to. If "
-            "they seem to be answering in their own words, say once that the buttons send it. If they say wait, or not "
-            "to share, just say okay.\n" + button + "</waiting_question>"
+            "<waiting_question>\nTreat earlier questions as closed. Don't ask again, suggest a tap, or infer "
+            "an answer. Keep what they write here private. Don't tell the owner or promise to.\n</waiting_question>"
         )

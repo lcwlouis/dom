@@ -787,8 +787,9 @@ beyond the models listed above.
   message, its answer labels, the deadline, the ID of the sent message and the label they tapped are kept in
   `state.db` (table `questions`), and removed with their chat or with old between-chats history. With them go your
   Telegram ID and a fingerprint of the DM message you asked in, not its words. Only a turn answering your own DM
-  message can start a question, and only you get the report. If you edit or remove that message, the question stops
-  and Dom says so. If the friend blocks the bot or you withdraw their approval, even briefly, nothing from that
+  message can start a question, and only you get the report. If you edit that message, the question stops: no
+  answer comes back, and Dom says so once, when they tap an answer or at the deadline. Deleting it does not stop the
+  question, because Telegram doesn't tell Dom about it; tell him to stop waiting instead. If the friend blocks the bot or you withdraw their approval, even briefly, nothing from that
   question is sent, answered or reported afterwards.
 
   The answer that comes back is the label and your own question. Code brings it back: a tap by that person on that
@@ -800,6 +801,12 @@ beyond the models listed above.
   urgent ask still sends the fixed line, which quotes nothing). This limits what Dom brings to you by himself. It does
   not hide the chat from you: as the person who runs Dom you can still read it on the dashboard, and Dom's usual memory
   notes from that chat still apply.
+
+  **Don't pass anything on** looks the same to you as no answer: the same note at the deadline, and no sign of the tap
+  in your chat, Dom's tools, the dashboard, debug traces, logs or exports. Two things can still give it away. What they
+  type stays in their DM, where you can read it: "don't tell Sam", or a "Yes" typed after that tap, which Dom doesn't
+  pass on. And until the question closes, `state.db` itself, or a `dom backup` made then, marks it as kept private,
+  so that its buttons stay closed.
 - **Your rules.** What you tell Dom about pings and passing things on ("stop
   pinging me from the book club") is kept in `state.db` (table `mind_rules`):
   the chat or person (Telegram IDs), never / ask me first / fine, and, when you

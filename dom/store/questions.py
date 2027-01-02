@@ -149,12 +149,13 @@ class QuestionsMixin:
                 choices = json.loads(row["choices"])
                 if choice is not None and not 0 <= choice < len(choices):
                     return "unknown", None
+                if choice is None:  # nothing goes now: at the deadline he reads what he would with no reply at all,
+                    # also when the question no longer stands, so that report doesn't come early
+                    self._set_question(conn, row["id"], "withheld", _iso(at))
+                    return "withheld", _question(row)
                 if not self._question_stands(conn, row):
                     self._drop_question(conn, row, _iso(at))
                     return "closed", _question(row)
-                if choice is None:  # nothing goes now: at the deadline he reads what he would with no reply at all
-                    self._set_question(conn, row["id"], "withheld", _iso(at))
-                    return "withheld", _question(row)
                 label = choices[choice]
                 self._set_question(conn, row["id"], "answered", _iso(at), answer=label)
                 self._queue_report(conn, row, questions.answer_report(row["friend"], row["question"], label), _iso(at))
