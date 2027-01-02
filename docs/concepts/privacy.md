@@ -805,8 +805,8 @@ beyond the models listed above.
   **Don't pass anything on** looks the same to you as no answer: the same note at the deadline, and no sign of the tap
   in your chat, Dom's tools, the dashboard, debug traces, logs or exports. Two things can still give it away. What they
   type stays in their DM, where you can read it: "don't tell Sam", or a "Yes" typed after that tap, which Dom doesn't
-  pass on. And until the question closes, `state.db` itself, or a `dom backup` made then, marks it as kept private,
-  so that its buttons stay closed.
+  pass on. And until the question closes, `state.db` itself marks it as kept private, so that its buttons stay closed.
+  A backup made in that time, by you or by Dom before an update, keeps that mark for as long as you keep the backup.
 - **Your rules.** What you tell Dom about pings and passing things on ("stop
   pinging me from the book club") is kept in `state.db` (table `mind_rules`):
   the chat or person (Telegram IDs), never / ask me first / fine, and, when you

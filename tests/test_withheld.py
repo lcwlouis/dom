@@ -93,6 +93,7 @@ async def told(make_app, home, browser, caplog, monkeypatch, *, withhold, end, b
             monkeypatch.setattr(app.bot, "answer_callback_query", refused)
         if end == "edited":
             await source_change(app, "edited")
+        app.dispatch.now.advance(minutes=7)  # so that the time of the tap is its own
         caplog.clear()
         if withhold:
             await press(app, question, "x")
@@ -110,6 +111,9 @@ async def told(make_app, home, browser, caplog, monkeypatch, *, withhold, end, b
 
         if end == "cancel":
             assert "Stopped waiting" in await app.dispatch.cross_chat.questions.cancel("Sora")
+        elif end == "blocked":
+            await app.store.set_chat_reachable(FRIEND, False, "blocked")
+            await app.store.set_chat_reachable(FRIEND, True)
         else:
             app.dispatch.now.advance(hours=3, minutes=1)
         looks.append(await look(app, writer, browser, caplog, settled=True))
@@ -124,6 +128,7 @@ async def told(make_app, home, browser, caplog, monkeypatch, *, withhold, end, b
 
 @pytest.mark.parametrize("end,broken", [
     ("deadline", False), ("deadline", True), ("cancel", False), ("edited", False), ("restart", False),
+    ("blocked", False),
 ])
 async def test_withheld_looks_like_silence_everywhere_the_owner_can_look(
     make_app, browser, caplog, monkeypatch, tmp_path, end, broken,
@@ -136,7 +141,7 @@ async def test_withheld_looks_like_silence_everywhere_the_owner_can_look(
     for step, (one, other) in enumerate(zip(silent, withheld, strict=True)):
         for name in one:
             assert one[name] == other[name], f"{name} differs at step {step}"
-    assert silent_reports == withheld_reports and len(silent_reports) == (end != "cancel")
+    assert silent_reports == withheld_reports and len(silent_reports) == (end not in ("cancel", "blocked"))
 
 
 async def test_a_question_stays_active_in_the_friends_turn_after_they_keep_it_private(make_app):
@@ -145,6 +150,7 @@ async def test_a_question_stays_active_in_the_friends_turn_after_they_keep_it_pr
     waiting = await app.dispatch.cross_chat.questions.note(FRIEND)
     await press(app, question, "x")
     assert await app.dispatch.cross_chat.questions.note(FRIEND) == waiting
+    assert "once those are closed nothing more goes back" in waiting  # true of both: theirs have just closed
     assert "Don't ask it again" in waiting and "Nothing else they say goes to the owner" in waiting
     app.dispatch.now.advance(hours=3, minutes=1)
     assert "closed" in await app.dispatch.cross_chat.questions.note(FRIEND)

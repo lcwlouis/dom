@@ -43,8 +43,8 @@ WAITING_NOTE = (
     "<waiting_question>\nA question from your owner with answer buttons was sent here. Only a button tap, or their reply "
     "to it with exactly one of its answers, goes back, and code handles that. Don't ask it again or claim it was "
     "delivered. Nothing else they say goes to the owner: don't tell him anything, and don't promise to. If they seem to "
-    "be answering in their own words, say once that only the buttons send anything. If they say wait, or not to share, "
-    "just say okay.\n</waiting_question>"
+    "be answering in their own words, say once that only the buttons under that message send anything, and once those "
+    "are closed nothing more goes back. If they say wait, or not to share, just say okay.\n</waiting_question>"
 )
 
 
