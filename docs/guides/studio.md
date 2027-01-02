@@ -111,7 +111,9 @@ Each nudge is rate-limited on its own from `NUDGE_PACE` in `dom/studio/policy.py
 50% in a DM; 10% / 15% / 25% in a group). A turn that wins the draw claims the chat's spacing in the store before its
 note carries the nudge, whatever Dom then sends (or doesn't), so an opener and a reply at the same time, or a reply
 composed again after a newer message, never both hear one. When a nudged answer carries no voice note, photo or video
-note (a sticker isn't one), it is put back once using the turn's shared single put-back. Everything else stays as
+note (a sticker isn't one), it is put back once using the turn's shared single put-back. That second pass can only add
+the media: the words Dom wrote first go out unchanged. A voice note or video note that only says the text again, or
+that repeats the request's own words, is left out, and the text goes alone. Everything else stays as
 it is: the per-chat and daily limits, the gaps, the spend caps, `local_exempt_from_budget`, the privacy screen, and the
 style gates (a voice note is spoken, so its text never counts as a long reply). `dom eval tone` prints studio media per
 day, split asked for and unprompted, with the nudges given, so the change can be read after a few days. The split is a
@@ -164,6 +166,10 @@ So with no per-kind gaps nothing changes, and with `voice_gap_minutes = 0` and
 30 minutes apart, and a voice note never holds back a photo. Settings → What Dom
 may do → Media limits edits all of them (the per-kind gaps sit under "Gaps for
 one kind"; empty uses the general gap).
+
+When this chat's own gap or limit holds a kind back, Dom is told which and, for a gap, roughly when it ends, so asked for
+a round video he can say he just sent one. The global daily total, an away studio and a private reply are never given as
+the reason.
 
 ## Event days
 

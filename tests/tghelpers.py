@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import httpx
 from aiogram.types import Chat, Message, User
 
+from dom.presence import parse_habits
+
 OWNER, FRIEND, GROUP = 111, 222, -1009
 BOT_USER = User(id=999, is_bot=True, first_name="Dom", username="dombot")
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
@@ -224,3 +226,9 @@ def update_happened(app) -> None:
     for table in public_id.KINDS.values():
         app.store._conn.execute(
             "UPDATE id_cutover SET max_id = (SELECT COALESCE(MAX(id), 0) FROM " + table + ") WHERE tbl = ?", (table,))
+
+
+async def away(app, chat_id=GROUP):
+    """Dom is offline in `chat_id` with a window still running (10 hours), so a message there waits instead of being
+    answered at once. With no window stored, a group is answered straight away."""
+    await app.dispatch.presence.go_offline(chat_id, parse_habits("offline_minutes: 600-600"))

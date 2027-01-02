@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from math import floor
+from math import ceil, floor
 from typing import TYPE_CHECKING, Literal
 
 from dom.config import StudioConfig, StudioFallback, StudioLimits, StudioTier
@@ -59,6 +59,12 @@ UNAVAILABLE_NOTE = (
     "You can't send voice notes, video notes or photos right now. Never write one out as text or promise one; "
     "if asked, say not right now, in your own words."
 )
+# Why a kind is held back, when that is this chat's own doing, so Dom never explains it by saying he only does text.
+HELD_BACK = (
+    "Not right now, and why: {why}. If asked for one, give that reason in your own words; never say you can't make them "
+    "or only do text."
+)
+HELD_NAMES: dict[Kind, str] = {"voice": "voice notes", "video_note": "round videos", "photo": "photos"}
 ACTION_NOTES = {
     "voice": '"voice": spoken text (up to 600 characters)',
     "video_note": '"video_note": {"text": spoken text up to 200 characters, "scene": where you are and what is around you, '
@@ -163,7 +169,8 @@ def nudge_line(moment: str, offered: Iterable[str]) -> str:
     what = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
     return (
         f"This is a good moment for {what}: {NUDGE_WHY[moment]}. Send one with this message unless it would feel off. "
-        "A voice note is spoken, so it doesn't count as a long text: any bubbles with it can stay short, or be left out."
+        "A voice note is spoken, so it doesn't count as a long text: any bubbles with it can stay short, or be left out. "
+        "Don't say in it what your bubbles already say."
     )
 
 
@@ -249,6 +256,40 @@ def gap_ends(
         if last is not None and (end := last + timedelta(minutes=gap_minutes(tier, kind, scale))) > now:
             ends[kind] = end
     return ends
+
+
+def _about(wait: timedelta) -> str:
+    """A wait in plain words, rounded up, so Dom never names a moment that is still too early."""
+    minutes = ceil(wait.total_seconds() / 60)
+    if minutes <= 90:
+        return f"{max(5, ceil(minutes / 5) * 5)} minutes"
+    hours = ceil(minutes / 60)
+    return f"{hours} hours" if hours < 48 else f"{ceil(hours / 24)} days"
+
+
+def held_back(where: Standing, kinds: Collection[Kind], now: datetime, *, sending: bool = False) -> str:
+    """Why each of `kinds`, which could be made but isn't on offer, is held back, or "". Only this chat's own sends count:
+    one on its way, the gap since the last one, or its own limit. The global daily total is other chats' doing and an
+    event day's spent extras are the owner's budget, so neither is given, nor is a wait that would end on one of them."""
+    if sending:
+        return HELD_BACK.format(why="one is already on its way here")
+    if where.daily_left <= 0:
+        return ""
+    reasons: dict[str, list[str]] = {}
+    for kind, name in HELD_NAMES.items():
+        if kind not in kinds:
+            continue
+        if kind == "video_note" and where.left[kind] <= 0 and "special" in kinds and where.left["special"] > 0:
+            kind = "special"  # asked for a round video, he can still send a special one once its gap ends
+        if where.left[kind] <= 0:
+            if where.used.get(kind):
+                reasons.setdefault("you have sent as many here as you can for now", []).append(name)
+        elif kind in where.gaps and where.normal[kind] > 0:
+            wait = _about(where.gaps[kind] - now)
+            reasons.setdefault(f"you sent something here already, free again in about {wait}", []).append(name)
+    if not reasons:
+        return ""
+    return HELD_BACK.format(why="; ".join(f"{', '.join(names)}: {why}" for why, names in reasons.items()))
 
 
 def boosted(limit: int, boost: float) -> int:

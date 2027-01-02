@@ -20,7 +20,7 @@ from dom.review import SERVER
 from test_cross_chat import approve_chat, call_tool, process_ready
 from test_cross_chat_undo import DELAY, previews, tap
 from test_owner_controls import buttons
-from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
+from tghelpers import away, FRIEND, GROUP, OWNER, drain_dispatch, tg
 
 TRIP = "the tryouts on Saturday"
 
@@ -68,6 +68,7 @@ async def setup(app, jev=None, mode="shadow"):
     use(app, jev, mode)
     await approve_chat(app, GROUP, "The Group")
     await approve_chat(app, FRIEND)
+    await away(app)
 
 
 def candidate(msg, gist="ask how the tryouts went", due="2026-01-03T18:00"):
@@ -511,6 +512,7 @@ async def test_a_follow_up_waits_while_the_chat_is_busy(make_app):
     await setup(app, Jev())
     await noted(app)
     app.dispatch.now.advance(seconds=(at("2026-01-03T17:00") - app.dispatch.now()).total_seconds())
+    await away(app)  # he is still offline there, so the message waits unread
     await say(app, "anyone up for dinner", msg_id=6, sender=FRIEND + 1)
     await tick_at(app, at("2026-01-03T18:00"))
     assert items(app)[0]["state"] == "acting"
@@ -956,6 +958,7 @@ async def test_in_a_group_the_line_names_the_person_and_only_their_message_is_of
     monkeypatch.setattr(type(app.dispatch.openers), "_group_can_send", lambda self, chat: _true())
     await app.store.resolve_person(FRIEND, "@fran", "Fran")
     await acting_in(app, chat=GROUP, scope="group")
+    await away(app)
     await say(app, "anyone up?", msg_id=6, chat=GROUP, sender=OTHER)
     assert await offered(app, GROUP, "group", OTHER) == []  # replying to someone else
     await say(app, "can't sleep either", msg_id=7, chat=GROUP)
@@ -1302,6 +1305,7 @@ async def test_in_a_group_the_name_is_the_one_the_group_sees(make_app, monkeypat
     await app.store.resolve_person(FRIEND, "@fran", "Fran")
     await app.store.set_preferred_name(FRIEND, "Frannie")
     await acting_in(app, chat=GROUP, scope="group")
+    await away(app)
     await say(app, "can't sleep either", msg_id=7, chat=GROUP)
     [item] = await offered(app, GROUP, "group")
     block = await app.dispatch.mind.block_for(GROUP, "group", app.dispatch.now(), follow_ups=[item])

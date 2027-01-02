@@ -1,7 +1,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from datetime import timedelta
+from datetime import datetime, time, timedelta, timezone
 
 import httpx
 import pytest
@@ -25,8 +25,8 @@ from tghelpers import FRIEND, GROUP, NOW, OWNER, Clock, FixedRandom, drain_dispa
 
 class FakeJev:
     def __init__(self, action="reply", confidence=1, kapoh=0, failure=None, urgency=None, done=None, long=False, intent=None,
-                 probabilities=None):
-        self.action, self.confidence, self.kapoh = action, confidence, kapoh
+                 probabilities=None, effort=None):
+        self.action, self.confidence, self.kapoh, self.effort = action, confidence, kapoh, effort
         self.probabilities = probabilities
         self.failure, self.urgency = failure, urgency
         self.done, self.long, self.intent = done, long, intent
@@ -50,6 +50,7 @@ class FakeJev:
             "emoji": {"type": "choice", "choice": "👍"},
             "done": {"type": "choice", "choice": "yes", "confidence": self.done} if self.done is not None else None,
             "long": {"type": "choice", "choice": "yes", "confidence": 1} if self.long else None,
+            **({"effort": {"type": "choice", "choice": self.effort, "confidence": 1}} if self.effort else {}),
         }
 
 
@@ -276,6 +277,7 @@ async def test_the_owner_dm_wakes_an_offline_dom_after_the_debounce_whatever_the
 async def test_a_groups_offline_wait_is_not_capped(setup_dispatch):
     jev = FakeJev(kapoh=0)
     app, dispatch, _ = await setup_dispatch(jev)
+    await dispatch.presence.go_offline(GROUP, parse_habits(""))
     await deliver(app)
     assert turn_requests(app) == [] and (await dispatch.presence.state(GROUP, parse_habits("")))[0] == "offline"
 
@@ -292,6 +294,7 @@ async def test_friend_dm_never_runs_urgency_triage(setup_dispatch, hour):
 async def test_offline_kapoh_wakes_group(setup_dispatch):
     jev = FakeJev(kapoh=2.0)
     app, dispatch, _ = await setup_dispatch(jev)
+    await dispatch.presence.go_offline(GROUP, parse_habits(""))
     await deliver(app)
     assert list(jev.calls[0][1]) == ["kapoh", "for_owner"]  # pings start in shadow: the same call asks it
     assert len(app.script.requests) == 1
@@ -360,6 +363,7 @@ async def test_a_weak_ignore_of_the_owner_in_his_dm_still_gets_a_reply(setup_dis
 async def test_jev_unavailable_falls_back(setup_dispatch, unavailable):
     jev = FakeJev(action=None) if unavailable == "refusal" else FakeJev(failure=unavailable)
     app, dispatch, _ = await setup_dispatch(jev)
+    await dispatch.presence.go_offline(GROUP, parse_habits(""))
     await deliver(app)
     assert not app.script.requests
     await dispatch.presence.go_online(GROUP, parse_habits(""))
@@ -1709,6 +1713,46 @@ async def test_a_reply_turn_carries_the_room_line_and_is_held_to_the_rooms_lengt
     assert [c[2] for c in app.bot.of("send", FRIEND)] == ["all good"]
 
 
+LONG_ANSWER = json.dumps({"bubbles": [{"text": "so the thing about that is a very long story about the market " * 3}]})
+
+
+def length_put_backs(app):
+    return [r for r in app.script.requests if "yours is" in r["messages"][-1]["content"]]
+
+
+@pytest.mark.parametrize("chat_id", [FRIEND, GROUP])  # a group's deep turn is capped at light, and is still deep
+async def test_a_turn_jev_marked_deep_is_never_length_put_back(setup_dispatch, chat_id):
+    app, _, _ = await online_with(setup_dispatch, LONG_ANSWER, LONG_ANSWER, chat_id=chat_id, jev=FakeJev(effort="deep"))
+    await deliver(app, 42, chat_id=chat_id, sender=FRIEND, text="hm, thoughts")
+    assert not length_put_backs(app)
+    assert app.bot.of("send", chat_id)[0][2].startswith("so the thing")
+
+
+async def test_a_light_turn_is_still_length_put_back_with_jev_on(setup_dispatch):
+    app, _, _ = await online_with(
+        setup_dispatch, LONG_ANSWER, json.dumps({"bubbles": ["all good"]}), chat_id=FRIEND, jev=FakeJev(effort="light"),
+    )
+    await deliver(app, 42, chat_id=FRIEND, sender=FRIEND, text="hm, thoughts")
+    assert len(length_put_backs(app)) == 1
+
+
+@pytest.mark.parametrize("asked", ["caption", "after", "reply"])
+async def test_an_answer_about_a_photo_is_never_length_put_back(setup_dispatch, asked):
+    app, _, _ = await online_with(setup_dispatch, LONG_ANSWER, LONG_ANSWER, chat_id=FRIEND)
+    picture = [PhotoSize(file_id="f", file_unique_id="u", width=1, height=1)]
+    if asked == "caption":
+        await deliver(app, 41, chat_id=FRIEND, sender=FRIEND, text=None, photo=picture, caption="what bird is this")
+    else:
+        photo = tg(msg_id=40, chat_id=FRIEND, sender=FRIEND, text=None, photo=picture)
+        await handle_message(app, photo)
+        await handle_message(app, tg(
+            msg_id=41, chat_id=FRIEND, sender=FRIEND, text="what bird is this?",
+            reply_to=photo if asked == "reply" else None,
+        ))
+        await drain_dispatch(app.dispatch)
+    assert app.bot.of("send", FRIEND) and not length_put_backs(app)
+
+
 async def test_a_burst_is_answered_as_one_for_the_style_gates(setup_dispatch):
     """S2: the length and bubble checks read every unread message the turn answers, not only the newest."""
     reply = json.dumps({"bubbles": [{"text": "trip was great, " * 3}, {"text": "food: amazing"}, {"text": "hotel: fine"}]})
@@ -2453,3 +2497,64 @@ async def test_a_reply_recorded_before_a_crash_is_not_sent_again_after_restart(s
     assert (await app.store.get_unread(GROUP))[0] == 0
     assert len(app.bot.of("send", GROUP)) == 1
     await restarted.close()
+
+
+# --- an offline window that has already ended wakes at once -------------------------------------------------------
+
+async def offline_group(setup_dispatch, jev, *, later_minutes=0, habits="", at=None):
+    """A group Dom went offline in `later_minutes` ago (the window drawn is 52 minutes)."""
+    app, dispatch, clock = await setup_dispatch(jev)
+    if habits:
+        (app.home.root / "memory").mkdir(exist_ok=True)
+        (app.home.root / "memory" / "HABITS.md").write_text(habits)
+    if at is not None:
+        clock.at = at
+    await dispatch.presence.go_offline(GROUP, parse_habits(habits))
+    clock.advance(minutes=later_minutes)
+    return app, dispatch
+
+
+@pytest.mark.parametrize("jev", [FakeJev(kapoh=0), None])
+async def test_a_group_message_after_the_offline_window_ended_is_answered_at_once(setup_dispatch, jev):
+    app, dispatch = await offline_group(setup_dispatch, jev, later_minutes=60)
+    await deliver(app)
+    assert len(turn_requests(app)) == 1
+    assert (await dispatch.presence.state(GROUP, parse_habits("")))[0] == "online"
+
+
+async def test_a_group_message_with_no_offline_window_stored_is_answered_at_once(setup_dispatch):
+    app, dispatch, _ = await setup_dispatch(FakeJev(kapoh=0))
+    assert (await app.store.get_presence(GROUP))["offline_until"] is None
+    await deliver(app)
+    assert len(turn_requests(app)) == 1
+
+
+@pytest.mark.parametrize(("score", "wakes"), [(0, False), (2.0, True)])
+async def test_a_running_offline_window_keeps_the_kapoh_rule(setup_dispatch, score, wakes):
+    app, dispatch = await offline_group(setup_dispatch, FakeJev(kapoh=score), later_minutes=10)
+    await deliver(app)
+    assert len(turn_requests(app)) == int(wakes)
+
+
+async def test_an_ended_offline_window_never_cuts_sleep_short(setup_dispatch):
+    night = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+    app, dispatch = await offline_group(setup_dispatch, FakeJev(kapoh=3), at=night)
+    habits = parse_habits("")
+    asleep_at = datetime.combine(night.date(), habits.sleep_start, dispatch.presence.tz) + timedelta(hours=2)
+    dispatch.presence.now.at = asleep_at.astimezone(timezone.utc)
+    await deliver(app)
+    assert turn_requests(app) == [] and (await dispatch.presence.state(GROUP, habits))[0] == "asleep"
+
+
+@pytest.mark.parametrize(("later", "wakes"), [(30, False), (70, True)])  # 00:20 and 01:00; the window ends at 00:42
+async def test_an_offline_window_over_midnight(setup_dispatch, later, wakes):
+    habits = "sleep: 03:00-09:00"
+    app, dispatch, clock = await setup_dispatch(FakeJev(kapoh=0))
+    clock.at = datetime.combine(clock.at.date(), time(23, 50), dispatch.presence.tz).astimezone(timezone.utc)
+    (app.home.root / "memory").mkdir(exist_ok=True)
+    (app.home.root / "memory" / "HABITS.md").write_text(habits)
+    until = await dispatch.presence.go_offline(GROUP, parse_habits(habits))
+    assert until.astimezone(dispatch.presence.tz).date() > clock.at.astimezone(dispatch.presence.tz).date()
+    clock.advance(minutes=later)
+    await deliver(app)
+    assert len(turn_requests(app)) == int(wakes)

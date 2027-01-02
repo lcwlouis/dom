@@ -275,10 +275,12 @@ def render() -> str:
         "the model once when it runs over twice the longer of the room's median message and what it answers, with "
         "the measured sizes (\"what you're answering is about 6 words; yours is 40\"), or when it reuses a 3- to "
         "5-word phrase with at least two words that aren't common ones, which two or more of Dom's last 100 "
-        "bubbles already use and the messages answered don't, without naming the phrase. A turn that called a "
-        "tool, a question of 40 characters or more, a request for detail (\"tell me everything\", \"walk me "
-        "through it\"), the owner's questions when the prompt carries the owner's reminders, goals or agenda, and "
-        "the owner's DM in task mode are exempt from the length check. An answer that came from a fallback after "
+        "bubbles already use and the messages answered don't, without naming the phrase. A reply under 80 characters, "
+        "a turn that called a tool or that Jev marked deep, a question about a photo, a question of 40 characters "
+        "or more, a request for detail (\"tell me everything\", \"walk me through it\", \"gimme a plan\", "
+        "\"list the options\"), the owner's questions when the prompt carries the owner's reminders, goals or "
+        "agenda, and the owner's DM in task mode are exempt from the length check. A shortened reply is asked to "
+        "keep its \"maybe\" or \"looks like\" and its closing question. An answer that came from a fallback after "
         "the primary failed gets no style put-back. A second answer's bubbles are sent as they stand, with "
         "everything else (private, voice, a sticker, the "
         "reaction) kept from the first answer. The Turn log shows `Style put back`.",
@@ -312,7 +314,8 @@ def render() -> str:
         "offer, to call the tool or reword. The Turn log shows `Action promise put "
         "back`. An offer that waits for you (\"say the word and i'll add it\") or for something else to finish (\"the moment "
         "it's done, i'll add it\") is not a promise to act now and is not put back. Openers, tool-free turns and "
-        "the bot exit are not checked.",
+        "the bot exit are not checked. A promise that still stands is cut, but a command or instruction in the same "
+        "sentence stays.",
         "## Presence",
         "Awake is per chat. Each chat has its own state (online, offline or asleep) and its own session: Dom woken in a "
         "group by a mention, by the owner's `/wake <chat>` or by the Wake button is awake in that group and nowhere else, "

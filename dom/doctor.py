@@ -27,7 +27,7 @@ from pydantic import BaseModel
 
 from dom.backup import ARCHIVE_NAME
 from dom.config import Config, DesktopConfig, ProviderEndpoint, WebConfig, validate_config
-from dom import box, notes, previews, service, video_links, workspace
+from dom import box, guard, notes, previews, service, video_links, workspace
 from dom.previews import image as page_image
 from dom.desktop.sandbox import desktop_profile_path, valid_remote_url
 from dom.embedding import EmbeddingProvider
@@ -35,6 +35,7 @@ from dom.home import LIMITS, MAX_SOUL, ROOM_GROWTH, Home, has_room
 from dom.jev import JevClient, JevUnavailable
 from dom.adapters import adapter_for
 from dom.llm import MissingProviderKey
+from dom.memory import known, migrate
 from dom.plugins.container_runner import ContainerRunner, choose as choose_runner
 from dom.plugins.runner import NO_PLUGIN_NETWORK, PluginRunner
 from dom.search import PROVIDER_INFO, SearchClient, search_provider_available, search_provider_kind
@@ -126,6 +127,50 @@ def _memory(home: Home) -> Check:
             "some notes may need editing to fit their limits.",
         )
     return Check("ok", "memory", "memory", "home", "Notes are within their character limits.")
+
+
+def _private_texts(config: Config, home: Path) -> list[str]:
+    """What the leak check would ask about: with layered memory, for each approved chat but the owner's, with nobody in
+    its window (the most it can be); else the private notes."""
+    path = home / "state.db"
+    if config.memory.layered and config.owner_id is not None and path.is_file():
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2)) as db:
+            db.row_factory = sqlite3.Row
+            if migrate.migrated(db):
+                chats = [row["chat_id"] for row in db.execute(
+                    "SELECT chat_id FROM chats WHERE authorization_status = 'approved' AND chat_id != ?",
+                    (str(config.owner_id),),
+                )]
+                return ["\n".join(" ".join(fact.split()) for fact in known.private(db, config.owner_id, chat))
+                        for chat in chats or [None]]
+    files, complete = guard._read_private(Home(home, allow_private=True))
+    if not complete:
+        raise guard.PrivateUnreadable("the private notes couldn't all be read")
+    return ["\n".join(text for _, text in files)]
+
+
+def _leak_check(config: Config, home: Path) -> Check | None:
+    """How near what is private is to what one leak check can ask about (guard.MAX_PRIVATE_PARTS), past which every
+    checked reply is held, as it is when some of it can't be read or a line is too long to ask about. A percentage only,
+    never what is private. Nothing to say when the check is off, nothing is private, or the database can't be read (its
+    own check says that)."""
+    if not config.leak_check:
+        return None
+    try:
+        parts = max(len(guard.private_parts(text)) for text in _private_texts(config, home))
+    except guard.PrivateUnreadable:
+        return Check("warn", "leak check", "leak-check", "home",
+                     "The leak check can't read all that is private, so every checked reply is held. Look for a private "
+                     f"note that can't be read, or a line over {guard.MAX_PRIVATE_PART_CHARS} characters.")
+    except (OSError, sqlite3.Error):
+        return None
+    if not parts:
+        return None
+    full = f"What is private from one chat is at {parts * 100 // guard.MAX_PRIVATE_PARTS}% of what the leak check can read."
+    if parts < guard.MAX_PRIVATE_PARTS * guard.WARN_SHARE:
+        return Check("ok", "leak check", "leak-check", "home", full)
+    return Check("warn", "leak check", "leak-check", "home",
+                 f"{full} Past 100% every checked reply is held: forget or tidy private facts.")
 
 
 def _database(home: Path) -> Check:
@@ -809,6 +854,8 @@ def collect(home: Path, *, online: bool = False, modules: Collection[str] | None
         if config is not None:
             checks.append(_video_links(config))
             checks.append(_page_previews(config, home))
+            if (leak := _leak_check(config, home)) is not None:
+                checks.append(leak)
         if (oom_policy := _oom_policy()) is not None:
             checks.append(oom_policy)
     if wanted("selftest") and config is not None and (found := _selftest(home, config)) is not None:
@@ -842,7 +889,7 @@ TROUBLESHOOTING = "docs/guides/troubleshooting.md"
 # one section covers `openrouter.spend.<variable>` and every `models.<role>` without a section of its own.
 DOCUMENTED_IDS = frozenset({
     "backups", "bwrap", "config", "config.unknown", "dashboard", "database", "desktop", "disk", "files.box", "gifs", "google.client",
-    "google.connected", "home", "jobs.budget", "jobs.paused", "jobs.prereq", "jobs.runs", "jobs.search", "memory", "models",
+    "google.connected", "home", "jobs.budget", "jobs.paused", "jobs.prereq", "jobs.runs", "jobs.search", "leak-check", "memory", "models",
     "models.chat", "models.search", "models.triage", "online", "openrouter.spend", "owner", "page-previews", "plugin.sandbox",
     "search.news", "secrets", "selftest", "self-work", "service.oom-policy", "soul", "studio", "stt", "t3", "telegram.bot-change",
     "telegram.menu", "telegram.privacy", "telegram.token", "timezone", "video-links", "web", "workspace",

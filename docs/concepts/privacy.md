@@ -600,7 +600,8 @@ field is marked as data, not instructions:
   score counts. When some parts are answered and others aren't, the check is treated like notes that can't be read,
   on every path, ordinary replies and plugin calls too: a partial check never passes. When no part is answered, it is
   the same as no answer to a one-part check (below). So is a single line over 6,000
-  characters, and over 12 parts (about 600 facts), which is more than one check asks about. When the private notes or facts can't all be read, nothing is sent to Jev:
+  characters, and over 20 parts (about 1,000 facts), which is more than one check asks about. From 80% of that, `dom
+  doctor`, the nightly self-test and the log warn, with a percentage only. When the private notes or facts can't all be read, nothing is sent to Jev:
   the message, plugin call or own-work topic is held rather than checked against part of them, and the owner's notice
   says the private notes couldn't all be read;
 - who is in the chat: its title (up to 128 characters) and the names and handles its people have written under, and

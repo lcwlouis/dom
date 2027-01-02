@@ -15,7 +15,9 @@ from dom import turn_log
 from dom.models import Scope, StoredMessage
 from dom.studio.cloud import keyed_kinds
 from dom.studio.moments import NudgeGate, good_moment
-from dom.studio.policy import NUDGE_NAMES, UNAVAILABLE_NOTE, Kind, enabled, nudge_line, outfits, turn_note
+from dom.studio.policy import (
+    HELD_NAMES, NUDGE_NAMES, UNAVAILABLE_NOTE, Kind, enabled, held_back, nudge_line, outfits, turn_note,
+)
 from dom.traits import Preset
 
 if TYPE_CHECKING:
@@ -91,4 +93,11 @@ async def media_offer(
             turn_log.step("Media nudge")
             turn_log.event("media_nudge", moment=moment, kinds=sorted(nudgeable))
     said = turn_note(remaining, outfits(config.studio, preset), event_note, config.studio.spontaneity, nudge)
-    return MediaOffer(offered, f"{note}\n{said or UNAVAILABLE_NOTE}", nudge)
+    said = said or UNAVAILABLE_NOTE
+    same = {"video_note"} if "special" in offered else set()  # a special is a round video too, so they aren't held back
+    # Only kinds that could be made now: an away studio, an opener or a private reply is never explained.
+    if media_allowed and not opener and (held := (local_kinds | keyed) - offered - same) & HELD_NAMES.keys():
+        where = await app.studio_quota.standing(config.studio, scope, chat_id, now())
+        if why := held_back(where, held, now(), sending=app.studio_quota.sending(chat_id)):
+            said += f"\n{why}"
+    return MediaOffer(offered, f"{note}\n{said}", nudge)

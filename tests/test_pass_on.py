@@ -17,7 +17,7 @@ from dom.proposals import summary
 from dom.telegram.handlers import handle_message
 from dom.review import SERVER
 from test_cross_chat import approve_chat, process_ready
-from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
+from tghelpers import FRIEND, GROUP, OWNER, away, drain_dispatch, tg
 
 PAL = 333  # a second friend in the group, with a DM of their own
 OTHER = -1010  # another approved group
@@ -81,6 +81,8 @@ async def setup(app, jev=None, mode="shadow"):
     await approve_chat(app, OTHER, "Climbers")
     await approve_chat(app, FRIEND)
     await approve_chat(app, PAL)
+    await away(app)  # what is said in the groups here is only heard, never answered
+    await away(app, OTHER)
     Members(app)
 
 

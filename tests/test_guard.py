@@ -1,3 +1,4 @@
+import asyncio
 import json
 import runpy
 from pathlib import Path
@@ -63,6 +64,59 @@ def test_a_line_too_long_for_one_question_holds_rather_than_being_split(make_app
         private_note_lines(app.home)
     with pytest.raises(PrivateUnreadable):
         private_parts("- short\n" + "y" * (MAX_PRIVATE_PART_CHARS + 1))
+
+
+def fill(app, parts):
+    """Private notes of `parts` leak check parts: one line each, near the size of a whole part."""
+    from dom.guard import MAX_PRIVATE_PART_CHARS
+
+    body = "x" * (MAX_PRIVATE_PART_CHARS - 40)
+    put(app.home, "private/NOTES.md", "".join(f"- ferns {n} {body}\n" for n in range(parts)))
+
+
+def test_the_check_takes_twenty_parts_and_refuses_more(make_app):
+    from dom.guard import PrivateUnreadable, private_note_lines, private_parts
+
+    app = make_app()
+    fill(app, 20)
+    assert len(private_parts(private_note_lines(app.home))) == 20
+    fill(app, 21)
+    with pytest.raises(PrivateUnreadable):
+        private_note_lines(app.home)
+
+
+def test_a_nearly_full_check_is_said_once_as_a_percentage(make_app, monkeypatch, caplog):
+    from dom import guard
+
+    monkeypatch.setattr(guard, "_nearly_full_said", False)
+    app = make_app()
+    fill(app, 15)
+    guard.private_note_lines(app.home)
+    assert "%" not in caplog.text
+    fill(app, 16)
+    guard.private_note_lines(app.home)
+    guard.private_note_lines(app.home)
+    [said] = [record.getMessage() for record in caplog.records if "%" in record.getMessage()]
+    assert "80%" in said and "ferns" not in said and "xxx" not in said
+
+
+async def test_twenty_parts_are_all_asked_at_once(make_app):
+    """One after another, twenty parts would outlast the turn: each question has only its own time limit."""
+    from dom.guard import leak_score, private_note_lines
+
+    app = make_app()
+    fill(app, 20)
+    together = asyncio.Event()
+
+    class Judge(FakeJev):
+        async def decide(self, state, questions):
+            self.scored.append((state, questions))
+            if len(self.scored) == 20:
+                together.set()
+            await asyncio.wait_for(together.wait(), 5)
+            return {"leak": {"type": "score", "score": 0}}
+
+    assert await leak_score(Judge(0), private_note_lines(app.home), "hello") == 0
 
 
 async def test_long_private_facts_are_asked_about_in_parts_and_the_oldest_count(make_app):
@@ -258,19 +312,19 @@ def test_the_backup_check_holds_when_the_secrets_cannot_be_read(tmp_path):
 
 
 def test_the_backup_check_stays_fast_with_many_private_facts():
-    """Review of #395: about 600 facts (the most one check takes, MAX_PRIVATE_PARTS) against a long reply."""
+    """Review of #395: about 1,000 facts (near the most one check takes, MAX_PRIVATE_PARTS) against a long reply."""
     import time
 
     from dom.guard import backup_hold
 
     config = SimpleNamespace(home=Path("/nonexistent"), secret_names=lambda: [])
-    private = "\n".join(f"- private fact {n}: the {n}th neighbour waters the ferns every other tuesday" for n in range(600))
+    private = "\n".join(f"- private fact {n}: the {n}th neighbour waters the ferns every other tuesday" for n in range(1000))
     reply = " ".join(f"word{n}" for n in range(400))
     start = time.perf_counter()
     assert backup_hold(config, private, reply) is None
     elapsed = time.perf_counter() - start
     assert elapsed < 1.0
-    assert backup_hold(config, private, "so the 599th neighbour waters the ferns every other tuesday") is not None
+    assert backup_hold(config, private, "so the 999th neighbour waters the ferns every other tuesday") is not None
 
 
 @pytest.mark.parametrize(("reply", "held"), [

@@ -8,7 +8,7 @@ from dom import llm, turn_log
 
 from dom.actions import (
     REACTIONS, REQUESTED_ACTIONS, Actions, Bubble, asked_media, asks_for_media, promised_action, promised_media,
-    requested_actions,
+    requested_actions, without_promise,
 )
 from dom.agent import (
     NO_STICKER, NoFinalAnswer, TurnRepairState, malformed_shape, parse_actions, prompt_fingerprint, run_turn,
@@ -1439,16 +1439,17 @@ async def test_completion_put_back_shares_budget_with_other_put_backs(env):
     # Another put-back spent the budget first (media promise, media nudge, style, required tool): no second put-back,
     # and the false sentence is cut.
     done_reply = said("Done! Which day did you mean?")
-    for first, kwargs in (
-        (PROMISED, {"media_offered": frozenset({"image"})}),
-        (SHORT, {"media_offered": frozenset({"image"}), "media_nudge": True}),
+    for first, kwargs, kept in (
+        (PROMISED, {"media_offered": frozenset({"image"})}, "Which day did you mean?"),
+        # the media put-back only adds media: its words are ignored, and the first answer's stand
+        (SHORT, {"media_offered": frozenset({"image"}), "media_nudge": True}, "yeah all good"),
     ):
         script = Script(reply(first), reply(done_reply))
         actions = await run_turn(
             make_client(script), [{"role": "user", "content": owner}], remind, owner_ctx(env), **kwargs, **asked(owner),
         )
         assert len(script.requests) == 2
-        assert actions.bubbles[0].text == "Which day did you mean?"
+        assert actions.bubbles[0].text == kept
 
     script = Script(reply(LONG), reply(done_reply))
     actions = await run_turn(
@@ -1998,3 +1999,112 @@ def test_blank_private_bubble_keeps_the_whole_answer_private():
     assert parse_actions('{"bubbles":[{"text":" ","private":true},"hello"]}') == Actions(
         private=True, bubbles=[Bubble(text="hello")],
     )
+
+
+# --- a cut promise keeps the instruction beside it ---------------------------------------------------------------
+
+async def cut_promise(env, text, **kw):
+    """The answer after the promise is put back once and made again."""
+    script = Script(reply(said(text)), reply(said(text)))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [a_tool("search")], owner_ctx(env), keep_word=True, **kw,
+    )
+    assert len(script.requests) == 2
+    assert "Keep any instruction or command" in script.requests[1]["messages"][-1]["content"]
+    return [bubble.text for bubble in actions.bubbles]
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("run <command> there and send me the code and I'll run the link command.",
+     "run <command> there and send me the code."),
+    ("open the app, type /link and send me what it shows, then i'll run it", "open the app, type /link and send me what it shows"),
+    ("run `dom link` there and i'll run the link command", "run `dom link` there"),
+    ("i'll run the link command, just send me the code", "just send me the code"),
+    ("just run `dom pair` on that machine and i'll run the rest.", "just run `dom pair` on that machine."),
+    ("send me the code. i'll run the link command.", "send me the code."),
+])
+async def test_a_false_promise_is_taken_out_and_the_instruction_stays(env, text, kept):
+    assert await cut_promise(env, text) == [kept]
+
+
+@pytest.mark.parametrize("text", [
+    "sure, i'll run the link command for you",
+    "ok and i'll run the link command",
+    "i'll run it and send you the code",
+])
+async def test_a_promise_with_no_instruction_is_still_cut_whole(env, text):
+    [left] = await cut_promise(env, text)
+    assert "run" not in left
+
+
+# Review of the fix: nothing but what the reader is told to do (and a condition on it) may stand beside a cut promise.
+@pytest.mark.parametrize(("text", "kept"), [
+    ("adding it now, send me the code", "send me the code"),
+    ("on it, send me the link when you can", "send me the link when you can"),
+    ("booking it now, just send me the names", "just send me the names"),
+    ("on it, if it asks, just tap allow", "if it asks, just tap allow"),
+])
+async def test_only_the_instruction_stands_beside_a_cut_promise(env, text, kept):
+    assert await cut_promise(env, text) == [kept]
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("run `dom link` there, if it asks, tap allow, and i'll run the rest", "run `dom link` there, if it asks, tap allow"),
+    ("if it asks, tap allow, then i'll run it", "if it asks, tap allow"),
+    ("tap allow, if it asks", "tap allow, if it asks"),
+    ("once i'm done, tap allow", "tap allow"),
+])
+def test_a_condition_stays_with_its_instruction(text, kept):
+    assert without_promise(text) == kept
+
+
+@pytest.mark.parametrize("text", [
+    "reply sent to mia and i'll run the link command", "restart done, i'll ping you when she answers",
+    "copy is saved, i'll check the rest",
+])
+def test_something_reported_done_is_no_instruction(text):
+    assert without_promise(text) == ""
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("tap done and i'll check it", "tap done"), ("type done and i'll run it", "type done"),
+    ("share saved location and i'll look", "share saved location"),
+    ("open saved messages and send it there, i'll look", "open saved messages and send it there"),
+])
+def test_a_button_named_done_or_saved_is_still_an_instruction(text, kept):
+    assert without_promise(text) == kept
+
+
+@pytest.mark.parametrize(("text", "kept", "gone"), [
+    ("will let you know tomorrow, send me the code", "send me the code", "let you know"),
+    ("i'm keeping an eye on it, send me the code", "send me the code", "keeping an eye"),
+    ("i set the reminder and i'll ping you at 5, send me the address", "send me the address", "i set the reminder"),
+    ("i added it to your calendar and i'll ping you at 5, just send me the address", "just send me the address", "added"),
+])
+async def test_a_false_claim_never_rides_along_with_an_instruction(env, text, kept, gone):
+    [left] = await cut_promise(env, text)
+    assert left.startswith(kept) and gone not in left
+
+
+@pytest.mark.parametrize("text", [
+    "i'll run the link command, restart the box, and install the update",
+    "i'll check it, then send it over, and open the door",
+    "i'll check `a` and run `b`",
+    "i'll check it and just restart it for you",
+])
+async def test_doms_own_next_steps_are_never_turned_into_orders(env, text):
+    assert without_promise(text) == ""
+    [left] = await cut_promise(env, text)
+    assert not any(step in left for step in ("restart", "install", "send it", "door", "run `b`"))
+
+
+async def test_an_instruction_that_still_claims_something_goes_with_the_promise(env):
+    text = "open the one i saved to my notes and i'll keep an eye on it"
+    assert without_promise(text) == "open the one i saved to my notes"
+    [left] = await cut_promise(env, text)
+    assert "open the one" not in left and "saved" not in left
+
+
+async def test_a_promise_about_later_keeps_the_instruction_and_says_what_is_true(env):
+    [left] = await cut_promise(env, "run `dom link` there and i'll keep an eye on it")
+    assert left.startswith("run `dom link` there\n") and "keep an eye" not in left

@@ -46,10 +46,13 @@ PUT_BACKS = (
     STYLE_PUT_BACK, "Malformed reply put back", "Completion claim put back", "Required tool put back", MEDIA_PROMISE,
     "Action promise put back", "Media nudge put back",
 )
+# Only a media field is taken from this one's answer: the words, and everything else, stay the answer's before it.
+MEDIA_NUDGE = "Media nudge put back"
 # A later step that drops a repair, so the answer before it goes out (matched by prefix).
 DROPS = {
     STYLE_PUT_BACK: "Style rewording dropped",  # ": promise", ": claim check"
     "Required tool put back": "Required tool retry gave nothing",
+    "Media nudge put back": "Media nudge dropped",  # it said the text again, or echoed the request
 }
 # A repair that answers nothing leaves the answer before it standing (agent.py:361, :397).
 EMPTY_REPAIR_KEEPS = (STYLE_PUT_BACK, MEDIA_PROMISE)
@@ -187,7 +190,7 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
                 kept = Actions(bubbles=[Bubble(text=text.removesuffix(" " + line))])
                 if _cut_from(kept, bubbles):
                     return result("edited", "question receipt", bubbles=named.bubbles_from, fields=named.fields_from)
-    if named.cut and _cut_from(sent, bubbles):
+    if named.cut and _cut_from(sent, bubbles, clauses=True):  # a cut can fall within a sentence
         return result("edited", bubbles=named.bubbles_from, fields=named.fields_from)
     return result("unattributed", "text matches no named call")
 
@@ -243,6 +246,13 @@ def _named(calls: list[dict], steps: list[str]) -> _Named:
             continue
         kind, pending = pending, None
         if kind in EMPTY_REPAIR_KEEPS and (parsed.no_response or not parsed.bubbles):
+            continue
+        if kind == MEDIA_NUDGE:
+            added = next((f for f in ("voice", "image", "video_note") if getattr(parsed, f)), None)
+            if added:
+                base = named.parsed[stack[-1][1]]
+                named.parsed[index] = base.model_copy(update={added: getattr(parsed, added)})
+                stack.append((stack[-1][0], index, kind))
             continue
         fields_from = stack[-1][1] if kind == STYLE_PUT_BACK else index
         stack.append((index, fields_from, kind))

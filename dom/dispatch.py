@@ -548,6 +548,17 @@ async def _settled(write: Awaitable[Any]) -> Any:
         raise
 
 
+def _about_a_photo(newest: StoredMessage, unread: list[UnreadText], window: list[StoredMessage], answered: str) -> bool:
+    """Whether the turn answers a question about a photo: one replied to, or one sent just before."""
+    if not tone.is_question(answered):
+        return False
+    asked_at, replied = _when(newest.created_at), {item.reply_to for item in unread}
+    return any(
+        _media_kind(m.media_json) == "photo" and (m.msg_id in replied or asked_at - _when(m.created_at) <= tone.TURN_GAP)
+        for m in window
+    )
+
+
 def _recent_texts(window: list[StoredMessage]) -> list[str]:
     """The window's latest texts, as the fact filter checks a line against them (dom.attention.filter_fact)."""
     return [text for message in window[-20:] for text in (message.text, message.previous_seen_text) if text]
@@ -2957,7 +2968,10 @@ class Dispatcher:
         resume_wake = resumed and catch_up
         # A message whose draft was saved was chosen for an answer then: it is not judged again and left without one.
         resumed = resumed or bool(await self._saved_drafts(attempt, newest, window))
-        if (state == "offline" and not background and not count_wakes and not resume_wake
+        # A group whose offline window has ended, or has none stored, waits for nothing: the next background poll would
+        # wake Dom anyway, up to a minute later. Sleep is another state, and is not cut short.
+        due = scope == "group" and (until is None or until <= self.now())
+        if (state == "offline" and not background and not count_wakes and not resume_wake and not due
                 and (scope == "friend_dm" or (self.jev is None and scope != "owner_dm"))):
             return TopicResult(False, until)
         await check_model_allowed()
@@ -2997,7 +3011,7 @@ class Dispatcher:
             if not resume_wake and (urgency is None or urgency < ASLEEP_URGENCY):
                 return TopicResult(False, until)
         elif state == "offline":
-            wake = resume_wake or background or count_wakes or scope == "owner_dm"  # away waits at most the debounce
+            wake = resume_wake or background or count_wakes or due or scope == "owner_dm"  # away waits at most the debounce
             if scope == "owner_dm" and use_arrival and arrival.verdict is not None:
                 triage, picked = arrival.verdict, arrival.verdict.skill  # its effort and skill count; a react or ignore does not
             if not wake and scope == "group" and self.jev is not None:
@@ -4672,7 +4686,11 @@ class Dispatcher:
         if not final_bot_turn and newest is not None:
             style = tone.TurnStyle(
                 room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
-                answered=answered, check_length=task is None and not (briefing and tone.asks(answered)),
+                answered=answered,
+                # A second pass to shorten drops the hedges a deep turn or a look at a photo needs.
+                check_length=task is None and not (briefing and tone.asks(answered))
+                and not (turn_level is not None and turn_level.marked_deep)
+                and not _about_a_photo(newest, unread, window, answered),
                 shared=None if newest.is_bot else companion.callback(app, chat_id, scope, newest.thread_id, unread),
             )
         # Started right before the try whose finally cancels it, so no await in between can leak the Jev task.
