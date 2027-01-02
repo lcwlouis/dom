@@ -107,8 +107,10 @@ class Studio:
                     async with asyncio.timeout(DEADLINES[kind]):
                         await self.admit(kind, {kind})
                         await self.guarded(self.workers[kind].start())
-                except (LowMemory, WorkerError, TimeoutError):
-                    continue
+                except (LowMemory, WorkerError, TimeoutError) as error:
+                    logging.getLogger("studio").warning(
+                        "warm=%s outcome=%s where=%s", kind, type(error).__name__, getattr(error, "where", None),
+                    )
 
     async def render(self, kind, payload, path):
         required = {kind}
@@ -176,7 +178,7 @@ class Studio:
 
     async def job(self, kind, payload):
         start = time.monotonic()
-        outcome, reason = "cancelled", None
+        outcome, reason, where = "cancelled", None, None
         try:
             async with asyncio.timeout(DEADLINES[kind]):
                 try:
@@ -199,15 +201,15 @@ class Studio:
             return 504, outcome
         except (WorkerError, OSError) as error:
             outcome = "worker-failed"
-            reason = getattr(error, "code", outcome)
+            reason, where = getattr(error, "code", outcome), getattr(error, "where", None)
             if isinstance(error, (MediaError, OSError)):  # a worker records its own failures; these happened outside one
-                self.workers[kind].problem = reason
+                self.workers[kind].report(reason)
             return 503, outcome
         finally:
             logging.getLogger("studio").info(
-                "job=%s seconds=%.2f available_bytes=%s footprint_bytes=%s outcome=%s reason=%s",
+                "job=%s seconds=%.2f available_bytes=%s footprint_bytes=%s outcome=%s reason=%s where=%s",
                 kind, time.monotonic() - start, self.reading.available if self.reading else None,
-                self.reading.footprint if self.reading else None, outcome, reason,
+                self.reading.footprint if self.reading else None, outcome, reason, where,
             )
 
     async def close(self):

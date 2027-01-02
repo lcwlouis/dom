@@ -2,11 +2,15 @@ import asyncio
 import base64
 from contextlib import suppress
 from ipaddress import ip_network
+import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
+import subprocess
 import sys
+import time
 
 import httpx
 import pytest
@@ -14,7 +18,7 @@ import pytest
 from studio_service.config import Config, GIB, MIB, read_token
 from studio_service.http import VERSION, create_app
 from studio_service.memory import DarwinMemory, Reading, VMStatistics64, available_bytes
-from studio_service.process import WorkerError
+from studio_service.process import WHERE, WorkerError
 from studio_service.service import DEADLINES, LowMemory, Studio
 from studio_service.sources import Sources
 
@@ -473,7 +477,7 @@ async def test_health_holds_a_kinds_last_failure_until_it_next_works(studio, cap
         response = await http.post("/v1/video_note", json=note("no-face"))
         assert (response.status_code, response.json()) == (503, {"error": "worker-failed"})
         assert await problems(http) == {"video": "no-face-in-clip"}
-        assert "outcome=worker-failed reason=no-face-in-clip" in caplog.text
+        assert "outcome=worker-failed reason=no-face-in-clip where=Failure at flash_worker.py:12" in caplog.text
         # Refused during the restart backoff: nothing new failed, so the reason stays.
         assert (await http.post("/v1/video_note", json={"text": "hello"})).status_code == 503
         assert await problems(http) == {"video": "no-face-in-clip"}
@@ -485,21 +489,50 @@ async def test_health_holds_a_kinds_last_failure_until_it_next_works(studio, cap
 
 
 @pytest.mark.parametrize("payload", [note("bad-code"), {"text": "crash"}])
-async def test_only_fixed_codes_reach_health(studio, payload):
+async def test_only_fixed_codes_reach_health(studio, payload, caplog):
+    caplog.set_level("INFO", logger="studio")
     async with client(studio) as http:
         assert (await http.post("/v1/video_note", json=payload)).status_code == 503
         # A crash in the voice worker is the voice kind's failure, whichever job asked for it.
         kind = "voice" if payload["text"] == "crash" else "video"
         assert await problems(http) == {kind: "worker-failed"}
+        assert "where=None" in caplog.text and "the words spoken" not in caplog.text
 
 
-async def test_a_worker_that_fails_its_own_check_reports_it(config):
+async def test_one_bad_render_is_forgotten_after_a_day_but_a_worker_that_cannot_start_is_not(studio, monkeypatch):
+    async with client(studio) as http:
+        await http.post("/v1/video_note", json=note("no-face"))
+        later = time.monotonic() + 24 * 3600 + 1
+        studio.workers["image"].report("face-check-failed", lasting=True)
+        assert set(await problems(http)) == {"video", "image"}
+        monkeypatch.setattr("studio_service.process.time.monotonic", lambda: later)
+        assert await problems(http) == {"image": "face-check-failed"}
+
+
+@pytest.mark.parametrize("body, place", [
+    ("import a_library_that_moved", r"ModuleNotFoundError at worker\.py:\d+"),
+    ("serve(output, lambda request: [].index(request['text']))", r"ValueError at worker\.py:\d+"),
+])
+def test_a_worker_says_where_it_failed_and_never_what_was_said(tmp_path, body, place):
+    workers = Path(__file__).parents[1] / "workers"
+    script = tmp_path / "worker.py"
+    script.write_text(f"import sys\nsys.path.append({str(workers)!r})\n"
+                      f"from protocol import output_channel, serve\noutput = output_channel()\n{body}\n")
+    ran = subprocess.run([sys.executable, str(script)], input='{"text": "a secret"}\n', capture_output=True, text=True)
+    last = json.loads(ran.stdout.splitlines()[-1])
+    assert ran.returncode and last["event"] == "error" and set(last) == {"event", "where"}
+    assert re.fullmatch(place, last["where"]) and WHERE.fullmatch(last["where"])
+    assert "a secret" not in ran.stdout
+
+
+async def test_a_worker_that_fails_its_own_check_reports_it(config, caplog):
     video = config.workers.video
     broken = video.model_copy(update={"command": [*video.command[:-1], "broken-start"]})
     studio = Studio(config.model_copy(update={
         "workers": config.workers.model_copy(update={"video": broken})}), Memory())
     try:
         await studio.warm()
+        assert "warm=video outcome=WorkerError where=Failure at flash_worker.py:12" in caplog.text
         async with client(studio) as http:
             assert await problems(http) == {"video": "face-check-failed"}
             assert (await http.post("/v1/video_note", json={"text": "hello"})).status_code == 503

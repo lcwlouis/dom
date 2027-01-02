@@ -198,7 +198,11 @@ def render(tmp_path, source, still, fallback=None, workers=WORKERS):
     done = subprocess.run(
         [sys.executable, str(workers / "flash_worker.py"), str(source), "model", "audio-model",
          str(tmp_path / "ffmpeg")], input=json.dumps(request) + "\n", capture_output=True, text=True, timeout=60)
-    return [json.loads(line) for line in done.stdout.splitlines()], tmp_path / "render.mp4"
+    events = [json.loads(line) for line in done.stdout.splitlines()]
+    for event in events:
+        if event["event"] == "error":  # the line it came from moves with every edit: only its shape is checked
+            assert re.fullmatch(r"\w+ at [\w.]+:\d+", event.pop("where"))
+    return events, tmp_path / "render.mp4"
 
 
 def animated(source):

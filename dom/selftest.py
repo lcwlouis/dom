@@ -7,10 +7,9 @@ six minutes). Nobody notices until someone looks.
 What runs, in order (`CANARIES`). The free ones first: `dom doctor`'s offline checks (which include the plugin
 sandbox's isolation test and the plugin network's proof), a reminder that is parsed, scheduled and removed, layered
 memory that stores and recalls a made-up fact, the dashboard answering, what the local studio says is failing, and the
-sandbox's network guard (a container
-started and removed again, with no task). Then the paid ones, a few small calls: `dom doctor --online`'s probes (Telegram,
-the chat model and each fallback, Jev, embeddings), a web search, a made-up picture described, a bundled voice clip
-transcribed, and a harmless text through the scheduled jobs' output screen.
+sandbox's network guard (a container started and removed again, with no task). Then the paid ones, a few small calls:
+`dom doctor --online`'s probes (Telegram, the chat model and each fallback, Jev, embeddings), a web search, a made-up
+picture described, a bundled voice clip transcribed, and a harmless text through the scheduled jobs' output screen.
 
 Hard rules:
 - Nothing here sends a message. The one exception is `settle`, the owner's DM about a new failure, from the nightly
@@ -444,7 +443,10 @@ async def _dashboard(rig: Rig) -> str:
     return f"It answered (HTTP {response.status_code})."
 
 
-async def _studio(rig: Rig) -> str:
+CAUGHT_CLIP = "no-face-in-clip"  # the studio's own code for a clip it refused to hand over
+
+
+async def _studio(rig: Rig) -> str | list[Result]:
     """What the local studio's health says last failed. One that doesn't answer is skipped, not broken: a host asleep is
     ordinary, and the owner is told by itself when it stays away (dom.studio.profile)."""
     studio = rig.config.studio
@@ -458,8 +460,13 @@ async def _studio(rig: Rig) -> str:
     problems = client.problems
     if problems is None:
         raise Skip("this studio version doesn't report problems")
+    if client.health.get("available_memory_bytes", 0) is None:
+        raise Broken("the studio can't read its host's free memory, so it refuses every job")
+    said = "; ".join(f"{what}: {why}" for what, why in describe_problems(problems))
+    if set(problems.values()) == {CAUGHT_CLIP}:  # one bad clip the studio stopped: worth a look, not out of order
+        return [Result("studio", "studio", "Studio", "warn", said)]
     if problems:
-        raise Broken("; ".join(f"{what}: {why}" for what, why in describe_problems(problems)))
+        raise Broken(said)
     return "The studio answered and reports no problems."
 
 

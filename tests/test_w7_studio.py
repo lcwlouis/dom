@@ -571,7 +571,8 @@ async def test_if_the_still_cannot_be_made_the_note_uses_the_portrait(make_app, 
     [video] = posts(studio_server, "/v1/video_note")
     assert "still" not in video and len(app.bot.of("video_note")) == 1
     [stored] = [m for m in await app.store.get_recent_chat_window(OWNER, 5) if m.media_json]
-    assert "still" not in json.loads(stored.media_json)  # nothing was filmed from one
+    media = json.loads(stored.media_json)
+    assert "still" not in media and "filmed_in" not in media  # nothing was filmed from one, nor in the scene
 
 
 async def test_a_picture_that_is_not_an_image_is_not_used_as_a_still(make_app, studio_server):
@@ -642,6 +643,7 @@ async def test_a_broken_clip_is_made_once_more_from_the_portrait(make_app, studi
     assert len(app.bot.of("video_note")) == 1 and len(app.script.requests) == 4
     [stored] = [m for m in await app.store.get_recent_chat_window(OWNER, 5) if m.media_json]
     media = json.loads(stored.media_json)
+    assert "filmed_in" not in media
     assert "still" not in media and media["made"]["kept_redo"] == ["item"]  # nothing sent was filmed from the still
 
 

@@ -1250,7 +1250,7 @@ async def _deliver_studio(
                 media = {"kind": message_kind, key: text}
                 if kind == "special":
                     media["special"] = True
-                if kind in {"video_note", "special"} and scene:
+                if kind in {"video_note", "special"} and scene and still is not None:
                     media["filmed_in"] = scene  # (a photo's own `scene` is what the library shows as its text)
                 if still is not None:
                     media["still"] = True  # the picture it was filmed from also counts toward the studio-wide total

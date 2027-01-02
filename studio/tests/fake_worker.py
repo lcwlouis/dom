@@ -6,8 +6,8 @@ import time
 kind = sys.argv[1]
 
 
-def fail(code):
-    print(json.dumps({"event": "error", "code": code}), flush=True)
+def fail(code, where="Failure at flash_worker.py:12"):
+    print(json.dumps({"event": "error", "code": code, "where": where}), flush=True)
     sys.exit(1)
 
 
@@ -41,7 +41,7 @@ for line in sys.stdin:
             if b"no-face" in still:
                 fail("no-face-in-clip")
             if b"bad-code" in still:  # not one of the fixed codes
-                fail("/private/path: the words spoken")
+                fail("/private/path: the words spoken", "ValueError: the words spoken")
     if kind == "stt":
         assert Path(request["audio"]).read_bytes() == b"fake"
         lang = request.get("language") or "auto"

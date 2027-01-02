@@ -3,12 +3,22 @@
 import json
 import os
 import sys
+import traceback
 
 
 def output_channel():
     output = os.fdopen(os.dup(sys.stdout.fileno()), "w", buffering=1)
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    # A worker that dies while loading (a library its lock moved on, a missing file) says where, for the studio's log.
+    sys.excepthook = lambda _, error, __: emit(output, "error", where=where(error))
     return output
+
+
+def where(error):
+    """The kind of error and the line it came from, never its text, which could hold what someone said."""
+    frames = traceback.extract_tb(error.__traceback__)
+    place = f"{os.path.basename(frames[-1].filename)}:{frames[-1].lineno}" if frames else "unknown:0"
+    return f"{type(error).__name__} at {place}"
 
 
 class Failure(Exception):
@@ -29,6 +39,6 @@ def serve(output, render):
         try:
             render(json.loads(row))
         except Exception as error:
-            emit(output, "error", **({"code": error.code} if isinstance(error, Failure) else {}))
+            emit(output, "error", where=where(error), **({"code": error.code} if isinstance(error, Failure) else {}))
             raise SystemExit(1) from None
         emit(output, "done")

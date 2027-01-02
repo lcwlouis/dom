@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from protocol import Failure, emit, output_channel, serve
+from protocol import Failure, emit, output_channel, serve, where
 
 FACE_RATIO = 2.5  # the crop's width over the face's: 2 is a tight headshot, 3 takes in the shoulders
 WINDOW_SAMPLES = 3  # frames of the first window looked at for a face, to give up on a bad clip early
@@ -20,8 +20,8 @@ def main():
     try:
         import face
         face.self_check()
-    except Exception:  # without a working detector every note is a gamble: don't start
-        emit(output, "error", code="face-check-failed")
+    except Exception as error:  # without a working detector every note is a gamble: don't start
+        emit(output, "error", code="face-check-failed", where=where(error))
         raise SystemExit(1) from None
     sys.path.insert(0, source)
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
