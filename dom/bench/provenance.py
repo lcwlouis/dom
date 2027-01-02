@@ -190,6 +190,10 @@ def attribute(calls: list[dict], steps: list[str], outcome: Any) -> Provenance:
                 kept = Actions(bubbles=[Bubble(text=text.removesuffix(" " + line))])
                 if _cut_from(kept, bubbles):
                     return result("edited", "question receipt", bubbles=named.bubbles_from, fields=named.fields_from)
+        # "Built it" cut, the rest kept, and Dom's own word on the queue after it in a bubble of its own.
+        if len(sent.bubbles) > 1 and sent.bubbles[-1].text in (QUEUE_REPORT, PENDING_REPORT):
+            if _cut_from(Actions(bubbles=sent.bubbles[:-1]), bubbles, clauses=True):
+                return result("edited", "queue receipt", bubbles=named.bubbles_from, fields=named.fields_from)
     if named.cut and _cut_from(sent, bubbles, clauses=True):  # a cut can fall within a sentence
         return result("edited", bubbles=named.bubbles_from, fields=named.fields_from)
     return result("unattributed", "text matches no named call")

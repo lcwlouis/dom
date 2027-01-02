@@ -109,6 +109,19 @@ def test_a_claim_cut_with_a_fixed_line_is_edited():
     assert attribute(calls, steps, sent("i haven't set that reminder yet.")).label == "edited"
 
 
+def test_a_queue_receipt_after_what_a_cut_left_is_edited():
+    from dom.turn_ledger import PENDING_REPORT, QUEUE_REPORT
+
+    calls = [chat(answer("built it, queued not running yet. one ledger with the total on top"))]
+    steps = ["Unsupported action claim blocked", "final"]
+    for line in (QUEUE_REPORT, PENDING_REPORT):
+        kept = sent("one ledger with the total on top", line)
+        found = attribute(calls, steps, kept)
+        assert (found.label, found.reason, found.bubbles_from) == ("edited", "queue receipt", 0)
+        assert attribute(calls, ["final"], kept).label == "unattributed"  # no cut, so nothing of Dom's was added
+        assert attribute(calls, steps, sent("two ledgers", line)).label == "unattributed"  # words the model never wrote
+
+
 def test_a_question_receipt_needs_the_matching_saved_card_and_cut():
     calls = [chat(answer("Dinner at seven. I asked Sora."))]
     line = "that question to Sora is waiting on your ok. once it's delivered, you'll get their choice or a note if no answer is confirmed."
