@@ -461,16 +461,22 @@ _QUESTION = re.compile(r"\?+")
 # the imperative forms: "explain" or "describe" opening a sentence or after "pls"/"can you", never "i can't explain it"
 # or "hard to describe", and nothing that reads as chatter ("go over the bridge", "the whole thing", "tell me about it").
 # Asking for a plan or a list is asking for detail too ("gimme an itinerary", "plan our saturday", "list the options"),
-# but not "gimme a sec", "i plan to sleep" or "that list was long".
+# but only as a request: never "gimme a sec", "i plan to sleep", "did you get the plan" or "he can recommend".
 _LEAD_IN = r"(?:^|(?<=[.!?,;:\n])\s*|\b(?:pls|plz|please|can|could|would|will)\s+(?:you\s+)?)"
+# For those, "can", "could", "would" and "will" only lead a request when it is "you" they ask.
+_ASK_LEAD = (r"(?:^|(?<=[.!?,;:\n])\s*|\b(?:pls|plz|please)\s+|\b(?:can|could|would|will)\s+(?:you|u)\s+"
+             r"(?:(?:pls|plz|please|also)\s+)?)")
 _THING = (r"(?:itinerar(?:y|ies)|plan|list|options|ideas|recommendations|recs|suggestions|steps|guide|recipe|schedule|"
-          r"breakdown|rundown|summary)")
+          r"breakdown|rundown|summary|details|deets|tips|directions)")
+_WORDS_BEFORE = r"(?:[\w'-]+\s+){0,4}?"  # "a full 3 day" itinerary
 _DETAIL = re.compile(
-    rf"{_LEAD_IN}(?:explain|describe|elaborate|recommend|suggest)\b"
-    rf"|{_LEAD_IN}plan\s+(?:a|an|our|my|the|out|us|me|this|for)\b"
-    rf"|{_LEAD_IN}list\s+(?:out|all|down|the|some|a\s+few|\d+)\b"
-    r"|\bgimme\b(?!\s+(?:a\s+)?(?:sec|secs|second|min|mins|minute|moment|bit)\b)"
-    rf"|\b(?:give|send|make|draft|write|get|need|want|share)\s+(?:(?:me|us)\s+)?(?:(?:a|an|the|some|any)\s+)?(?:[\w'-]+\s+)?{_THING}\b"
+    rf"{_LEAD_IN}(?:explain|describe|elaborate)\b"
+    rf"|{_ASK_LEAD}(?:recommend|suggest)\b"
+    rf"|{_ASK_LEAD}plan\s+(?:a|an|our|my|the|out|us|me|this|for)\b(?![^.!?\n]*\b(?:is|was|sounds|seems)\b)"
+    rf"|{_ASK_LEAD}list\s+(?:out|all|down|the|some|a\s+few|\d+)\b"
+    rf"|\bgimme\b(?!\s+(?:a\s+)?(?:sec|secs|second|min|mins|minute|moment|bit)\b)\s+{_WORDS_BEFORE}{_THING}\b"
+    rf"|{_ASK_LEAD}(?:give|send|get|share)\s+(?:me|us)\s+{_WORDS_BEFORE}{_THING}\b"
+    rf"|{_ASK_LEAD}(?:give|make|draft|write|share|(?:(?:i|we)\s+)?(?:need|want))\s+(?:(?:me|us)\s+)?(?:a|an|some|any)\s+{_WORDS_BEFORE}{_THING}\b"
     r"|\bitinerar(?:y|ies)\b(?=\s*(?:\?|$|for\b|pls\b|plz\b|please\b))"
     r"|\btell\s+(?:me|us)\s+(?:everything|more|all\s+about|the\s+(?:whole|full)\s+story)\b"
     r"|\b(?:walk|take|talk|run)\s+(?:me|us)\s+through\b|\bbreak\s+(?:it|this|that)\s+down\b|\bin\s+(?:detail|depth)\b"
@@ -485,9 +491,16 @@ def asks(text: str) -> int:
     return len(_QUESTION.findall(text))
 
 
-# A question, marked or not: "what is this", "where's that".
+# A question, marked or not: "what is this", "where's that", "what bird is this". Unmarked, it takes a question word or
+# verb with its subject: "what a day", "how nice", "is ok" and "do it" ask nothing.
 _ASKING = re.compile(
-    r"\?|(?:^|(?<=[.!,\n])\s*)(?:what|what's|whats|who|who's|where|where's|wheres|which|why|how|is|are|can|does|do)\b",
+    r"\?|(?:^|(?<=[.!,\n])\s*)(?:"
+    r"(?:what|who|where|which|why|how)(?:'?s\s+(?:this|that|it|the|in)\b"
+    r"|\b[^.!,\n]{0,30}?\b(?:is|are|was|were|do|does|did|can)\s+(?:this|that|these|those|it|he|she|they|you|u|i|we|the)\b)"
+    r"|(?:what|which)\s+(?:kind|type|sort|breed|species)\b"
+    r"|(?:is|are|does)\s+(?:this|that|it|these|those|he|she|they)\b"
+    r"|(?:is|are|can|do)\s+(?:you|u)\b"
+    r")",
     re.IGNORECASE | re.MULTILINE,
 )
 

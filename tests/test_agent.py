@@ -8,7 +8,7 @@ from dom import llm, turn_log
 
 from dom.actions import (
     REACTIONS, REQUESTED_ACTIONS, Actions, Bubble, asked_media, asks_for_media, promised_action, promised_media,
-    requested_actions,
+    requested_actions, without_promise,
 )
 from dom.agent import (
     NO_STICKER, NoFinalAnswer, TurnRepairState, malformed_shape, parse_actions, prompt_fingerprint, run_turn,
@@ -2035,6 +2035,57 @@ async def test_a_false_promise_is_taken_out_and_the_instruction_stays(env, text,
 async def test_a_promise_with_no_instruction_is_still_cut_whole(env, text):
     [left] = await cut_promise(env, text)
     assert "run" not in left
+
+
+# Review of the fix: nothing but what the reader is told to do (and a condition on it) may stand beside a cut promise.
+@pytest.mark.parametrize(("text", "kept"), [
+    ("adding it now, send me the code", "send me the code"),
+    ("on it, send me the link when you can", "send me the link when you can"),
+    ("booking it now, just send me the names", "just send me the names"),
+    ("on it, if it asks, just tap allow", "if it asks, just tap allow"),
+])
+async def test_only_the_instruction_stands_beside_a_cut_promise(env, text, kept):
+    assert await cut_promise(env, text) == [kept]
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("run `dom link` there, if it asks, tap allow, and i'll run the rest", "run `dom link` there, if it asks, tap allow"),
+    ("if it asks, tap allow, then i'll run it", "if it asks, tap allow"),
+    ("tap allow, if it asks", "tap allow, if it asks"),
+    ("once i'm done, tap allow", "tap allow"),
+])
+def test_a_condition_stays_with_its_instruction(text, kept):
+    assert without_promise(text) == kept
+
+
+@pytest.mark.parametrize(("text", "kept", "gone"), [
+    ("will let you know tomorrow, send me the code", "send me the code", "let you know"),
+    ("i'm keeping an eye on it, send me the code", "send me the code", "keeping an eye"),
+    ("i set the reminder and i'll ping you at 5, send me the address", "send me the address", "i set the reminder"),
+    ("i added it to your calendar and i'll ping you at 5, just send me the address", "just send me the address", "added"),
+])
+async def test_a_false_claim_never_rides_along_with_an_instruction(env, text, kept, gone):
+    [left] = await cut_promise(env, text)
+    assert left.startswith(kept) and gone not in left
+
+
+@pytest.mark.parametrize("text", [
+    "i'll run the link command, restart the box, and install the update",
+    "i'll check it, then send it over, and open the door",
+    "i'll check `a` and run `b`",
+    "i'll check it and just restart it for you",
+])
+async def test_doms_own_next_steps_are_never_turned_into_orders(env, text):
+    assert without_promise(text) == ""
+    [left] = await cut_promise(env, text)
+    assert not any(step in left for step in ("restart", "install", "send it", "door", "run `b`"))
+
+
+async def test_an_instruction_that_still_claims_something_goes_with_the_promise(env):
+    text = "open the one i saved to my notes and i'll keep an eye on it"
+    assert without_promise(text) == "open the one i saved to my notes"
+    [left] = await cut_promise(env, text)
+    assert "open the one" not in left and "saved" not in left
 
 
 async def test_a_promise_about_later_keeps_the_instruction_and_says_what_is_true(env):

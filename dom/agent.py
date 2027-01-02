@@ -1108,7 +1108,10 @@ async def run_turn(
         update = {field: added, "outfit": fixed.outfit}
         if field == "image":
             update["image_place"] = fixed.image_place
-        return actions.model_copy(update=update)
+        result = actions.model_copy(update=update)
+        if fixed.inferred_media == field:
+            result._inferred = field  # written as text there too: if it fails, the words are still never sent as text
+        return result
 
     def put_back_action(actions: Actions, reply: dict | None) -> bool:
         """Give the model one chance to correct an unsupported completion or an unkept action promise."""

@@ -625,6 +625,12 @@ async def test_a_media_put_back_that_adds_nothing_leaves_the_first_answer(env, s
     assert [b.text for b in actions.bubbles] == [CONSIDERED] and not actions.voice and not actions.image
 
 
+async def test_media_the_put_back_wrote_as_text_is_still_never_sent_as_text(env):  # noqa: F811
+    actions, _ = await nudged(env, json.dumps({"bubbles": ["[voice] kettle just clicked off"]}))
+    assert actions.voice == "kettle just clicked off" and actions.inferred_media == "voice"
+    assert [b.text for b in actions.bubbles] == [CONSIDERED]
+
+
 async def test_a_failed_media_put_back_leaves_the_first_answer(env):  # noqa: F811
     script = Script(reply(json.dumps({"bubbles": [CONSIDERED]})), httpx.Response(400, json={"error": "no"}))
     actions = await run_turn(

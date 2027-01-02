@@ -2984,10 +2984,14 @@ async def verify(
         return actions
     turn_log.step("Unsupported action claim blocked")
     turn_log.event("action_verification", blocked=sorted(set(bad.values())), uncertain=len(uncertain))
-    # A false promise can share its sentence with what the reader is to do: that stays, the promise goes.
+    cut_words = " ".join(sentences[c][t] for c, t in bad)  # as the draft had them, before any is trimmed
+    # A false promise can share its sentence with what the reader is to do: that stays, the promise goes. What is left
+    # is checked like any sentence, and anything in it still unbacked takes the whole sentence with it.
     instructions = {
         at: words for at, reason in bad.items()
         if (reason == "promise" or reason in _LATER_REASONS) and (words := without_promise(sentences[at[0]][at[1]]))
+        and _verdict(words, ledger, requested, owner_text, ctx, keep_word)[0] is True
+        and not promised_action(words) and not later_claim(words, ledger, ctx)
     }
     for (b, s), words in instructions.items():
         sentences[b][s] = words
@@ -3002,7 +3006,6 @@ async def verify(
         ):
             dropped[b].update(range(len(sentences[b])))
     left = " ".join(_without(bubble.text, sentences[b], dropped[b]) for b, bubble in enumerate(actions.bubbles))
-    cut_words = " ".join(sentences[c][t] for c, t in bad)
     parts = [list(each) for each in sentences]
     # A goal change said and not made: where it stood, Dom says the goal did not change (no goal changed this turn); a
     # follow-up said to be dropped and not dropped, that it wasn't.

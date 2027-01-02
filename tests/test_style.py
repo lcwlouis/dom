@@ -351,6 +351,8 @@ def test_a_short_reply_is_never_put_back():
     "gimme an itinerary for penang", "gimme ideas", "plan our saturday", "can you plan a day out for us",
     "list the options", "pls recommend a few lunch places", "give me a list of things to pack", "make me a plan for revision",
     "itinerary for bangkok pls", "suggest something to cook", "i need some ideas for her birthday",
+    "gimme a full 3 day itinerary", "gimme the options", "gimme some recs", "send me the list", "can u recommend a film",
+    "we need a plan for saturday", "can you get me a recipe",
 ])
 def test_asking_for_a_plan_or_a_list_is_asking_for_detail(ask):
     assert style.asks_for_detail(ask)
@@ -359,6 +361,8 @@ def test_asking_for_a_plan_or_a_list_is_asking_for_detail(ask):
 @pytest.mark.parametrize("said", [
     "gimme a sec", "gimme a minute lol", "i plan to sleep", "that list was long", "the plan changed", "no ideas left",
     "our itinerary was packed",
+    "gimme that lol", "gimme a break", "i want the same list", "send the list later", "did you get the plan",
+    "i get some steps in", "plan the wedding is stressful", "he can recommend", "that would suggest he lied",
 ])
 def test_talk_about_a_plan_asks_for_nothing(said):
     assert not style.asks_for_detail(said)
@@ -371,7 +375,9 @@ def test_the_length_note_keeps_the_hedges_and_a_closing_question():
 
 @pytest.mark.parametrize(("text", "asked"), [
     ("what is this", True), ("is that a heron", True), ("where's that", True), ("nice one?", True),
-    ("look at this lol", False), ("so pretty", False),
+    ("look at this lol", False), ("so pretty", False), ("what bird is this", True), ("whats this", True),
+    ("what kind of bird", True), ("is ok", False), ("how nice", False), ("what a day", False), ("do it", False),
+    ("can", False),
 ])
 def test_a_question_is_told_with_or_without_its_mark(text, asked):
     assert style.is_question(text) is asked
