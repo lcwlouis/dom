@@ -2058,6 +2058,18 @@ def test_a_condition_stays_with_its_instruction(text, kept):
     assert without_promise(text) == kept
 
 
+@pytest.mark.parametrize("text", [
+    "reply sent to mia and i'll run the link command", "restart done, i'll ping you when she answers",
+    "copy is saved, i'll check the rest",
+])
+def test_something_reported_done_is_no_instruction(text):
+    assert without_promise(text) == ""
+
+
+def test_a_sent_thing_can_still_be_asked_for():
+    assert without_promise("i'll check it, just send me the one you saved") == "just send me the one you saved"
+
+
 @pytest.mark.parametrize(("text", "kept", "gone"), [
     ("will let you know tomorrow, send me the code", "send me the code", "let you know"),
     ("i'm keeping an eye on it, send me the code", "send me the code", "keeping an eye"),
