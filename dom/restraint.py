@@ -8,6 +8,7 @@ a short list of stop phrases), and leave meaning to the model."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -224,6 +225,20 @@ def standing(
         yielding=yielding,
         stopped=stopped(said, username, now, reacted=reacted),
         owner_ask=any(m.authored and calls_him(m, rows, username) for m in asks),
+    )
+
+
+def between_others(newest: StoredMessage, rows: Sequence[StoredMessage], at: Standing) -> bool:
+    """Whether the newest message is one person's reply to another with nothing in it for Dom, which needs no model to
+    stay out of. A reply to a message no longer in the window is not known to be one, so the model is asked. His name said
+    in a voice note, which is written to its description and not to the text, counts as named."""
+    if newest.reply_to_msg_id is None or at.direct or at.named or at.partner or at.invited:
+        return False
+    if _NAME.search(str(json.loads(newest.media_json or "{}").get("description") or "")):
+        return False
+    return any(
+        m.msg_id == newest.reply_to_msg_id and m.role == "user" and m.sender_user_id != newest.sender_user_id
+        for m in rows
     )
 
 

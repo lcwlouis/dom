@@ -834,13 +834,26 @@ class Dispatcher:
             judged = state == "online" or (state == "offline" and scope == "owner_dm")
             card, xml = await self._persona_card(), self._triage_xml(chat_id, rows)
             skills = await self._skill_choices() if judged else []
+            between = await self._between_others(chat_id, scope, newest, rows, count) if judged else None
             with turn_log.track(arrival.trace), model_request("triage", chat_id, partial(self.model_allowed, chat_id)):
                 turn_log.event(
                     "arrival", stage="triage", msg_id=msg.msg_id, state=state, scope=scope, unread=count,
                     skills=[name for name, _ in skills],
                 )
-                await check_model_allowed()
-                if judged:
+                stays_out = self._stays_out(between)
+                if not stays_out:
+                    await check_model_allowed()
+                if stays_out:
+                    # Set before the ping question, so a failure there still leaves him out of it.
+                    arrival.verdict = restraint.as_verdict(None, "ignore")
+                    if owner is not None:  # whether someone wants the owner is still the model's to say
+                        await check_model_allowed()
+                        reach = await triage_for_owner(self.jev, card, xml, owner, lessons)
+                        arrival.verdict = replace(
+                            arrival.verdict, for_owner=reach.for_owner, for_owner_confidence=reach.for_owner_confidence,
+                        )
+                        turn_log.event("triage", mode="for_owner", state=state, scope=scope, verdict=reach)
+                elif judged:
                     arrival.verdict = await triage_online(
                         self.jev, card, xml, owner_dm=scope == "owner_dm", group=scope == "group", skills=skills,
                         min_confidence=self.app.config.dispatch.triage_confidence, owner=owner, lessons=lessons,
@@ -3013,8 +3026,14 @@ class Dispatcher:
                 return TopicResult(False, until)
         elif (not catch_up and (not followup or scope == "group") and not resumed and not final_bot_turn
                 and not attempt.late_note and self.jev is not None):
+            # An escalation retry answers the owner's own request again, which restraint and this rule leave alone.
+            between = None
+            if not use_arrival and attempt.escalation_retry is None:
+                between = await self._between_others(chat_id, scope, newest, window, count)
             if use_arrival:
                 triage = arrival.verdict
+            elif self._stays_out(between):
+                triage = restraint.as_verdict(None, "ignore")
             else:
                 try:
                     triage = await triage_online(
@@ -4145,6 +4164,27 @@ class Dispatcher:
         except Exception:
             log.exception("could not measure the room state of chat %s", chat_id)
             return ""
+
+    async def _between_others(
+        self, chat_id: int, scope: Scope, newest: StoredMessage, window: list[StoredMessage], unread: int,
+    ) -> bool | None:
+        """What `[dispatch] group_rule` finds: whether the newest message is one person's reply to another that Dom can
+        stay out of without asking a model. None where the rule doesn't look."""
+        if self.app.config.dispatch.group_rule == "off" or scope != "group":
+            return None
+        _, at = await self._restraint(chat_id, newest, window, unread, None)
+        return restraint.between_others(newest, window, at)
+
+    def _stays_out(self, between: bool | None) -> bool:
+        """Records what the rule found, and says whether to act on it: `on` does, `watch` only records."""
+        if between is None:
+            return False
+        mode = self.app.config.dispatch.group_rule
+        turn_log.event("group_rule", mode=mode, quiet=between)
+        if not between or mode != "on":
+            return False
+        turn_log.step("Stayed out of a reply between two other people")
+        return True
 
     async def _restraint(
         self, chat_id: int, newest: StoredMessage, window: list[StoredMessage], unread: int, triage: Triage | None,
