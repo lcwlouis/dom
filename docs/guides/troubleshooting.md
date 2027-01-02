@@ -241,7 +241,9 @@ Some jobs search the web and no search route is configured. Set one up with **Se
 Before a reply goes to a group or a friend, Dom checks it against what that chat may not read, and one check can only
 read so much ([Privacy](../concepts/privacy.md)). The detail says how full it is for the chat with the most private
 facts, as a percentage. It warns from 80%. Past 100% every checked reply is held, so make room first: forget what no
-longer matters, or merge facts that say the same thing ([Memory](../concepts/memory.md)).
+longer matters, or merge facts that say the same thing ([Memory](../concepts/memory.md)). It also warns when some of
+what is private can't be read, or one line of it is too long to check: every checked reply is held then too. Look in
+`private/`.
 
 <a id="memory"></a>
 

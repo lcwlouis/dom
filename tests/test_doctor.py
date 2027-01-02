@@ -797,6 +797,18 @@ def test_doctor_warns_before_the_leak_check_is_full(home, parts, status, percent
     assert "ferns" not in check.detail and "xxx" not in check.detail
 
 
+@pytest.mark.parametrize("notes", [
+    ("- ferns " + "x" * guard.MAX_PRIVATE_PART_CHARS + "\n").encode(),  # one line over what a question holds
+    b"- ferns \xff\xfe\n",  # not readable as text
+])
+def test_doctor_says_when_what_is_private_can_not_be_checked(home, notes):
+    (home / "private").mkdir(exist_ok=True)
+    (home / "private" / "NOTES.md").write_bytes(notes)
+    [check] = leak_checks(home)
+    assert check.status == "warn" and "held" in check.detail
+    assert "ferns" not in check.detail and "xxx" not in check.detail
+
+
 def test_doctor_has_nothing_to_say_of_the_leak_check_when_nothing_is_private_or_it_is_off(home):
     private_notes(home, 0)
     for path in (home / "private").glob("*.md"):

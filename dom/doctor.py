@@ -143,18 +143,25 @@ def _private_texts(config: Config, home: Path) -> list[str]:
                 )]
                 return ["\n".join(" ".join(fact.split()) for fact in known.private(db, config.owner_id, chat))
                         for chat in chats or [None]]
-    files, _ = guard._read_private(Home(home, allow_private=True))
+    files, complete = guard._read_private(Home(home, allow_private=True))
+    if not complete:
+        raise guard.PrivateUnreadable("the private notes couldn't all be read")
     return ["\n".join(text for _, text in files)]
 
 
 def _leak_check(config: Config, home: Path) -> Check | None:
     """How near what is private is to what one leak check can ask about (guard.MAX_PRIVATE_PARTS), past which every
-    checked reply is held. A percentage only, never what is private. Nothing to say when the check is off, nothing is
-    private, or it can't be read (the memory and database checks say that)."""
+    checked reply is held, as it is when some of it can't be read or a line is too long to ask about. A percentage only,
+    never what is private. Nothing to say when the check is off, nothing is private, or the database can't be read (its
+    own check says that)."""
     if not config.leak_check:
         return None
     try:
         parts = max(len(guard.private_parts(text)) for text in _private_texts(config, home))
+    except guard.PrivateUnreadable:
+        return Check("warn", "leak check", "leak-check", "home",
+                     "The leak check can't read all that is private, so every checked reply is held. Look for a private "
+                     f"note that can't be read, or a line over {guard.MAX_PRIVATE_PART_CHARS} characters.")
     except (OSError, sqlite3.Error):
         return None
     if not parts:
