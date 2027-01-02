@@ -103,17 +103,20 @@ def _undo_key(chat_id: int) -> str:
     return f"fresh-undo:{chat_id}"
 
 
-async def _floor(store: Store, chat_id: int) -> tuple[int, str] | None:
+async def _floor(store: Store, chat_id: int, *, strict: bool = False) -> tuple[int, str] | None:
     try:
         raw = json.loads(await store.kv_get(_floor_key(chat_id)) or "null")
         return (int(raw["id"]), str(raw["at"])) if raw else None
     except (ValueError, TypeError, KeyError):
+        if strict:
+            raise
         return None
 
 
-async def fresh_floor(store: Store, chat_id: int) -> tuple[int, str] | None:
-    """The chat's fresh-start floor, `(row id, time)`: what came before it Dom no longer reads anywhere in the chat."""
-    return await _floor(store, chat_id)
+async def fresh_floor(store: Store, chat_id: int, *, strict: bool = False) -> tuple[int, str] | None:
+    """The chat's fresh-start floor, `(row id, time)`: what came before it Dom no longer reads anywhere in the chat.
+    `strict`: a floor that can't be read raises instead of counting as none."""
+    return await _floor(store, chat_id, strict=strict)
 
 
 async def start_fresh(store: Store, chat_id: int, first_id: int, at: str) -> None:

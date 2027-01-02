@@ -431,8 +431,11 @@ def _recent_lines(
 async def note_join(store: Store, chat_id: int, at: datetime) -> None:
     """Keep when a person last joined a group: what was said before it, they did not hear (`_said_earlier`)."""
     key = f"{JOINED_KEY}{chat_id}"
-    kept = aware_or_none(await store.kv_get(key))
-    await store.kv_set(key, max(at, kept or at).astimezone(timezone.utc).isoformat())
+    while True:  # two joins can be handled at once: the write is redone when another got in between
+        kept = await store.kv_get(key)
+        newest = max(at, aware_or_none(kept) or at).astimezone(timezone.utc).isoformat()
+        if await (store.kv_claim(key, newest) if kept is None else store.kv_swap(key, kept, newest)):
+            return
 
 
 async def _said_earlier(
@@ -450,9 +453,10 @@ async def _said_earlier(
         after = now - EARLIER_AGE
         if joined := await app.store.kv_get(f"{JOINED_KEY}{chat_id}"):
             after = max(after, aware(joined))  # a stamp that can't be read raises: no lines
-        floor = await window.fresh_floor(app.store, chat_id)
+        floor = await window.fresh_floor(app.store, chat_id, strict=True)
         rows = await app.store.chat_said(
-            chat_id, thread_id=thread_id, since=(floor[0] if floor else 0, ""), limit=EARLIER_SCAN, mine=True,
+            chat_id, thread_id=thread_id, since=(floor[0] if floor else 0, after.astimezone(timezone.utc).isoformat()),
+            limit=EARLIER_SCAN, mine=True,
         )
         shown = {message.id for message, _, _ in _recent_lines(recent, owner_id=app.owner_id)}
         rows = [row for row in rows if row.id not in shown and aware(row.created_at) > after]

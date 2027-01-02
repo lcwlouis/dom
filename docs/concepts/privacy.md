@@ -619,15 +619,15 @@ reply](#checking-a-plain-reply-against-fewer-facts)):
   `memory/chats/<id>.md`, is not sent: members' claims can end up in it;
 - the newest of the chat's 8 latest messages (220 characters of each, 1,200 in all). Each is marked, from the stored
   sender ID and never a display name, as yours, as something you forwarded, as Dom's, or as a member's. No sender name
-  goes with a message;
+  goes with a message. A picture Dom sent goes here as the description it was made from, which the chat never saw;
 - earlier things you or Dom said in that same chat, and in the same topic or side thread the reply goes to, when they
   relate to the proposed text: at most 12 lines (220 characters of each, about 1,500 in all) from the last 14 days,
   preferring the newest, each marked as yours or Dom's with how long ago it was said. They are picked on this computer,
   by [the words or numbers they share](#checking-a-plain-reply-against-fewer-facts) with the text, and a line that can't
-  be compared that way is left out. Only your own words and Dom's go: never a member's message, your own forward, a
-  command, a deleted message, one a request to forget has hidden, one from before a fresh start, or one Dom wrote with your
-  activity lines in view. When none relates, nothing extra is sent. Posts from a plugin page and plugin calls never get
-  them;
+  be compared that way is left out. Only your own words and Dom's go (of what Dom made, only voice and round video
+  notes, never a picture's description): never a member's message, your own forward, a command, a deleted message, one a
+  request to forget has hidden, one from before a fresh start, or one Dom wrote with your activity lines in view. When
+  none relates, nothing extra is sent. Posts from a plugin page and plugin calls never get them;
 - any [activity line](../guides/activity-sharing.md) withdrawn in that chat in the last 30 days (up to 1,500), which
   counts as private again even though the chat heard it;
 - the proposed text. In a reply, the dates and times Dom offered that chat and its current activity lines are
@@ -646,7 +646,8 @@ and lines from before it no longer count as earlier lines. He can't know of a jo
 time, from while he was not in the group or was off long enough for Telegram to drop the notice, or one Telegram sends no
 message about, as in some large groups. Someone writing for the first time says nothing either way. The latest 8
 messages are shown whenever they were said. Telegram also doesn't tell a bot when someone deletes a message, so a line
-you removed from the chat can still count for 14 days; starting that chat fresh on the dashboard ends that.
+you removed from the chat can still count, for 14 days or for as long as it is among the latest 8 messages. Starting
+that chat fresh on the dashboard ends the first, not the second.
 
 A network plugin call has no chat: only the private notes and the call's arguments are sent. Jev is asked there whether
 the arguments carry a private detail, and a name the notes record counts even when it is the whole query.
@@ -955,8 +956,9 @@ beyond the models listed above.
   is shown to the owner on a card by default. Nothing is sent until the owner
   approves that exact text, and the card expires after two hours. For a group,
   Jev's leak check scores the text before the card is shown, against your private
-  notes, with who is in that group and its latest messages, [as for a reply](#what-one-check-sends). A card
-  for a friend's DM is not scored and says so. A group card is not scored when
+  notes, with who is in that group, its latest messages and related earlier ones,
+  [as for a reply](#what-one-check-sends). A card for a friend's DM is not
+  scored and says so. A group card is not scored when
   Jev has no key or the spend cap skips the call, and then says the leak check
   was unavailable. Two things can leave without a card, both only while
   `cross_chat_auto_send` is on (the default; Settings → What Dom may do), and a
