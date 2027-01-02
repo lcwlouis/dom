@@ -1,6 +1,9 @@
-"""Dom looks at a generated photo (or a video note's first frame) before sending it.
+"""Dom looks at a generated photo (or a video note) before sending it.
 
-One short call on the chat route, which must take images: does the picture match the scene he asked for, and if
+A finished video note is looked at too: a still that was checked can still be animated into mush. That question is only
+whether the clip is clearly broken, and the caller makes it again at most once.
+
+For a picture or a first frame, one short call on the chat route, which must take images: does the picture match the scene he asked for, and if
 not, what to change. The caller regenerates once with the adjusted scene, then asks which of the two is better and
 sends that one. It never loops, runs in the media delivery task (not the text reply path), uses the media request
 context so it is counted and capped like any media call, and any failure just means the original is sent.
@@ -17,6 +20,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from dom import provenance
 from dom.modalities import Attachment
 
 if TYPE_CHECKING:
@@ -38,6 +42,16 @@ CLOUD_VIDEO_PROMPT = (
     "count. Answer with ONLY a JSON object: "
     '{{"clearly_wrong": true or false}}'
 )
+BROKEN_PROMPT = (
+    "You are checking a finished video note before it is sent. It should show one person talking to the camera. "
+    "{pictures} Say it is clearly broken ONLY if a frame is garbled or smeared beyond recognition, shows no person, or "
+    "shows plainly the wrong person. The setting, light, framing, clothes and expression do not matter. "
+    'Answer with ONLY a JSON object: {{"broken": true or false}}'
+)
+TWO_FRAMES = "These two frames are from the middle and near the end of it."
+LIKENESS_THEN_FRAMES = (
+    "The first picture is who it should show; the other two are frames from the middle and near the end of it."
+)
 COMPARE_PROMPT = (
     "You are choosing between two pictures. The scene that was asked for:\n{scene}\n\n"
     "Picture A comes first and picture B second. Which one shows the scene better? "
@@ -56,26 +70,43 @@ def _json(text: object) -> dict:
 
 async def first_frame(video: bytes) -> bytes | None:
     """The first frame of a video as a JPEG, or None when ffmpeg isn't installed or can't read it."""
+    frames = await _frames(video, (0.0,))
+    return frames[0] if frames else None
+
+
+async def middle_and_end(video: bytes) -> list[bytes]:
+    """A frame from the middle of a clip and one near its end, as JPEGs; those that can be read, none when the clip's
+    length can't. Near the end, not at it: the sound may run a little past the last picture."""
+    seconds = provenance.seconds_of("video_note", video)
+    return await _frames(video, (seconds / 2, seconds * 0.9)) if seconds else []
+
+
+async def _frames(video: bytes, times: tuple[float, ...]) -> list[bytes]:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
-        return None
+        return []
     with tempfile.TemporaryDirectory(prefix="dom-look-") as folder:
-        source, frame = Path(folder, "in.mp4"), Path(folder, "frame.jpg")
+        source = Path(folder, "in.mp4")
         await asyncio.to_thread(source.write_bytes, video)
-        process = await asyncio.create_subprocess_exec(
-            ffmpeg, "-v", "error", "-i", str(source), "-frames:v", "1", "-y", str(frame),
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-        )
-        try:
-            await asyncio.wait_for(process.wait(), FRAME_SECONDS)
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-            return None
-        try:
-            return await asyncio.to_thread(frame.read_bytes)
-        except OSError:
-            return None
+        found = [await _frame(ffmpeg, source, Path(folder, f"{index}.jpg"), at) for index, at in enumerate(times)]
+    return [frame for frame in found if frame is not None]
+
+
+async def _frame(ffmpeg: str, source: Path, frame: Path, at: float) -> bytes | None:
+    process = await asyncio.create_subprocess_exec(
+        ffmpeg, "-v", "error", "-ss", f"{at:.2f}", "-i", str(source), "-frames:v", "1", "-y", str(frame),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        await asyncio.wait_for(process.wait(), FRAME_SECONDS)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+        return None
+    try:
+        return await asyncio.to_thread(frame.read_bytes)
+    except OSError:
+        return None
 
 
 def _mime(image: bytes) -> str:
@@ -84,7 +115,7 @@ def _mime(image: bytes) -> str:
 
 async def _ask(app: App, chat_id: int, prompt: str, images: list[bytes]) -> dict:
     message = {"role": "user", "content": prompt, "attachments": [
-        Attachment("image", _mime(image), image, f"picture {'AB'[index]}") for index, image in enumerate(images)
+        Attachment("image", _mime(image), image, f"picture {'ABC'[index]}") for index, image in enumerate(images)
     ]}
     async with asyncio.timeout(LOOK_SECONDS):
         async with app.dispatch._media_request(chat_id, background=True):
@@ -117,6 +148,21 @@ async def clearly_wrong(app: App, chat_id: int, scene: str, frame: bytes) -> boo
         log.info("could not look at a video note's first frame in chat %s (%s)", chat_id, type(exc).__name__)
         return False
     return verdict.get("clearly_wrong") is True
+
+
+async def broken(app: App, chat_id: int, video: bytes, likeness: bytes | None = None) -> bool:
+    """Whether a finished video note is clearly broken, from two of its frames, next to the picture it was filmed from
+    when there is one. An unreadable clip, an unclear answer or a failed check all mean no."""
+    try:
+        frames = await middle_and_end(video)
+        if not frames:
+            return False
+        prompt = BROKEN_PROMPT.format(pictures=LIKENESS_THEN_FRAMES if likeness else TWO_FRAMES)
+        verdict = await _ask(app, chat_id, prompt, [likeness, *frames] if likeness else frames)
+    except Exception as exc:
+        log.info("could not look at a finished video note in chat %s (%s)", chat_id, type(exc).__name__)
+        return False
+    return verdict.get("broken") is True
 
 
 async def second_is_better(app: App, chat_id: int, scene: str, first: bytes, second: bytes) -> bool:

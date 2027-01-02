@@ -13,7 +13,10 @@ import pytest
 from tghelpers import OWNER
 
 from dom import cli, doctor, selftest, video
-from dom.config import Config, JobsConfig, MemoryConfig, ModelEndpoint, SelfTestConfig, SelfWorkConfig, SttConfig, WebConfig, validate_config
+from dom.config import (
+    Config, JobsConfig, MemoryConfig, ModelEndpoint, SelfTestConfig, SelfWorkConfig, StudioConfig, SttConfig, WebConfig,
+    validate_config,
+)
 from dom.home import init_home
 from dom.jobs import MAX_ATTEMPTS, RETRY_AFTER, Deferred, Unfinished
 from dom.presence import parse_habits
@@ -197,6 +200,36 @@ async def test_the_scheduled_jobs_output_screen_passes_a_known_clean_text(tmp_pa
     assert flagged.status == "fail" and "flagged" in flagged.detail
     off = await check("screen", rig(config.model_copy(update={"jobs": JobsConfig(enabled=False)}), tmp_path, Net()))
     assert off.status == "skip"
+
+
+def studio_rig(tmp_path, answer, token="fictional-studio-token", **studio):
+    config = config_for(tmp_path, studio=StudioConfig(**{"enabled": True, "base_url": "http://studio.test", **studio}))
+    if token:
+        (tmp_path / ".env").write_text(f"{config.studio.token_env}={token}\n")
+    return rig(config, tmp_path, Net({("studio.test", "/v1/health"): answer} if answer is not None else {}))
+
+
+async def test_the_studio_check_names_what_the_studio_says_is_failing(tmp_path, monkeypatch):
+    monkeypatch.delenv(StudioConfig().token_env, raising=False)
+    result = await check("studio", studio_rig(tmp_path, {"problems": {}}))
+    assert (result.status, result.group, result.name) == ("ok", "studio", "Studio"), result
+    bad = await check("studio", studio_rig(tmp_path, {"problems": {"video": "face-check-failed", "voice": "worker-failed"}}))
+    assert bad.status == "fail"
+    assert bad.detail == "video notes: face check failed; voice notes: worker failed"
+
+
+async def test_the_studio_check_is_free_and_skips_what_it_cannot_know(tmp_path, monkeypatch):
+    monkeypatch.delenv(StudioConfig().token_env, raising=False)
+    assert not CHECKS["studio"].paid
+    off = await check("studio", studio_rig(tmp_path, {"problems": {}}, enabled=False))
+    assert off.status == "skip" and "no local studio" in off.detail
+    old = await check("studio", studio_rig(tmp_path, {"available_bytes": 1}))
+    assert old.status == "skip" and "doesn't report" in old.detail
+    asleep = await check("studio", studio_rig(tmp_path, lambda request: (_ for _ in ()).throw(httpx.ConnectError("asleep"))))
+    assert asleep.status == "skip" and "isn't answering" in asleep.detail
+    (tmp_path / ".env").write_text("")
+    untokened = await check("studio", studio_rig(tmp_path, {"problems": {}}, token=""))
+    assert untokened.status == "skip"
 
 
 async def test_the_dashboard_must_answer(tmp_path):

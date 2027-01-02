@@ -377,6 +377,32 @@ async def test_a_refused_profile_photo_is_retried_after_an_hour(make_app, studio
     assert len(calls) == 2
 
 
+def _health_says(answer):
+    def respond(request):
+        return httpx.Response(200, json=answer)
+    return StudioClient(
+        StudioConfig(enabled=True, base_url="http://studio.test"), TOKEN,
+        httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+
+
+@pytest.mark.parametrize(("answer", "problems"), [
+    ({"problems": {}}, {}),
+    ({"problems": {"video": "face-check-failed", "voice": "worker-failed"}},
+     {"video": "face-check-failed", "voice": "worker-failed"}),
+    # only short fixed codes are kept: never the studio's own text
+    ({"problems": {"video": "Traceback: /home/x", "image": 3, "Bad Kind": "worker-failed", "voice": "x" * 41,
+                   "special": "no-face-in-clip"}}, {"special": "no-face-in-clip"}),
+    ({"problems": ["video"]}, None),
+    ({}, None),  # an older studio: unknown, not broken
+])
+async def test_health_problems_are_read_as_short_codes(answer, problems):
+    client = _health_says(answer)
+    assert client.problems is None  # not asked yet
+    await client.refresh()
+    assert client.problems == problems
+
+
 async def test_studio_command_is_owner_only(make_app, studio_server):
     app = make_app()
     await connect(app, studio_server)
@@ -987,3 +1013,12 @@ async def test_an_away_studio_is_probed_in_the_background_when_a_turn_finds_medi
     await drain_dispatch(app.dispatch)
     assert studio_server[2] == [("/v1/health", None), ("/v1/health", None)]
     assert app.studio.ready and app.studio.away_since is None  # the studio answered, so the next turn offers media
+
+
+async def test_the_studio_command_names_a_problem_the_studio_reports(make_app, studio_server):
+    app = make_app()
+    await connect(app, studio_server)
+    app.studio._health = {**app.studio._health, "problems": {"video": "face-check-failed"}}
+    await handle_message(app, tg(chat_id=OWNER, sender=OWNER, text="/studio"))
+    await drain_dispatch(app.dispatch)
+    assert "Last failed: video notes (face check failed)" in app.bot.of("send", OWNER)[0][2]

@@ -46,6 +46,29 @@ class Refusal(NamedTuple):
     at: datetime
 
 
+KIND = re.compile(r"[a-z]{1,20}")
+PROBLEM = re.compile(r"(?=.{1,40}\Z)[a-z]+(?:-[a-z]+)*")
+
+
+def reported_problems(health: object) -> dict[str, str] | None:
+    """The last failure of each kind of worker, as short fixed codes; anything else is dropped, never the studio's own
+    text. None when the studio doesn't say (it is older, or hasn't answered): unknown, not broken."""
+    problems = health.get("problems") if isinstance(health, dict) else None
+    if not isinstance(problems, dict):
+        return None
+    return {kind: code for kind, code in problems.items()
+            if KIND.fullmatch(str(kind)) and isinstance(code, str) and PROBLEM.fullmatch(code)}
+
+
+PROBLEM_KINDS = {"voice": "voice notes", "video": "video notes", "image": "photos", "special": "special video notes",
+                 "stt": "transcription"}
+
+
+def describe_problems(problems: dict[str, str]) -> list[tuple[str, str]]:
+    """Each problem in the owner's words: (what can't be made, why)."""
+    return [(PROBLEM_KINDS.get(kind, kind), code.replace("-", " ")) for kind, code in sorted(problems.items())]
+
+
 def reported_version(health: object) -> str | None:
     """Allow only plain release numbers. Never echo a four-part address from the service."""
     version = health.get("version") if isinstance(health, dict) else None
@@ -132,6 +155,10 @@ class StudioClient:
     def version(self) -> str | None:
         """What the last good health check said, until the studio is away: a check that is merely due changes nothing."""
         return reported_version(self._health)
+
+    @property
+    def problems(self) -> dict[str, str] | None:
+        return reported_problems(self._health)
 
     @property
     def version_state(self) -> VersionState:

@@ -234,10 +234,11 @@ ids = [
 ]
 
 [[exempt]]
-reason = "a studio look variant (two pictures, a video note's first frame); the same call as studio/look.py CHECK_PROMPT"
+reason = "a studio look variant (two pictures, a video note's frames); the same call as studio/look.py CHECK_PROMPT"
 ids = [
   "prompt:dom/studio/look.py::COMPARE_PROMPT",
   "prompt:dom/studio/look.py::CLOUD_VIDEO_PROMPT",
+  "prompt:dom/studio/look.py::BROKEN_PROMPT",
 ]
 
 [[exempt]]
