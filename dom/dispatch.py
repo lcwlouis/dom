@@ -2968,7 +2968,10 @@ class Dispatcher:
         resume_wake = resumed and catch_up
         # A message whose draft was saved was chosen for an answer then: it is not judged again and left without one.
         resumed = resumed or bool(await self._saved_drafts(attempt, newest, window))
-        if (state == "offline" and not background and not count_wakes and not resume_wake
+        # A group whose offline window has ended, or has none stored, waits for nothing: the next background poll would
+        # wake Dom anyway, up to a minute later. Sleep is another state, and is not cut short.
+        due = scope == "group" and (until is None or until <= self.now())
+        if (state == "offline" and not background and not count_wakes and not resume_wake and not due
                 and (scope == "friend_dm" or (self.jev is None and scope != "owner_dm"))):
             return TopicResult(False, until)
         await check_model_allowed()
@@ -3008,7 +3011,7 @@ class Dispatcher:
             if not resume_wake and (urgency is None or urgency < ASLEEP_URGENCY):
                 return TopicResult(False, until)
         elif state == "offline":
-            wake = resume_wake or background or count_wakes or scope == "owner_dm"  # away waits at most the debounce
+            wake = resume_wake or background or count_wakes or due or scope == "owner_dm"  # away waits at most the debounce
             if scope == "owner_dm" and use_arrival and arrival.verdict is not None:
                 triage, picked = arrival.verdict, arrival.verdict.skill  # its effort and skill count; a react or ignore does not
             if not wake and scope == "group" and self.jev is not None:

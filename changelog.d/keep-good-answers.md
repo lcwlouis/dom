@@ -5,3 +5,5 @@
   "maybe" and their closing question.
 - **Instructions survive a dropped promise.** When Dom wrongly says he will run something, only that promise is taken
   out; the command he told you to type stays.
+- **No extra minute in groups.** When Dom's offline stretch in a group is already over, a new message wakes him at once
+  instead of waiting for the next check. Sleep, and a stretch still running, are as before.
