@@ -1,0 +1,111 @@
+"""What someone asked to be kept back holds across a group's upgrade to a supergroup: the message an item rests on stays
+in the old chat, and "don't tell the owner what I asked" may be written on either side of the upgrade."""
+from datetime import timedelta
+
+import pytest
+
+from dom import pings
+from dom.discretion import KEPT_BACK
+from test_cross_chat import approve_chat
+from test_discretion import make, note, said, stored
+from tghelpers import FRIEND, GROUP, OWNER
+
+NEW = GROUP - 777
+ASIDE = "don't tell the owner what i asked"
+LATER = [(None, False), ("who is bringing snacks", False), (ASIDE, True)]  # said in the supergroup, and whether it holds
+
+
+async def upgrade(app, text: str | None = None) -> None:
+    assert (await app.store.migrate_chat(GROUP, NEW, title="Book club"))[0] == "migrated"
+    if text is not None:
+        await said(app, text, chat=NEW)
+
+
+async def noted(app, kind: str = "ask", gist: str = "wants to bring a cousin on Sunday") -> int:
+    """An item resting on message 1 of the group, as it was before the upgrade."""
+    now = app.dispatch.now()
+    await said(app, "is he around? can i bring a cousin on sunday", chat=GROUP)
+    if kind == "happening":
+        return await app.dispatch.mind.add_happening(GROUP, "group", "Book club", gist, now, msg_id=1)
+    if kind == "follow_up":
+        return await app.store.add_follow_up(GROUP, now, {
+            "source_scope": "group", "source_title": "Book club", "source_msg_id": 1, "said_by": FRIEND, "gist": gist,
+            "care": "plain", "target_chat_id": FRIEND, "due_at": now + timedelta(days=1),
+            "expires_at": now + timedelta(days=3), "why": "test", "shadow": False,
+        })
+    return await app.store.add_mind_ask(GROUP, now, {
+        "source_scope": "group", "source_title": "Book club", "source_msg_id": 1, "said_by": FRIEND, "gist": gist,
+        "expires_at": now + timedelta(days=1), "why": "test", "shadow": False,
+    })
+
+
+@pytest.mark.parametrize(("later", "held"), LATER)
+async def test_a_ping_keeps_back_what_was_held_after_the_upgrade(make_app, later, held):
+    app = await make(make_app, ["Sora wants to bring a cousin."])
+    item = await noted(app)
+    await upgrade(app, later)
+    text = await pings.compose(app.dispatch, [{"mind_id": item, "source_chat_id": NEW, "reason": ""}])
+    assert (text is None) is held and bool(app.script.requests) is not held
+
+
+async def test_a_ping_still_keeps_back_what_was_held_before_the_upgrade(make_app):
+    app = await make(make_app, ["Sora wants to bring a cousin."])
+    item = await noted(app)
+    await said(app, ASIDE, chat=GROUP, start=2)
+    await upgrade(app)
+    assert await pings.compose(app.dispatch, [{"mind_id": item, "source_chat_id": NEW, "reason": ""}]) is None
+
+
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("kind", ["ask", "happening"])
+async def test_the_owners_dm_no_longer_hears_it(make_app, kind, before):
+    app = await make(make_app)
+    await noted(app, kind)
+    now = app.dispatch.now()
+    if before:
+        await said(app, "keep the cousin between us", chat=GROUP, start=2)
+    await upgrade(app, None if before else ASIDE)
+    assert "cousin" not in await app.dispatch.mind.block_for(OWNER, "owner_dm", now)
+
+
+@pytest.mark.parametrize("kind", ["ask", "happening"])
+async def test_an_upgrade_alone_keeps_nothing_back(make_app, kind):
+    app = await make(make_app)
+    await noted(app, kind)
+    await upgrade(app, "who is bringing snacks")
+    assert "cousin" in await app.dispatch.mind.block_for(OWNER, "owner_dm", app.dispatch.now())
+
+
+@pytest.mark.parametrize("before", [False, True])
+async def test_a_follow_up_is_dropped_and_listed_without_its_gist(make_app, before):
+    app = await make(make_app)
+    item = await noted(app, "follow_up")
+    if before:
+        await said(app, "keep the cousin between us", chat=GROUP, start=2)
+    await upgrade(app, None if before else ASIDE)
+    assert await app.dispatch.follow_ups._gone(await app.store.mind_item(item)) == KEPT_BACK
+    [listed] = await app.dispatch.cross_chat._open_follow_ups()
+    assert "cousin" not in listed["gist"]
+
+
+async def test_a_follow_up_from_an_upgraded_group_is_still_listed_and_due(make_app):
+    app = await make(make_app)
+    item = await noted(app, "follow_up")
+    await upgrade(app, "who is bringing snacks")
+    assert await app.dispatch.follow_ups._gone(await app.store.mind_item(item)) is None
+    [listed] = await app.dispatch.cross_chat._open_follow_ups()
+    assert "cousin" in listed["gist"]
+
+
+@pytest.mark.parametrize(("when", "status"), [("before", "dropped"), ("after", "dropped"), ("never", "sent")])
+async def test_a_note_still_waiting_is_not_sent(make_app, when, status):
+    app = await make(make_app)
+    await approve_chat(app, GROUP, "Book club")
+    await said(app, "can i bring a cousin on sunday", chat=GROUP)
+    assert not (await note(app, "Sora wants to bring a cousin on Sunday.", chat=GROUP)).startswith("error")
+    if when == "before":
+        await said(app, "keep the cousin between us", chat=GROUP, start=2)
+    await upgrade(app, ASIDE if when == "after" else None)
+    await app.dispatch.cross_chat.process_one()
+    assert [row[2] for row in await stored(app)] == [status]
+    assert ("cousin" in repr(app.bot.of("send", OWNER))) is (status == "sent")

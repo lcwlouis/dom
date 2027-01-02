@@ -555,6 +555,21 @@ async def for_chat(store: Store, chat_id: int, now: datetime) -> Held:
     return read(people, await _owner_names(store), unanswered=max(unanswered, answered), recent=recent)
 
 
+async def since_upgrade(store: Store, chats: tuple[int, int], now: datetime) -> bool:
+    """Whether someone asked for anything to be kept back in the supergroup a group became. `chats`: where a message lives
+    (`dom.mind.message_chat`) and where its group is now. "Don't tell him what I asked" written there has none of the words
+    it is about, so any such request holds what was said before the upgrade."""
+    there, here = chats
+    return here != there and (await for_chat(store, here, now)).any
+
+
+async def kept_back(store: Store, chats: tuple[int, int], now: datetime, *lines: str) -> bool:
+    """Whether people asked to keep back what `lines` carry of a message (anything at all, without lines), before or after
+    their group became a supergroup (`chats` as in `since_upgrade`)."""
+    held = await for_chat(store, chats[0], now)
+    return (any(held.leaks(line) for line in lines) if lines else held.any) or await since_upgrade(store, chats, now)
+
+
 async def withheld_in(store: Store, chat_id: int, times: Iterable[str], now: datetime) -> dict[int, str]:
     """`withheld` for the stored messages of a group or a friend's DM said at `times`, read with what was said around
     them and lately (a later request can hold back an earlier message)."""

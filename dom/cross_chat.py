@@ -404,8 +404,8 @@ class CrossChat:
             if item["kind"] != "follow_up" or item["state"] not in ("open", "acting") or item["shadow"]:
                 continue
             if item["source_scope"] != "owner_dm":
-                held = await discretion.for_chat(self.store, item["source_chat_id"], self.now())
-                if held.leaks(item["gist"]):  # asked to be kept back since: listed, and can be dropped, without it
+                chats = message_chat(item), item["source_chat_id"]
+                if await discretion.kept_back(self.store, chats, self.now(), item["gist"]):  # asked to be kept back since: listed, and can be dropped, without it
                     item = {**item, "gist": "something from that chat"}
             items.append(item)
         return items
@@ -1435,6 +1435,10 @@ class CrossChat:
                             raise DeliveryRefused("a private question is pending")
                         held = await discretion.for_chat(self.store, row["source_chat_id"], self.now())
                         if held.leaks(row["text"]) or held.leaks(row["reason"]):
+                            raise DeliveryRefused(discretion.KEPT_BACK)
+                        if item is not None and message_chat(item) != row["source_chat_id"] and await discretion.kept_back(
+                            self.store, (message_chat(item), row["source_chat_id"]), self.now(), row["text"], row["reason"],
+                        ):  # its group became a supergroup since: asked there, or before that
                             raise DeliveryRefused(discretion.KEPT_BACK)
                     if follow_up:  # checked again as a follow-up: still live, still allowed, still its moment
                         refusal, wait = await self.dispatch.follow_ups.still_wanted(row["mind_id"])
