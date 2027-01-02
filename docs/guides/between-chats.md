@@ -133,6 +133,30 @@ the follow-up would go (the same chat, their DM, or nowhere), and for plain thin
 call them more careful than they are. After an upgrade, a run of failed checks left by the older version clears on its
 own after the next passing check.
 
+## When Dom texts first
+
+[Openers](../reference/configuration.md#openers) are off until you switch them on. With them on, Dom looks for a reason
+to write after a chat has been quiet for a while (45 minutes in a DM, 3 hours in a group), and only for something
+coming up or something new, never to reopen talk that has ended.
+
+**In a group he also waits for a natural moment**: the group usually talks around this hour (at least 5% of what people
+there wrote in the past 14 days falls within an hour either side of it, out of at least 20 messages) and it has been
+alive today (3 or more messages from people in the past 24 hours). At any other time he writes only about a dated plan
+for today or tomorrow, or something someone asked to be reminded of, and Jev has to agree that it is one. Without Jev
+set up he does not open a group then at all.
+
+**Jev reads each opener before it goes**, with the last 20 messages there, who wrote each and how long ago. In a group it
+goes only when Jev finds it clearly more likely than not to be about a plan or something new; an answer to old talk, a
+remark that the chat is quiet, an empty check-in, or no answer from Jev means not now. In a DM it is dropped only when
+Jev is sure of one of those. Goal check-ins and the cards for Dom's ideas are not screened.
+`scripts/turn_report.py` counts the openers dropped, by reason.
+
+**Told to be quiet, he stops.** For a week after Dom starts something in a chat, a message there that clearly tells him
+to shut up or stop texting pauses openers in that chat for 3 days; said again, the 3 days start over. A remark made as a
+reply to someone else doesn't count, and nor does banter that carries on with him. The pause covers openers only: he
+still answers, and reminders, goal check-ins, follow-ups and idea cards go as before. **Today → Between chats** lists it
+under **Asked to be quiet** with **Let him text first again**. This needs Jev.
+
 ## Tell Dom what you thought of a message he started
 
 When Dom texts you first, checks back with you or checks in on a goal, two small buttons sit under his message:
@@ -140,7 +164,8 @@ When Dom texts you first, checks back with you or checks in on a goal, two small
 - **Good**: he sees his last few openers you liked in that chat as examples when he next thinks of texting first there.
 - **Not this**: he doesn't start on that topic in that chat again. He keeps to the last 30 you turned down there. He
   still talks about it when you or someone there brings it up. It changes no limit and no switch, and it stops nothing
-  else. On a goal check-in, it turns that goal's check-ins off, which you can undo on the Goals page.
+  else. (Telling him to be quiet altogether is different: see [When Dom texts first](#when-dom-texts-first).) On a goal
+  check-in, it turns that goal's check-ins off, which you can undo on the Goals page.
 
 What he started in a group or a friend's DM is listed with the same two buttons on **Today → Between chats**, under
 **Messages Dom started**. Only you see them. The list holds every message you rated, and the newest 12 you didn't. Tap a

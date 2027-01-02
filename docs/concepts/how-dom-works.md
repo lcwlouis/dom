@@ -57,7 +57,8 @@ has the details; this one shows how the parts fit.
 - **Starting a conversation.** Openers, reminders, assistant mode and scheduled jobs send messages at a time rather
   than in answer to one ([Reminders and assistant mode](../guides/reminders-and-assistant.md)). Openers and
   follow-ups outside your DM share one daily budget. Follow-ups keep out of the quiet hours you set; openers keep
-  their own gaps after a chat's last message and wait while Dom is asleep.
+  their own gaps after a chat's last message, wait while Dom is asleep, and in a group wait for an hour the group
+  usually talks unless there is a plan to mention ([When Dom texts first](../guides/between-chats.md#when-dom-texts-first)).
 - **Plugins and builds.** Dom can build small projects and plugins for you in a sandbox. You review and approve each
   plugin version before it runs ([Plugins](../plugins/README.md), [Builds](../guides/desktop.md#builds-on-doms-projects)).
 

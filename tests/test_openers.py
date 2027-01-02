@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -225,8 +225,19 @@ async def test_opener_records_partial_delivery(make_app):
     assert await app.store.kv_get("opener:last_msg_id") == str(first.msg_id)
 
 
+async def usual_hour(app, chat_id, *, minutes_ago=180, msg_id=100):
+    """The talk before `msg_id` that makes now a natural moment for a group: 20 messages at this hour over ten days
+    and two more today."""
+    ages = [day * 24 * 60 + extra for day in range(10, 0, -1) for extra in (10, 0)]
+    for offset, age in enumerate([*ages, minutes_ago + 10, minutes_ago + 5]):
+        # below every id a test gives its own messages, and rising with time
+        await record(app, msg_id * 30 + offset - 1_000_000, chat_id=chat_id, minutes_ago=age)
+
+
 async def ready_chat(app, chat_id, *, minutes_ago=180, msg_id=100):
     await online(app, chat_id)
+    if chat_id == GROUP:
+        await usual_hour(app, chat_id, minutes_ago=minutes_ago, msg_id=msg_id)
     await record(app, msg_id, chat_id=chat_id, minutes_ago=minutes_ago)
     await app.store.mark_chat_read(chat_id, msg_id)
 
@@ -310,7 +321,7 @@ async def test_opener_caps_and_spacing_are_per_chat(make_app, monkeypatch):
     assert len(app.script.requests) == 3
 
     now.advance(days=1)
-    await ready_chat(app, GROUP, msg_id=6000)
+    await ready_chat(app, GROUP, msg_id=6100)
     await openers.maybe(now())  # wrap at the end of the page
     await openers.maybe(now())
     assert len(app.bot.of("send", GROUP)) == 2
@@ -507,15 +518,15 @@ async def test_an_opener_with_nothing_real_to_say_is_dropped(make_app):
     assert await app.store.kv_get("opener:last_msg_id") is None and await app.store.kv_get("opener:sent") is None
     [(state, questions)] = jev.calls
     assert "Survived the afternoon yet?" in state and "book chat" in state  # the opener and what came before
-    assert set(questions["substance"]["criteria"]) == {"real", "empty"}
+    assert set(questions["substance"]["criteria"]) == {"plan", "new", "rehash", "silence", "empty"}
     steps, row = await opener_steps(app)
     assert NOTHING_REAL in steps and row["outcome"] == "Stayed quiet"
 
 
 @pytest.mark.parametrize("answer", [
-    substance("real", 0.9), substance("empty", 0.5), None,
-], ids=["real", "unsure", "no answer"])
-async def test_an_opener_goes_as_before_unless_jev_is_sure_it_says_nothing(make_app, answer):
+    substance("new", 0.9), substance("empty", 0.5), substance("rehash", 0.6), None,
+], ids=["new", "unsure empty", "unsure rehash", "no answer"])
+async def test_in_a_dm_an_opener_goes_unless_jev_is_sure_it_should_not(make_app, answer):
     app = make_app(contents=(CHECK_IN,))
     app.dispatch.jev = Jev(substance=answer)
     openers, now = always_try(app)
@@ -548,3 +559,230 @@ async def test_a_goal_check_in_is_not_asked_about(make_app):
     openers, now = always_try(app)
     await openers.maybe(now())
     assert jev.calls == [] and len(app.bot.of("send", OWNER)) == 1
+
+
+# ---- when a group is opened at all -------------------------------------------------------------------------------
+
+PLAN_OPENER = json.dumps({"bubbles": [{"text": "board games tonight, still on for eight?"}]})
+
+
+def split(**chances):
+    """An answer with each choice's probability, as Jev gives them."""
+    best = max(chances, key=chances.get)
+    return {"type": "choice", "choice": best, "confidence": chances[best] - 0.05, "probabilities": chances}
+
+
+async def group_app(make_app, monkeypatch, *, answer=None, contents=(PLAN_OPENER,), jev=True, usual=True):
+    """A quiet group, its last message three hours old; `usual` seeds the talk that makes now a natural moment."""
+    app = make_app(contents=contents)
+    group_permissions(app, monkeypatch)
+    openers, now = always_try(app, groups=True)
+    if usual:
+        await ready_chat(app, GROUP)
+    else:
+        await online(app, GROUP)
+        await record(app, 100, chat_id=GROUP, minutes_ago=180)
+        await app.store.mark_chat_read(GROUP, 100)
+    if jev:
+        app.dispatch.jev = Jev(substance=answer)
+    return app, openers, now
+
+
+async def group_steps(app):
+    return [step for row in await app.store.recent_turns() if row["chat_id"] == str(GROUP)
+            for step in json.loads(row["trace"]) if step.startswith("Opener dropped")]
+
+
+def note_of(app):
+    return turn_requests(app)[0]["messages"][1]["content"]
+
+
+async def test_at_a_usual_hour_in_a_lively_group_something_new_goes(make_app, monkeypatch):
+    app, openers, now = await group_app(make_app, monkeypatch, answer=substance("new", 0.9))
+    await openers.maybe(now())
+    assert len(app.bot.of("send", GROUP)) == 1
+    assert "write only about a dated plan" not in note_of(app)
+
+
+@pytest.mark.parametrize(("answer", "step"), [
+    (substance("plan", 0.9), None),
+    (substance("new", 0.9), "Opener dropped: not a plan, at a quiet time"),
+    (substance("rehash", 0.9), "Opener dropped: old talk again"),
+    (split(plan=0.45, new=0.5, empty=0.05), "Opener dropped: not a plan, at a quiet time"),
+], ids=["plan", "new", "rehash", "plan or new"])
+async def test_outside_the_usual_hours_only_a_plan_goes(make_app, monkeypatch, answer, step):
+    app, openers, now = await group_app(make_app, monkeypatch, answer=answer, usual=False)
+    await openers.maybe(now())
+    assert "write only about a dated plan" in note_of(app)
+    assert len(app.bot.of("send", GROUP)) == (step is None)
+    assert await group_steps(app) == ([] if step is None else [step])
+
+
+async def test_without_jev_a_group_is_not_opened_outside_its_usual_hours(make_app, monkeypatch):
+    app, openers, now = await group_app(make_app, monkeypatch, jev=False, usual=False)
+    await openers.maybe(now())
+    assert app.script.requests == [] and app.bot.of("send", GROUP) == []
+    assert await app.store.kv_get(f"opener:last_attempt:{GROUP}") is None  # nothing was tried: the next hour may do
+
+
+async def test_without_jev_a_group_at_its_usual_hour_is_opened_as_before(make_app, monkeypatch):
+    app, openers, now = await group_app(make_app, monkeypatch, jev=False)
+    await openers.maybe(now())
+    assert len(app.bot.of("send", GROUP)) == 1
+
+
+@pytest.mark.parametrize(("answer", "step"), [
+    (split(plan=0.35, new=0.35, rehash=0.3), None),  # neither alone, together clearly
+    (split(plan=0.3, new=0.25, rehash=0.25, empty=0.2), "Opener dropped: not clearly worth it"),
+    (substance("rehash", 0.5), "Opener dropped: old talk again"),
+    (substance("silence", 0.9), "Opener dropped: about the quiet"),
+    (substance("empty", 0.9), "Opener dropped: nothing real"),
+    (None, "Opener dropped: could not check it"),
+], ids=["plan and new", "split", "rehash", "silence", "empty", "no answer"])
+async def test_a_group_opener_has_to_be_clearly_worth_sending(make_app, monkeypatch, answer, step):
+    app, openers, now = await group_app(make_app, monkeypatch, answer=answer)
+    await openers.maybe(now())
+    assert len(app.bot.of("send", GROUP)) == (step is None)
+    assert await group_steps(app) == ([] if step is None else [step])
+
+
+async def test_with_jev_down_a_group_opener_waits(make_app, monkeypatch):
+    from dom.jev import JevUnavailable
+
+    class Down:
+        async def decide(self, state, questions):
+            raise JevUnavailable("down", transport=True)
+
+    app, openers, now = await group_app(make_app, monkeypatch, jev=False)
+    app.dispatch.jev = Down()
+    await openers.maybe(now())
+    assert app.bot.of("send", GROUP) == []
+    assert await group_steps(app) == ["Opener dropped: could not check it"]
+
+
+async def test_a_sticker_alone_is_not_sent_to_a_group_jev_judges(make_app):
+    from dom.actions import Actions
+    from dom.openers import NOTHING_REAL
+
+    app = make_app()
+    app.dispatch.jev = jev = Jev(substance=substance("new", 0.9))
+
+    async def allowed():
+        return True
+
+    why = await app.dispatch.openers._not_worth_it(
+        GROUP, "group", None, [], Actions(bubbles=[], sticker="wave"), allowed, [], True,
+    )
+    assert why == NOTHING_REAL and jev.calls == []
+
+
+@pytest.mark.parametrize(("choice", "step"), [
+    ("rehash", "Opener dropped: old talk again"), ("silence", "Opener dropped: about the quiet"),
+])
+async def test_in_a_dm_a_sure_rehash_or_silence_remark_is_dropped(make_app, choice, step):
+    app = make_app(contents=(CHECK_IN,))
+    app.dispatch.jev = Jev(substance=substance(choice, 0.9))
+    openers, now = always_try(app)
+    await openers.maybe(now())
+    assert app.bot.of("send", OWNER) == []
+    steps, _ = await opener_steps(app)
+    assert step in steps
+
+
+async def test_in_a_dm_the_chances_of_every_reason_to_drop_count_together(make_app):
+    app = make_app(contents=(CHECK_IN,))
+    app.dispatch.jev = Jev(substance=split(rehash=0.4, silence=0.35, new=0.25))
+    openers, now = always_try(app)
+    await openers.maybe(now())
+    assert app.bot.of("send", OWNER) == []
+
+
+async def test_jev_reads_who_wrote_what_and_how_long_ago(make_app):
+    app = make_app(contents=(CHECK_IN,))
+    for n in range(25):
+        await record(app, 100 + n, minutes_ago=600 - n, role="assistant" if n == 23 else "user")
+    await app.store.mark_chat_read(OWNER, 124)
+    app.dispatch.jev = jev = Jev(substance=substance("new", 0.9))
+    openers, now = always_try(app)
+    await openers.maybe(now())
+    [(state, _)] = jev.calls
+    assert state.count("<msg ") == 20
+    assert '<msg from="them" sent="9 h ago">' in state and '<msg from="dom" sent="9 h ago">' in state
+    assert "<quiet_for>9 h</quiet_for>" in state and "<now>Thu 1 Jan 2026, 12:00</now>" in state
+
+
+def test_ages_read_in_plain_words():
+    from dom.openers import _span
+
+    assert [_span(timedelta(minutes=m)) for m in (0, 59, 60, 47 * 60, 48 * 60)] == [
+        "0 min", "59 min", "1 h", "47 h", "2 days"]
+
+
+async def test_the_note_keeps_him_off_talk_that_has_ended(make_app):
+    app = make_app()
+    openers, now = always_try(app)
+    await openers.maybe(now())
+    note = note_of(app)
+    assert "Never go back to talk that has ended" in note and "Never say the chat is quiet" in note
+    assert "invited you to come back to" in note
+
+
+# ---- counting a group's talk -------------------------------------------------------------------------------------
+
+
+async def counted(app, at, *, msg_id, **fields):
+    row = {"chat_id": str(GROUP), "msg_id": msg_id, "role": "user", "is_bot": False, "sender_user_id": FRIEND,
+           "visibility_scope": app.store.visibility_for(GROUP), "text": "hi", "created_at": at.isoformat()}
+    await app.store.record_new_message(StoredMessage(**{**row, **fields}))
+
+
+@pytest.mark.parametrize(("zone", "near"), [("UTC", 1), ("Asia/Singapore", 1)])
+async def test_the_usual_hour_is_the_owners_and_wraps_midnight(make_app, zone, near):
+    from zoneinfo import ZoneInfo
+
+    app = make_app()
+    app.config = app.config.model_copy(update={"timezone": zone})
+    tz = ZoneInfo(zone)
+    now = datetime(2026, 3, 10, 0, 30, tzinfo=tz)  # just past midnight, the owner's time
+    await counted(app, datetime(2026, 3, 8, 23, 10, tzinfo=tz).astimezone(timezone.utc), msg_id=1)  # the hour before
+    await counted(app, datetime(2026, 3, 8, 22, 50, tzinfo=tz).astimezone(timezone.utc), msg_id=2)  # two before
+    total, today, around = await app.dispatch.openers._activity(GROUP, now.astimezone(timezone.utc))
+    assert (total, today, around) == (2, 0, near)
+
+
+async def test_only_people_talking_counts(make_app):
+    app = make_app()
+    now = app.dispatch.now()
+    await counted(app, now - timedelta(hours=1), msg_id=1)
+    await counted(app, now - timedelta(hours=1), msg_id=2, is_bot=True)
+    await counted(app, now - timedelta(hours=1), msg_id=3, role="assistant", is_bot=True)
+    await counted(app, now - timedelta(hours=1), msg_id=4, is_command=True)
+    await counted(app, now - timedelta(hours=1), msg_id=5)
+    await counted(app, now - timedelta(days=15), msg_id=6)
+    app.store._conn.execute("UPDATE messages SET is_deleted = 1 WHERE msg_id = 5")
+    app.store._conn.commit()
+    assert await app.dispatch.openers._activity(GROUP, now) == (1, 1, 1)
+
+
+@pytest.mark.parametrize(("total", "today", "around", "natural"), [
+    (20, 3, 1, True), (19, 3, 19, False), (40, 2, 40, False), (41, 3, 2, False), (40, 3, 2, True),
+])
+async def test_what_makes_a_natural_moment(make_app, monkeypatch, total, today, around, natural):
+    app = make_app()
+
+    async def activity(*args):
+        return total, today, around
+
+    monkeypatch.setattr(app.store, "group_activity", activity)
+    assert await app.dispatch.openers._natural(GROUP, app.dispatch.now()) is natural
+
+
+async def test_counting_a_group_uses_the_time_index(make_app):
+    app = make_app()
+    seen = []
+    app.store._conn.set_trace_callback(seen.append)
+    await app.dispatch.openers._activity(GROUP, app.dispatch.now())
+    app.store._conn.set_trace_callback(None)
+    [query] = [sql for sql in seen if "FROM messages" in sql]
+    plan = " ".join(row[3] for row in app.store._conn.execute(f"EXPLAIN QUERY PLAN {query}"))
+    assert "idx_messages_chat_created" in plan

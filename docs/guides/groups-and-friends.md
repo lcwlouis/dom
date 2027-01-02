@@ -20,7 +20,8 @@ and waits for a human message after reaching that limit. [Telegram bot settings]
 Send `/wake` or `/sleep` in your DM for that chat, or include an approved chat ID to apply it there. Use
 `/preset` to set a preset for one chat or for everywhere. Dom can start conversations when you enable openers
 in `[openers]`; the owner DM, groups and friends' DMs have separate switches. Group and friend openers apply to
-approved chats. See [Presence and openers in the configuration reference](../reference/configuration.md#presence).
+approved chats. See [Presence and openers in the configuration reference](../reference/configuration.md#presence), and
+[When Dom texts first](between-chats.md#when-dom-texts-first) for when he picks his moment and how to tell him to stop.
 
 ## What Dom rereads in a group
 

@@ -14,7 +14,7 @@ from dom.models import StoredMessage
 from dom.review import CHANGED, SERVER
 from dom.telegram.handlers import handle_callback
 from test_cross_chat import draft, process_ready
-from test_openers import Draw, group_permissions, ready_chat
+from test_openers import Draw, group_permissions, ready_chat, usual_hour
 from test_owner_controls import callback
 from tghelpers import FINAL, FRIEND, GROUP, OWNER, ref, rev
 
@@ -557,6 +557,7 @@ async def test_an_opener_in_a_dead_chat_asks_once_until_someone_writes(make_app,
     await say(app, GROUP, 200)
     await app.store.mark_chat_read(GROUP, 200)
     app.dispatch.now.advance(hours=3)
+    await usual_hour(app, GROUP, msg_id=200)  # and it is a natural moment again
     await tick(app)
     assert len(app.script.requests) == 2
     assert [json.loads(r["body_json"])["opener"]["anchor_msg_id"] for r in await app.proposals.pending()] == [200]

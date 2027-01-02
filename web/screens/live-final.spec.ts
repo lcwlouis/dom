@@ -180,3 +180,23 @@ test("0.17: what Dom started is rated, and taken back, on Between chats", async 
   await expect(notThis).toHaveAttribute("aria-pressed", "false");
   expect(sent).toEqual([{ id: 7, verdict: "not_this" }, { id: 7, verdict: null }]);
 });
+
+test("a chat that asked Dom to be quiet is listed on Between chats, and the pause lifted", async ({ page }) => {
+  const pause = { chat_id: -1001, chat: '"Book club"', until: "14 Dec 07:55", asked: "dom, stop texting us" };
+  type Between = { quiet: (typeof pause)[] };
+  await patch<Between>(page, "/api/between-chats", (data) => {
+    data.quiet = [pause];
+  });
+  const sent: unknown[] = [];
+  await page.route("**/api/between-chats/quiet/lift", async (route) => {
+    sent.push(route.request().postDataJSON());
+    const view = await (await page.request.get("/api/between-chats")).json();
+    await route.fulfill({ json: { ok: true, message: "Lifted.", ...view, quiet: [] } });
+  });
+  await page.goto("/app/today/between");
+  const section = main(page).getByRole("region", { name: "Asked to be quiet" });
+  await expect(section).toContainText("stop texting us");
+  await section.getByRole("button", { name: 'Let him text first in "Book club" again' }).click();
+  await expect(section).toHaveCount(0);
+  expect(sent).toEqual([{ chat_id: -1001 }]);
+});

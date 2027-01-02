@@ -72,6 +72,7 @@
   const chats = $derived(page.data?.chats ?? []);
   const rules = $derived(page.data?.rules ?? []);
   const started = $derived(page.data?.started ?? []);
+  const quiet = $derived(page.data?.quiet ?? []);
   const STARTED: Record<StartedMessage["kind"], string> = {
     opener: "Texted first",
     checkin: "Checked in on a goal",
@@ -107,6 +108,35 @@
               onclick={() => write("/api/between-chats/rule/remove", { id: rule.id })}
             >
               Remove
+            </Button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+  {#if quiet.length > 0}
+    <section class="mb-4" aria-labelledby="between-quiet">
+      <h2 id="between-quiet" class="text-sm font-medium">Asked to be quiet</h2>
+      <p class="mb-2 text-sm text-muted-foreground">
+        Dom starts no conversation in these chats for now. He still answers there, and reminders, goal check-ins and follow-ups go as before.
+      </p>
+      <ul class="grid gap-2">
+        {#each quiet as pause (pause.chat_id)}
+          <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm">
+            <div class="min-w-0 flex-1 basis-60">
+              <p class="break-words">{pause.chat} <span class="text-muted-foreground">until <span class="font-mono">{pause.until}</span></span></p>
+              {#if pause.asked}
+                <p class="mt-1 break-words text-muted-foreground">Said: “{pause.asked}”</p>
+              {/if}
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page.busy}
+              aria-label={`Let him text first in ${pause.chat} again`}
+              onclick={() => write("/api/between-chats/quiet/lift", { chat_id: pause.chat_id })}
+            >
+              Let him text first again
             </Button>
           </li>
         {/each}
