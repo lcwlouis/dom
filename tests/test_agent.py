@@ -447,6 +447,25 @@ def test_prose_without_an_actions_object_is_not_actions(text):
     assert parse_actions(text) is None
 
 
+@pytest.mark.parametrize("text, bubbles", [
+    ('{"bubbles":["hey","you ok?"]]', ["hey", "you ok?"]),
+    ('```json\n{"bubbles": ["hey"]]\n```', ["hey"]),
+])
+def test_a_finished_answer_closed_with_the_wrong_bracket_is_read(text, bubbles):
+    assert [bubble.text for bubble in parse_actions(text).bubbles] == bubbles
+
+
+@pytest.mark.parametrize("text", [
+    '{"bubbles":["hey"],"elsewhere":[["x"]]',  # more than the words: ask again
+    '{"bubbles":["hey"],"private":[true]]',
+    '{"bubbles":["hey","you o',  # cut off mid-sentence
+    '{"bubbles":["hey"]]]',
+    'use {"bubbles":["hey"]]',
+])
+def test_only_a_lone_finished_list_is_read_with_the_wrong_bracket(text):
+    assert parse_actions(text) is None
+
+
 async def test_json_inside_prose_needs_no_correction(env):
     script = Script(reply(content=WRAPPED))
     actions = await run_turn(make_client(script), ASKED, core_tools(), ctx_for(env))
