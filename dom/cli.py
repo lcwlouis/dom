@@ -498,6 +498,8 @@ def _log_to_stderr() -> None:
     """The logging of a running bot."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # its request lines would put the KLIPY key in the log
+    # Its line for every update would show that a friend tapped something, when they chose "Don't pass anything on".
+    logging.getLogger("aiogram.event").setLevel(logging.WARNING)
 
 
 async def _run_logged(home: Path) -> bool:

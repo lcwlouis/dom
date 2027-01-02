@@ -762,8 +762,7 @@ async def test_a_mixed_reply_offers_that_answer_alone_and_copies_nothing(make_ap
     assert shown(app) == [["Send only “Yes”"], ["Yes", "No", "Maybe"], ["8 pm"], ["Don't pass anything on"]]
     offer = app.bot.of("markup", FRIEND)[-1][3].inline_keyboard[0][0]
     assert offer.callback_data == f"q:{question['id']}:0"  # the same press as the Yes button
-    assert "Send only “Yes”" not in QUESTION and "“Yes” is now under the question" in (
-        await app.dispatch.cross_chat.questions.note(FRIEND))
+    assert "“Yes”" not in await app.dispatch.cross_chat.questions.note(FRIEND)  # the owner can read it in a trace
     await press(app, question, 0, sender=OTHER)  # no one else gains anything by it
     assert await reports(app) == []
 
