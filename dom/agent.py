@@ -183,6 +183,15 @@ def _answer_object(text: str) -> object:
         return json.loads(text)
     except (ValueError, RecursionError):
         pass
+    # Some local models end a complete answer with "]]" for "]}". Only a lone "bubbles" list is read this way,
+    # so a flag such as "private" can never be lost with the bracket.
+    if text.endswith("]]"):
+        try:
+            closed = json.loads(text[:-1] + "}")
+        except (ValueError, RecursionError):
+            closed = None
+        if isinstance(closed, dict) and closed.keys() == {"bubbles"}:
+            return closed
     final = re.split(r"(?im)^\s*final(?: answer)?\s*:\s*", text)[-1]
     if final.count("```") == 2:
         prefix, block, suffix = final.split("```")
