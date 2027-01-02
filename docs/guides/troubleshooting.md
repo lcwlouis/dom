@@ -234,6 +234,15 @@ shows its text and the reason), then fix what it names or pause the job.
 Some jobs search the web and no search route is configured. Set one up with **Settings → Setup → Search** or
 `dom setup <home> search`. [Scheduled jobs](reminders-and-assistant.md#scheduled-jobs).
 
+<a id="leak-check"></a>
+
+## leak-check
+
+Before a reply goes to a group or a friend, Dom checks it against what that chat may not read, and one check can only
+read so much ([Privacy](../concepts/privacy.md)). The detail says how full it is for the chat with the most private
+facts, as a percentage. It warns from 80%. Past 100% every checked reply is held, so make room first: forget what no
+longer matters, or merge facts that say the same thing ([Memory](../concepts/memory.md)).
+
 <a id="memory"></a>
 
 ## memory

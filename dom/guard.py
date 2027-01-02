@@ -31,9 +31,12 @@ log = logging.getLogger(__name__)
 # MAX_PRIVATE_PART_CHARS, each asked about on its own, and the highest score counts. Nothing is left out: a check that
 # saw only part of what is private would pass what the rest holds.
 MAX_PRIVATE_PART_CHARS = 6000
-# More parts than this (about 600 facts kept private from one chat) is more than one check asks about: the check is
-# refused (PrivateUnreadable), so what it would have cleared is held, never sent unchecked.
-MAX_PRIVATE_PARTS = 12
+# More parts than this (about 1,000 facts kept private from one chat) is more than one check asks about: the check is
+# refused (PrivateUnreadable), so what it would have cleared is held, never sent unchecked. The facts only grow, so the
+# log, `dom doctor` and the self-test warn from WARN_SHARE of it.
+MAX_PRIVATE_PARTS = 20
+WARN_SHARE = 0.8
+_nearly_full_said = False
 LAYERED_NAME = "the private facts"
 PRIVATE_NOTES = ("private/USER.md", "private/NOTES.md")
 MAX_TITLE_CHARS = 128
@@ -245,7 +248,13 @@ def private_note_lines(home: Home, chat_id: int | str | None = None, participant
     if not complete:
         raise PrivateUnreadable("the private notes couldn't all be read, so the leak check can't clear this")
     private = "\n".join(line for _, text in files for line in _note_lines(text))
-    if len(private_parts(private)) > MAX_PRIVATE_PARTS:
+    parts = len(private_parts(private))
+    global _nearly_full_said
+    if not _nearly_full_said and parts >= MAX_PRIVATE_PARTS * WARN_SHARE:
+        _nearly_full_said = True
+        log.warning("what is private from one chat is at %d%% of what one leak check can ask about; past 100%% every "
+                    "checked reply is held", parts * 100 // MAX_PRIVATE_PARTS)
+    if parts > MAX_PRIVATE_PARTS:
         log.warning("the private notes are over %d parts of %d characters; the leak check can't clear anything",
                     MAX_PRIVATE_PARTS, MAX_PRIVATE_PART_CHARS)
         raise PrivateUnreadable("the private notes are more than the leak check can ask about, so it can't clear this")

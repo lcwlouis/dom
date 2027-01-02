@@ -7,3 +7,6 @@
   out; the command he told you to type stays.
 - **No extra minute in groups.** When Dom's offline stretch in a group is already over, a new message wakes him at once
   instead of waiting for the next check. Sleep, and a stretch still running, are as before.
+- **More room for the leak check.** The check before a reply reaches other people now reads up to about 1,000 private
+  facts instead of 600, and `dom doctor` and the log warn you when it is 80% full. Past the limit, replies are still
+  held.

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from dom import doctor
+from dom import doctor, guard
 from dom.cli import main
 from dom.home import MAX_SOUL, init_home
 from dom.store.store import TARGET_VERSION, migrate_database
@@ -774,3 +774,35 @@ def test_oom_policy_check_is_skipped_without_a_linux_user_service(linux_unit, mo
 def test_oom_policy_check_is_skipped_when_systemd_cannot_answer(linux_unit, monkeypatch, error):
     fake_systemctl(monkeypatch, error)
     assert doctor._oom_policy() is None
+
+
+def private_notes(home, parts):
+    """Private notes of `parts` leak check parts: one line each, near the size of a whole part."""
+    body = "x" * (guard.MAX_PRIVATE_PART_CHARS - 40)
+    (home / "private").mkdir(exist_ok=True)
+    (home / "private" / "NOTES.md").write_text("".join(f"- ferns {n} {body}\n" for n in range(parts)))
+
+
+def leak_checks(home):
+    return [check for check in doctor.collect(home, modules={"home"}) if check.id == "leak-check"]
+
+
+@pytest.mark.parametrize(("parts", "status", "percent"), [
+    (1, "ok", "5%"), (15, "ok", "75%"), (16, "warn", "80%"), (21, "warn", "105%"),
+])
+def test_doctor_warns_before_the_leak_check_is_full(home, parts, status, percent):
+    private_notes(home, parts)
+    [check] = leak_checks(home)
+    assert check.status == status and percent in check.detail
+    assert "ferns" not in check.detail and "xxx" not in check.detail
+
+
+def test_doctor_has_nothing_to_say_of_the_leak_check_when_nothing_is_private_or_it_is_off(home):
+    private_notes(home, 0)
+    for path in (home / "private").glob("*.md"):
+        path.write_text("")
+    assert not leak_checks(home)
+    private_notes(home, 16)
+    config = home / "config.toml"
+    config.write_text("leak_check = false\n" + config.read_text())
+    assert not leak_checks(home)
