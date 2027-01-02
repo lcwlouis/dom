@@ -1674,7 +1674,7 @@ class Config(BaseModel):
     leak_threshold: float = Field(1.5, ge=0, le=3, description="Legacy: minimum Jev score on a 0-3 scale that holds back an outbound reply or online plugin call. Used only while `leak_scan` is unset; a value near a level is shown as that level, any other as custom.")
     leak_focus: Literal["off", "watch", "on"] = Field(
         "watch",
-        description="Whether a plain reply in a group or a friend's DM is scored only against the private facts it could be about, found on this computer by the words they share. `watch` (the default) changes nothing and records in the turn's trace what `on` would have done. `on`: with no related fact only the local backup check runs, and with some only those are sent to Jev, so a rewording that shares no rare word with its fact is not checked. Everything else, and a reply that used a tool other than searching the chat or the web, was composed with activity lines, or has layered memory off, keeps the full check.",
+        description="Whether a plain reply in a group or a friend's DM is scored only against the private facts it could be about, found on this computer by the words and numbers they share. `watch` (the default) changes nothing and records in the turn's trace what `on` would have done. `on`: with no related fact only the local backup check runs, and with some only those are sent to Jev, so what does not share the words or number needed, such as a rewording or a hint, is not checked by Jev. Everything else, and a reply that used a tool other than searching the chat or the web, was composed with activity lines, or has layered memory off, keeps the full check.",
     )
     menu_card_minutes: float = Field(
         45, ge=0, le=2880, allow_inf_nan=False,

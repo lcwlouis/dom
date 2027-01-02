@@ -3824,6 +3824,7 @@ class Dispatcher:
         return await self._text_leak_verdict(
             chat_id, text, title, hold_if_unavailable=hold_if_unavailable, pac_turn=pac_turn, thread_id=thread_id,
             reply_tools=reply_tools,
+            reply_to=[bubble.reply_to for bubble in actions.bubbles if bubble.reply_to is not None],
         )
 
     async def _hold_text_for_leak_check(
@@ -3841,11 +3842,12 @@ class Dispatcher:
     async def _text_leak_verdict(
         self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
         pac_turn: PacTurn | None = None, media: bool = False, thread_id: int | None = None,
-        reply_tools: Collection[str] | None = None,
+        reply_tools: Collection[str] | None = None, reply_to: Collection[int] = (),
     ) -> LeakVerdict:
         """What the leak check made of `text` (see `LeakVerdict`): "held" when it is held back and the owner told.
         `reply_tools`, every tool its turn used, is given for a plain reply only: such a reply alone may be checked
-        against just the private lines it could be about (`guard.leak_focus`, the `leak_focus` setting)."""
+        against just the private lines it could be about (`guard.leak_focus`, the `leak_focus` setting). `reply_to`: the
+        messages its bubbles answer."""
         app = self.app
         screened = pac_turn is not None and pac_turn.screened
         if self.jev is None or app.config.leak_cutoff is None:
@@ -3875,16 +3877,24 @@ class Dispatcher:
                 scored = pac.mask_carried(scored, view)
                 narrowed = {}  # `only`, when just the related lines are to be scored
                 if mode != "off":
-                    focus = await guard.leak_focus(
-                        app, chat_id, scored, view=view, thread_id=thread_id, tools=reply_tools,
-                    )
-                    skipped = focus.full is None and not focus.related
-                    turn_log.event(  # counts only, never the lines
-                        "leak_focus", mode=mode, total=focus.total, related=len(focus.related), full=focus.full,
-                        skipped=skipped,
-                    )
-                    if mode == "on" and focus.full is None:
-                        narrowed, unrelated = {"only": focus.related}, skipped
+                    try:
+                        focus = await guard.leak_focus(
+                            app, chat_id, scored, view=view, thread_id=thread_id, tools=reply_tools, reply_to=reply_to,
+                        )
+                    except ModelCallSkipped:
+                        raise
+                    except Exception:
+                        # Narrowing only saves work: whatever goes wrong with it, the full check below still runs, and
+                        # holds the message itself when the notes can't be read.
+                        log.exception("could not find what a reply in chat %s could be about", chat_id)
+                    else:
+                        skipped = focus.full is None and not focus.related
+                        turn_log.event(  # counts only, never the lines
+                            "leak_focus", mode=mode, total=focus.total, related=len(focus.related), full=focus.full,
+                            skipped=skipped,
+                        )
+                        if mode == "on" and focus.full is None:
+                            narrowed, unrelated = {"only": focus.related}, skipped
                 if not unrelated:
                     scoring = guard.chat_leak_score(
                         app, self.jev, chat_id, scored, title=title, view=view, thread_id=thread_id, **narrowed,
@@ -3913,7 +3923,7 @@ class Dispatcher:
         if not await app.store.is_chat_approved(chat_id):
             raise ModelCallSkipped
         if unrelated:  # never for a screened reply, which `leak_focus` always gives the full check
-            return await self._backup_verdict(chat_id, text, title, media, thread_id, "no private note relates to it")
+            return await self._backup_verdict(chat_id, text, title, media, thread_id, "only the local check ran on it")
         if beyond:
             # beyond_view held it: the reply said more about the owner than this chat's lines, or no answer came.
             turn_log.event("leak_check", score=score, held=True, text=text, note="beyond the chat's activity lines")

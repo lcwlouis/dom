@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import sqlite3
@@ -45,8 +46,9 @@ MAX_RECENT_MESSAGE_CHARS = 220
 # Which private lines a plain reply could be about is found by the words they share (`related_lines`).
 SHORT_REPLY_WORDS = 12  # a reply this short ("yep") says little by itself, so what it answers is matched with it
 STEM_CHARS = 7  # words are cut to this, so "physiotherapist" and "physiotherapy" match
-RARE_LINES = 3  # a word on more lines than this (or on more than 1% of them) is too common to point at one
+RARE_LINES = 3  # a word on this many lines or fewer (or on 1% of them) marks a line out
 _STEMS = re.compile(r"[a-z0-9]{3,}")
+_SPLIT_DIGITS = re.compile(r"(?<=\d)[ ,.-](?=\d)")  # a mark a number is often written with: "12,500", "9123 4567"
 # The tools a reply may have used and still be checked against the related lines only (`leak_focus`): neither reads
 # anything this chat may not. Any other, known or not, means the full check.
 FOCUS_TOOLS = frozenset({"web_search", "search"})
@@ -247,35 +249,55 @@ def _other_script(text: str) -> bool:
     return any(word and not any(map(str.isascii, word)) for word in words)
 
 
+def _readings(text: str) -> set[str]:
+    """`text` with disguises undone (`_unmasked`), read both with marks inside a word kept and dropped, as `_copy_runs`
+    reads it: "lark**spur**" is also "larkspur"."""
+    plain = _unmasked(text)
+    return {plain, _INNER_MARKS.sub("", plain)}
+
+
 def _stems(text: str) -> set[str]:
-    return {word[:STEM_CHARS] for word in _STEMS.findall(_unmasked(text))}
+    return {word[:STEM_CHARS] for reading in _readings(text) for word in _STEMS.findall(reading)}
 
 
 def _long_numbers(text: str) -> set[str]:
-    """The numbers of four or more digits in `text` that don't read as a year."""
-    return {number for number in _NUMBERS.findall(_unmasked(text)) if not _YEAR.fullmatch(number)}
+    """The numbers of four or more digits in `text` that don't read as a year, as written and with a single space,
+    comma, dot or hyphen between two digits closed up."""
+    return {
+        number for reading in _readings(text) for each in (reading, _SPLIT_DIGITS.sub("", reading))
+        for number in _NUMBERS.findall(each) if not _YEAR.fullmatch(number)
+    }
 
 
-def related_lines(private: str, text: str, last: str = "") -> list[str]:
+def related_lines(private: str, text: str, heard: Sequence[str] = ()) -> list[str]:
     """The lines of `private` (from `private_note_lines`) that the outgoing `text` could be about, whole and in order.
-    `last` is the newest message from someone else, matched too when `text` is short, so that agreeing with their guess
-    is found. A line is related when it shares two rare words with what is matched, or a number (`_long_numbers`).
-    Where words can't be matched across scripts nothing is ruled out: every line for something said in another script,
-    and always a line written in one. A rewording that shares no rare word with its line is missed."""
+    `heard` is what others said, which a short `text` may be agreeing with: each of those messages is matched together
+    with it, one at a time, and every line any of them finds is returned. A longer `text` is matched alone.
+
+    A line is related when it shares a number (`_long_numbers`), or two of the words that mark it out: those on few
+    lines, else its two least common (one is enough for a line with only one). A line with no word to match is always
+    related. Where words can't be matched across scripts nothing is ruled out: every line for something said in another
+    script, and always a line written in one. Anything else is missed: a rewording that does not share those words or
+    that number, or a guess that is not in `heard`."""
     lines = private.splitlines()
-    said = [text, last] if len(text.split()) <= SHORT_REPLY_WORDS else [text]
-    if any(map(_other_script, said)):
+    if len(text.split()) > SHORT_REPLY_WORDS:
+        heard = ()
+    if any(map(_other_script, (text, *heard))):
         return lines
-    matched = " ".join(said)
-    words, numbers = _stems(matched), _long_numbers(matched)
+    words, numbers = _stems(text), _long_numbers(text)
+    # Worked out apart and then joined, so two numbers never run into one where the texts meet.
+    matched = [(words | _stems(said), numbers | _long_numbers(said)) for said in heard] or [(words, numbers)]
     stems = [_stems(line) for line in lines]
     seen = Counter(word for each in stems for word in each)
     limit = max(RARE_LINES, len(lines) // 100)
-    rare = {word for word in words if seen[word] <= limit}
-    return [
-        line for line, each in zip(lines, stems)
-        if _other_script(line) or len(rare & each) >= 2 or not numbers.isdisjoint(_long_numbers(line))
-    ]
+    found = []
+    for line, each in zip(lines, stems):
+        own = {word for word in each if seen[word] <= limit} or set(sorted(each, key=lambda w: (seen[w], w))[:2])
+        needed = min(2, len(own))  # none for a line with no word, which is therefore always related
+        figures = _long_numbers(line)
+        if _other_script(line) or any(len(said & own) >= needed or digits & figures for said, digits in matched):
+            found.append(line)
+    return found
 
 
 UNREADABLE = "the private notes couldn't all be read or checked, so it couldn't be checked"
@@ -408,6 +430,12 @@ async def _in_window(app: App, chat_id: int, thread_id: int | None) -> list[int]
     return [m.sender_user_id for m in rows if m.role == "user" and m.sender_user_id is not None]
 
 
+def _heard_text(message: StoredMessage) -> str:
+    """What a message said: its text, and what its media shows or says (a voice note's transcript)."""
+    description = json.loads(message.media_json or "{}").get("description")
+    return " ".join(filter(None, (message.text, str(description or ""))))
+
+
 class LeakFocus(NamedTuple):
     """What one plain reply's leak check has to cover (`leak_focus`)."""
     total: int  # the private lines a full check asks about
@@ -417,11 +445,13 @@ class LeakFocus(NamedTuple):
 
 async def leak_focus(
     app: App, chat_id: int, text: str, *, view: View, thread_id: int | None, tools: Collection[str],
+    reply_to: Collection[int] = (),
 ) -> LeakFocus:
     """The private lines `text`, a plain reply about to go to `chat_id` (in `thread_id`), could be about
     (`related_lines`), from the same notes `chat_leak_score` reads there. Nothing is narrowed (`full`) when the notes
     are not one fact a line, the turn used a tool outside FOCUS_TOOLS (`tools`: every one it used), or the chat has
-    activity lines or withdrawn ones, which no word match covers. Raises PrivateUnreadable as that check does."""
+    activity lines or withdrawn ones, which no word match covers. Raises PrivateUnreadable as that check does.
+    `reply_to`: the messages the reply's bubbles answer, matched however old they are."""
     pac = app.active_context
     withdrawn = await pac.withdrawn_terms(chat_id, view)
     private = await asyncio.to_thread(private_note_lines, app.home, chat_id, await _in_window(app, chat_id, thread_id))
@@ -437,13 +467,14 @@ async def leak_focus(
         full = "activity lines"
     if full:
         return LeakFocus(total, [], full)
-    # What a short reply could be agreeing with: the newest message from someone else, in the chat and in the thread the
-    # reply goes to, since in a forum the chat's newest can be another topic's.
-    recent, _ = await app.store.get_recent_chat_messages(chat_id, 8)  # newest first
-    rows = await _window_rows(app, chat_id, thread_id)
-    newest = (next((m.text for m in run if m.role == "user" and m.text), "") for run in (recent, reversed(rows)))
-    last = " ".join(dict.fromkeys(newest))
-    return LeakFocus(total, await asyncio.to_thread(related_lines, private, text, last), None)
+    # What a short reply could be agreeing with: what others said lately, in the chat (what the check shows Jev) and in
+    # the thread the reply goes to, since in a forum the chat's newest can all be another topic's.
+    recent, _ = await app.store.get_recent_chat_messages(chat_id, 8)
+    rows = [m for m in await _window_rows(app, chat_id, thread_id) if m.role != "event"]
+    named = [await app.store.get_message(chat_id, msg_id) for msg_id in reply_to]
+    others = [m for m in (*recent, *rows[-8:]) if m.role == "user"] + [m for m in named if m is not None]
+    heard = list(dict.fromkeys(filter(None, map(_heard_text, others))))
+    return LeakFocus(total, await asyncio.to_thread(related_lines, private, text, heard), None)
 
 
 async def chat_leak_score(

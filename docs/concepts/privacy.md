@@ -652,10 +652,18 @@ leak check off, neither check runs.
 
 Most replies in a group have nothing to do with anything private. `leak_focus` lets a **plain reply** (Dom's text, or
 the GIF search beside it, answering a group or a friend's DM) be checked against only the private facts it could be
-about. Those are found on this computer, without a model: a fact that shares two words with the reply that few other
-facts use, or a number of four or more digits that isn't a year. A reply of 12 words or fewer is matched together with
-the newest message from someone else, in the chat and in the topic or side thread it answers in, so a "yes" to a correct
-guess counts. A reply, or that message, in another script rules nothing out, and a fact written in one always counts.
+about. Those are found on this computer, without a model, from what the two share:
+
+- Two of the words that mark a fact out: the ones few other facts use, or, when it has none of those, its two least
+  common. One is enough for a fact with only one. Words are compared by their first seven letters, with lookalike
+  letters, invisible characters and markdown marks inside a word undone.
+- Or a number of four or more digits that isn't a year, whether or not it is written with spaces, commas, dots or
+  hyphens.
+- A fact with no word to compare (every word shorter than three letters) always counts.
+- A reply of 12 words or fewer is also matched with what others said, one message at a time, so a "yes" to a correct
+  guess counts: their messages among the last 8 in the chat and the last 8 in the topic or side thread it answers in,
+  and any message the reply quotes, including what a voice note or picture says.
+- A reply, or one of those messages, in another script rules nothing out, and a fact written in one always counts.
 
 - `watch`, the default, changes nothing: Jev is asked about everything, as above. The turn's trace records what `on`
   would have done, as counts only: how many private facts there are, how many are related, why the full check runs
@@ -669,8 +677,12 @@ a second look at an answer, self-work, and plugin calls and pages. A reply gets 
 than searching this chat or the web, even one that was refused or only queued something, when the chat has activity
 lines or withdrawn ones, and with layered memory off. Notes or facts that can't be read still hold the message.
 
-**With `on`, a rewording that shares no rare word with the fact it gives away is not checked by Jev**: the backup check
-only catches a copied line or something shaped like a secret. Keep `watch` if that is not a risk you want.
+**With `on`, Jev does not check what doesn't share those words or that number.** That includes a fact reworded, hinted
+at or put into another language written in Latin letters, and a "yes" to a guess from further back than the messages
+above. The backup check only catches a copied line or something shaped like a secret. Keep `watch` if that is not a
+risk you want. A fact that is found is also not always judged well: Jev is still shown the text of the chat's last 8
+messages only, so it may not see the guess being agreed to when that was older, in a voice note, or pushed out by other
+topics.
 
 ## Between chats
 
