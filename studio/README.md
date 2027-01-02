@@ -46,6 +46,12 @@ uv run --locked pytest -q
 
 The tests use fake JSON-line workers, an encoder stub and fake memory readings.
 
+## After changing a worker's lock
+
+A new version of a library can break a worker without raising an error. After any change to `locks/`, before a
+release: run `scripts/prepare-workers.sh` on the studio host, restart the studio, render one of each kind it makes
+(a voice note, a photo, a video note from a still, a special video) and look at or listen to every one.
+
 ## Wardrobe portraits
 
 Each outfit needs its own approved portrait, and only the reference outfit (`default_outfit`) is real at first.
@@ -63,3 +69,10 @@ memory the service holds. For the cloud backups, also copy each approved portrai
 
 `POST /v1/video_note` takes an optional `still`, a base64 PNG of at most 3 MiB, to animate in place of the outfit's
 portrait. `GET /v1/health` reports `"video_still": true` when the studio takes one; the bot sends it only then.
+
+The video worker crops to the face with the YuNet detector in `workers/` (see the
+[studio guide](../docs/guides/studio.md#a-scene-for-every-video-note)). `GET /v1/health` also reports `"problems"`, an
+object from worker kind to a fixed reason code (`face-check-failed`, `no-face-in-clip`, `no-face-in-any-clip` for a
+second in a row, `worker-failed`) for the last failure of each kind that has not worked since; it is empty when all is
+well. A failed render is forgotten after a day; a worker that can't start stays until it starts. Low memory, a busy queue and an unloaded
+model are not problems.

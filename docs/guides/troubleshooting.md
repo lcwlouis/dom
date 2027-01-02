@@ -356,7 +356,8 @@ for real, with made-up data: `dom doctor`'s checks (including the plugin sandbox
 model and each fallback, Jev, embeddings, a web search, a made-up picture described, a bundled voice clip
 transcribed, a harmless text through the scheduled jobs' output screen, a reminder scheduled and removed, a made-up
 fact recalled from layered memory (these two on a throwaway copy, never your real reminders or memory), the dashboard
-answering, and the sandbox's network guard. A check that fails is tried once more before it counts. A run counts every
+answering, what the local studio says last failed (**Studio**: skipped when none is set up, it isn't answering or it is
+too old to say), and the sandbox's network guard. A check that fails is tried once more before it counts. A run counts every
 paid request against about five cents before it makes it, and stops everything at eight minutes; what it didn't get to
 shows as skipped, and a failure stays on the list until its check has actually run and passed. If the nightly run
 waits for a quiet moment (you are talking, a task is running) it keeps waiting while Dom sleeps; only one self-test

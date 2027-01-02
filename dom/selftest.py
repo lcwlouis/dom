@@ -6,10 +6,10 @@ six minutes). Nobody notices until someone looks.
 
 What runs, in order (`CANARIES`). The free ones first: `dom doctor`'s offline checks (which include the plugin
 sandbox's isolation test and the plugin network's proof), a reminder that is parsed, scheduled and removed, layered
-memory that stores and recalls a made-up fact, the dashboard answering, and the sandbox's network guard (a container
-started and removed again, with no task). Then the paid ones, a few small calls: `dom doctor --online`'s probes (Telegram,
-the chat model and each fallback, Jev, embeddings), a web search, a made-up picture described, a bundled voice clip
-transcribed, and a harmless text through the scheduled jobs' output screen.
+memory that stores and recalls a made-up fact, the dashboard answering, what the local studio says is failing, and the
+sandbox's network guard (a container started and removed again, with no task). Then the paid ones, a few small calls:
+`dom doctor --online`'s probes (Telegram, the chat model and each fallback, Jev, embeddings), a web search, a made-up
+picture described, a bundled voice clip transcribed, and a harmless text through the scheduled jobs' output screen.
 
 Hard rules:
 - Nothing here sends a message. The one exception is `settle`, the owner's DM about a new failure, from the nightly
@@ -66,6 +66,8 @@ from dom.presence import Habits, read_habits
 from dom.reminders import Reminders
 from dom.search import routed_search_client
 from dom.store import Store
+from dom.studio.client import StudioClient, describe_problems
+from dom.studio.policy import local as studio_set_up
 from dom.stt import stt_client
 from dom.usage import UsageRecorder, is_local_url
 
@@ -146,6 +148,7 @@ GROUPS = {
     "setup": "my setup and files", "models": "my models and Telegram", "plugins": "plugins", "reminders": "reminders",
     "memory": "memory recall", "dashboard": "the dashboard", "guard": "my sandbox's network guard",
     "search": "web search", "pictures": "picture descriptions", "voice": "voice notes", "jobs": "scheduled jobs' checks",
+    "studio": "the local studio",
 }
 
 
@@ -440,6 +443,33 @@ async def _dashboard(rig: Rig) -> str:
     return f"It answered (HTTP {response.status_code})."
 
 
+CAUGHT_CLIP = "no-face-in-clip"  # the studio's own code for a clip it refused to hand over
+
+
+async def _studio(rig: Rig) -> str | list[Result]:
+    """What the local studio's health says last failed. One that doesn't answer is skipped, not broken: a host asleep is
+    ordinary, and the owner is told by itself when it stays away (dom.studio.profile)."""
+    studio = rig.config.studio
+    token = rig.config.secret(studio.token_env) if studio_set_up(studio) else None
+    if not token:
+        raise Skip("no local studio is set up")
+    client = StudioClient(studio, token, rig.http)  # its own: a check says nothing about whether the studio is away
+    await client.refresh()
+    if client.health is None:
+        raise Skip("the studio host isn't answering")
+    problems = client.problems
+    if problems is None:
+        raise Skip("this studio version doesn't report problems")
+    if client.health.get("available_memory_bytes", 0) is None:
+        raise Broken("the studio can't read its host's free memory, so it refuses every job")
+    said = "; ".join(f"{what}: {why}" for what, why in describe_problems(problems))
+    if set(problems.values()) == {CAUGHT_CLIP}:  # one bad clip the studio stopped: worth a look, not out of order
+        return [Result("studio", "studio", "Studio", "warn", said)]
+    if problems:
+        raise Broken(said)
+    return "The studio answered and reports no problems."
+
+
 async def _guard(rig: Rig) -> str:
     """The self-work network guard: Dom's own container is started as a task would, the guard is run from inside it
     (the LAN and private addresses must not answer, a public one must) and the container is removed again."""
@@ -616,6 +646,7 @@ CANARIES = (
     Canary("reminders", "reminders", "Reminders", _reminders),
     Canary("memory", "memory", "Memory recall", _memory),
     Canary("dashboard", "dashboard", "Dashboard", _dashboard),
+    Canary("studio", "studio", "Studio", _studio),
     Canary("guard", "guard", "Network guard", _guard, seconds=180),
     Canary("models", "models", "Model checks", _models, paid=True, seconds=120),
     Canary("search", "search", "Web search", _search, paid=True),

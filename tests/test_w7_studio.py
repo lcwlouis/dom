@@ -18,6 +18,7 @@ from test_studio import connect, studio_server  # noqa: F401  (the studio fixtur
 from test_studio_cloud import IMAGE, PORTRAIT, VOICE, allowed, cloud_server, configure  # noqa: F401
 from test_studio_limits import LIMITS, _deliver, _save
 from test_studio_video import VIDEO, portrait
+from test_owner_events import events
 from test_usage import deliver, online
 from test_web_model_settings import ORIGIN_HEADER, START, dashboard  # noqa: F401 (fixture)
 from tghelpers import FRIEND, GROUP, OWNER, tg
@@ -570,7 +571,8 @@ async def test_if_the_still_cannot_be_made_the_note_uses_the_portrait(make_app, 
     [video] = posts(studio_server, "/v1/video_note")
     assert "still" not in video and len(app.bot.of("video_note")) == 1
     [stored] = [m for m in await app.store.get_recent_chat_window(OWNER, 5) if m.media_json]
-    assert "still" not in json.loads(stored.media_json)  # nothing was filmed from one
+    media = json.loads(stored.media_json)
+    assert "still" not in media and "filmed_in" not in media  # nothing was filmed from one, nor in the scene
 
 
 async def test_a_picture_that_is_not_an_image_is_not_used_as_a_still(make_app, studio_server):
@@ -588,24 +590,140 @@ async def test_no_still_when_scenes_are_off_or_the_studio_cannot_take_one(make_a
     assert posts(studio_server, "/v1/image") == [] and "still" not in posts(studio_server, "/v1/video_note")[0]
 
 
-async def test_the_look_checks_the_still_before_animating_not_the_video(make_app, studio_server, raw_stills, monkeypatch):
+@pytest.fixture
+def clip_frames(monkeypatch):
+    """Two frames of any finished clip (the fixtures' clips are not real videos); the clips looked at are kept."""
     from dom.studio import look
+
+    looked = []
+
+    async def frames(video):
+        looked.append(video)
+        return [b"\xff\xd8\xffmiddle", b"\xff\xd8\xffend"]
+
+    monkeypatch.setattr(look, "middle_and_end", frames)
+    return looked
+
+
+FINE, BROKEN = '{"broken": false}', '{"broken": true}'
+MATCH = '{"match": true, "fix": ""}'
+
+
+async def looked_app(make_app, studio_server, *replies, **studio):
     from test_native_media import see
 
-    async def never(video):
-        raise AssertionError("the video is not looked at when its still was")
-
-    monkeypatch.setattr(look, "first_frame", never)
-    app = await scene_app(
-        make_app, studio_server, None, '{"match": false, "fix": "on a rooftop at dusk, facing the camera"}', '{"better": "B"}',
-    )
+    app = await scene_app(make_app, studio_server, None, *replies, **studio)
     see(app, ("text", "image"))
+    return app
+
+
+async def test_the_look_checks_the_still_before_animating_and_the_clip_once_made(
+    make_app, studio_server, raw_stills, clip_frames,
+):
+    app = await looked_app(
+        make_app, studio_server, '{"match": false, "fix": "on a rooftop at dusk, facing the camera"}', '{"better": "B"}', FINE,
+    )
     await deliver(app, tg(chat_id=OWNER, sender=OWNER))
     images = posts(studio_server, "/v1/image")
     from dom.studio.policy import STILL_FRAMING
     assert [tail in post["scene"] for post, tail in zip(images, ("dusk", "facing the camera"))] == [True, True]
     assert all(post["scene"].endswith(STILL_FRAMING) for post in images)  # the retake keeps the framing too
-    assert len(posts(studio_server, "/v1/video_note")) == 1 and len(app.script.requests) == 3  # turn, look, compare
+    assert len(posts(studio_server, "/v1/video_note")) == 1 and len(clip_frames) == 1
+    assert len(app.script.requests) == 4 and len(app.bot.of("video_note")) == 1  # turn, look, compare, the clip
+    asked = json.dumps(app.script.requests[3])
+    assert asked.count('"type": "image_url"') == 3 and "broken" in asked  # the still it was filmed from, and the two frames
+    assert "rooftop" not in json.dumps(app.script.requests[3]["messages"][-1])  # not whether it matches the scene
+
+
+async def test_a_broken_clip_is_made_once_more_from_the_portrait(make_app, studio_server, raw_stills, clip_frames):
+    app = await looked_app(make_app, studio_server, MATCH, BROKEN, FINE)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    first, again = posts(studio_server, "/v1/video_note")
+    assert first["still"] == STILL and "still" not in again and again["text"] == "waving hello"
+    assert len(app.bot.of("video_note")) == 1 and len(app.script.requests) == 4
+    [stored] = [m for m in await app.store.get_recent_chat_window(OWNER, 5) if m.media_json]
+    media = json.loads(stored.media_json)
+    assert "filmed_in" not in media
+    assert "still" not in media and media["made"]["kept_redo"] == ["item"]  # nothing sent was filmed from the still
+
+
+async def test_a_clip_broken_twice_is_not_sent_and_his_words_go_as_a_voice_note(
+    make_app, studio_server, raw_stills, clip_frames,
+):
+    app = await looked_app(make_app, studio_server, MATCH, BROKEN, BROKEN, BROKEN)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert len(posts(studio_server, "/v1/video_note")) == 2  # one redo, however the looks answer
+    assert len(app.script.requests) == 4
+    assert not app.bot.of("video_note") and len(app.bot.of("voice")) == 1
+    assert posts(studio_server, "/v1/voice") == [{"text": "waving hello"}]
+    [note] = [row["text"] for row in await events(app)]
+    assert "video note" in note and "broken" in note  # Dom hears why
+    _, rows = await app.store.studio_usage(OWNER, app.dispatch.now())
+    assert [kind for kind, _ in rows] == ["voice"]  # the held clip takes no video slot
+
+
+async def test_a_broken_clip_that_cannot_be_made_again_is_not_sent(
+    make_app, studio_server, raw_stills, clip_frames, monkeypatch,
+):
+    app = await looked_app(make_app, studio_server, MATCH, BROKEN)
+    video, made = app.studio.video, []
+
+    async def once(*args):
+        made.append(args)
+        return await video(*args) if len(made) == 1 else None
+
+    monkeypatch.setattr(app.studio, "video", once)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert len(made) == 2 and not app.bot.of("video_note") and len(app.bot.of("voice")) == 1
+
+
+@pytest.mark.parametrize("answer", ["not json at all", "{}", '{"broken": "yes"}'])
+async def test_an_unclear_look_at_the_clip_sends_it(make_app, studio_server, raw_stills, clip_frames, answer):
+    app = await looked_app(make_app, studio_server, MATCH, answer)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert len(posts(studio_server, "/v1/video_note")) == 1 and len(app.bot.of("video_note")) == 1
+
+
+async def test_a_clip_is_not_looked_at_where_the_setting_is_off(make_app, studio_server, raw_stills, clip_frames):
+    app = await looked_app(make_app, studio_server, look_owner_dm=False)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert clip_frames == [] and len(app.script.requests) == 1 and len(app.bot.of("video_note")) == 1
+
+
+async def test_a_broken_cloud_clip_is_made_again_by_the_cloud_from_the_portrait(
+    make_app, cloud_server, monkeypatch, clip_frames,
+):
+    from test_native_media import see
+
+    app = make_app(contents=(
+        json.dumps({"bubbles": ["hey"], "video_note": {"text": "hi", "scene": "at a cafe"}}), MATCH, BROKEN, FINE,
+    ))
+    configure(app, cloud_server, voice=(VOICE,), images=(IMAGE,), video_fallbacks=(VIDEO,), enabled=False,
+              default_outfit="casual")
+    portrait(app)
+    stills, voices = [], []
+
+    async def generate_video(config, kind, outfit, chat_id, allowed, make_voice, still=None):
+        stills.append(still)
+        voices.append(await make_voice())
+        return b"cloud video"
+
+    async def send_video_note(chat_id, file, **kwargs):
+        app.bot.calls.append(("video_note", chat_id))
+        return await app.bot.send_message(chat_id, "fixture video note", **kwargs)
+
+    async def opus(pcm):  # ffmpeg's work, and CI has none: with no voice made there is none to use again
+        return b"a voice"
+
+    monkeypatch.setattr("dom.studio.cloud._opus", opus)
+    app.cloud_studio.generate_video = generate_video
+    app.bot.send_video_note = send_video_note
+    see(app, ("text", "image"))
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    assert len(stills) == 2 and stills[0] and stills[1] is None
+    assert voices == [b"a voice", b"a voice"] and len([c for c in cloud_server[1] if c[0] == "/api/v1/audio/speech"]) == 1
+    assert len(app.bot.of("video_note")) == 1
 
 
 async def test_a_cloud_note_is_filmed_from_a_still_the_cloud_image_backup_makes(make_app, cloud_server, monkeypatch):

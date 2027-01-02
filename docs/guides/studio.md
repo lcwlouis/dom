@@ -207,10 +207,16 @@ the still is made from what Dom says. The image model makes the still with the
 outfit's portrait as the identity reference (the local studio's image worker, else
 a cloud image backup that takes a reference), Dom looks at it before it is
 animated when `look_owner_dm`, `look_friend_dm` or `look_group` is on for that
-chat (cheaper than looking at the video, so the video itself is then not looked
-at), and it is animated in place of the portrait. If the still can't be made, or
+chat, and it is animated in place of the portrait. If the still can't be made, or
 the studio is older than 0.8.4 and cannot take one, the note uses the portrait
 as before.
+
+The same setting has Dom look at the video note again once it is finished: one
+call on the chat model with that still and frames from the middle and near the end
+of the clip (this needs ffmpeg), asking only whether it is clearly broken
+(garbled, no person, the wrong person). A broken one is made once more from the
+outfit's portrait. If that is broken too it isn't sent, and his words go as a
+voice note where they would after a failed video.
 
 A round video note is a talking head, so the still has to give the animator a
 face to move. Every still's prompt, a retake after the look included, ends with
@@ -219,10 +225,22 @@ shortened to keep the whole prompt within 300 characters), which rules out a
 mirror selfie with the phone over the face. The local studio's FlashHead worker
 then crops each still to the face with head and shoulders around it (2.5 times
 the face's width) before animating, so the mouth and eyes fill enough of the
-frame to move while the scene still shows behind Dom. A still with no face, or
-with several (the crop could land on someone else), is animated whole. Special
-notes use their own worker and are not cropped. `prepare-workers.sh` fetches the
-face detector's files, pinned and checked, so a render never downloads them.
+frame to move while the scene still shows behind Dom. A still with no face uses
+the outfit's portrait instead. A still with several faces (the crop could land
+on someone else) is animated whole; small faces far in the background do not
+count. Special notes use their own worker and are not cropped.
+
+The face detector (YuNet) ships with the worker and has no stand-in. The worker
+checks it on a test picture as it starts, and does not start if the check fails.
+It also looks for a face in a few frames after the first 1.3 seconds, and again
+over the finished clip: when the picture had a face and most of those frames have
+none, the note fails and no clip is sent. The studio's health reply names the
+last failure of each kind under `problems`: `face-check-failed`,
+`no-face-in-clip`, `no-face-in-any-clip` (a second in a row) or `worker-failed`.
+It stays until that kind next works. A failed render is also forgotten after a
+day, but a worker that can't start stays listed until it starts. The nightly
+self-test only notes one bad clip, and counts the rest as broken. The studio's
+log gives the kind of error and the line it came from (`where=`), never its text.
 
 **What it costs.** The still is made inside the video note's reservation, so one
 note can never be refused for lack of a photo allowance, and a refused note makes
@@ -234,9 +252,11 @@ under that limit. A local
 still costs nothing. A cloud image backup records its cost as `studio_image`
 usage and obeys the spend cap, so a cloud-only video note costs the image plus
 the avatar video (and the voice): if the video then fails, the still's cost is
-already spent. The still is kept beside the video in the home's `media/` folder
-as `<message id>-still.png` (kept and cleaned up with the video, counted with it
-against `keep_cap_mb`) and shown in the library.
+already spent. Each look is one call on the chat model, and a cloud redo of a
+broken clip is one more video at the same price. The still is kept beside the
+video in the home's `media/` folder as `<message id>-still.png` (kept and cleaned
+up with the video, counted with it against `keep_cap_mb`) and shown in the
+library.
 
 **Provenance.** Each kept item records where it came from: the local studio or a cloud backup (provider host and
 model id), the outfit and preset, generation time, duration, whether the look before sending redid it (and which try

@@ -140,6 +140,7 @@ def create_app(studio, sources, token):
             "version": VERSION,
             "video_still": True,
             "stt": "stt" in studio.workers,
+            "problems": {name: code for name, worker in studio.workers.items() if (code := worker.current_problem)},
             "models": {
                 name: cfg.model
                 for name in studio.workers
