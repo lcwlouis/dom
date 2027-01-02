@@ -3438,6 +3438,7 @@ class Dispatcher:
                             await self._settle_beat(arrival)  # before the screening below: it sees what the reply sees
                             if await self._hold_for_leak_check(
                                 chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
+                                reply_tools=attempt.repair_state.tools_used(),
                             ):
                                 turn_log.outcome("Held back: possible leak")
                                 return TurnResult(answered=False)
@@ -3454,6 +3455,7 @@ class Dispatcher:
                                     )
                                 if await self._hold_for_leak_check(
                                     chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
+                                    reply_tools=attempt.repair_state.tools_used(),
                                 ):
                                     turn_log.outcome("Held back: possible leak")
                                     return TurnResult(answered=False)
@@ -3785,15 +3787,16 @@ class Dispatcher:
 
     async def _hold_for_leak_check(
         self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
-        *, hold_if_unavailable: bool = False, thread_id: int | None = None,
+        *, hold_if_unavailable: bool = False, thread_id: int | None = None, reply_tools: Collection[str] | None = None,
     ) -> bool:
         return await self._leak_verdict(
             chat_id, scope, actions, title, pac_turn, hold_if_unavailable=hold_if_unavailable, thread_id=thread_id,
+            reply_tools=reply_tools,
         ) == "held"
 
     async def _leak_verdict(
         self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
-        *, hold_if_unavailable: bool = False, thread_id: int | None = None,
+        *, hold_if_unavailable: bool = False, thread_id: int | None = None, reply_tools: Collection[str] | None = None,
     ) -> LeakVerdict:
         """What the leak check made of a reply's text (`_text_leak_verdict`); "off" when there is no text to check."""
         if scope == "owner_dm" or actions.no_response or not (actions.bubbles or actions.gif):
@@ -3801,24 +3804,29 @@ class Dispatcher:
         text = "\n".join([bubble.text for bubble in actions.bubbles] + ([actions.gif] if actions.gif else []))
         return await self._text_leak_verdict(
             chat_id, text, title, hold_if_unavailable=hold_if_unavailable, pac_turn=pac_turn, thread_id=thread_id,
+            reply_tools=reply_tools,
         )
 
     async def _hold_text_for_leak_check(
         self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
         pac_turn: PacTurn | None = None, media: bool = False, thread_id: int | None = None,
+        reply_tools: Collection[str] | None = None,
     ) -> bool:
         """Whether `text`, about to go to `chat_id` (in `thread_id`, the forum topic or side thread the turn answers
         in: the leak check reads the same window as its prompt), is held back."""
         return await self._text_leak_verdict(
             chat_id, text, title, hold_if_unavailable=hold_if_unavailable, pac_turn=pac_turn, media=media,
-            thread_id=thread_id,
+            thread_id=thread_id, reply_tools=reply_tools,
         ) == "held"
 
     async def _text_leak_verdict(
         self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
         pac_turn: PacTurn | None = None, media: bool = False, thread_id: int | None = None,
+        reply_tools: Collection[str] | None = None,
     ) -> LeakVerdict:
-        """What the leak check made of `text` (see `LeakVerdict`): "held" when it is held back and the owner told."""
+        """What the leak check made of `text` (see `LeakVerdict`): "held" when it is held back and the owner told.
+        `reply_tools`, every tool its turn used, is given for a plain reply only: such a reply alone may be checked
+        against just the private lines it could be about (`guard.leak_focus`, the `leak_focus` setting)."""
         app = self.app
         screened = pac_turn is not None and pac_turn.screened
         if self.jev is None or app.config.leak_cutoff is None:
@@ -3835,6 +3843,8 @@ class Dispatcher:
                 return "held"
             return await self._backup_verdict(chat_id, text, title, media, thread_id, "no Jev leak check is set up")
         beyond = None
+        mode = app.config.leak_focus if reply_tools is not None else "off"
+        unrelated = False  # no private line this reply could be about, and `leak_focus` is on
         try:
             with model_request("guard", chat_id, partial(self.model_allowed, chat_id)):
                 await check_model_allowed()
@@ -3844,13 +3854,26 @@ class Dispatcher:
                 pac = app.active_context
                 view = pac_turn.view if pac_turn is not None else await pac.view_for(chat_id)
                 scored = pac.mask_carried(scored, view)
-                scoring = guard.chat_leak_score(
-                    app, self.jev, chat_id, scored, title=title, view=view, thread_id=thread_id,
-                )
-                if screened:
-                    score, beyond = await asyncio.gather(scoring, pac.beyond_view(pac_turn, text))
-                else:
-                    score = await scoring
+                narrowed = {}  # `only`, when just the related lines are to be scored
+                if mode != "off":
+                    focus = await guard.leak_focus(
+                        app, chat_id, scored, view=view, thread_id=thread_id, tools=reply_tools,
+                    )
+                    skipped = focus.full is None and not focus.related
+                    turn_log.event(  # counts only, never the lines
+                        "leak_focus", mode=mode, total=focus.total, related=len(focus.related), full=focus.full,
+                        skipped=skipped,
+                    )
+                    if mode == "on" and focus.full is None:
+                        narrowed, unrelated = {"only": focus.related}, skipped
+                if not unrelated:
+                    scoring = guard.chat_leak_score(
+                        app, self.jev, chat_id, scored, title=title, view=view, thread_id=thread_id, **narrowed,
+                    )
+                    if screened:
+                        score, beyond = await asyncio.gather(scoring, pac.beyond_view(pac_turn, text))
+                    else:
+                        score = await scoring
         except ModelCallSkipped:
             if not await app.store.is_chat_approved(chat_id):
                 raise
@@ -3870,6 +3893,8 @@ class Dispatcher:
 
         if not await app.store.is_chat_approved(chat_id):
             raise ModelCallSkipped
+        if unrelated:  # never for a screened reply, which `leak_focus` always gives the full check
+            return await self._backup_verdict(chat_id, text, title, media, thread_id, "no private note relates to it")
         if beyond:
             # beyond_view held it: the reply said more about the owner than this chat's lines, or no answer came.
             turn_log.event("leak_check", score=score, held=True, text=text, note="beyond the chat's activity lines")

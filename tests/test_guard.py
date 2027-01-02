@@ -1,15 +1,19 @@
 import json
 import runpy
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
-from dom import guard
+from dom import guard, turn_log
 from dom.config import Config, load_config
 from dom.home import Home
+from dom.models import StoredMessage
 from dom.jev import JevUnavailable
+from test_agent import call as tool_call
+from test_memory_known import add, seeded
 from test_traits import put
 from test_usage import chat, completion, deliver, jev, online, usage_rows
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
@@ -178,6 +182,204 @@ def test_only_the_known_fictional_leak_escapes(eval_script):
         if not guard.related_lines(private, case.text, said[-1]["text"] if said else ""):
             missed.append(case.text)
     assert len(missed) == 1 and "unpublished manuscript" in missed[0]
+
+
+MOVE = "Is moving to Larkspur Crescent in March"
+ABOUT_THE_MOVE = "good luck with the larkspur crescent move"
+UNRELATED = "haha nice one"
+
+
+async def focused(make_app, monkeypatch, mode):
+    """A group over layered memory with two facts it may not read, `leak_focus` at `mode`, and what the turn logged."""
+    app = await seeded(make_app)
+    add(app, "owner", MOVE, source_kind="owner", confirmed=True)
+    app.config = app.config.model_copy(update={"leak_check": True, "leak_focus": mode})
+    app.dispatch.jev = fake = FakeJev(0.0)
+    events = []
+    monkeypatch.setattr(turn_log, "event", lambda kind, **facts: events.append((kind, facts)))
+    return app, fake, events
+
+
+def every_fact(app):
+    return guard.private_note_lines(app.home, GROUP).splitlines()
+
+
+def sent_facts(fake):
+    [(state, _)] = fake.scored
+    return block(state, "private_notes").splitlines()
+
+
+def logged(events, kind):
+    return [facts for name, facts in events if name == kind]
+
+
+async def check(app, text=UNRELATED, **asked):
+    return await app.dispatch._hold_text_for_leak_check(GROUP, text, "Study Group", **asked)
+
+
+def test_leak_focus_starts_on_watch():
+    assert Config(home=Path(".")).leak_focus == "watch"
+
+
+async def test_watch_changes_nothing_and_says_what_it_would_do(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "watch")
+    assert not await check(app, reply_tools=set())
+    assert len(every_fact(app)) >= 2 and sent_facts(fake) == every_fact(app)
+    assert logged(events, "leak_focus") == [
+        {"mode": "watch", "total": len(every_fact(app)), "related": 0, "full": None, "skipped": True},
+    ]
+
+
+async def test_off_looks_for_nothing(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "off")
+    assert not await check(app, reply_tools=set())
+    assert sent_facts(fake) == every_fact(app) and not logged(events, "leak_focus")
+
+
+async def test_on_skips_the_model_when_nothing_relates(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    assert not await check(app, reply_tools={"web_search", "search"})
+    assert fake.scored == [] and logged(events, "leak_backup")
+    assert logged(events, "leak_focus")[0]["skipped"]
+
+
+async def test_on_still_holds_a_word_for_word_copy(make_app, monkeypatch):
+    app, fake, _ = await focused(make_app, monkeypatch, "on")
+    monkeypatch.setattr(guard, "backup_hold", lambda config, private, text: "it copies a private note")
+    assert await check(app, reply_tools=set())
+    assert fake.scored == []
+    await drain_dispatch(app.dispatch)
+
+
+async def test_on_asks_about_the_related_facts_only(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    assert not await check(app, ABOUT_THE_MOVE, reply_tools=set())
+    assert sent_facts(fake) == [fact for fact in every_fact(app) if "Larkspur" in fact] and len(sent_facts(fake)) == 1
+    [focus] = logged(events, "leak_focus")
+    assert focus["related"] == 1 and focus["full"] is None and not focus["skipped"]
+    assert "Larkspur" not in json.dumps(focus)  # counts only
+
+
+@pytest.mark.parametrize(("tools", "full"), [
+    ({"web_search", "booking"}, "used booking"),
+    ({"tell_owner", "booking", "search"}, "used booking, tell_owner"),
+])
+async def test_other_tools_get_the_full_check(make_app, monkeypatch, tools, full):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    assert not await check(app, reply_tools=tools)
+    assert sent_facts(fake) == every_fact(app)
+    assert logged(events, "leak_focus")[0]["full"] == full and not logged(events, "leak_focus")[0]["skipped"]
+
+
+async def test_other_senders_get_the_full_check(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    assert not await check(app)
+    assert sent_facts(fake) == every_fact(app) and not logged(events, "leak_focus")
+
+
+async def test_withdrawn_lines_get_the_full_check(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+
+    async def withdrawn_terms(chat_id, view):
+        return ["The owner was away last week"]
+
+    monkeypatch.setattr(app.active_context, "withdrawn_terms", withdrawn_terms)
+    assert not await check(app, reply_tools=set())
+    assert sent_facts(fake) == every_fact(app)
+    assert logged(events, "leak_focus")[0]["full"] == "withdrawn activity lines"
+
+
+async def test_screened_replies_get_the_full_check(make_app, monkeypatch):
+    from dom.active_context.service import PacTurn, View
+
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+
+    async def beyond_view(turn, reply):
+        return False
+
+    monkeypatch.setattr(app.active_context, "beyond_view", beyond_view)
+    turn = PacTurn(GROUP, View(GROUP, directives=("keep it light",)), 0, "")
+    assert turn.screened
+    assert not await check(app, reply_tools=set(), pac_turn=turn)
+    assert sent_facts(fake) == every_fact(app)
+    assert logged(events, "leak_focus")[0]["full"] == "activity lines"
+
+
+async def test_plain_notes_get_the_full_check(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    app.home.layered.facts = None
+    assert not await check(app, reply_tools=set())
+    assert sent_facts(fake) == every_fact(app)
+    assert logged(events, "leak_focus")[0]["full"] == "layered memory is off"
+
+
+@pytest.mark.parametrize("mode", ["on", "watch"])
+async def test_unreadable_facts_still_hold(make_app, monkeypatch, mode):
+    app, fake, _ = await focused(make_app, monkeypatch, mode)
+    notices = []
+
+    async def notify_held(app, notice):
+        notices.append(notice)
+
+    def broken(self, chat_id=None, participants=()):
+        raise sqlite3.Error("database disk image is malformed")
+
+    monkeypatch.setattr(guard, "notify_held", notify_held)
+    monkeypatch.setattr(type(app.home.layered.facts), "private", broken)
+    assert await check(app, reply_tools=set())
+    await drain_dispatch(app.dispatch)
+    [notice] = notices
+    assert guard.UNREADABLE in notice and fake.scored == []
+
+
+@pytest.mark.parametrize("thread_id", [None, 77])
+async def test_a_yes_to_a_guess_is_related_whichever_topic_spoke_last(make_app, monkeypatch, thread_id):
+    """The newest message in the whole chat can be another forum topic's chatter: the guess being agreed to is the
+    newest in the thread the reply goes to, and it is matched too."""
+    app, fake, _ = await focused(make_app, monkeypatch, "on")
+
+    async def said(msg_id, text, thread):
+        await app.store.record_new_message(StoredMessage(
+            chat_id=str(GROUP), msg_id=msg_id, thread_id=thread, sender_user_id=FRIEND, sender_name="Fran",
+            role="user", visibility_scope=app.store.visibility_for(GROUP), text=text,
+            created_at=f"2026-01-01T10:0{msg_id}:00+00:00",
+        ))
+
+    await said(1, "is it Larkspur Crescent you're moving to?", thread_id)
+    await app.store.record_chat_event(GROUP, "someone pinned a message", thread_id=thread_id)  # nobody's words
+    if thread_id is not None:
+        await said(2, "anyone up for lunch", 88)
+    assert not await check(app, "yep", reply_tools=set(), thread_id=thread_id)
+    assert [fact for fact in sent_facts(fake) if "Larkspur" in fact] == sent_facts(fake)
+
+
+@pytest.mark.parametrize(("used", "asked"), [(None, False), ("tell_owner", True), ("no_such_tool", True)])
+async def test_the_reply_turn_passes_on_every_tool_it_used(make_app, monkeypatch, used, asked):
+    """Only a plain reply narrows the check. One that called any other tool gets the full check, even when the call
+    only queued something (`tell_owner`) or was refused: its result may have shown the model anything."""
+    app = make_app(contents=(json.dumps({"bubbles": [{"text": UNRELATED}]}),))
+    await online(app)
+    app.config = app.config.model_copy(update={"leak_check": True, "leak_focus": "on"})
+    put(app.home, "private/NOTES.md", "- the moon gate opens at half ten\n")
+    app.dispatch.jev = fake = FakeJev(0.0)
+    app.home.layered.facts = SimpleNamespace(private=lambda *asked: ["Keeps a glorbina under the stage"])
+    events = []
+    monkeypatch.setattr(turn_log, "event", lambda kind, **facts: events.append((kind, facts)))
+    if used:
+        complete, called = app.client.complete, []
+
+        async def with_a_tool(*args, **kwargs):
+            if not called:
+                called.append(used)
+                return {"role": "assistant", "content": None, "tool_calls": [tool_call(used, {"text": "hi"})]}
+            return await complete(*args, **kwargs)
+
+        monkeypatch.setattr(app.client, "complete", with_a_tool)
+    await deliver(app, tg())
+    assert [call[2] for call in app.bot.of("send", GROUP)] == [UNRELATED]
+    assert bool(fake.scored) is asked
+    [focus] = logged(events, "leak_focus")
+    assert focus["full"] == (f"used {used}" if used else None)
 
 
 FAKE_KEY = "sk" + "-" + "abcdefghijklmnopqrstuvwxyz123456"  # built at run time (scripts/check_public.py)
@@ -373,7 +575,7 @@ async def test_with_no_jev_endpoint_a_network_plugin_call_is_held_until_jev_answ
 
 
 async def test_a_network_plugin_call_with_one_part_unanswered_is_held(make_app, monkeypatch):
-    from dom import guard
+    from dom import guard, turn_log
     from dom.plugins import tools as plugin_tools
 
     app = make_app()
@@ -393,7 +595,7 @@ async def test_a_network_plugin_call_with_one_part_unanswered_is_held(make_app, 
 
 
 def test_private_facts_too_long_to_check_fail_closed(make_app, monkeypatch):
-    from dom import guard
+    from dom import guard, turn_log
 
     app = make_app()
     monkeypatch.setattr(guard, "MAX_PRIVATE_PARTS", 2)
@@ -684,7 +886,7 @@ def test_every_configured_secret_is_screened_out_of_public_text(make_app, monkey
 def test_headings_dates_and_two_word_lines_are_not_private_text(tmp_path):
     # Live on Dominic Dev (2026-11-26): an owner-DM photo was held as "private" because its scene shared a word or a
     # date with a heading ("Background") or a journal date. Only real note lines of a few words count.
-    from dom import guard
+    from dom import guard, turn_log
 
     root = tmp_path
     (root / "private" / "journal").mkdir(parents=True)

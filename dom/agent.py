@@ -107,6 +107,11 @@ class TurnRepairState:
     intent: PendingIntent | None = None
     intent_for: int | None = None
 
+    def tools_used(self) -> set[str]:
+        """Every tool this turn called or got a result from, whatever became of the call: one that was refused, or only
+        queued something, may still have shown the model what it read."""
+        return self.tools_succeeded | {entry.tool for entry in self.ledger.entries}
+
 
 def unfence(text: str | None) -> str:
     """The model's reply without a surrounding ```json fence."""

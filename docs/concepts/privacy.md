@@ -586,7 +586,8 @@ read and set it.
 
 Each check is one request (one per part, when the private notes are long) to the Jev endpoint of `[models.triage]` (its fallbacks are asked when it fails). Through
 OpenRouter it asks for zero data retention; an endpoint you configure elsewhere keeps what its own terms allow. Every
-field is marked as data, not instructions:
+field is marked as data, not instructions (`leak_focus` can [narrow the notes for a plain
+reply](#checking-a-plain-reply-against-fewer-facts)):
 
 - every line of `private/USER.md` and `private/NOTES.md`, whole, without source and pin marks. All of both files goes,
   whoever is in the chat. The private journal and its archive are not sent. With [layered memory](memory.md#layered-memory)
@@ -646,6 +647,30 @@ With the leak check on but no Jev endpoint set up at all, it is the same as Jev 
 your DM gets the backup check and is sent if it passes, while network plugin calls, posts from a plugin page, studio
 media outside your DM, decided follow-ups and news, and a reply composed with a chat's activity lines are held. With the
 leak check off, neither check runs.
+
+### Checking a plain reply against fewer facts
+
+Most replies in a group have nothing to do with anything private. `leak_focus` lets a **plain reply** (Dom's text, or
+the GIF search beside it, answering a group or a friend's DM) be checked against only the private facts it could be
+about. Those are found on this computer, without a model: a fact that shares two words with the reply that few other
+facts use, or a number of four or more digits that isn't a year. A reply of 12 words or fewer is matched together with
+the newest message from someone else, in the chat and in the topic or side thread it answers in, so a "yes" to a correct
+guess counts. A reply, or that message, in another script rules nothing out, and a fact written in one always counts.
+
+- `watch`, the default, changes nothing: Jev is asked about everything, as above. The turn's trace records what `on`
+  would have done, as counts only: how many private facts there are, how many are related, why the full check runs
+  anyway if it does, and whether Jev would have been skipped.
+- `on`: when no fact is related, Jev is not asked. Only the local backup check above runs, and a reply it holds is held
+  and you are told. When some are related, Jev is sent those and not the rest, with the other fields unchanged.
+- `off`: neither. Every check is the full one and nothing extra is recorded.
+
+The full check always runs for everything else: media, a message passed on or sent to another chat, follow-ups, openers,
+a second look at an answer, self-work, and plugin calls and pages. A reply gets it too when its turn used any tool other
+than searching this chat or the web, even one that was refused or only queued something, when the chat has activity
+lines or withdrawn ones, and with layered memory off. Notes or facts that can't be read still hold the message.
+
+**With `on`, a rewording that shares no rare word with the fact it gives away is not checked by Jev**: the backup check
+only catches a copied line or something shaped like a secret. Keep `watch` if that is not a risk you want.
 
 ## Between chats
 

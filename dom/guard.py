@@ -9,8 +9,8 @@ import sqlite3
 import unicodedata
 from urllib.parse import unquote_plus
 from collections import Counter
-from collections.abc import Iterable, Sequence
-from typing import TYPE_CHECKING
+from collections.abc import Collection, Iterable, Sequence
+from typing import TYPE_CHECKING, NamedTuple
 from xml.sax.saxutils import escape
 
 from aiogram.types import LinkPreviewOptions
@@ -25,6 +25,7 @@ from dom.secrets import configured_secrets, redact_secrets
 
 if TYPE_CHECKING:
     from dom.active_context.service import View
+    from dom.models import StoredMessage
     from dom.telegram.handlers import App
 
 log = logging.getLogger(__name__)
@@ -46,6 +47,9 @@ SHORT_REPLY_WORDS = 12  # a reply this short ("yep") says little by itself, so w
 STEM_CHARS = 7  # words are cut to this, so "physiotherapist" and "physiotherapy" match
 RARE_LINES = 3  # a word on more lines than this (or on more than 1% of them) is too common to point at one
 _STEMS = re.compile(r"[a-z0-9]{3,}")
+# The tools a reply may have used and still be checked against the related lines only (`leak_focus`): neither reads
+# anything this chat may not. Any other, known or not, means the full check.
+FOCUS_TOOLS = frozenset({"web_search", "search"})
 _HEADINGS = re.compile(r"^#{1,6}[ \t]+([^\n]+)", re.MULTILINE)
 _BOLD = re.compile(r"\*\*([^*\n]+)\*\*|__([^_\n]+)__")
 _NAMES = re.compile(r"\b[A-Z][a-zA-Z'’-]*(?:[ \t]+[A-Z][a-zA-Z'’-]*)*\b")
@@ -388,23 +392,68 @@ async def _part_score(jev: JevClient, question: dict, fields: list[tuple[str, st
     return float(score) if type(score) in (int, float) and 0 <= score <= 3 else None
 
 
+async def _window_rows(app: App, chat_id: int, thread_id: int | None) -> list[StoredMessage]:
+    """The messages in the window of the chat (or its forum topic or side thread, `thread_id`), oldest first."""
+    from dom import window
+
+    rows, _ = await window.peek(app.store, chat_id, app.config, thread_id)
+    return rows.rows
+
+
 async def _in_window(app: App, chat_id: int, thread_id: int | None) -> list[int]:
     """The Telegram ids of the people in the window of the chat (or its forum topic or side thread, `thread_id`): the
     participants a turn there gives the prompt and recall (`Dispatch` takes them from the same window), so the leak
     check counts as present exactly who the prompt does."""
-    from dom import window
+    rows = await _window_rows(app, chat_id, thread_id)
+    return [m.sender_user_id for m in rows if m.role == "user" and m.sender_user_id is not None]
 
-    rows, _ = await window.peek(app.store, chat_id, app.config, thread_id)
-    return [m.sender_user_id for m in rows.rows if m.role == "user" and m.sender_user_id is not None]
+
+class LeakFocus(NamedTuple):
+    """What one plain reply's leak check has to cover (`leak_focus`)."""
+    total: int  # the private lines a full check asks about
+    related: list[str]  # those the reply could be about; empty when `full` says none were looked for
+    full: str | None  # why the whole check must run, or None when `related` is enough
+
+
+async def leak_focus(
+    app: App, chat_id: int, text: str, *, view: View, thread_id: int | None, tools: Collection[str],
+) -> LeakFocus:
+    """The private lines `text`, a plain reply about to go to `chat_id` (in `thread_id`), could be about
+    (`related_lines`), from the same notes `chat_leak_score` reads there. Nothing is narrowed (`full`) when the notes
+    are not one fact a line, the turn used a tool outside FOCUS_TOOLS (`tools`: every one it used), or the chat has
+    activity lines or withdrawn ones, which no word match covers. Raises PrivateUnreadable as that check does."""
+    pac = app.active_context
+    withdrawn = await pac.withdrawn_terms(chat_id, view)
+    private = await asyncio.to_thread(private_note_lines, app.home, chat_id, await _in_window(app, chat_id, thread_id))
+    total = len(private.splitlines())
+    full = None
+    if app.home.layered.facts is None:
+        full = "layered memory is off"
+    elif other := set(tools) - FOCUS_TOOLS:
+        full = f"used {', '.join(sorted(other))}"
+    elif withdrawn:
+        full = "withdrawn activity lines"
+    elif not view.empty:
+        full = "activity lines"
+    if full:
+        return LeakFocus(total, [], full)
+    # What a short reply could be agreeing with: the newest message from someone else, in the chat and in the thread the
+    # reply goes to, since in a forum the chat's newest can be another topic's.
+    recent, _ = await app.store.get_recent_chat_messages(chat_id, 8)  # newest first
+    rows = await _window_rows(app, chat_id, thread_id)
+    newest = (next((m.text for m in run if m.role == "user" and m.text), "") for run in (recent, reversed(rows)))
+    last = " ".join(dict.fromkeys(newest))
+    return LeakFocus(total, await asyncio.to_thread(related_lines, private, text, last), None)
 
 
 async def chat_leak_score(
     app: App, jev: JevClient, chat_id: int, text: str, *, title: str = "", view: View | None = None,
-    thread_id: int | None = None,
+    thread_id: int | None = None, only: Sequence[str] | None = None,
 ) -> float | None:
     """`leak_score` for a message about to go to a chat (in `thread_id`, the forum topic or side thread it answers in):
     the private notes, judged with who is in that chat and its recent messages. Its withdrawn activity lines (PAC §6.4)
-    are private again. Raises PrivateUnreadable, without asking Jev, when the private notes couldn't be read."""
+    are private again. Raises PrivateUnreadable, without asking Jev, when the private notes couldn't be read.
+    `only`: these lines (`leak_focus`) are scored in place of all the private ones, which must still all be readable."""
     title = title or (await app.store.get_chat_auth_status(str(chat_id)))["title"] or ""
     people = await app.store.chat_participant_names(chat_id)
     recent, _ = await app.store.get_recent_chat_messages(chat_id, 8)
@@ -412,8 +461,8 @@ async def chat_leak_score(
     withdrawn = await pac.withdrawn_terms(chat_id, view if view is not None else await pac.view_for(chat_id))
     private = await asyncio.to_thread(private_note_lines, app.home, chat_id, await _in_window(app, chat_id, thread_id))
     return await leak_score(
-        jev, private, text, who=who_is_here(title, people), recent=list(reversed(recent)), owner_id=app.owner_id,
-        withdrawn=withdrawn,
+        jev, private if only is None else "\n".join(only), text, who=who_is_here(title, people),
+        recent=list(reversed(recent)), owner_id=app.owner_id, withdrawn=withdrawn,
     )
 
 
