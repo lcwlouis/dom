@@ -2066,8 +2066,13 @@ def test_something_reported_done_is_no_instruction(text):
     assert without_promise(text) == ""
 
 
-def test_a_sent_thing_can_still_be_asked_for():
-    assert without_promise("i'll check it, just send me the one you saved") == "just send me the one you saved"
+@pytest.mark.parametrize(("text", "kept"), [
+    ("tap done and i'll check it", "tap done"), ("type done and i'll run it", "type done"),
+    ("share saved location and i'll look", "share saved location"),
+    ("open saved messages and send it there, i'll look", "open saved messages and send it there"),
+])
+def test_a_button_named_done_or_saved_is_still_an_instruction(text, kept):
+    assert without_promise(text) == kept
 
 
 @pytest.mark.parametrize(("text", "kept", "gone"), [

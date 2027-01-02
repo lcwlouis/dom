@@ -3,7 +3,7 @@ import json
 import logging
 import re
 
-from dom.studio.policy import UNAVAILABLE_NOTE, Standing, unavailable_note
+from dom.studio.policy import UNAVAILABLE_NOTE, Standing, held_back
 import socket
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -200,31 +200,49 @@ async def test_the_gap_after_one_is_given_as_the_reason_there_is_none_now(make_a
     await deliver(app, tg(chat_id=OWNER, sender=OWNER))
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2, text="send a tele bubble"))
     second = turn_requests(app)[1]["messages"][1]["content"]
-    assert "Why: you sent one here not long ago. You can send another in about" in second
+    assert "voice notes and round videos and photos: you sent something here already, free again in about" in second
     assert "never say you can't make them or only do text" in second
     assert 'A tele bubble (also telebubble or video bubble) is Telegram\'s round video message' in str(
         turn_requests(app)[1]["messages"][0]["content"])
 
 
-def test_the_reason_there_is_no_media_is_this_chats_own_or_left_out():
+async def test_a_spent_kind_is_explained_while_another_is_still_on_offer(make_app, studio_server):
+    app = make_app(contents=(json.dumps({"bubbles": ["hey"], "video_note": {"text": "hi"}}), '{"bubbles":["not yet"]}'))
+    await connect(app, studio_server)
+    limits = app.config.studio.limits
+    tier = limits.owner_dm.model_copy(update={"gap_minutes": 0, "video_daily": 1, "special_daily": 0})
+    app.config = app.config.model_copy(update={"studio": app.config.studio.model_copy(
+        update={"limits": limits.model_copy(update={"owner_dm": tier})})})
+    await online(app, OWNER)
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER))
+    await deliver(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2, text="send a tele bubble"))
+    second = turn_requests(app)[1]["messages"][1]["content"]
+    assert 'Optional action "voice"' in second and UNAVAILABLE_NOTE not in second
+    assert "round videos: you have sent as many here as you can for now." in second
+    assert "voice notes:" not in second and "voice notes and" not in second
+
+
+def test_a_kind_is_held_back_only_for_this_chats_own_reasons():
     now = datetime(2027, 1, 1, 12, tzinfo=timezone.utc)
-    kinds = {"voice", "video_note"}
 
-    def where(voices, videos, **gaps):
-        return Standing({"voice": voices, "video_note": videos}, 5, {k: now + timedelta(minutes=m) for k, m in gaps.items()}, {})
+    def why(voices, videos, *, daily=5, used=(1, 1), normal=(3, 3), kinds=("voice", "video_note"), sending=False, **gaps):
+        both = ("voice", "video_note")
+        return held_back(Standing(
+            dict(zip(both, (voices, videos))), daily, {k: now + timedelta(minutes=m) for k, m in gaps.items()},
+            dict(zip(both, normal)), dict(zip(both, used)),
+        ), kinds, now, sending=sending)
 
-    def note(standing, offered=kinds, **extra):
-        text = unavailable_note(standing, offered, now, **extra)
-        assert text.startswith(UNAVAILABLE_NOTE)
-        return text.removeprefix(UNAVAILABLE_NOTE)
-
-    assert "in about 15 minutes." in note(where(3, 3, voice=11, video_note=40))  # the first one free, rounded up
-    assert "in about 3 hours." in note(where(3, 3, voice=179, video_note=179))
-    assert "in about 40 minutes." in note(where(0, 3, voice=5, video_note=40))  # a spent kind's gap says nothing
-    assert "in about 5 minutes." in note(where(3, 3, voice=0.1, video_note=40))
-    assert "as many as you can for now" in note(where(0, 0, voice=5))
-    assert "already on its way" in note(where(3, 3), sending=True)
-    assert note(where(3, 3)) == note(None) == note(where(0, 0), frozenset()) == ""
+    each = why(3, 3, voice=11, video_note=170)
+    assert "voice notes: you sent something here already, free again in about 15 minutes" in each  # rounded up
+    assert "round videos: you sent something here already, free again in about 3 hours" in each
+    mixed = why(3, 0, voice=25, video_note=25)  # the video limit is spent: its gap ending changes nothing
+    assert "voice notes: you sent something" in mixed and "round videos: you have sent as many here" in mixed
+    assert "already on its way" in why(3, 3, sending=True)
+    assert why(0, 0, daily=0, used=(0, 0)) == ""  # the global total: other chats' sends
+    assert why(3, 3, daily=0, voice=5, video_note=5) == ""  # the wait would end on the global total
+    assert why(0, 0, used=(0, 0)) == ""  # a limit of none, nothing ever sent
+    assert why(3, 3, normal=(0, 0), voice=5, video_note=5) == ""  # only an event day's extras are left
+    assert why(3, 3) == ""
 
 
 async def test_failed_video_uses_voice_when_available(make_app, studio_server):

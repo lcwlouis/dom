@@ -59,10 +59,12 @@ UNAVAILABLE_NOTE = (
     "You can't send voice notes, video notes or photos right now. Never write one out as text or promise one; "
     "if asked, say not right now, in your own words."
 )
-# Why not, when it is known, so that Dom gives the real reason instead of saying he only does text.
-UNAVAILABLE_WHY = (
-    "Why: {why} If asked, give that reason in your own words; never say you can't make them or only do text."
+# Why a kind is held back, when that is this chat's own doing, so Dom never explains it by saying he only does text.
+HELD_BACK = (
+    "Not right now, and why: {why}. If asked for one, give that reason in your own words; never say you can't make them "
+    "or only do text."
 )
+HELD_NAMES: dict[Kind, str] = {"voice": "voice notes", "video_note": "round videos", "photo": "photos"}
 ACTION_NOTES = {
     "voice": '"voice": spoken text (up to 600 characters)',
     "video_note": '"video_note": {"text": spoken text up to 200 characters, "scene": where you are and what is around you, '
@@ -265,23 +267,27 @@ def _about(wait: timedelta) -> str:
     return f"{hours} hours" if hours < 48 else f"{ceil(hours / 24)} days"
 
 
-def unavailable_note(where: Standing | None, kinds: Collection[Kind], now: datetime, *, sending: bool = False) -> str:
-    """UNAVAILABLE_NOTE, with the reason when it is this chat's own: one on its way, the gap since the last one, or a
-    spent limit. `kinds` are those that are switched on and could be made now; `where` is None when something else holds
-    media back (a private reply, an away studio), which the note never explains."""
-    if where is None or not kinds:
-        return UNAVAILABLE_NOTE
-    left = [kind for kind in kinds if where.left.get(kind, 0) > 0]
+def held_back(where: Standing, kinds: Collection[Kind], now: datetime, *, sending: bool = False) -> str:
+    """Why each of `kinds`, which could be made but isn't on offer, is held back, or "". Only this chat's own sends count:
+    one on its way, the gap since the last one, or its own limit. The global daily total is other chats' doing and an
+    event day's spent extras are the owner's budget, so neither is given, nor is a wait that would end on one of them."""
     if sending:
-        why = "one is already on its way here."
-    elif left and all(kind in where.gaps for kind in left):
-        wait = min(where.gaps[kind] for kind in left) - now
-        why = f"you sent one here not long ago. You can send another in about {_about(wait)}."
-    elif not left:
-        why = "you have sent as many as you can for now."
-    else:
-        return UNAVAILABLE_NOTE
-    return f"{UNAVAILABLE_NOTE} {UNAVAILABLE_WHY.format(why=why)}"
+        return HELD_BACK.format(why="one is already on its way here")
+    if where.daily_left <= 0:
+        return ""
+    reasons: dict[str, list[str]] = {}
+    for kind, name in HELD_NAMES.items():
+        if kind not in kinds:
+            continue
+        if where.left[kind] <= 0:
+            if where.used.get(kind):
+                reasons.setdefault("you have sent as many here as you can for now", []).append(name)
+        elif kind in where.gaps and where.normal[kind] > 0:
+            wait = _about(where.gaps[kind] - now)
+            reasons.setdefault(f"you sent something here already, free again in about {wait}", []).append(name)
+    if not reasons:
+        return ""
+    return HELD_BACK.format(why="; ".join(f"{' and '.join(names)}: {why}" for why, names in reasons.items()))
 
 
 def boosted(limit: int, boost: float) -> int:

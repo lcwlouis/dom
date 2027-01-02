@@ -343,10 +343,10 @@ def promised_action(text: str) -> str | None:
 # What the reader is told to do: a clause that opens by telling them.
 _TOLD_TO = re.compile(
     r"^\W*(?:(?:pls|please|just|and|then|first|next|ok|okay|so|now|you\s+(?:can|need\s+to|have\s+to|should|just))\b[\s,]*)*"
+    # as a noun it reports something done: "reply sent to mia", "restart done"
+    r"(?!(?:reply|restart|copy|install|scan)(?:'s|\s+(?:is|was|sent|done|saved|finished|completed?|queued|drafted|logged))\b)"
     r"(?:run|type|paste|send|open|tap|press|click|copy|enter|reply|restart|install|scan|forward|share|pick|choose|log\s+in|"
-    r"sign\s+in|go\s+to)\b(?!\s+(?:it\s+|that\s+)?(?:to\s+)?(?:you|u|ya)\b)"
-    # the same word as a noun reports something done: "reply sent to mia", "restart done"
-    r"(?!\s*(?:'s|\s(?:is|was|are|were|sent|done|saved|finished|completed?|queued|drafted|logged|confirmed))\b)",
+    r"sign\s+in|go\s+to)\b(?!\s+(?:it\s+|that\s+)?(?:to\s+)?(?:you|u|ya)\b)",
     re.IGNORECASE,
 )
 # Plainly asked of the reader. After a promise a bare verb is Dom's next step ("i'll fix it, restart it, and ...").
