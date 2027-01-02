@@ -165,6 +165,7 @@ async def test_the_leak_check_for_that_chat_holds_a_send_and_an_unanswered_one(m
     scores, chats = [app.config.leak_cutoff, None, 0], []
 
     async def chat_leak_score(dom, jev, chat_id, text, **kw):
+        assert kw == {"earlier": False}  # a plugin page's text: nothing said earlier makes anything public for it
         chats.append(chat_id)
         return scores.pop(0)
 

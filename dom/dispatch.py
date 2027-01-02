@@ -3876,6 +3876,7 @@ class Dispatcher:
         beyond = None
         mode = app.config.leak_focus if reply_tools is not None else "off"
         unrelated = False  # no private line this reply could be about, and `leak_focus` is on
+        counts: dict[str, int] = {}  # how many earlier lines of the chat the check was shown, never their text
         try:
             with model_request("guard", chat_id, partial(self.model_allowed, chat_id)):
                 await check_model_allowed()
@@ -3907,7 +3908,8 @@ class Dispatcher:
                             narrowed, unrelated = {"only": focus.related}, skipped
                 if not unrelated:
                     scoring = guard.chat_leak_score(
-                        app, self.jev, chat_id, scored, title=title, view=view, thread_id=thread_id, **narrowed,
+                        app, self.jev, chat_id, scored, title=title, view=view, thread_id=thread_id, counts=counts,
+                        **narrowed,
                     )
                     if screened:
                         score, beyond = await asyncio.gather(scoring, pac.beyond_view(pac_turn, text))
@@ -3936,19 +3938,25 @@ class Dispatcher:
             return await self._backup_verdict(chat_id, text, title, media, thread_id, "only the local check ran on it")
         if beyond:
             # beyond_view held it: the reply said more about the owner than this chat's lines, or no answer came.
-            turn_log.event("leak_check", score=score, held=True, text=text, note="beyond the chat's activity lines")
+            turn_log.event(
+                "leak_check", score=score, held=True, text=text, note="beyond the chat's activity lines", **counts,
+            )
             score = 3.0
         if score is None:
             if screened:
                 await self._screen_unavailable(chat_id, text, "leak check unavailable")
                 return "held"
             log.warning("leak check unavailable in chat %s", chat_id)
-            turn_log.event("leak_check", score=None, held=hold_if_unavailable, text=text, note="leak check unavailable")
+            turn_log.event(
+                "leak_check", score=None, held=hold_if_unavailable, text=text, note="leak check unavailable", **counts,
+            )
             return "held" if hold_if_unavailable else await self._backup_verdict(
                 chat_id, text, title, media, thread_id, "the leak check was unavailable",
             )
         cutoff = app.config.leak_cutoff  # read after the call: the owner may have changed the level meanwhile
-        turn_log.event("leak_check", score=score, cutoff=cutoff, held=cutoff is not None and score >= cutoff, text=text)
+        turn_log.event(
+            "leak_check", score=score, cutoff=cutoff, held=cutoff is not None and score >= cutoff, text=text, **counts,
+        )
         if cutoff is None:
             return "off"
         if score < cutoff:

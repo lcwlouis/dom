@@ -396,17 +396,32 @@ class ReadingMixin:
         )])
 
     async def chat_said(
-        self, chat_id: int | str, *, thread_id: int | None, since: tuple[int, str], limit: int,
+        self, chat_id: int | str, *, thread_id: int | None, since: tuple[int, str], limit: int, mine: bool = False,
     ) -> list[StoredMessage]:
         """The newest `limit` messages from people and from Dom in one chat and side thread (or the main chat) that may
         still be quoted back, oldest first (dom.companion): the same ones left out as `dom_said`, and outside the
-        owner's DM his private scopes."""
+        owner's DM his private scopes. `mine`: only what Dom and the owner said themselves (dom.guard), never what he
+        forwarded, and of Dom's media only voice and round video notes, whose text is spoken: a picture's is the prompt
+        it was made from, which nobody in the chat read."""
         hide = "" if self._is_owner_chat(str(chat_id)) else f" AND visibility_scope NOT IN {_PRIVATE_SCOPES_SQL}"
+        mine_args: tuple = ()
+        if mine:
+            hide += (
+                " AND (role = 'assistant' AND (media_json IS NULL OR CASE WHEN json_valid(media_json) "
+                "THEN json_extract(media_json, '$.kind') END IN ('voice', 'video_note')) "
+                "OR role = 'user' AND sender_user_id = ? AND authored = 1)"
+                # Where the time starts, found by time: without it the scan by id below would walk the chat's whole
+                # history when few rows match. MIN(+id) keeps SQLite on the (chat_id, created_at) index.
+                " AND id >= (SELECT COALESCE(MIN(+id), 9223372036854775807) FROM messages "
+                "WHERE chat_id = ? AND created_at > ?)"
+            )
+            mine_args = (self.owner_id, str(chat_id), since[1])
         return await self._run(lambda: [_row_to_message(row) for row in reversed(self._conn.execute(
             f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND thread_id IS ? "
             "AND role IN ('user', 'assistant') AND id >= ? AND created_at > ? "
             "AND is_deleted = 0 AND is_command = 0 AND excluded_from_memory = 0 AND pac_seen = 0 "
-            f"AND text != ''{hide} ORDER BY id DESC LIMIT ?", (str(chat_id), thread_id, *since, limit),
+            f"AND text != ''{hide} ORDER BY id DESC LIMIT ?",
+            (str(chat_id), thread_id, *since, *mine_args, limit),
         ).fetchall())])
 
     async def forgotten_at(self, chat_id: int | str) -> str | None:
