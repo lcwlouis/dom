@@ -30,6 +30,8 @@ ANSWERING = timedelta(hours=6)  # an unanswered message older than this is no lo
 BACKED = timedelta(hours=24)  # how long a note or ping to the owner backs "i told him" (an ask's own lifetime)
 QUOTE_MAX = 600
 
+# The patterns here read whatever people send, on the event loop. Each takes time in step with the length of a message: a
+# run of the same thing is tried once, not again from every place in it (tests/test_discretion.py times them all).
 _NEG = r"(?:do\s*n[o'’]?t|dont|dun|never|do\s+not|no\s+need\s+to)"
 _US = r"(?:us|you\s+(?:and|n)\s+me|u\s+(?:and|n)\s+me|ourselves)"
 _HOLD = re.compile(
@@ -40,7 +42,7 @@ _HOLD = re.compile(
     r"|\b(?:do\s*n[o'’]?t|dont|do\s+not)\s+want\s+(?:\w+\s+){1,3}?(?:to\s+(?:know|hear|find\s+out)|knowing)\b"
     r"|\bkeep\b[^.!?\n]{0,80}?\b(?:between\s+" + _US + r"|private|secret|confidential|under\s+wraps"
     r"|to\s+(?:yourself|urself|ourselves)|off\s+the\s+record)\b|\bkeep\s+(?:it|this|that)\s+quiet\b"
-    r"|(?:^|(?<=[,:;.!?\n]))\s*between\s+" + _US + r"\b"
+    r"|(?:(?:^|(?<=[,:;.!?]))\s*|(?<=\n)[^\S\n]*)between\s+" + _US + r"\b"
     r"|\b(?:just|strictly|stays?|(?:this|that|it)(?:['’]s|\s+is))\s+between\s+" + _US + r"\b"
     r"|\b(?:off\s+the\s+record|not\s+a\s+word|this\s+is\s+(?:private|confidential|a\s+secret))\b"
     r"|\b(?:that|this|it)\s+stays\s+(?:here|between)\b|\btell\s+(?:no\s*one|nobody)\b",
@@ -49,10 +51,9 @@ _HOLD = re.compile(
 # An explicit request to pass something on, at the start of a clause: never "i'll tell him" or "i didn't tell him".
 _RELAY = re.compile(
     r"^\W*(?:(?:ok(?:ay)?|so|and|but|then|also|pls|please|plz|just|hey|dom|yes|yeah|yep|no|oh|btw)\b[\s,]*)*"
-    r"(?:(?:do\s*n[o'’]?t|dont)\s+forget\s+to\s+"
-    r"|(?:can|could|would|will)\s+(?:you|u)\s+(?:(?:please|pls|also|just)\s+)*"
-    r"|(?:you|u)\s+(?:can|may)\s+(?:(?:also|just)\s+)?|feel\s+free\s+to\s+|i\s+(?:want|need)\s+(?:you|u)\s+to\s+)?"
-    r"(?:(?:please|pls|also|just)\s+)*"
+    r"(?:(?:(?:do\s*n[o'’]?t|dont)\s+forget\s+to\s+"
+    r"|(?:can|could|would|will)\s+(?:you|u)\s+|(?:you|u)\s+(?:can|may)\s+|feel\s+free\s+to\s+"
+    r"|i\s+(?:want|need)\s+(?:you|u)\s+to\s+)(?:(?:please|pls|also|just)\s+)*)?"
     r"(?:(?P<to>tell(?!\s+(?:me|us)\b)|let\s+(?!me\b|us\b)(?:(?:the|your|ur)\s+)?\w+\s+(?:know|hear)"
     r"|(?:ask|remind)\s+(?:him|her|them|(?:the|your|ur)\s+(?:owner|boss|human)|(?-i:[A-Z])\w+))"
     r"|pass\s+(?:(?:that|this|it|the\s+message|a\s+message)\s+)?(?:on|along)|relay|forward)\b",
@@ -74,14 +75,15 @@ _FORGET = re.compile(
 # A bare "yes," or "ok," before a request is part of what is to be passed on.
 _LEAD_IN = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|yeah|yep|no|sure|so|and|but|oh|hey|dom|also|btw)\b\W*)*$", re.IGNORECASE)
 _REQUEST = re.compile(r"\b(?:(?:can|could)\s+(?:you|u)|(?:you|u)\s+can)\b", re.IGNORECASE)
-_SENTENCE = re.compile(r"(?<=[.!?。！？])\s+|[;\n]+|\s+[\u2014\u2013-]\s+")
-_JOIN = re.compile(r"(?:,|:(?=\s)|\s+(?:but|and|though|also|btw|so)\b)\s*", re.IGNORECASE)
+_SENTENCE = re.compile(r"(?<=[.!?。！？])\s+|[;\n]+|\s{1,20}[\u2014\u2013-]\s+")
+_LETTER = re.compile(r"\w")
+_JOIN = re.compile(r"(?:,|:(?=\s)|(?<!\s)\s+(?:but|and|though|also|btw|so)\b)\s*", re.IGNORECASE)
 _BLANKET = re.compile(r"\b(?:anything|yet|any\s+of\s+(?:this|that|it))\b", re.IGNORECASE)
 _OPENER = re.compile(r"^\W*(?:(?:but|and|so|oh|also|btw|just|strictly)\W+)*(?:between\s|off\s+the\s+record|this\s+is\s)", re.IGNORECASE)
-_NOW_FINE = re.compile(  # talk of passing something on now: by itself it lets nothing go (see _RELEASE)
-    r"\b(?:you\s+can|ok(?:ay)?\s+to|fine\s+to|feel\s+free\s+to)\b[^.!?\n]*\b(?:tell|share|mention|say)\b[^.!?\n]*\bnow\b",
-    re.IGNORECASE,
-)
+# Talk of passing something on now (_now_fine): these, in this order, in one sentence.
+_NOW_FINE = tuple(re.compile(rf"\b(?:{words})\b", re.IGNORECASE) for words in (
+    r"you\s+can|ok(?:ay)?\s+to|fine\s+to|feel\s+free\s+to", "tell|share|mention|say", "now",
+))
 # The one way to let go without naming the thing: a whole sentence, to the owner, with nothing else in it.
 _RELEASE = re.compile(
     r"^(?:(?:ok(?:ay)?|alright|yes|yeah|yep|so|and|oh|actually|hey|dom|also|btw)\b[\s,!.]*)*"
@@ -98,7 +100,7 @@ _ACK = re.compile(  # a sentence that names nobody and nothing
 # change who "him" means, or itself give permission to share anything.
 _HESITATION = re.compile(r"i\s+(?:(?:don['’]?t|do\s+not)\s+)?(?:think|wonder|reckon)", re.IGNORECASE)
 _FULL_STOP = re.compile(r"(?<=[.!?。！？])\s+")
-_QUOTED = re.compile(r"[\"“”«»„]|(?:^|\s)['‘](?=\w)|^\s*>", re.MULTILINE)
+_QUOTED = re.compile(r"[\"“”«»„]|(?:^|\s)['‘](?=\w)|^[^\S\n]*>", re.MULTILINE)
 # What makes the request after it something doubted, asked about or reported rather than made.
 _HEDGE = re.compile(
     r"\b(?:think|thought|reckon|sure|saying|said|says|say|asked|asks|wrote|writes|wonder(?:ing)?|mean[st]?|if|whether"
@@ -175,6 +177,7 @@ def _stems(words: Iterable[str]) -> frozenset[str]:
     return frozenset(stem(word).rstrip("e") or word for word in words)
 
 
+LOOK = 300  # characters of a clause read to tell whether it begins with a request
 KEPT_BACK = "they asked to keep that back"
 
 
@@ -183,20 +186,36 @@ def holds(text: str) -> bool:
     return bool(_HOLD.search(text or ""))
 
 
+def _now_fine(text: str) -> bool:
+    """Whether a text talks of passing something on now. By itself that lets nothing go (see _RELEASE)."""
+    for sentence in re.split(r"[.!?\n]", text):
+        at = 0
+        for part in _NOW_FINE:
+            if (found := part.search(sentence, at)) is None:
+                break
+            at = found.end()
+        else:
+            return True
+    return False
+
+
 def clauses(text: str) -> list[str]:
     """A message as sentences, further cut where a request to hold back or to pass on begins."""
     out = []
     for sentence in _SENTENCE.split(text or ""):
-        cuts = {0}
+        cuts, word, relays = {0}, -1, False
         for join in _JOIN.finditer(sentence):
-            rest = sentence[join.end():]
-            if _HOLD.match(rest) or _RELAY.match(rest) and not _LEAD_IN.match(sentence[:join.start()]):
+            if join.end() > word:  # a request to pass on begins with a word: the next one, for every comma before it
+                found = _LETTER.search(sentence, join.end())
+                word = found.start() if found else len(sentence)
+                relays = bool(_RELAY.match(sentence[word:word + LOOK]))
+            if _HOLD.match(sentence[join.end():join.end() + LOOK]) or relays and not _LEAD_IN.match(sentence[:join.start()]):
                 cuts.add(join.start())
         for found in (*_HOLD.finditer(sentence), *_REQUEST.finditer(sentence)):
             start = found.start()
             before = sentence[:start].rstrip()
             # "can you please keep ...": the request stays with what it asks, so no cut inside one already open.
-            if before and not _REQUEST.search(before[-12:]) and not any(0 < start - cut <= 8 for cut in cuts):
+            if before and not _REQUEST.search(before[-12:]) and cuts.isdisjoint(range(start - 8, start)):
                 cuts.add(start)
         ends = [*sorted(cuts)[1:], len(sentence)]
         out += [piece for start, end in zip(sorted(cuts), ends) if (piece := sentence[start:end].strip(" ,:"))]
@@ -287,13 +306,16 @@ def _pieces(text: str, owner: frozenset[str]) -> Iterable[tuple[str, bool, str]]
             _ACK.match(other) or _for_owner(other, owner) for other in sentences[:number] + sentences[number + 1:]
         ):
             release = None  # "Priya keeps asking. you can tell her now": "her" may be anyone the message names
-        at = 0
+        at = read_to = 0
+        leads = True  # nothing but a lead-in so far
         for piece in clauses(sentence):
-            start = sentence.find(piece, at)
-            before = sentence[:max(start, 0)]
+            start = max(sentence.find(piece, at), 0)
+            leads = leads and bool(_LEAD_IN.match(sentence[read_to:start]))
+            read_to = start
+            before = sentence[max(start - LOOK, 0):start]
             at = max(start, at) + len(piece)
-            hedged = not _LEAD_IN.match(before) and bool(_HEDGE.search(before))
-            stands = not hedged and (bool(_LEAD_IN.match(before)) or bool(_ON_ITS_OWN.search(before)))
+            hedged = not leads and bool(_HEDGE.search(before))
+            stands = not hedged and (leads or bool(_ON_ITS_OWN.search(before)))
             yield piece, hedged, "" if quoted or not stands else "lets"
         if release:
             yield "", False, " ".join(release["who"].casefold().split())
@@ -343,7 +365,7 @@ def _sender(messages: Sequence[tuple[int, str, str]], sender: int, known: frozen
                 other_since |= not _for_owner(row.text, known)
             elif row.message > standing[-1].message and not _ACK.match(row.text) and not _HESITATION.fullmatch(row.text):
                 other_since = True
-            if _NOW_FINE.search(row.text) and not {w.casefold() for w in _WORD.findall(row.text)} - _POINTERS - recipients:
+            if _now_fine(row.text) and not {w.casefold() for w in _WORD.findall(row.text)} - _POINTERS - recipients:
                 row.relay = False  # "you can tell him now" names nothing, so there is nothing of it to quote
             elif row.lets:  # they ask for it by name, later
                 named = _content(row.text, recipients)
@@ -506,7 +528,7 @@ async def _owner_names(store: Store) -> list[str]:
 def _not_theirs(words: str) -> str:
     """Someone else's words, forwarded or a bot's: they can be what is held, never a request or a release."""
     return " ".join(
-        _HOLD.sub(" ", piece) for piece in clauses(words) if not (_RELAY.match(piece) or _NOW_FINE.search(piece))
+        _HOLD.sub(" ", piece) for piece in clauses(words) if not (_RELAY.match(piece) or _now_fine(piece))
     )
 
 
