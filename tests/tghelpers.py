@@ -228,7 +228,17 @@ def update_happened(app) -> None:
             "UPDATE id_cutover SET max_id = (SELECT COALESCE(MAX(id), 0) FROM " + table + ") WHERE tbl = ?", (table,))
 
 
+async def go_offline(dispatch, chat_id, habits=""):
+    """Dom goes offline in `chat_id`, and the memory pass that the session's end asks for has run before this returns. Left
+    running, it races the test's next message: on a slow machine it reads that message too, and takes the scripted reply
+    meant for the turn. Returns the end of the offline window."""
+    until = await dispatch.presence.go_offline(chat_id, parse_habits(habits))
+    if (running := dispatch._memory_running.get(chat_id)) is not None:
+        await running
+    return until
+
+
 async def away(app, chat_id=GROUP):
     """Dom is offline in `chat_id` with a window still running (10 hours), so a message there waits instead of being
     answered at once. With no window stored, a group is answered straight away."""
-    await app.dispatch.presence.go_offline(chat_id, parse_habits("offline_minutes: 600-600"))
+    await go_offline(app.dispatch, chat_id, "offline_minutes: 600-600")

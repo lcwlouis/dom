@@ -20,7 +20,7 @@ from dom.presence import Presence, parse_habits, read_habits
 from dom.telegram.handlers import handle_message, to_incoming
 from dom.usage import ModelCallSkipped
 from test_agent import call as tool_call, said
-from tghelpers import FRIEND, GROUP, NOW, OWNER, Clock, FixedRandom, drain_dispatch, no_sleep, tg, turn_requests
+from tghelpers import FRIEND, GROUP, NOW, OWNER, Clock, FixedRandom, drain_dispatch, go_offline, no_sleep, tg, turn_requests
 
 
 class FakeJev:
@@ -277,7 +277,7 @@ async def test_the_owner_dm_wakes_an_offline_dom_after_the_debounce_whatever_the
 async def test_a_groups_offline_wait_is_not_capped(setup_dispatch):
     jev = FakeJev(kapoh=0)
     app, dispatch, _ = await setup_dispatch(jev)
-    await dispatch.presence.go_offline(GROUP, parse_habits(""))
+    await go_offline(dispatch, GROUP)
     await deliver(app)
     assert turn_requests(app) == [] and (await dispatch.presence.state(GROUP, parse_habits("")))[0] == "offline"
 
@@ -294,7 +294,7 @@ async def test_friend_dm_never_runs_urgency_triage(setup_dispatch, hour):
 async def test_offline_kapoh_wakes_group(setup_dispatch):
     jev = FakeJev(kapoh=2.0)
     app, dispatch, _ = await setup_dispatch(jev)
-    await dispatch.presence.go_offline(GROUP, parse_habits(""))
+    await go_offline(dispatch, GROUP)
     await deliver(app)
     assert list(jev.calls[0][1]) == ["kapoh", "for_owner"]  # pings start in shadow: the same call asks it
     assert len(app.script.requests) == 1
@@ -363,7 +363,7 @@ async def test_a_weak_ignore_of_the_owner_in_his_dm_still_gets_a_reply(setup_dis
 async def test_jev_unavailable_falls_back(setup_dispatch, unavailable):
     jev = FakeJev(action=None) if unavailable == "refusal" else FakeJev(failure=unavailable)
     app, dispatch, _ = await setup_dispatch(jev)
-    await dispatch.presence.go_offline(GROUP, parse_habits(""))
+    await go_offline(dispatch, GROUP)
     await deliver(app)
     assert not app.script.requests
     await dispatch.presence.go_online(GROUP, parse_habits(""))
@@ -487,6 +487,21 @@ async def test_awake_is_per_chat_whoever_summons_dom(setup_dispatch):
     assert await states() == {OWNER: "asleep", GROUP: "asleep", FRIEND: "asleep"}
 
 
+async def test_going_offline_in_a_test_leaves_no_memory_pass_to_read_its_next_message(setup_dispatch, monkeypatch):
+    """`go_offline` and `away` (tghelpers) on a machine where the pass the session's end asked for is slow to start."""
+    app, dispatch, _ = await setup_dispatch()
+    memory_pass = dispatch._memory_pass
+
+    async def starts_late(chat_id):
+        await asyncio.sleep(0.02)
+        return await memory_pass(chat_id)
+
+    monkeypatch.setattr(dispatch, "_memory_pass", starts_late)
+    await go_offline(dispatch, GROUP)
+    await deliver(app)
+    assert app.script.requests == []
+
+
 async def test_expired_offline_session_is_caught_up_on_tick(setup_dispatch):
     app, dispatch, clock = await setup_dispatch()
     habits = parse_habits("")
@@ -494,6 +509,7 @@ async def test_expired_offline_session_is_caught_up_on_tick(setup_dispatch):
     clock.advance(minutes=5)
     await dispatch.tick()
     assert (await dispatch.presence.state(GROUP, habits))[0] == "offline"
+    await drain_dispatch(dispatch)  # the ended session's memory pass, before there is a message for it to read
     await deliver(app)
     assert not app.script.requests
     clock.advance(hours=2)
@@ -2190,7 +2206,7 @@ async def test_13_intent_timeout_cancels_jev_and_logs_regex_source(setup_dispatc
     from dom import intent
 
     monkeypatch.setattr(intent, "INTENT_WAIT", 0.05)
-    never = asyncio.Event()
+    never, asked = asyncio.Event(), asyncio.Event()
     cancelled = False
     events = []
     real_event = turn_log.event
@@ -2206,6 +2222,7 @@ async def test_13_intent_timeout_cancels_jev_and_logs_regex_source(setup_dispatc
             nonlocal cancelled
             if "reminder" in questions:
                 self.calls.append((state, questions))
+                asked.set()
                 try:
                     await never.wait()
                 except asyncio.CancelledError:
@@ -2216,6 +2233,13 @@ async def test_13_intent_timeout_cancels_jev_and_logs_regex_source(setup_dispatc
     app, _, _ = await online_with(
         setup_dispatch, said("noted"), said("Today or tomorrow?"), chat_id=OWNER, jev=HangingIntentJev(),
     )
+    complete = app.client.complete
+
+    async def answers_once_jev_is_asked(*args, **kwargs):  # the wait runs from the turn's start, so it could end first
+        await asked.wait()
+        return await complete(*args, **kwargs)
+
+    monkeypatch.setattr(app.client, "complete", answers_once_jev_is_asked)
     await deliver(app, 5, chat_id=OWNER, sender=OWNER, text="remind me to stretch at 9pm")
 
     assert cancelled
@@ -2509,7 +2533,7 @@ async def offline_group(setup_dispatch, jev, *, later_minutes=0, habits="", at=N
         (app.home.root / "memory" / "HABITS.md").write_text(habits)
     if at is not None:
         clock.at = at
-    await dispatch.presence.go_offline(GROUP, parse_habits(habits))
+    await go_offline(dispatch, GROUP, habits)
     clock.advance(minutes=later_minutes)
     return app, dispatch
 
@@ -2553,7 +2577,7 @@ async def test_an_offline_window_over_midnight(setup_dispatch, later, wakes):
     clock.at = datetime.combine(clock.at.date(), time(23, 50), dispatch.presence.tz).astimezone(timezone.utc)
     (app.home.root / "memory").mkdir(exist_ok=True)
     (app.home.root / "memory" / "HABITS.md").write_text(habits)
-    until = await dispatch.presence.go_offline(GROUP, parse_habits(habits))
+    until = await go_offline(dispatch, GROUP, habits)
     assert until.astimezone(dispatch.presence.tz).date() > clock.at.astimezone(dispatch.presence.tz).date()
     clock.advance(minutes=later)
     await deliver(app)

@@ -24,7 +24,7 @@ from test_owner_controls import buttons
 from test_owner_events import events
 from test_untrusted_sends import FakeSearch, Script, tool_messages
 from test_usage import chat, deliver
-from tghelpers import FRIEND, GROUP, OWNER, tg
+from tghelpers import FRIEND, GROUP, OWNER, tg, timing_out
 
 ASK = "look up lunch places and send it to Hi"
 SHARE = "lunch: Corner Cafe is open"
@@ -48,7 +48,7 @@ class Jev:
             if self.fail == "http":
                 return httpx.Response(503, json={})
             if self.fail == "slow":
-                await asyncio.sleep(5)
+                await asyncio.Event().wait()  # no answer ever comes
             if self.fail == "malformed":
                 return httpx.Response(200, json={"answers": {"asked_send": {"type": "choice"}}})
             answers["asked_send"] = {"type": "choice", "probabilities": {"yes": self.asked, "no": 1 - self.asked}}
@@ -233,10 +233,11 @@ async def test_a_name_the_owner_mentions_without_asking_to_send_to_it(make_app, 
     Jev(fail="http"), Jev(fail="slow"), Jev(fail="malformed"), Jev(asked=0.69),
 ], ids=["outage", "timeout", "malformed", "unsure"])
 async def test_no_clear_yes_from_jev_keeps_the_card(make_app, http, monkeypatch, jev):
-    if jev.fail == "slow":  # the others answer at once; a short wait could run out before they are even asked
-        monkeypatch.setattr(intent, "INTENT_WAIT", 0.5)
+    # The wait also covers the checks before the request, so a short one can run out on a slow machine before Jev is asked.
+    # Here it runs out only when Jev has been asked and does not answer.
+    monkeypatch.setattr(intent, "INTENT_WAIT", 600)
     app, _ = await chats(make_app, http, jev)
-    assert await draft(app) == HELD_RESULT
+    assert await timing_out(draft(app), lambda: jev.fail == "slow" and jev.states) == HELD_RESULT
     assert len(jev.states) == 1
     await assert_held(app)
 

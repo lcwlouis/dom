@@ -456,7 +456,7 @@ async def test_a_revoked_refresh_token_sends_one_notice_and_disconnects(setup):
     fake.revoked = True
     results = await asyncio.gather(*(app.google.call("GET", f"{CALENDAR_API}/calendars/primary/events") for _ in range(3)), return_exceptions=True)
     # A caller slow enough to start after the refresh failed finds the connection already gone.
-    assert all(isinstance(r, GoogleError) and ("Reconnect" in str(r) or "not connected" in str(r)) for r in results)
+    assert all(isinstance(r, GoogleError) and ("Reconnect" in str(r) or "not connected" in str(r)) for r in results), results
     assert any("Reconnect" in str(r) for r in results)
     with pytest.raises(GoogleError, match="not connected"):
         await app.google.call("GET", f"{CALENDAR_API}/calendars/primary/events")
