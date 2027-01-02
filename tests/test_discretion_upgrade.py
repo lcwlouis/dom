@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 
 from dom import pings
-from dom.discretion import KEPT_BACK
+from dom.discretion import KEPT_BACK, without_asides
 from test_cross_chat import approve_chat
 from test_discretion import make, note, said, stored
 from tghelpers import FRIEND, GROUP, OWNER
@@ -102,10 +102,84 @@ async def test_a_note_still_waiting_is_not_sent(make_app, when, status):
     app = await make(make_app)
     await approve_chat(app, GROUP, "Book club")
     await said(app, "can i bring a cousin on sunday", chat=GROUP)
-    assert not (await note(app, "Sora wants to bring a cousin on Sunday.", chat=GROUP)).startswith("error")
+    # a reason with no word of the request in it, or that alone would hold the note
+    assert not (await note(app, "Sora wants to bring a cousin on Sunday.", "wants him to know", GROUP)).startswith("error")
     if when == "before":
         await said(app, "keep the cousin between us", chat=GROUP, start=2)
     await upgrade(app, ASIDE if when == "after" else None)
     await app.dispatch.cross_chat.process_one()
     assert [row[2] for row in await stored(app)] == [status]
     assert ("cousin" in repr(app.bot.of("send", OWNER))) is (status == "sent")
+
+
+# Held in the old group, said again in the supergroup: one conversation, so the request still counts.
+ASKED_BEFORE = "keep the cousin between us"
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_what_is_noted_after_the_upgrade_still_keeps_back_what_was_held_before(make_app, asked):
+    app = await make(make_app, ["Sora is bringing a cousin."])
+    await approve_chat(app, GROUP, "Book club")
+    await said(app, ASKED_BEFORE if asked else "who is bringing snacks", chat=GROUP)
+    await upgrade(app, "can i bring my cousin on sunday")
+    now = app.dispatch.now()
+    await app.dispatch.mind.add_happening(NEW, "group", "Book club", "Sora wants to bring a cousin", now, msg_id=1)
+    assert ("cousin" in await app.dispatch.mind.block_for(OWNER, "owner_dm", now)) is not asked
+    item = await app.store.add_mind_ask(NEW, now, {
+        "source_scope": "group", "source_title": "Book club", "source_msg_id": 1, "said_by": FRIEND, "why": "test",
+        "gist": "wants to bring a cousin", "expires_at": now + timedelta(days=1), "shadow": False,
+    })
+    text = await pings.compose(app.dispatch, [{"mind_id": item, "source_chat_id": NEW, "reason": ""}])
+    assert (text is None) is asked
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_note_written_after_the_upgrade_keeps_back_what_was_held_before(make_app, asked):
+    app = await make(make_app)
+    await approve_chat(app, GROUP, "Book club")
+    await said(app, ASKED_BEFORE if asked else "who is bringing snacks", chat=GROUP)
+    await upgrade(app, "see you on sunday")
+    answer = await note(app, "Sora wants to bring a cousin on Sunday.", chat=NEW)
+    await app.dispatch.cross_chat.process_one()
+    assert answer.startswith("error") is asked
+    assert ("cousin" in repr(app.bot.of("send", OWNER))) is not asked
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_waiting_note_that_rests_on_no_item_is_held_too(make_app, asked):
+    app = await make(make_app)
+    await approve_chat(app, GROUP, "Book club")
+    await said(app, "can i bring a cousin on sunday", chat=GROUP)
+    assert not (await note(app, "Sora wants to bring a cousin on Sunday.", chat=GROUP)).startswith("error")
+    await app.store._run(lambda: app.store._conn.execute("UPDATE cross_chat SET mind_id = NULL"))
+    await said(app, ASKED_BEFORE if asked else "who is bringing snacks", chat=GROUP, start=2)
+    await upgrade(app)
+    await app.dispatch.cross_chat.process_one()
+    assert ("cousin" in repr(app.bot.of("send", OWNER))) is not asked
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_memory_reads_the_old_group_without_what_was_held_after_the_upgrade(make_app, asked):
+    app = await make(make_app)
+    await said(app, "can i bring a cousin on sunday", chat=GROUP)
+    await upgrade(app, ASKED_BEFORE if asked else "who is bringing snacks")
+    old, _ = await app.store.get_recent_chat_messages(str(GROUP), 10)
+    read = await without_asides(app.store, GROUP, old, app.dispatch.now())
+    assert ("cousin" in " ".join(message.text or "" for message in read)) is not asked
+
+
+async def test_a_request_about_one_thing_holds_nothing_else_after_the_upgrade(make_app):
+    app = await make(make_app)
+    await noted(app, "follow_up")
+    await said(app, "keep the birthday cake between us", chat=GROUP, start=2)
+    await upgrade(app, "who is bringing snacks")
+    [listed] = await app.dispatch.cross_chat._open_follow_ups()
+    assert "cousin" in listed["gist"]
+
+
+async def test_another_groups_request_holds_nothing_here(make_app):
+    app = await make(make_app)
+    await noted(app, "happening")
+    await said(app, ASKED_BEFORE, chat=GROUP - 5)
+    await upgrade(app)
+    assert "cousin" in await app.dispatch.mind.block_for(OWNER, "owner_dm", app.dispatch.now())

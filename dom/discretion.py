@@ -532,9 +532,10 @@ def _not_theirs(words: str) -> str:
     )
 
 
-async def for_chat(store: Store, chat_id: int, now: datetime) -> Held:
-    """What the people of this chat asked to be kept back, from its own stored messages."""
-    rows = await store.said_recently(chat_id, now - WINDOW)
+async def for_chat(store: Store, chat_id: int, now: datetime, *, alone: bool = False) -> Held:
+    """What the people of this chat asked to be kept back, from its own stored messages: those on both sides of a group's
+    upgrade to a supergroup, unless `alone`."""
+    rows = await store.said_recently(chat_id, now - WINDOW, alone=alone)
     people: list[tuple[int, str, str]] = []
     unanswered = answered = recent = 0
     for row in rows:
@@ -560,7 +561,7 @@ async def since_upgrade(store: Store, chats: tuple[int, int], now: datetime) -> 
     (`dom.mind.message_chat`) and where its group is now. "Don't tell him what I asked" written there has none of the words
     it is about, so any such request holds what was said before the upgrade."""
     there, here = chats
-    return here != there and (await for_chat(store, here, now)).any
+    return here != there and (await for_chat(store, here, now, alone=True)).any
 
 
 async def kept_back(store: Store, chats: tuple[int, int], now: datetime, *lines: str) -> bool:
