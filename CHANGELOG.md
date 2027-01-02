@@ -4,6 +4,37 @@ All notable changes to Dom are recorded here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions are git tags
 named `vX.Y.Z`.
 
+## [0.22.0] - 2027-01-02
+
+- **Better-timed openers.** In a group Dom now texts first only when the group usually talks around that hour and has
+  been talking today; at other times only about a plan for today or tomorrow (and not at all without Jev). Jev reads
+  each opener against the last 20 messages and drops ones that reopen old talk or remark that the chat is quiet.
+- **Tell him to be quiet.** A message that clearly tells Dom to shut up or stop texting pauses his openers in that chat
+  for 3 days. Replies, reminders, goal check-ins and follow-ups carry on, and you can lift the pause on Between chats.
+- **Broken video notes are held back.** When looking before sending is on, Dom now checks the finished clip, not just the
+  picture it was filmed from. A clearly broken one is made once more from the outfit's portrait; if that is broken too,
+  it isn't sent and his words go as a voice note where possible.
+- **Studio problems show up.** The nightly self-test and `/studio` now say what your local studio last failed at.
+- **A second look no longer damages a good first answer.** When Dom is asked again to add a voice note or photo, only
+  that is added: his words stay as he wrote them, and a voice note that only repeats them is left out.
+- **Fewer answers cut for length.** Short replies, deep questions and questions about a photo are never asked to be
+  shortened, and asking for a plan, list or itinerary counts as asking for detail. Shortened replies keep their
+  "maybe" and their closing question.
+- **Instructions survive a dropped promise.** When Dom wrongly says he will run something, what he told you to do in
+  the same sentence now stays. Anything else in that sentence still goes.
+- **No extra minute in groups.** When Dom's offline stretch in a group is already over, a new message wakes him at once
+  instead of waiting for the next check. Sleep, and a stretch still running, are as before.
+- **More room for the leak check.** The check before a reply reaches other people now reads up to about 1,000 private
+  facts instead of 600, and `dom doctor` and the log warn you when it is 80% full. Past the limit, replies are still
+  held.
+- **No more garbled video notes from a wrong face crop.** The studio's video worker now finds faces with a detector
+  that ships with it and never quietly swaps in a weaker one: it checks itself as it starts, uses the outfit's portrait
+  for a still with no face, and drops a clip that lost the face instead of sending it. Update the studio host by running
+  `scripts/prepare-workers.sh` again and restarting the studio.
+- **Dom knows what a tele bubble is, even when he can't send one.** Asked for a tele bubble soon after sending one, he
+  answered that he only does text bubbles. He is now always told that a tele bubble is Telegram's round video message,
+  and when a break or a limit holds media back he is told why and roughly when he can send the next one.
+
 ## [0.21.2] - 2027-01-01
 
 - **Less of a weather report.** Dom now gets how it feels out, such as hot and sticky, and no figures unless someone asks

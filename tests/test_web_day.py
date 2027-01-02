@@ -143,8 +143,9 @@ async def test_handoffs_name_what_waits_without_its_words_and_match_the_queue(ma
     assert re.fullmatch(r"/app/waiting\?proposal=p[0-9a-f]{15}", handoffs[4]["href"])
     assert len({row["id"] for row in handoffs}) == len(handoffs) and all(set(row) == {"id", "title", "href"} for row in handoffs)
     text = str(body["day"])
-    for private in ("private", "Secret Club", "Robin", "errand", "Likes tea", "A private name", str(FRIEND)):
+    for private in ("private", "Secret Club", "Robin", "errand", "Likes tea", "A private name"):
         assert private not in text
+    assert not re.search(rf"\b{FRIEND}\b", text)  # as a whole: a random public id may hold the same digits
     # The queue's decisions are the permission, the secret, the two facts and the chat: nothing twice, tasks apart.
     assert body["waiting"]["decisions"] == 5
     assert len(body["waiting"]["items"]) == 3 and not any("ref" in row for row in body["waiting"]["items"])
