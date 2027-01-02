@@ -213,7 +213,7 @@ ids = [
   "prompt:dom/agent.py::picture_request",
   "prompt:dom/agent.py::watched_request",
   "prompt:dom/agent.py::run_turn.put_back_malformed#1",
-  "prompt:dom/agent.py::run_turn.put_back_untaken_nudge#1",
+  "prompt:dom/agent.py::nudged_media_request",
   "prompt:dom/style.py::REPEAT_REQUEST",
 ]
 

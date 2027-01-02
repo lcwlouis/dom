@@ -25,8 +25,8 @@ from tghelpers import FRIEND, GROUP, NOW, OWNER, Clock, FixedRandom, drain_dispa
 
 class FakeJev:
     def __init__(self, action="reply", confidence=1, kapoh=0, failure=None, urgency=None, done=None, long=False, intent=None,
-                 probabilities=None):
-        self.action, self.confidence, self.kapoh = action, confidence, kapoh
+                 probabilities=None, effort=None):
+        self.action, self.confidence, self.kapoh, self.effort = action, confidence, kapoh, effort
         self.probabilities = probabilities
         self.failure, self.urgency = failure, urgency
         self.done, self.long, self.intent = done, long, intent
@@ -50,6 +50,7 @@ class FakeJev:
             "emoji": {"type": "choice", "choice": "👍"},
             "done": {"type": "choice", "choice": "yes", "confidence": self.done} if self.done is not None else None,
             "long": {"type": "choice", "choice": "yes", "confidence": 1} if self.long else None,
+            **({"effort": {"type": "choice", "choice": self.effort, "confidence": 1}} if self.effort else {}),
         }
 
 
@@ -1707,6 +1708,46 @@ async def test_a_reply_turn_carries_the_room_line_and_is_held_to_the_rooms_lengt
     put_back = [r for r in app.script.requests if "yours is" in r["messages"][-1]["content"]]
     assert len(requests) == 1 and len(put_back) == 1  # one put-back, tools withheld
     assert [c[2] for c in app.bot.of("send", FRIEND)] == ["all good"]
+
+
+LONG_ANSWER = json.dumps({"bubbles": [{"text": "so the thing about that is a very long story about the market " * 3}]})
+
+
+def length_put_backs(app):
+    return [r for r in app.script.requests if "yours is" in r["messages"][-1]["content"]]
+
+
+@pytest.mark.parametrize("chat_id", [FRIEND, GROUP])  # a group's deep turn is capped at light, and is still deep
+async def test_a_turn_jev_marked_deep_is_never_length_put_back(setup_dispatch, chat_id):
+    app, _, _ = await online_with(setup_dispatch, LONG_ANSWER, LONG_ANSWER, chat_id=chat_id, jev=FakeJev(effort="deep"))
+    await deliver(app, 42, chat_id=chat_id, sender=FRIEND, text="hm, thoughts")
+    assert not length_put_backs(app)
+    assert app.bot.of("send", chat_id)[0][2].startswith("so the thing")
+
+
+async def test_a_light_turn_is_still_length_put_back_with_jev_on(setup_dispatch):
+    app, _, _ = await online_with(
+        setup_dispatch, LONG_ANSWER, json.dumps({"bubbles": ["all good"]}), chat_id=FRIEND, jev=FakeJev(effort="light"),
+    )
+    await deliver(app, 42, chat_id=FRIEND, sender=FRIEND, text="hm, thoughts")
+    assert len(length_put_backs(app)) == 1
+
+
+@pytest.mark.parametrize("asked", ["caption", "after", "reply"])
+async def test_an_answer_about_a_photo_is_never_length_put_back(setup_dispatch, asked):
+    app, _, _ = await online_with(setup_dispatch, LONG_ANSWER, LONG_ANSWER, chat_id=FRIEND)
+    picture = [PhotoSize(file_id="f", file_unique_id="u", width=1, height=1)]
+    if asked == "caption":
+        await deliver(app, 41, chat_id=FRIEND, sender=FRIEND, text=None, photo=picture, caption="what bird is this")
+    else:
+        photo = tg(msg_id=40, chat_id=FRIEND, sender=FRIEND, text=None, photo=picture)
+        await handle_message(app, photo)
+        await handle_message(app, tg(
+            msg_id=41, chat_id=FRIEND, sender=FRIEND, text="what bird is this?",
+            reply_to=photo if asked == "reply" else None,
+        ))
+        await drain_dispatch(app.dispatch)
+    assert app.bot.of("send", FRIEND) and not length_put_backs(app)
 
 
 async def test_a_burst_is_answered_as_one_for_the_style_gates(setup_dispatch):

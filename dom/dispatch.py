@@ -548,6 +548,17 @@ async def _settled(write: Awaitable[Any]) -> Any:
         raise
 
 
+def _about_a_photo(newest: StoredMessage, unread: list[UnreadText], window: list[StoredMessage], answered: str) -> bool:
+    """Whether the turn answers a question about a photo: one replied to, or one sent just before."""
+    if not tone.is_question(answered):
+        return False
+    asked_at, replied = _when(newest.created_at), {item.reply_to for item in unread}
+    return any(
+        _media_kind(m.media_json) == "photo" and (m.msg_id in replied or asked_at - _when(m.created_at) <= tone.TURN_GAP)
+        for m in window
+    )
+
+
 def _recent_texts(window: list[StoredMessage]) -> list[str]:
     """The window's latest texts, as the fact filter checks a line against them (dom.attention.filter_fact)."""
     return [text for message in window[-20:] for text in (message.text, message.previous_seen_text) if text]
@@ -4672,7 +4683,11 @@ class Dispatcher:
         if not final_bot_turn and newest is not None:
             style = tone.TurnStyle(
                 room=room, recent=await app.store.recent_dom_bubbles(tone.RECENT_BUBBLES, private=in_owner_dm),
-                answered=answered, check_length=task is None and not (briefing and tone.asks(answered)),
+                answered=answered,
+                # A second pass to shorten drops the hedges a deep turn or a look at a photo needs.
+                check_length=task is None and not (briefing and tone.asks(answered))
+                and not (turn_level is not None and turn_level.marked_deep)
+                and not _about_a_photo(newest, unread, window, answered),
                 shared=None if newest.is_bot else companion.callback(app, chat_id, scope, newest.thread_id, unread),
             )
         # Started right before the try whose finally cancels it, so no await in between can leak the Jev task.

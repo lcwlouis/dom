@@ -5,6 +5,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
 from dom import eval_tone, preferred_name
@@ -312,7 +313,7 @@ async def test_the_nudge_is_claimed_before_the_model_hears_it(make_app, studio_s
 
 @pytest.mark.parametrize("level", ["rarely", "sometimes", "often"])
 async def test_all_three_paces_nudge_when_proactive_is_on(make_app, studio_server, level):  # noqa: F811
-    app = make_app(contents=('{"bubbles":["hey"]}', '{"bubbles":["hey"],"voice":"hey you"}', '{"bubbles":["haha"]}'))
+    app = make_app(contents=('{"bubbles":["hey"]}', '{"voice":"kettle just clicked off"}', '{"bubbles":["haha"]}'))
     await connect(app, studio_server)
     often(app, level, proactive=True, draw=NUDGE_PACE[level].dm_chance - 0.01)
     await online(app, OWNER)
@@ -322,7 +323,7 @@ async def test_all_three_paces_nudge_when_proactive_is_on(make_app, studio_serve
     # the first answer took no media, so it was put back once and the second answer carried the voice note
     assert "a sticker is not one" in app.script.requests[1]["messages"][-1]["content"]
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey again", msg_id=2))
-    assert "This is a good moment" not in studio_note(app, 2)  # within this pace's spacing
+    assert "This is a good moment" not in studio_note(app, 1)  # within this pace's spacing (the put-back offers no tools)
 
 
 @pytest.mark.parametrize(("level", "draw", "expected"), [
@@ -567,12 +568,13 @@ async def test_eval_counts_a_request_only_from_the_trigger_s_sender_and_topic(tm
 async def test_a_good_moment_taken_with_text_or_a_sticker_is_put_back_once_for_media(make_app, studio_server, first):  # noqa: F811
     """Dominic Dev check (2026-12-01): nudged at a hello, the model sent text and a sticker. Such an answer is put back
     once to send the voice note or photo; a second answer still without one goes out as it is."""
-    app = make_app(contents=(first, '{"bubbles":["hey"],"voice":"hey you"}'))
+    app = make_app(contents=(first, '{"voice":"kettle just clicked off"}'))
     await connect(app, studio_server)
     often(app)
     await online(app, OWNER)
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, text="hey"))
-    assert len(app.script.requests) == 2 and "Send it now" in app.script.requests[1]["messages"][-1]["content"]
+    assert len(app.script.requests) == 2 and "a sticker is not one" in app.script.requests[1]["messages"][-1]["content"]
+    assert [c[2] for c in app.bot.of("send", OWNER)] == ["hey"] and app.bot.of("voice", OWNER)
 
 
 async def test_a_pace_change_inside_a_window_uses_the_new_spacing(tmp_path):
@@ -588,3 +590,62 @@ async def test_a_pace_change_inside_a_window_uses_the_new_spacing(tmp_path):
         assert await gate.claim(7, "friend_dm", later, "often")  # back to often: the old spacing has passed
     finally:
         store.close()
+
+
+# --- the media put-back only adds the media (keep good answers) --------------------------------------------------
+
+CONSIDERED = "honestly the bus is the safer bet today, maybe leave a little early since the roads look slow"
+
+
+async def nudged(env, second, *, first=None):  # noqa: F811
+    script = Script(reply(first or json.dumps({"bubbles": [CONSIDERED]})), reply(second))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], core_tools(), ctx_for(env),
+        media_offered=frozenset({"voice", "image"}), media_nudge=True,
+    )
+    assert len(script.requests) == 2
+    assert "tools" not in script.requests[1]  # only media is wanted: nothing else can happen
+    return actions, script
+
+
+async def test_the_media_put_back_only_adds_the_media(env):  # noqa: F811
+    second = json.dumps({"bubbles": ["sending it now!"], "voice": "my kettle just clicked off, tea time", "react": "👍"})
+    actions, _ = await nudged(env, second)
+    assert [b.text for b in actions.bubbles] == [CONSIDERED]
+    assert actions.voice == "my kettle just clicked off, tea time"
+    assert actions.react is None
+
+
+@pytest.mark.parametrize("second", [
+    "sure, sending media now",  # not an answer Dom can read
+    json.dumps({"bubbles": ["keeping any text short"]}),  # no media at all
+])
+async def test_a_media_put_back_that_adds_nothing_leaves_the_first_answer(env, second):  # noqa: F811
+    actions, _ = await nudged(env, second)
+    assert [b.text for b in actions.bubbles] == [CONSIDERED] and not actions.voice and not actions.image
+
+
+async def test_a_failed_media_put_back_leaves_the_first_answer(env):  # noqa: F811
+    script = Script(reply(json.dumps({"bubbles": [CONSIDERED]})), httpx.Response(400, json={"error": "no"}))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [], ctx_for(env),
+        media_offered=frozenset({"voice"}), media_nudge=True,
+    )
+    assert [b.text for b in actions.bubbles] == [CONSIDERED] and not actions.voice
+
+
+async def test_a_voice_note_that_only_says_the_text_again_is_not_added(env):  # noqa: F811
+    again = "the bus is the safer bet today, leave early, the roads look slow"
+    actions, _ = await nudged(env, json.dumps({"voice": again}))
+    assert [b.text for b in actions.bubbles] == [CONSIDERED] and not actions.voice  # words go as text, once
+
+
+@pytest.mark.parametrize("echo", ["This was a good moment for a voice note", "say something your text doesn't"])
+async def test_an_echo_of_the_request_never_reaches_the_chat(env, echo):  # noqa: F811
+    actions, _ = await nudged(env, json.dumps({"voice": echo}))
+    assert [b.text for b in actions.bubbles] == [CONSIDERED] and not actions.voice
+
+
+async def test_the_media_put_back_can_add_a_photo_with_its_outfit(env):  # noqa: F811
+    actions, _ = await nudged(env, json.dumps({"image": "a rainy bus stop from under the shelter", "outfit": "raincoat"}))
+    assert actions.image == "a rainy bus stop from under the shelter" and actions.outfit == "raincoat"

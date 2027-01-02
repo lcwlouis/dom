@@ -1439,16 +1439,17 @@ async def test_completion_put_back_shares_budget_with_other_put_backs(env):
     # Another put-back spent the budget first (media promise, media nudge, style, required tool): no second put-back,
     # and the false sentence is cut.
     done_reply = said("Done! Which day did you mean?")
-    for first, kwargs in (
-        (PROMISED, {"media_offered": frozenset({"image"})}),
-        (SHORT, {"media_offered": frozenset({"image"}), "media_nudge": True}),
+    for first, kwargs, kept in (
+        (PROMISED, {"media_offered": frozenset({"image"})}, "Which day did you mean?"),
+        # the media put-back only adds media: its words are ignored, and the first answer's stand
+        (SHORT, {"media_offered": frozenset({"image"}), "media_nudge": True}, "yeah all good"),
     ):
         script = Script(reply(first), reply(done_reply))
         actions = await run_turn(
             make_client(script), [{"role": "user", "content": owner}], remind, owner_ctx(env), **kwargs, **asked(owner),
         )
         assert len(script.requests) == 2
-        assert actions.bubbles[0].text == "Which day did you mean?"
+        assert actions.bubbles[0].text == kept
 
     script = Script(reply(LONG), reply(done_reply))
     actions = await run_turn(
@@ -1998,3 +1999,44 @@ def test_blank_private_bubble_keeps_the_whole_answer_private():
     assert parse_actions('{"bubbles":[{"text":" ","private":true},"hello"]}') == Actions(
         private=True, bubbles=[Bubble(text="hello")],
     )
+
+
+# --- a cut promise keeps the instruction beside it ---------------------------------------------------------------
+
+async def cut_promise(env, text, **kw):
+    """The answer after the promise is put back once and made again."""
+    script = Script(reply(said(text)), reply(said(text)))
+    actions = await run_turn(
+        make_client(script), [{"role": "user", "content": "hi"}], [a_tool("search")], owner_ctx(env), keep_word=True, **kw,
+    )
+    assert len(script.requests) == 2
+    assert "Keep any instruction or command" in script.requests[1]["messages"][-1]["content"]
+    return [bubble.text for bubble in actions.bubbles]
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("run <command> there and send me the code and I'll run the link command.",
+     "run <command> there and send me the code."),
+    ("open the app, type /link and send me what it shows, then i'll run it", "open the app, type /link and send me what it shows"),
+    ("run `dom link` there and i'll run the link command", "run `dom link` there"),
+    ("i'll run the link command, just send me the code", "just send me the code"),
+    ("just run `dom pair` on that machine and i'll run the rest.", "just run `dom pair` on that machine."),
+    ("send me the code. i'll run the link command.", "send me the code."),
+])
+async def test_a_false_promise_is_taken_out_and_the_instruction_stays(env, text, kept):
+    assert await cut_promise(env, text) == [kept]
+
+
+@pytest.mark.parametrize("text", [
+    "sure, i'll run the link command for you",
+    "ok and i'll run the link command",
+    "i'll run it and send you the code",
+])
+async def test_a_promise_with_no_instruction_is_still_cut_whole(env, text):
+    [left] = await cut_promise(env, text)
+    assert "run" not in left
+
+
+async def test_a_promise_about_later_keeps_the_instruction_and_says_what_is_true(env):
+    [left] = await cut_promise(env, "run `dom link` there and i'll keep an eye on it")
+    assert left.startswith("run `dom link` there\n") and "keep an eye" not in left

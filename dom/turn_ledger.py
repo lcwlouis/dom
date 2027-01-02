@@ -17,7 +17,7 @@ from typing import Literal
 from dom import contextual, discretion, intent, projects, restraint, turn_log
 from dom.actions import (
     CHAT_ACK, MOVE_REMINDER_REQUEST, REQUESTED_ACTIONS, Actions, Bubble, Later, RequestedAction, completion_sentences,
-    later_commitments, promised_action, requested_actions,
+    later_commitments, promised_action, requested_actions, without_promise,
 )
 from dom.desktop.revisions import MIXED_EDIT, NO_EDIT
 from dom.jev import JevUnavailable
@@ -2984,7 +2984,14 @@ async def verify(
         return actions
     turn_log.step("Unsupported action claim blocked")
     turn_log.event("action_verification", blocked=sorted(set(bad.values())), uncertain=len(uncertain))
-    dropped = {b: {s for c, s in bad if c == b} for b in range(len(sentences))}
+    # A false promise can share its sentence with what the reader is to do: that stays, the promise goes.
+    instructions = {
+        at: words for at, reason in bad.items()
+        if (reason == "promise" or reason in _LATER_REASONS) and (words := without_promise(sentences[at[0]][at[1]]))
+    }
+    for (b, s), words in instructions.items():
+        sentences[b][s] = words
+    dropped = {b: {s for c, s in bad if c == b and (c, s) not in instructions} for b in range(len(sentences))}
     # "Updated the draft. Sunday is indoors now." The rest of that bubble can still imply a save.
     # Keep independent answers in other bubbles, alongside the missing confirmation.
     draft_failure = "artifact" in bad.values() and not ledger.match("artifact", "create", "revise")
@@ -3013,7 +3020,7 @@ async def verify(
         # The useful clause goes where the cut sentence stood ("pushed it to Sun and the check-in slid along. enjoy the
         # weekend!"): what was done, from its receipt, then what the draft said after it.
         b, s = min(bad)
-        parts[b][s] = "\n".join(lines)
+        parts[b][s] = "\n".join([instructions[b, s], *lines] if (b, s) in instructions else lines)
         dropped[b].discard(s)
     kept = [
         bubble.model_copy(update={"text": remainder})

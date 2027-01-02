@@ -340,6 +340,49 @@ def promised_action(text: str) -> str | None:
     return None
 
 
+# Something the reader is to do or type: a command or placeholder in the sentence, or a clause that opens by telling them.
+_COMMAND = re.compile(r"`[^`\n]+`|<[\w -]+>|(?<![\w/])/[a-z]\w*")
+_TOLD_TO = re.compile(
+    r"^\W*(?:(?:pls|please|just|then|first|next|ok|okay|so|now|you\s+(?:can|need\s+to|have\s+to|should|just))\b[\s,]*)*"
+    r"(?:run|type|paste|send|open|tap|press|click|copy|enter|reply|restart|install|scan|forward|share|pick|choose|log\s+in|"
+    r"sign\s+in|go\s+to)\b(?!\s+(?:it\s+|that\s+)?(?:to\s+)?(?:you|u|ya)\b)",
+    re.IGNORECASE,
+)
+
+
+def without_promise(sentence: str) -> str:
+    """`sentence` with what Dom says he will do taken out and what the reader is told to do kept ("run <command> there
+    and send me the code and i'll run it" loses only the last clause), or "" when no instruction is left: a promise with
+    none beside it goes whole."""
+    masked = re.sub(r"`[^`\n]*`", lambda code: "_" * len(code[0]), sentence.replace("\u2019", "'"))  # never split code
+    breaks = list(_CLAUSE_BREAK.finditer(masked))
+    starts, joins = [0, *(b.end() for b in breaks)], ["", *(b.group().strip().lower() for b in breaks)]
+    ends = [*(b.start() for b in breaks), len(sentence)]
+    runs: list[list[int]] = []  # [first, last] clause of each stretch kept, so each stays as written
+    told = promising = False
+    for index, (start, end) in enumerate(zip(starts, ends)):
+        clause = sentence[start:end]
+        if _FIRST_PERSON_CLAUSE.search(masked[start:end]):
+            promising = True
+            continue
+        instruction = bool(_TOLD_TO.match(clause) or _COMMAND.search(clause))
+        # After a promise, "and send..." carries the promise on, unless it plainly asks the reader for something.
+        if promising and not (instruction and (
+            joins[index] not in ("and", "then") or re.search(r"\bme\b", clause, re.I) or _COMMAND.search(clause)
+        )):
+            continue
+        promising, told = False, told or instruction
+        if runs and runs[-1][1] == index - 1:
+            runs[-1][1] = index
+        else:
+            runs.append([index, index])
+    if not told:
+        return ""
+    words = ", ".join(sentence[starts[first]:ends[last]].strip() for first, last in runs).rstrip(" .!,;:")
+    stop = sentence.rstrip()[-1]
+    return words + (stop if stop in ".!" else "")
+
+
 # A commitment about later: after this reply Dom will reach the owner, bring news back, watch or chase something, or
 # tell someone else. `promised_action` leaves these out, since a deferral is not something due now, but nothing runs
 # after a reply, so each needs a real mechanism behind it (turn_ledger.later_claim). What is read is a first person

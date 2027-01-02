@@ -455,12 +455,23 @@ def dom_reach(lines: Sequence[Line]) -> float | None:
 LENGTH_FACTOR = 2.0  # D24 (b): put back over twice max(the room's median, the messages answered)
 BUBBLE_LIMIT = 2  # D24 (b): at most two bubbles, unless the messages answered asked two things or more
 LONG_QUESTION = 40  # a question this long or longer may get a long answer
+SHORT_REPLY = 80  # a reply under this is never put back for length: a second pass only costs it its words
 _QUESTION = re.compile(r"\?+")
 # A request for detail, question mark or not: "tell me everything", "explain how it works", "walk me through it". Only
 # the imperative forms: "explain" or "describe" opening a sentence or after "pls"/"can you", never "i can't explain it"
 # or "hard to describe", and nothing that reads as chatter ("go over the bridge", "the whole thing", "tell me about it").
+# Asking for a plan or a list is asking for detail too ("gimme an itinerary", "plan our saturday", "list the options"),
+# but not "gimme a sec", "i plan to sleep" or "that list was long".
+_LEAD_IN = r"(?:^|(?<=[.!?,;:\n])\s*|\b(?:pls|plz|please|can|could|would|will)\s+(?:you\s+)?)"
+_THING = (r"(?:itinerar(?:y|ies)|plan|list|options|ideas|recommendations|recs|suggestions|steps|guide|recipe|schedule|"
+          r"breakdown|rundown|summary)")
 _DETAIL = re.compile(
-    r"(?:^|(?<=[.!?,;:\n])\s*|\b(?:pls|plz|please|can|could|would|will)\s+(?:you\s+)?)(?:explain|describe|elaborate)\b"
+    rf"{_LEAD_IN}(?:explain|describe|elaborate|recommend|suggest)\b"
+    rf"|{_LEAD_IN}plan\s+(?:a|an|our|my|the|out|us|me|this|for)\b"
+    rf"|{_LEAD_IN}list\s+(?:out|all|down|the|some|a\s+few|\d+)\b"
+    r"|\bgimme\b(?!\s+(?:a\s+)?(?:sec|secs|second|min|mins|minute|moment|bit)\b)"
+    rf"|\b(?:give|send|make|draft|write|get|need|want|share)\s+(?:(?:me|us)\s+)?(?:(?:a|an|the|some|any)\s+)?(?:[\w'-]+\s+)?{_THING}\b"
+    r"|\bitinerar(?:y|ies)\b(?=\s*(?:\?|$|for\b|pls\b|plz\b|please\b))"
     r"|\btell\s+(?:me|us)\s+(?:everything|more|all\s+about|the\s+(?:whole|full)\s+story)\b"
     r"|\b(?:walk|take|talk|run)\s+(?:me|us)\s+through\b|\bbreak\s+(?:it|this|that)\s+down\b|\bin\s+(?:detail|depth)\b"
     r"|\bgive\s+(?:me|us)\s+(?:a|the)\s+(?:rundown|summary|breakdown|overview)\b"
@@ -472,6 +483,17 @@ _DETAIL = re.compile(
 def asks(text: str) -> int:
     """How many questions the messages answered ask, by their question marks."""
     return len(_QUESTION.findall(text))
+
+
+# A question, marked or not: "what is this", "where's that".
+_ASKING = re.compile(
+    r"\?|(?:^|(?<=[.!,\n])\s*)(?:what|what's|whats|who|who's|where|where's|wheres|which|why|how|is|are|can|does|do)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def is_question(text: str) -> bool:
+    return bool(_ASKING.search(text.strip().replace("\u2019", "'")))
 
 
 def asks_for_detail(text: str) -> bool:
@@ -492,9 +514,10 @@ def reply_text(texts: Iterable[str]) -> str:
 
 def too_long(texts: Sequence[str], answered: str, style: RoomStyle, factor: float = LENGTH_FACTOR) -> bool:
     """Whether a reply (its bubbles' texts) runs over `factor` times the longer of the room's median message and the
-    messages it answers (every unread one, joined). A request for detail is exempt: it may need a real answer."""
+    messages it answers (every unread one, joined). A request for detail is exempt, as it may need a real answer, and
+    so is a reply under SHORT_REPLY characters."""
     answered = answered.strip()
-    if asks_for_detail(answered):
+    if asks_for_detail(answered) or len(reply_text(texts)) < SHORT_REPLY:
         return False
     return len(reply_text(texts)) > factor * max(style.median_length, len(answered))
 
@@ -507,7 +530,10 @@ def length_request(texts: Sequence[str], answered: str, style: RoomStyle) -> str
         size = f"what you're answering is about {max(1, len(answered.split()))} words"
     else:
         size = f"messages here run about {max(1, round(style.median_length / 5))} words"
-    return f"{size}; yours is {words}. Say it in about that, one message, unless they asked for the detail."
+    return (
+        f"{size}; yours is {words}. Say it in about that, one message, unless they asked for the detail. "
+        'Keep any "maybe" or "looks like", and your closing question if you asked one.'
+    )
 
 
 REPEAT_REQUEST = "this reuses a bit you've used a lot lately; say it a new way."
@@ -567,6 +593,16 @@ def repeated_bits(text: str, recent: Sequence[str], times: int = REPEAT_TIMES, *
         return []
     counts = Counter(p for bubble in recent for p in phrases(bubble) & mine)
     return sorted(p for p, n in counts.items() if n >= times)
+
+
+SAID_AGAIN = 0.6  # this share of a voice note's words already in the text, and it only says the text again
+
+
+def says_again(spoken: str, written: str) -> bool:
+    """Whether a voice note would only say what the text already says: most of its words, the small ones aside."""
+    said = set(_words(spoken))
+    said = said - STOP_WORDS or said
+    return len(said & set(_words(written))) >= SAID_AGAIN * len(said)
 
 
 @dataclass

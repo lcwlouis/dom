@@ -163,7 +163,8 @@ def nudge_line(moment: str, offered: Iterable[str]) -> str:
     what = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
     return (
         f"This is a good moment for {what}: {NUDGE_WHY[moment]}. Send one with this message unless it would feel off. "
-        "A voice note is spoken, so it doesn't count as a long text: any bubbles with it can stay short, or be left out."
+        "A voice note is spoken, so it doesn't count as a long text: any bubbles with it can stay short, or be left out. "
+        "Don't say in it what your bubbles already say."
     )
 
 
