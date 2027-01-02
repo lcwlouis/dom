@@ -200,17 +200,18 @@ async def test_the_gap_after_one_is_given_as_the_reason_there_is_none_now(make_a
     await deliver(app, tg(chat_id=OWNER, sender=OWNER))
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2, text="send a tele bubble"))
     second = turn_requests(app)[1]["messages"][1]["content"]
-    assert "voice notes and round videos and photos: you sent something here already, free again in about" in second
+    assert "voice notes, round videos, photos: you sent something here already, free again in about" in second
     assert "never say you can't make them or only do text" in second
     assert 'A tele bubble (also telebubble or video bubble) is Telegram\'s round video message' in str(
         turn_requests(app)[1]["messages"][0]["content"])
 
 
-async def test_a_spent_kind_is_explained_while_another_is_still_on_offer(make_app, studio_server):
+@pytest.mark.parametrize("specials", [0, 2])
+async def test_a_spent_kind_is_explained_while_another_is_still_on_offer(make_app, studio_server, specials):
     app = make_app(contents=(json.dumps({"bubbles": ["hey"], "video_note": {"text": "hi"}}), '{"bubbles":["not yet"]}'))
     await connect(app, studio_server)
     limits = app.config.studio.limits
-    tier = limits.owner_dm.model_copy(update={"gap_minutes": 0, "video_daily": 1, "special_daily": 0})
+    tier = limits.owner_dm.model_copy(update={"gap_minutes": 0, "video_daily": 1, "special_daily": specials})
     app.config = app.config.model_copy(update={"studio": app.config.studio.model_copy(
         update={"limits": limits.model_copy(update={"owner_dm": tier})})})
     await online(app, OWNER)
@@ -218,8 +219,11 @@ async def test_a_spent_kind_is_explained_while_another_is_still_on_offer(make_ap
     await deliver(app, tg(chat_id=OWNER, sender=OWNER, msg_id=2, text="send a tele bubble"))
     second = turn_requests(app)[1]["messages"][1]["content"]
     assert 'Optional action "voice"' in second and UNAVAILABLE_NOTE not in second
+    if specials:  # a special is a round video he can still send when asked
+        assert '"special": true' in second and "Not right now, and why" not in second
+        return
     assert "round videos: you have sent as many here as you can for now." in second
-    assert "voice notes:" not in second and "voice notes and" not in second
+    assert "voice notes:" not in second and "voice notes," not in second.split("Not right now")[1]
 
 
 def test_a_kind_is_held_back_only_for_this_chats_own_reasons():
@@ -243,6 +247,10 @@ def test_a_kind_is_held_back_only_for_this_chats_own_reasons():
     assert why(0, 0, used=(0, 0)) == ""  # a limit of none, nothing ever sent
     assert why(3, 3, normal=(0, 0), voice=5, video_note=5) == ""  # only an event day's extras are left
     assert why(3, 3) == ""
+    special = held_back(Standing(
+        {"video_note": 0, "special": 1}, 5, {"special": now + timedelta(minutes=25)}, {"special": 1}, {"video_note": 1},
+    ), ("video_note", "special"), now)
+    assert "round videos: you sent something here already, free again in about 25 minutes" in special
 
 
 async def test_failed_video_uses_voice_when_available(make_app, studio_server):

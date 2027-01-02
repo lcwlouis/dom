@@ -279,6 +279,8 @@ def held_back(where: Standing, kinds: Collection[Kind], now: datetime, *, sendin
     for kind, name in HELD_NAMES.items():
         if kind not in kinds:
             continue
+        if kind == "video_note" and where.left[kind] <= 0 and "special" in kinds and where.left["special"] > 0:
+            kind = "special"  # asked for a round video, he can still send a special one once its gap ends
         if where.left[kind] <= 0:
             if where.used.get(kind):
                 reasons.setdefault("you have sent as many here as you can for now", []).append(name)
@@ -287,7 +289,7 @@ def held_back(where: Standing, kinds: Collection[Kind], now: datetime, *, sendin
             reasons.setdefault(f"you sent something here already, free again in about {wait}", []).append(name)
     if not reasons:
         return ""
-    return HELD_BACK.format(why="; ".join(f"{' and '.join(names)}: {why}" for why, names in reasons.items()))
+    return HELD_BACK.format(why="; ".join(f"{', '.join(names)}: {why}" for why, names in reasons.items()))
 
 
 def boosted(limit: int, boost: float) -> int:
