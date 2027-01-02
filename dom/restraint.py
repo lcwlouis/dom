@@ -8,6 +8,7 @@ a short list of stop phrases), and leave meaning to the model."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -224,6 +225,39 @@ def standing(
         yielding=yielding,
         stopped=stopped(said, username, now, reacted=reacted),
         owner_ask=any(m.authored and calls_him(m, rows, username) for m in asks),
+    )
+
+
+def unread_media(media: dict) -> bool:
+    """Whether a message's stored media holds something nobody wrote down: it has no description, or it is a clip whose
+    speech could not be transcribed (`dom.native_media` describes the picture all the same)."""
+    return bool(media) and (
+        not media.get("description") or (media.get("watched") or {}).get("sound") == "not transcribed"
+    )
+
+
+def _may_say_his_name(message: StoredMessage) -> bool:
+    """Whether a message's media may name him: what a voice note says is in its description and not in the text."""
+    media = json.loads(message.media_json or "{}")
+    return unread_media(media) or _NAME.search(media.get("description") or "") is not None
+
+
+def between_others(
+    newest: StoredMessage, rows: Sequence[StoredMessage], at: Standing, *, unread: int, username: str,
+) -> bool:
+    """Whether the newest message is one person's reply to another with nothing in it for Dom, which needs no model to
+    stay out of. Only when it is the one unread message: staying out reads a whole burst, and an earlier one may need an
+    answer. The model is asked whenever this can't be told (the message it replies to is no longer in the window, or
+    what either one's media says was never written down), and when the one it replies to was itself for Dom: joining someone's question
+    to him is asking him too."""
+    if unread != 1 or not _person(newest) or newest.reply_to_msg_id is None:
+        return False
+    if at.direct or at.named or at.partner or at.invited or _may_say_his_name(newest):
+        return False
+    return any(
+        m.msg_id == newest.reply_to_msg_id and _person(m) and m.sender_user_id != newest.sender_user_id
+        and not calls_him(m, rows, username) and not _may_say_his_name(m)
+        for m in rows
     )
 
 

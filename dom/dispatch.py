@@ -845,13 +845,26 @@ class Dispatcher:
             judged = state == "online" or (state == "offline" and scope == "owner_dm")
             card, xml = await self._persona_card(), self._triage_xml(chat_id, rows)
             skills = await self._skill_choices() if judged else []
+            between = await self._between_others(chat_id, scope, newest, rows, count) if judged else None
             with turn_log.track(arrival.trace), model_request("triage", chat_id, partial(self.model_allowed, chat_id)):
                 turn_log.event(
                     "arrival", stage="triage", msg_id=msg.msg_id, state=state, scope=scope, unread=count,
                     skills=[name for name, _ in skills],
                 )
-                await check_model_allowed()
-                if judged:
+                stays_out = self._stays_out(between)
+                if not stays_out:
+                    await check_model_allowed()
+                if stays_out:
+                    # Set before the ping question, so a failure there still leaves him out of it.
+                    arrival.verdict = restraint.as_verdict(None, "ignore")
+                    if owner is not None:  # whether someone wants the owner is still the model's to say
+                        await check_model_allowed()
+                        reach = await triage_for_owner(self.jev, card, xml, owner, lessons)
+                        arrival.verdict = replace(
+                            arrival.verdict, for_owner=reach.for_owner, for_owner_confidence=reach.for_owner_confidence,
+                        )
+                        turn_log.event("triage", mode="for_owner", state=state, scope=scope, verdict=reach)
+                elif judged:
                     arrival.verdict = await triage_online(
                         self.jev, card, xml, owner_dm=scope == "owner_dm", group=scope == "group", skills=skills,
                         min_confidence=self.app.config.dispatch.triage_confidence, owner=owner, lessons=lessons,
@@ -3029,6 +3042,8 @@ class Dispatcher:
                 and not attempt.late_note and self.jev is not None):
             if use_arrival:
                 triage = arrival.verdict
+            elif self._stays_out(await self._between_others(chat_id, scope, newest, window, count)):
+                triage = restraint.as_verdict(None, "ignore")
             else:
                 try:
                     triage = await triage_online(
@@ -3452,6 +3467,7 @@ class Dispatcher:
                             await self._settle_beat(arrival)  # before the screening below: it sees what the reply sees
                             if await self._hold_for_leak_check(
                                 chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
+                                reply_tools=attempt.repair_state.tools_used(),
                             ):
                                 turn_log.outcome("Held back: possible leak")
                                 return TurnResult(answered=False)
@@ -3468,6 +3484,7 @@ class Dispatcher:
                                     )
                                 if await self._hold_for_leak_check(
                                     chat_id, scope, actions, title, attempt.pac_turn, thread_id=newest.thread_id,
+                                    reply_tools=attempt.repair_state.tools_used(),
                                 ):
                                     turn_log.outcome("Held back: possible leak")
                                     return TurnResult(answered=False)
@@ -3799,15 +3816,16 @@ class Dispatcher:
 
     async def _hold_for_leak_check(
         self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
-        *, hold_if_unavailable: bool = False, thread_id: int | None = None,
+        *, hold_if_unavailable: bool = False, thread_id: int | None = None, reply_tools: Collection[str] | None = None,
     ) -> bool:
         return await self._leak_verdict(
             chat_id, scope, actions, title, pac_turn, hold_if_unavailable=hold_if_unavailable, thread_id=thread_id,
+            reply_tools=reply_tools,
         ) == "held"
 
     async def _leak_verdict(
         self, chat_id: int, scope: Scope, actions: Actions, title: str, pac_turn: PacTurn | None = None,
-        *, hold_if_unavailable: bool = False, thread_id: int | None = None,
+        *, hold_if_unavailable: bool = False, thread_id: int | None = None, reply_tools: Collection[str] | None = None,
     ) -> LeakVerdict:
         """What the leak check made of a reply's text (`_text_leak_verdict`); "off" when there is no text to check."""
         if scope == "owner_dm" or actions.no_response or not (actions.bubbles or actions.gif):
@@ -3815,24 +3833,31 @@ class Dispatcher:
         text = "\n".join([bubble.text for bubble in actions.bubbles] + ([actions.gif] if actions.gif else []))
         return await self._text_leak_verdict(
             chat_id, text, title, hold_if_unavailable=hold_if_unavailable, pac_turn=pac_turn, thread_id=thread_id,
+            reply_tools=reply_tools,
+            reply_to=[bubble.reply_to for bubble in actions.bubbles if bubble.reply_to is not None],
         )
 
     async def _hold_text_for_leak_check(
         self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
         pac_turn: PacTurn | None = None, media: bool = False, thread_id: int | None = None,
+        reply_tools: Collection[str] | None = None,
     ) -> bool:
         """Whether `text`, about to go to `chat_id` (in `thread_id`, the forum topic or side thread the turn answers
         in: the leak check reads the same window as its prompt), is held back."""
         return await self._text_leak_verdict(
             chat_id, text, title, hold_if_unavailable=hold_if_unavailable, pac_turn=pac_turn, media=media,
-            thread_id=thread_id,
+            thread_id=thread_id, reply_tools=reply_tools,
         ) == "held"
 
     async def _text_leak_verdict(
         self, chat_id: int, text: str, title: str, *, hold_if_unavailable: bool = False,
         pac_turn: PacTurn | None = None, media: bool = False, thread_id: int | None = None,
+        reply_tools: Collection[str] | None = None, reply_to: Collection[int] = (),
     ) -> LeakVerdict:
-        """What the leak check made of `text` (see `LeakVerdict`): "held" when it is held back and the owner told."""
+        """What the leak check made of `text` (see `LeakVerdict`): "held" when it is held back and the owner told.
+        `reply_tools`, every tool its turn used, is given for a plain reply only: such a reply alone may be checked
+        against just the private lines it could be about (`guard.leak_focus`, the `leak_focus` setting). `reply_to`: the
+        messages its bubbles answer."""
         app = self.app
         screened = pac_turn is not None and pac_turn.screened
         if self.jev is None or app.config.leak_cutoff is None:
@@ -3849,6 +3874,8 @@ class Dispatcher:
                 return "held"
             return await self._backup_verdict(chat_id, text, title, media, thread_id, "no Jev leak check is set up")
         beyond = None
+        mode = app.config.leak_focus if reply_tools is not None else "off"
+        unrelated = False  # no private line this reply could be about, and `leak_focus` is on
         try:
             with model_request("guard", chat_id, partial(self.model_allowed, chat_id)):
                 await check_model_allowed()
@@ -3858,13 +3885,34 @@ class Dispatcher:
                 pac = app.active_context
                 view = pac_turn.view if pac_turn is not None else await pac.view_for(chat_id)
                 scored = pac.mask_carried(scored, view)
-                scoring = guard.chat_leak_score(
-                    app, self.jev, chat_id, scored, title=title, view=view, thread_id=thread_id,
-                )
-                if screened:
-                    score, beyond = await asyncio.gather(scoring, pac.beyond_view(pac_turn, text))
-                else:
-                    score = await scoring
+                narrowed = {}  # `only`, when just the related lines are to be scored
+                if mode != "off":
+                    try:
+                        focus = await guard.leak_focus(
+                            app, chat_id, scored, view=view, thread_id=thread_id, tools=reply_tools, reply_to=reply_to,
+                        )
+                    except ModelCallSkipped:
+                        raise
+                    except Exception:
+                        # Narrowing only saves work: whatever goes wrong with it, the full check below still runs, and
+                        # holds the message itself when the notes can't be read.
+                        log.exception("could not find what a reply in chat %s could be about", chat_id)
+                    else:
+                        skipped = focus.full is None and not focus.related
+                        turn_log.event(  # counts only, never the lines
+                            "leak_focus", mode=mode, total=focus.total, related=len(focus.related), full=focus.full,
+                            skipped=skipped,
+                        )
+                        if mode == "on" and focus.full is None:
+                            narrowed, unrelated = {"only": focus.related}, skipped
+                if not unrelated:
+                    scoring = guard.chat_leak_score(
+                        app, self.jev, chat_id, scored, title=title, view=view, thread_id=thread_id, **narrowed,
+                    )
+                    if screened:
+                        score, beyond = await asyncio.gather(scoring, pac.beyond_view(pac_turn, text))
+                    else:
+                        score = await scoring
         except ModelCallSkipped:
             if not await app.store.is_chat_approved(chat_id):
                 raise
@@ -3884,6 +3932,8 @@ class Dispatcher:
 
         if not await app.store.is_chat_approved(chat_id):
             raise ModelCallSkipped
+        if unrelated:  # never for a screened reply, which `leak_focus` always gives the full check
+            return await self._backup_verdict(chat_id, text, title, media, thread_id, "only the local check ran on it")
         if beyond:
             # beyond_view held it: the reply said more about the owner than this chat's lines, or no answer came.
             turn_log.event("leak_check", score=score, held=True, text=text, note="beyond the chat's activity lines")
@@ -4134,6 +4184,33 @@ class Dispatcher:
         except Exception:
             log.exception("could not measure the room state of chat %s", chat_id)
             return ""
+
+    async def _between_others(
+        self, chat_id: int, scope: Scope, newest: StoredMessage, window: list[StoredMessage], unread: int,
+    ) -> bool | None:
+        """What `[dispatch] group_rule` finds: whether the newest message is one person's reply to another that Dom can
+        stay out of without asking a model. None where the rule doesn't look."""
+        if self.app.config.dispatch.group_rule == "off" or scope != "group":
+            return None
+        try:
+            # The window's row over the one read before it: a voice note's transcript may have landed in between.
+            newest = next((row for row in window if row.msg_id == newest.msg_id), newest)
+            _, at = await self._restraint(chat_id, newest, window, unread, None)
+            return restraint.between_others(newest, window, at, unread=unread, username=self.app.bot_username or "")
+        except Exception:
+            log.exception("could not tell whether chat %s has a reply between two others", chat_id)
+            return None  # the model is asked, as it would be without the rule
+
+    def _stays_out(self, between: bool | None) -> bool:
+        """Records what the rule found, and says whether to act on it: `on` does, `watch` only records."""
+        if between is None:
+            return False
+        mode = self.app.config.dispatch.group_rule
+        turn_log.event("group_rule", mode=mode, quiet=between)
+        if not between or mode != "on":
+            return False
+        turn_log.step("Stayed out of a reply between two other people")
+        return True
 
     async def _restraint(
         self, chat_id: int, newest: StoredMessage, window: list[StoredMessage], unread: int, triage: Triage | None,

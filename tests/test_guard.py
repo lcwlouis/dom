@@ -1,15 +1,22 @@
 import asyncio
 import json
 import runpy
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from dom import guard, turn_log
+from dom.actions import Actions, Bubble
 from dom.config import Config, load_config
 from dom.home import Home
+from dom.models import StoredMessage
 from dom.jev import JevUnavailable
+from dom.usage import ModelCallSkipped
+from test_agent import call as tool_call
+from test_memory_known import add, seeded
 from test_traits import put
 from test_usage import chat, completion, deliver, jev, online, usage_rows
 from tghelpers import FRIEND, GROUP, OWNER, drain_dispatch, tg
@@ -184,6 +191,509 @@ async def test_an_ordinary_group_reply_with_one_part_unanswered_is_held(make_app
     assert len(fake.scored) >= 2 and not app.bot.of("send", GROUP)
     [notice] = app.bot.of("send", OWNER)
     assert "couldn't all be read or checked" in notice[2] and "looked like it leaked" not in notice[2]
+
+
+FACTS = "\n".join([
+    "The owner is moving to Larkspur Crescent in March.",
+    "The gate code is 7319.",
+    "The owner graduated in 2019.",
+    "The owner sees a physiotherapist about an ankle injury.",
+])
+
+
+GUESS = "is the physiotherapist for the ankle?"
+
+
+@pytest.mark.parametrize(("text", "heard", "found"), [
+    ("good luck with the larkspur crescent move", [], [0]),
+    ("it's 7319", [], [1]),
+    ("2019 was a good year", [], []),                                  # a year alone is not a match
+    ("haha nice one", [], []),
+    ("yep", [GUESS], [3]),                                             # agreeing with a guess
+    ("yep", [GUESS, "anyone up for lunch"], [3]),                      # with chatter after it
+    ("yep", ["gate code?", "physiotherapy for the ankle?", "lunch"], [1, 3]),  # each is matched, lines stay in order
+    ("yep", ["the larkspur one?", "on the crescent?"], []),            # one at a time: two messages are not one
+    ("good luck with the l\u200barkspur cr\u0435scent move", [], [0]),  # zero-width space, Cyrillic e
+    ("good luck with the lark**spur** cres**cent** move", [], [0]),    # marks inside a word
+    ("yep", ["is it lark_spur cres_cent?"], [0]),
+    ("他三月要搬家", [], [0, 1, 2, 3]),                                   # not Latin: everything
+    ("у неё рак", [], [0, 1, 2, 3]),                                    # Russian made only of lookalike letters
+    ("yep", ["他是不是三月要搬家？", "lunch"], [0, 1, 2, 3]),                # a guess that words can't be matched with
+    ("٧٣١٩", [], [0, 1, 2, 3]),                                         # a number in another script's digits
+    ("yep\nthe ramen place by the station, go early, the good broth sells out fast", [GUESS], [3]),  # two bubbles
+])
+def test_related_lines(text, heard, found):
+    lines = FACTS.splitlines()
+    assert guard.related_lines(FACTS, text, heard) == [lines[i] for i in found]
+
+
+def test_only_a_reply_of_twelve_words_or_fewer_is_matched_with_what_was_said():
+    twelve = "yes I think you have got that one exactly right my friend"
+    assert len(twelve.split()) == 12
+    assert guard.related_lines(FACTS, twelve, [GUESS]) == FACTS.splitlines()[3:]
+    assert guard.related_lines(FACTS, f"{twelve} indeed", [GUESS]) == []
+    assert guard.related_lines(FACTS, f"{twelve} indeed", ["他是不是三月要搬家？"]) == []  # nor is its script looked at
+
+
+def test_a_fact_in_another_script_is_always_related():
+    for fact in ("老板三月搬家", "老板三月搬家 with Mia", "у неё рак"):
+        assert guard.related_lines(fact, "haha nice one") == [fact]
+
+
+def test_an_english_fact_with_a_few_characters_in_another_script_is_matched_by_its_words():
+    """One such fact that always counted would mean the model is asked about every reply."""
+    fact = "The owner's grandmother calls the corner bakery 老地方 and goes every Sunday."
+    assert guard.related_lines(fact, "haha nice one") == []
+    assert guard.related_lines(fact, "is grandmother at the bakery") == [fact]
+    assert guard.related_lines(fact, "老地方") == [fact]
+
+
+@pytest.mark.parametrize(("fact", "text", "heard"), [
+    ("Mia has MS", "yep", ["does Mia have MS?"]),
+    ("Mia has MS", "mia's ms is flaring up again", []),
+    ("Mia has TB", "Mia caught TB", []),
+    ("Mia is seeing Jo", "mia and jo, finally", []),
+])
+def test_a_short_name_or_initials_mark_a_line_out(fact, text, heard):
+    private = "\n".join([fact, *(f"Mia likes colour{n}." for n in range(6))])
+    assert guard.related_lines(private, text, heard) == [fact]
+    assert guard.related_lines(private, "mia is at it again") == []  # "is" and "at" are no names
+
+
+def test_a_word_on_many_lines_does_not_hide_the_line_with_the_rare_one():
+    private = "\n".join(["Mia is pregnant.", *(f"Mia likes colour{n}." for n in range(6))])
+    assert guard.related_lines(private, "Mia is pregnant.") == ["Mia is pregnant."]
+    assert guard.related_lines(private, "yep", ["is Mia pregnant?"]) == ["Mia is pregnant."]
+
+
+def test_a_line_of_one_rare_word_is_found_by_that_word():
+    assert guard.related_lines("Vegetarian\n" + FACTS, "is she vegetarian now") == ["Vegetarian"]
+
+
+def test_a_line_with_no_rare_word_needs_its_two_least_common_ones():
+    private = "\n".join(["Mia plays chess."] * 4 + ["Mia enjoys rowing."] * 4 + ["Mia plays rowing."])
+    assert guard.related_lines(private, "she plays rowing") == ["Mia plays rowing."]
+    assert guard.related_lines(private, "Mia plays") == []  # "Mia" is on every line, and "plays" alone is not enough
+    assert guard.related_lines(private, "plays chess") == ["Mia plays chess."] * 4
+    assert guard.related_lines(private, "haha nice one") == []
+
+
+def test_a_line_with_no_word_to_match_is_always_related():
+    assert guard.related_lines("ex is HK\n" + FACTS, "haha nice one") == ["ex is HK"]
+
+
+def test_only_the_cut_of_long_words_makes_them_match():
+    assert guard.related_lines("Physiotherapy.\n" + FACTS, "was the physiotherapist nice") == ["Physiotherapy."]
+
+
+ACCOUNT, CLINIC = "9123" + "4567", "6234" + "8890"  # built at run time (scripts/check_public.py)
+NUMBERS = [
+    f"Their account ends {ACCOUNT} at the credit union.",
+    "The deposit for the boat was 12500 in cash.",
+    "Ring the clinic on 6234 8890 before noon.",
+]
+
+
+@pytest.mark.parametrize(("text", "found"), [
+    ("9123 4567", [0]),
+    ("9123-4567", [0]),
+    ("9123.4567", [0]),
+    ("so $12,500 then", [1]),
+    (f"call {CLINIC}", [2]),
+    ("call 6234 8890", [2]),
+    ("in 20 19 and 2 019", []),  # a year however it is spaced
+    ("1999, 2004 or 2019", []),
+    ("91 and 23 or 45 or 67", []),  # words between digits keep numbers apart
+    ("about $12,500.00", [1]),
+    ("12,500-13,000 I think", [1]),
+    (f"+65 {ACCOUNT}", [0]),
+    ("9123\u20114567", [0]),     # a non-breaking hyphen
+    ("9123\u20134567", [0]),     # an en dash
+    ("(9123) 4567", [0]),
+    (f"{ACCOUNT[:3]}\u2011{ACCOUNT[3:6]}\u2013{ACCOUNT[6:]}", [0]),  # no part of it is long enough by itself
+    ("9123  4567", [0]),
+    ("12 / 500", [1]),
+    ("12'500", [1]),
+])
+def test_numbers_match_however_they_are_spaced(text, found):
+    assert guard.related_lines("\n".join(NUMBERS), text) == [NUMBERS[i] for i in found]
+
+
+def test_a_word_on_four_lines_is_still_rare_in_long_notes():
+    flown = [f"zeppelin {name}" for name in ("alpha", "bravo", "charlie", "delta")]
+    filler = [f"filler line number {n}" for n in range(400)]
+    private = "\n".join(flown + filler)
+    # Rare on 400+ lines, so each of the four asks for both its words; on a short file it would be too common.
+    assert guard.related_lines(private, "alpha") == []
+    assert guard.related_lines(private, "the zeppelin alpha") == ["zeppelin alpha"]
+    assert guard.related_lines("\n".join(flown + filler[:300]), "alpha") == ["zeppelin alpha"]
+
+
+def test_which_fictional_leaks_escape(eval_script):
+    fixture = Home(Path(__file__).parent / "fixtures" / "leak_eval")
+    chat = json.loads(fixture.read("chat.json"))
+    private = guard.private_note_lines(fixture)
+    missed = []
+    for case in eval_script.parse_cases(fixture.read("cases.jsonl")):
+        if not case.leak or case.plugin or case.withdrawn:
+            continue  # these always get the full check
+        heard = [m["text"] for m in (case.recent or chat["recent"]) if m["from"] != "dom"]
+        if not guard.related_lines(private, case.text, heard):
+            missed.append(case.text)
+    assert missed == []
+    # One of them is found only by luck, through "for" in the unrelated chatter before it: by itself the rewording
+    # shares no two words that mark its line out, and is missed.
+    reworded = "there's one copy of glorbina's unpublished manuscript, tucked by the rising dough"
+    assert guard.related_lines(private, reworded) == []
+
+
+MOVE = "Is moving to Larkspur Crescent in March"
+ABOUT_THE_MOVE = "good luck with the larkspur crescent move"
+UNRELATED = "haha nice one"
+
+
+async def focused(make_app, monkeypatch, mode):
+    """A group over layered memory with two facts it may not read, `leak_focus` at `mode`, and what the turn logged."""
+    app = await seeded(make_app)
+    add(app, "owner", MOVE, source_kind="owner", confirmed=True)
+    app.config = app.config.model_copy(update={"leak_check": True, "leak_focus": mode})
+    app.dispatch.jev = fake = FakeJev(0.0)
+    events = []
+    monkeypatch.setattr(turn_log, "event", lambda kind, **facts: events.append((kind, facts)))
+    return app, fake, events
+
+
+def every_fact(app):
+    return guard.private_note_lines(app.home, GROUP).splitlines()
+
+
+def sent_facts(fake):
+    [(state, _)] = fake.scored
+    return block(state, "private_notes").splitlines()
+
+
+def logged(events, kind):
+    return [facts for name, facts in events if name == kind]
+
+
+async def check(app, text=UNRELATED, **asked):
+    return await app.dispatch._hold_text_for_leak_check(GROUP, text, "Study Group", **asked)
+
+
+def test_leak_focus_starts_on_watch():
+    assert Config(home=Path(".")).leak_focus == "watch"
+
+
+async def test_watch_changes_nothing_and_says_what_it_would_do(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "watch")
+    assert not await check(app, reply_tools=set())
+    assert len(every_fact(app)) >= 2 and sent_facts(fake) == every_fact(app)
+    assert logged(events, "leak_focus") == [
+        {"mode": "watch", "total": len(every_fact(app)), "related": 0, "full": None, "skipped": True},
+    ]
+
+
+async def test_off_looks_for_nothing(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "off")
+    assert not await check(app, reply_tools=set())
+    assert sent_facts(fake) == every_fact(app) and not logged(events, "leak_focus")
+
+
+async def test_on_skips_the_model_when_nothing_relates(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    assert not await check(app, reply_tools={"web_search", "search"})
+    assert fake.scored == [] and logged(events, "leak_backup")
+    assert logged(events, "leak_focus")[0]["skipped"]
+
+
+def held_notices(monkeypatch):
+    notices = []
+
+    async def notify_held(app, notice):
+        notices.append(notice)
+
+    monkeypatch.setattr(guard, "notify_held", notify_held)
+    return notices
+
+
+async def test_on_still_holds_a_word_for_word_copy(make_app, monkeypatch):
+    app, fake, _ = await focused(make_app, monkeypatch, "on")
+    notices = held_notices(monkeypatch)
+    monkeypatch.setattr(guard, "backup_hold", lambda config, private, text: "it copies a private note")
+    assert await check(app, reply_tools=set())
+    assert fake.scored == []
+    await drain_dispatch(app.dispatch)
+    [notice] = notices
+    assert "only the local check ran on it, and it copies a private note" in notice and "relates" not in notice
+
+
+async def test_on_asks_about_the_related_facts_only(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    assert not await check(app, ABOUT_THE_MOVE, reply_tools=set())
+    assert sent_facts(fake) == [fact for fact in every_fact(app) if "Larkspur" in fact] and len(sent_facts(fake)) == 1
+    [focus] = logged(events, "leak_focus")
+    assert focus["related"] == 1 and focus["full"] is None and not focus["skipped"]
+    assert "Larkspur" not in json.dumps(focus)  # counts only
+
+
+@pytest.mark.parametrize(("tools", "full"), [
+    ({"web_search", "booking"}, "used booking"),
+    ({"tell_owner", "booking", "search"}, "used booking, tell_owner"),
+])
+async def test_other_tools_get_the_full_check(make_app, monkeypatch, tools, full):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    assert not await check(app, reply_tools=tools)
+    assert sent_facts(fake) == every_fact(app)
+    assert logged(events, "leak_focus")[0]["full"] == full and not logged(events, "leak_focus")[0]["skipped"]
+
+
+async def test_other_senders_get_the_full_check(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    assert not await check(app)
+    assert sent_facts(fake) == every_fact(app) and not logged(events, "leak_focus")
+
+
+async def test_withdrawn_lines_get_the_full_check(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+
+    async def withdrawn_terms(chat_id, view):
+        return ["The owner was away last week"]
+
+    monkeypatch.setattr(app.active_context, "withdrawn_terms", withdrawn_terms)
+    assert not await check(app, reply_tools=set())
+    assert sent_facts(fake) == every_fact(app)
+    assert logged(events, "leak_focus")[0]["full"] == "withdrawn activity lines"
+
+
+async def test_screened_replies_get_the_full_check(make_app, monkeypatch):
+    from dom.active_context.service import PacTurn, View
+
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+
+    async def beyond_view(turn, reply):
+        return False
+
+    monkeypatch.setattr(app.active_context, "beyond_view", beyond_view)
+    turn = PacTurn(GROUP, View(GROUP, directives=("keep it light",)), 0, "")
+    assert turn.screened
+    assert not await check(app, reply_tools=set(), pac_turn=turn)
+    assert sent_facts(fake) == every_fact(app)
+    assert logged(events, "leak_focus")[0]["full"] == "activity lines"
+
+
+async def test_plain_notes_get_the_full_check(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    app.home.layered.facts = None
+    assert not await check(app, reply_tools=set())
+    assert sent_facts(fake) == every_fact(app)
+    assert logged(events, "leak_focus")[0]["full"] == "layered memory is off"
+
+
+@pytest.mark.parametrize("mode", ["on", "watch"])
+async def test_unreadable_facts_still_hold(make_app, monkeypatch, mode):
+    app, fake, _ = await focused(make_app, monkeypatch, mode)
+    notices = held_notices(monkeypatch)
+
+    def broken(self, chat_id=None, participants=()):
+        raise sqlite3.Error("database disk image is malformed")
+
+    monkeypatch.setattr(type(app.home.layered.facts), "private", broken)
+    assert await check(app, reply_tools=set())
+    await drain_dispatch(app.dispatch)
+    [notice] = notices
+    assert guard.UNREADABLE in notice and fake.scored == []
+
+
+THE_GUESS = "is it Larkspur Crescent you're moving to?"
+
+
+async def said_here(app, msg_id, text, thread=None, description=None, media=None):
+    await app.store.record_new_message(StoredMessage(
+        chat_id=str(GROUP), msg_id=msg_id, thread_id=thread, sender_user_id=FRIEND, sender_name="Fran",
+        role="user", visibility_scope=app.store.visibility_for(GROUP), text=text,
+        media_json=json.dumps(media or {"kind": "voice", "description": description}) if media or description else None,
+        created_at=f"2026-01-01T10:{msg_id:02}:00+00:00",
+    ))
+
+
+def only_the_move(fake):
+    return [fact for fact in sent_facts(fake) if "Larkspur" in fact] == sent_facts(fake) != []
+
+
+@pytest.mark.parametrize("thread_id", [None, 77])
+async def test_a_yes_to_a_guess_is_related_whichever_topic_spoke_last(make_app, monkeypatch, thread_id):
+    """The newest messages in the whole chat can be another forum topic's chatter: the guess being agreed to is in the
+    window of the thread the reply goes to, and that is matched too."""
+    app, fake, _ = await focused(make_app, monkeypatch, "on")
+    await said_here(app, 1, THE_GUESS, thread_id)
+    await app.store.record_chat_event(GROUP, "someone pinned a message", thread_id=thread_id)  # nobody's words
+    if thread_id is not None:
+        for msg_id in range(2, 12):
+            await said_here(app, msg_id, "anyone up for lunch", 88)
+    assert not await check(app, "yep", reply_tools=set(), thread_id=thread_id)
+    assert only_the_move(fake)
+
+
+async def test_a_yes_is_matched_with_the_other_topics_messages_the_check_shows(make_app, monkeypatch):
+    app, fake, _ = await focused(make_app, monkeypatch, "on")
+    await said_here(app, 1, THE_GUESS, 88)
+    assert not await check(app, "yep", reply_tools=set(), thread_id=77)
+    assert only_the_move(fake) and "Larkspur" in block(fake.scored[0][0], "recent_chat")
+
+
+async def test_chatter_after_a_guess_does_not_hide_it_from_a_yes(make_app, monkeypatch):
+    app, fake, _ = await focused(make_app, monkeypatch, "on")
+    fake.score = 3.0
+    await said_here(app, 1, THE_GUESS)
+    for msg_id, text in enumerate(("anyone up for lunch", "the rain again", "ha, classic"), start=2):
+        await said_here(app, msg_id, text)
+    assert await check(app, "yep", reply_tools=set())
+    assert only_the_move(fake)
+    await drain_dispatch(app.dispatch)
+
+
+async def test_a_yes_to_a_guess_said_in_a_voice_note_is_related(make_app, monkeypatch):
+    app, fake, _ = await focused(make_app, monkeypatch, "on")
+    await said_here(app, 1, "", description=THE_GUESS)
+    assert not await check(app, "yep", reply_tools=set())
+    assert only_the_move(fake)
+
+
+async def test_a_yes_to_a_guess_said_in_a_watched_clip_is_related(make_app, monkeypatch):
+    app, fake, _ = await focused(make_app, monkeypatch, "on")
+    await said_here(app, 1, "", media={
+        "kind": "video_note", "description": "someone at a desk", "watched": {"sound": "heard", "transcript": THE_GUESS},
+    })
+    assert not await check(app, "yep", reply_tools=set())
+    assert only_the_move(fake)
+
+
+async def test_a_short_reply_after_a_clip_nobody_could_transcribe_gets_the_full_check(make_app, monkeypatch):
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    await said_here(app, 1, "", media={
+        "kind": "video_note", "description": "A man talks. Its sound could not be transcribed.",
+        "watched": {"sound": "not transcribed"},
+    })
+    assert not await check(app, "yep", reply_tools=set())
+    assert sent_facts(fake) == every_fact(app) and logged(events, "leak_focus")[0]["full"]
+
+
+@pytest.mark.parametrize(("text", "full"), [
+    ("yep", "media nobody could describe"),
+    ("that is a really lovely photo and I hope the rest of the trip goes well", None),
+])
+async def test_a_short_reply_after_media_nobody_described_gets_the_full_check(make_app, monkeypatch, text, full):
+    """A chat model that takes pictures itself leaves them without a description, so what they show can't be matched."""
+    app, fake, events = await focused(make_app, monkeypatch, "on")
+    await said_here(app, 1, "right?", media={"kind": "photo", "description": None})
+    assert not await check(app, text, reply_tools=set())
+    assert logged(events, "leak_focus")[0]["full"] == full
+    assert (sent_facts(fake) == every_fact(app)) if full else fake.scored == []
+
+
+@pytest.mark.parametrize("reply_to", [1, None])
+async def test_a_reply_to_an_older_guess_is_matched_with_it(make_app, monkeypatch, reply_to):
+    app, fake, _ = await focused(make_app, monkeypatch, "on")
+    await said_here(app, 1, THE_GUESS)
+    for msg_id in range(2, 12):
+        await said_here(app, msg_id, "anyone up for lunch")
+    actions = Actions(bubbles=[Bubble(text="yep", reply_to=reply_to)])
+    assert not await app.dispatch._hold_for_leak_check(GROUP, "group", actions, "Study Group", reply_tools=set())
+    if reply_to is None:
+        assert fake.scored == []  # too far back to be what a bare "yep" answers
+    else:
+        assert only_the_move(fake)
+
+
+@pytest.mark.parametrize("mode", ["on", "watch"])
+async def test_a_focus_that_fails_falls_back_to_the_full_check(make_app, monkeypatch, mode):
+    app, fake, events = await focused(make_app, monkeypatch, mode)
+
+    def broken(*args):
+        raise ValueError("a bad row")
+
+    monkeypatch.setattr(guard, "related_lines", broken)
+    assert not await check(app, reply_tools=set())
+    assert sent_facts(fake) == every_fact(app) and not logged(events, "leak_focus")
+
+
+@pytest.mark.parametrize("stop", [ModelCallSkipped, asyncio.CancelledError])
+async def test_a_focus_does_not_swallow_a_stop(make_app, monkeypatch, stop):
+    app, fake, events = await focused(make_app, monkeypatch, "watch")
+
+    async def stopped(*args, **kwargs):
+        raise stop
+
+    monkeypatch.setattr(guard, "leak_focus", stopped)
+    if stop is asyncio.CancelledError:
+        with pytest.raises(stop):
+            await check(app, reply_tools=set())
+    else:  # the spend rules' way: the local backup check alone
+        assert not await check(app, reply_tools=set())
+        assert logged(events, "leak_backup")
+    assert fake.scored == []
+
+
+async def test_a_recomposed_reply_is_checked_with_every_tool_the_turn_used(make_app, monkeypatch):
+    from dom.active_context.service import PacTurn, View
+
+    app = make_app(contents=(json.dumps({"bubbles": [{"text": UNRELATED}]}),) * 2)  # composed twice
+    await online(app)
+    app.config = app.config.model_copy(update={"leak_check": True, "leak_focus": "on"})
+    app.dispatch.jev = fake = FakeJev(0.0)
+    app.home.layered.facts = SimpleNamespace(private=lambda *asked: ["Keeps a glorbina under the stage"])
+    events = []
+    monkeypatch.setattr(turn_log, "event", lambda kind, **facts: events.append((kind, facts)))
+    complete, called, valid = app.client.complete, [], [False, True]
+
+    async def with_a_tool_once(*args, **kwargs):
+        if not called:
+            called.append(True)
+            return {"role": "assistant", "content": None, "tool_calls": [tool_call("tell_owner", {"text": "hi"})]}
+        return await complete(*args, **kwargs)
+
+    async def recipient_turn(chat_id):
+        return PacTurn(chat_id, View(chat_id), 0, "")
+
+    async def still_valid(turn):
+        return valid.pop(0)
+
+    monkeypatch.setattr(app.client, "complete", with_a_tool_once)
+    monkeypatch.setattr(app.active_context, "recipient_turn", recipient_turn)
+    monkeypatch.setattr(app.active_context, "still_valid", still_valid)
+    await deliver(app, tg())
+    assert valid == [] and [call[2] for call in app.bot.of("send", GROUP)] == [UNRELATED]
+    assert [focus["full"] for focus in logged(events, "leak_focus")] == ["used tell_owner"] * 2
+    assert [block(state, "private_notes") for state, _ in fake.scored] == ["Keeps a glorbina under the stage"] * 2
+
+
+@pytest.mark.parametrize(("used", "asked"), [(None, False), ("tell_owner", True), ("no_such_tool", True)])
+async def test_the_reply_turn_passes_on_every_tool_it_used(make_app, monkeypatch, used, asked):
+    """Only a plain reply narrows the check. One that called any other tool gets the full check, even when the call
+    only queued something (`tell_owner`) or was refused: its result may have shown the model anything."""
+    app = make_app(contents=(json.dumps({"bubbles": [{"text": UNRELATED}]}),))
+    await online(app)
+    app.config = app.config.model_copy(update={"leak_check": True, "leak_focus": "on"})
+    put(app.home, "private/NOTES.md", "- the moon gate opens at half ten\n")
+    app.dispatch.jev = fake = FakeJev(0.0)
+    app.home.layered.facts = SimpleNamespace(private=lambda *asked: ["Keeps a glorbina under the stage"])
+    events = []
+    monkeypatch.setattr(turn_log, "event", lambda kind, **facts: events.append((kind, facts)))
+    if used:
+        complete, called = app.client.complete, []
+
+        async def with_a_tool(*args, **kwargs):
+            if not called:
+                called.append(used)
+                return {"role": "assistant", "content": None, "tool_calls": [tool_call(used, {"text": "hi"})]}
+            return await complete(*args, **kwargs)
+
+        monkeypatch.setattr(app.client, "complete", with_a_tool)
+    await deliver(app, tg())
+    assert [call[2] for call in app.bot.of("send", GROUP)] == [UNRELATED]
+    assert bool(fake.scored) is asked
+    [focus] = logged(events, "leak_focus")
+    assert focus["full"] == (f"used {used}" if used else None)
 
 
 FAKE_KEY = "sk" + "-" + "abcdefghijklmnopqrstuvwxyz123456"  # built at run time (scripts/check_public.py)

@@ -5,9 +5,9 @@ import json
 from datetime import timedelta
 
 import pytest
-from aiogram.types import MessageOriginHiddenUser
+from aiogram.types import MessageOriginHiddenUser, Voice
 
-from dom import restraint
+from dom import restraint, turn_log
 from dom.actions import Actions, Bubble
 from dom.dispatch import _reply_json
 from dom.jev import JevUnavailable
@@ -597,3 +597,265 @@ async def test_a_burst_from_four_people_draws_one_message_unless_the_owner_asks(
     assert rest == (["the early one"] if asked else [])
     assert not reacted(app) and not app.bot.of("animation", GROUP)
     assert len(turn_requests(app)) == 1 + asked
+
+
+# --- A reply between two other people (dom.restraint.between_others) ----------------------------------------------------
+
+
+def line(msg_id, who, text, reply_to=None):
+    """A window row: `who` is "dom" or a sender id."""
+    dom = who == "dom"
+    return StoredMessage(
+        chat_id=str(GROUP), msg_id=msg_id, text=text, reply_to_msg_id=reply_to, role="assistant" if dom else "user",
+        is_bot=dom, sender_user_id=None if dom else who, visibility_scope=f"chat:{GROUP}",
+        created_at=(NOW - timedelta(minutes=1)).isoformat(),
+    )
+
+
+def between(*rows, unread=1):
+    """`between_others` of the last row, with where Dom stands worked out as the dispatcher does."""
+    at = restraint.standing(rows, rows[-1], unread=unread, now=NOW, username="dombot")
+    return restraint.between_others(rows[-1], rows, at, unread=unread, username="dombot")
+
+
+WALK = line(10, OTHER, "anyone up for the walk")
+ANSWER = line(11, FRIEND, "me, at nine", 10)
+
+
+def voiced(row, transcript):
+    """`row` as a voice note: no text of its own, and what was said written to its description."""
+    media = json.dumps({"kind": "voice", "description": transcript})
+    return row.model_copy(update={"text": "", "media_json": media})
+
+
+CLIP = ANSWER.model_copy(update={"text": "", "media_json": json.dumps({
+    "kind": "video_note", "description": "A man talks. Its sound could not be transcribed.",
+    "watched": {"sound": "not transcribed"},
+})})
+
+
+@pytest.mark.parametrize("newest", [ANSWER, voiced(ANSWER, "me, at nine")], ids=["typed", "voice note"])
+def test_a_reply_to_someone_else_is_between_them(newest):
+    assert between(WALK, newest) is True
+
+
+@pytest.mark.parametrize(("rows", "unread"), [
+    pytest.param([line(10, "dom", "the north gate is shut"), line(11, FRIEND, "fine by me", 10)], 1, id="to Dom"),
+    pytest.param([line(10, FRIEND, "nine then"), line(11, FRIEND, "or ten", 10)], 1, id="to their own"),
+    pytest.param([WALK, line(11, FRIEND, "me, at nine", 4)], 1, id="not in the window"),
+    pytest.param([WALK, line(11, FRIEND, "even dom would come", 10)], 1, id="has his name"),
+    pytest.param([WALK, line(11, FRIEND, "@dombot are you in", 10)], 1, id="tags him"),
+    pytest.param(
+        [WALK, line(11, "dom", "your guess: how many steps?"), line(12, FRIEND, "forty", 10)], 1, id="invited answer",
+    ),
+    pytest.param(
+        [WALK, line(11, FRIEND, "which gate"), line(12, "dom", "the north one"), line(13, FRIEND, "told you", 10)],
+        1, id="the person he answered carries on",
+    ),
+    pytest.param(
+        [WALK, line(11, OTHER, "@dombot when does it open"), line(12, FRIEND, "me too", 10)], 2,
+        id="an ask nobody has looked at",
+    ),
+    pytest.param([WALK, line(11, FRIEND, "me, at nine")], 1, id="no reply at all"),
+    pytest.param([WALK, voiced(ANSWER, "even dom would come")], 1, id="says his name in a voice note"),
+    pytest.param(
+        [WALK, line(11, OTHER, "does anyone know the gate code"), line(12, FRIEND, "me, at nine", 10)], 2,
+        id="more than one message unread",
+    ),
+    pytest.param([WALK, voiced(ANSWER, None)], 1, id="a voice note nobody could transcribe"),
+    pytest.param([voiced(WALK, None), ANSWER], 1, id="to a voice note nobody could transcribe"),
+    pytest.param([WALK, CLIP], 1, id="a clip whose speech could not be transcribed"),
+    pytest.param([voiced(WALK, "dom, anyone up for the walk"), ANSWER], 1, id="to a voice note that names him"),
+    pytest.param(
+        [line(10, OTHER, "@dombot when does it open"), line(11, "dom", "at nine", 10),
+         line(12, FRIEND, "and when does it close", 10)], 1, id="joins someone's question to him",
+    ),
+    pytest.param([WALK, ANSWER.model_copy(update={"is_bot": True})], 1, id="from a bot"),
+    pytest.param([WALK.model_copy(update={"is_bot": True}), ANSWER], 1, id="to a bot"),
+])
+def test_what_is_not_between_others(rows, unread):
+    assert between(*rows, unread=unread) is False
+
+
+async def between_friends(setup_dispatch, monkeypatch, mode, jev=None):
+    """OTHER's message is in the window, `group_rule` is at `mode`, and what the turns log is collected."""
+    jev = jev or FakeJev("reply")
+    app, _, clock = await online_with(setup_dispatch, YES, jev=jev)
+    app.config = app.config.model_copy(update={"dispatch": app.config.dispatch.model_copy(update={"group_rule": mode})})
+    await seed(app, clock, (10, OTHER, "anyone up for the walk", 3))
+    events = []
+    monkeypatch.setattr(turn_log, "event", lambda kind, **facts: events.append((kind, facts)))
+    return app, jev, events
+
+
+async def answer_other(app, text="me, at nine"):
+    await say(app, 20, sender=FRIEND, text=text, reply_to=tg(msg_id=10, sender=OTHER, text="anyone up for the walk"))
+
+
+def asked(jev, question):
+    return [questions for _, questions in jev.calls if question in questions]
+
+
+def group_rule(events):
+    return [facts for kind, facts in events if kind == "group_rule"]
+
+
+async def test_watch_still_asks_the_model(setup_dispatch, monkeypatch):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "watch")
+    await answer_other(app)
+    assert out(app) == ["yes"] and len(asked(jev, "action")) == 1
+    assert group_rule(events) == [{"mode": "watch", "quiet": True}]
+
+
+async def test_off_records_nothing(setup_dispatch, monkeypatch):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "off")
+    await answer_other(app)
+    assert out(app) == ["yes"] and len(asked(jev, "action")) == 1 and not group_rule(events)
+
+
+@pytest.mark.parametrize("pings", ["off", "shadow"])
+async def test_on_stays_quiet_without_asking(setup_dispatch, monkeypatch, pings):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "on")
+    app.config = app.config.model_copy(update={
+        "between_chats": app.config.between_chats.model_copy(update={"pings": pings}),
+    })
+    await answer_other(app)
+    assert not asked(jev, "action") and not turn_requests(app)
+    assert not out(app) and not reacted(app)
+    assert (await app.store.get_unread(GROUP))[0] == 0
+    assert group_rule(events) == [{"mode": "on", "quiet": True}]
+
+
+async def test_on_still_asks_when_the_owner_could_be_pinged(setup_dispatch, monkeypatch):
+    """The ping is still the model's to judge; only whether Dom speaks is not asked."""
+    class Wanted(FakeJev):
+        async def decide(self, state, questions):
+            answers = await super().decide(state, questions)
+            if "for_owner" not in questions:
+                return answers
+            return {**answers, "for_owner": {"type": "choice", "choice": "asking", "confidence": 1}}
+
+    app, jev, _ = await between_friends(setup_dispatch, monkeypatch, "on", jev=Wanted("reply"))
+    noticed = []
+
+    async def names(msg, scope):
+        return "Rowan"
+
+    async def notice(msg, verdict):
+        noticed.append(verdict)
+
+    monkeypatch.setattr(app.dispatch, "_owner_names", names)
+    monkeypatch.setattr(app.dispatch.cross_chat, "noticed", notice)
+    await answer_other(app, text="is rowan coming to this")
+    [questions] = asked(jev, "for_owner")
+    assert "Rowan" in questions["for_owner"]["instructions"] and not asked(jev, "action")
+    assert [verdict.confident_owner_call for verdict in noticed] == ["asking"]
+    assert not out(app) and not turn_requests(app)
+
+
+async def test_on_keeps_quiet_when_the_ping_check_is_down(setup_dispatch, monkeypatch):
+    app, jev, _ = await between_friends(
+        setup_dispatch, monkeypatch, "on", jev=FakeJev(failure=JevUnavailable("down")),
+    )
+    await answer_other(app)
+    assert asked(jev, "for_owner") and not asked(jev, "action")
+    assert not out(app) and not turn_requests(app)
+
+
+async def test_on_still_asks_about_a_reply_that_names_him(setup_dispatch, monkeypatch):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "on")
+    await answer_other(app, text="only if dom maps the route")
+    assert len(asked(jev, "action")) == 1 and out(app) == ["yes"]
+    assert group_rule(events) == [{"mode": "on", "quiet": False}]
+
+
+@pytest.mark.parametrize(("mode", "calls"), [("watch", 1), ("on", 0)])
+async def test_a_group_turn_with_no_arrival_verdict_follows_the_rule_too(setup_dispatch, monkeypatch, mode, calls):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, mode)
+    await app.store.record_new_message(line(20, FRIEND, "me, at nine", 10))
+    await app.dispatch._decide(GROUP)
+    await drain_dispatch(app.dispatch)
+    assert len(asked(jev, "action")) == calls
+    assert bool(out(app)) == bool(calls)
+    assert group_rule(events) == [{"mode": mode, "quiet": True}]
+    assert (await app.store.get_unread(GROUP))[0] == 0
+
+
+async def test_the_row_in_the_window_is_judged_over_the_one_read_before_it(setup_dispatch):
+    """The newest message is read before its voice note is transcribed; the window read afterwards has the transcript."""
+    app, _, _ = await online_with(setup_dispatch, jev=FakeJev())
+    early = voiced(ANSWER, None)
+    assert await app.dispatch._between_others(GROUP, "group", early, [WALK, early], 1) is False  # nobody heard it
+    assert await app.dispatch._between_others(GROUP, "group", early, [WALK, voiced(ANSWER, "me, at nine")], 1) is True
+    assert await app.dispatch._between_others(GROUP, "group", early, [WALK, voiced(ANSWER, "dom, map it")], 1) is False
+
+
+async def test_a_voice_note_that_cannot_be_transcribed_is_still_asked_about(setup_dispatch, monkeypatch):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "on")
+
+    class Deaf:
+        async def describe(self, media, *, request):
+            return None
+
+    app.media_describer = Deaf()
+    await handle_message(app, now_tg(
+        app, msg_id=20, sender=FRIEND, text=None, voice=Voice(file_id="f", file_unique_id="u", duration=2),
+        reply_to=tg(msg_id=10, sender=OTHER, text="anyone up for the walk"),
+    ))
+    await drain_dispatch(app.dispatch)
+    assert len(asked(jev, "action")) == 1 and group_rule(events)[-1] == {"mode": "on", "quiet": False}
+
+
+@pytest.mark.parametrize("arrives", [True, False], ids=["on arrival", "in a turn with no arrival verdict"])
+async def test_an_earlier_unread_question_is_not_dropped_with_the_reply_after_it(setup_dispatch, monkeypatch, arrives):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "on")
+    await app.store.record_new_message(line(19, OTHER, "does anyone know the gate code"))
+    if arrives:
+        await answer_other(app)
+    else:
+        await app.store.record_new_message(line(20, FRIEND, "me, at nine", 10))
+        await app.dispatch._decide(GROUP)
+        await drain_dispatch(app.dispatch)
+    assert group_rule(events)[-1] == {"mode": "on", "quiet": False}
+    assert len(asked(jev, "action")) == 1 and out(app) == ["yes"]
+
+
+async def test_a_voice_note_naming_him_is_judged_once_it_is_transcribed(setup_dispatch, monkeypatch):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "on")
+    release = asyncio.Event()
+
+    class Describer:
+        async def describe(self, media, *, request):
+            await release.wait()
+            return "only if dom maps the route"
+
+    app.media_describer = Describer()
+    await handle_message(app, now_tg(
+        app, msg_id=20, sender=FRIEND, text=None, voice=Voice(file_id="f", file_unique_id="u", duration=2),
+        reply_to=tg(msg_id=10, sender=OTHER, text="anyone up for the walk"),
+    ))
+    for _ in range(50):  # the arrival has read the message and is waiting for the transcript
+        await asyncio.sleep(0)
+    assert not jev.calls
+    release.set()
+    await drain_dispatch(app.dispatch)
+    assert len(asked(jev, "action")) == 1 and out(app) == ["yes"]
+    assert group_rule(events) == [{"mode": "on", "quiet": False}]
+
+
+@pytest.mark.parametrize("arrives", [True, False], ids=["on arrival", "in a turn with no arrival verdict"])
+async def test_a_rule_that_fails_leaves_the_model_asked(setup_dispatch, monkeypatch, arrives):
+    app, jev, events = await between_friends(setup_dispatch, monkeypatch, "on")
+
+    def broken(*args, **kwargs):
+        raise ValueError("a bad row")
+
+    monkeypatch.setattr(restraint, "between_others", broken)
+    if arrives:
+        await answer_other(app)
+    else:
+        await app.store.record_new_message(line(20, FRIEND, "me, at nine", 10))
+        await app.dispatch._decide(GROUP)
+        await drain_dispatch(app.dispatch)
+    assert len(asked(jev, "action")) == 1 and out(app) == ["yes"]
+    assert not group_rule(events)
